@@ -23,6 +23,9 @@ test("commands are told in plain words", () => {
   ];
   for (const [title, words] of cases) assert.equal(describe(title).words, words, title);
   assert.equal(describe("bash: sleep 3").command, "sleep 3");
+  assert.deepEqual(describe("Starting cd /home/agent/src/x && git fetch --unshallow"), { words: "Got the latest code", command: "cd /home/agent/src/x && git fetch --unshallow" });
+  assert.deepEqual(describe("board save T-3 --done \"x\""), { words: "Saved its progress on T-3", command: "board save T-3 --done \"x\"" });
+  assert.equal(describe("Starting reviewer").words, "Starting reviewer");
 });
 
 test("what comes before an answer is one row with steps", () => {

@@ -310,7 +310,9 @@ legend { font-weight: 500; padding: 0 4px; }
 .bubble > .doing + * { margin-top: 8px; }
 p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble .runs { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--side); }
-.runs .words { flex: none; }
+.runs .words { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runs code { flex: 1 9999 0; }
+.runs .mark, .runs .spinner { flex: none; }
 .runs code { padding: 0; background: none; font-size: 12px; }
 .steps-in { display: grid; gap: 6px; margin: 4px 0 4px 3px; padding-left: 14px; border-left: 2px solid var(--line); }
 .steps-in > * { min-width: 0; max-width: 90ch; }

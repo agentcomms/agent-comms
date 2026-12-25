@@ -338,7 +338,7 @@ function latest(thinking, writes = null) {
   const line = named(short((said || thought).replace(/[`*#>]/g, ""), 300));
   // Selecting a part of it is not a click.
   const unfold = (event) => { if (getSelection().isCollapsed) { const fold = event.currentTarget.parentElement.querySelector(".thinking"); fold.open = !fold.open; } };
-  return [el("p", { className: "latest cut", title: "Show all of it", textContent: line || "\u00a0", onclick: unfold }),
+  return [!line ? null : el("p", { className: "latest cut", title: "Show all of it", textContent: line, onclick: unfold }),
     !runs ? null : el("p", { className: "doing runs", onclick: unfold }, mark("\u{1F527}", over ? "Its last command" : "Running", !over), el("span", { className: "words", textContent: runs.words }), runs.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
       over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })))];
 }

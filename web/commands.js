@@ -46,7 +46,8 @@ function say(piece) {
 }
 /** Turns what Vibe calls a tool call into a sentence, and gives the exact command beside it. */
 export function describe(title) {
-  const shell = /^bash: ?([\s\S]*)$/.exec(title);
+  // Vibe names a command that runs in the background "Starting ...", and "Starting NAME" is a helper of the agent.
+  const shell = /^bash: ?([\s\S]*)$/.exec(title) ?? /^Starting (\S+\s[\s\S]*)$/.exec(title) ?? /^(board\s[\s\S]*)$/.exec(title);
   if (!shell) return { words: title.replace(/^(\w+ing) \S+\/([^/\s]+\/[^/\s]+)$/, "$1 $2").replace(/^Reading /, "Read ").replace(/^Editing /, "Changed ").replace(/^Writing (\d+) todos?$/, "Updated its to-do list").replace(/^Writing /, "Wrote ") || "Used a tool", command: "" };
   const command = shell[1].trim();
   // A long text that is handed to a command says nothing about what it does.
