@@ -8,7 +8,7 @@ import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
 import { seal } from "./secret.ts";
-import { limits, packs } from "./vm-design.ts";
+import { limits, packs, PYTHONS } from "./vm-design.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
 
 type Input = Record<string, unknown>;
@@ -201,7 +201,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
       vm_helper_old: options.machines?.outdated() ?? false,
-      vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs() },
+      vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs(), pythons: PYTHONS },
       events: board.events(100),
     }),
   };

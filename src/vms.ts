@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
 import { HOME } from "./home.ts";
 import { unseal } from "./secret.ts";
-import { program } from "./vm-design.ts";
+import { missing, program } from "./vm-design.ts";
 import { GETTING_READY } from "./vm-keeper.ts";
 import type { Delivery } from "./vm-keys.ts";
 
@@ -77,16 +77,19 @@ async function installPrograms(board: Board, name: string, note: (what: string) 
   const mark = programsMark(vm);
   const done = JSON.parse((await inVm(vm, "cat ~/.agent-comms/programs 2>/dev/null || true")).trim() || "{}") as Record<string, 1>;
   const failed: string[] = [];
-  for (const id of vm.programs.filter((id) => !done[id])) {
+  for (const id of missing(vm.programs, done)) {
     const { title, script } = program(id);
     note(title);
     try {
       await inVm(vm, `set -e; export DEBIAN_FRONTEND=noninteractive; ${script}`, "", 1200);
+      if (id.startsWith("python:")) for (const old of Object.keys(done)) if (/^(python|pip):/.test(old)) delete done[old];
       done[id] = 1;
       await inVm(vm, "cat > ~/.agent-comms/programs", JSON.stringify(done));
     } catch (error) {
-      // The last line says why. SSH's own words about a lost connection end up here too.
-      failed.push(`${title} (${(error as Error).message.split("\n").filter(Boolean).at(-1)!.slice(0, 160)})`);
+      // It says why from the first error on, or else in the last line. SSH's own words about a lost connection end up here too.
+      const words = (error as Error).message.split("\n").map((line) => line.replace(/^[\s\u2500-\u25ff\u00d7]+/, "").trim()).filter(Boolean);
+      const start = words.findIndex((line) => /error|^E: |no solution/i.test(line));
+      failed.push(`${title} (${words.slice(start).join(" ").slice(0, 220)})`);
     }
   }
   // The leader may have changed the list meanwhile. Then the next round does the rest.
@@ -140,7 +143,7 @@ export type VmOptions = {
 
 /** Starts Vibe in a VM. The board talks to it over this process's input and output. */
 export const openVibe = (vm: Vm): ChildProcess =>
-  spawn(SSH, ["-F", "none", "-T", ...login(vm), target(vm), 'mkdir -p ~/src && cd ~/src && PATH="$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  spawn(SSH, ["-F", "none", "-T", ...login(vm), target(vm), 'mkdir -p ~/src && cd ~/src && PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
 
 /** Keeps every VM connected, set up, and in step with the keys on the Keys page. */
 export function startVms(board: Board, options: VmOptions): { stop(): void; deliver(vm: string): Promise<void> } {

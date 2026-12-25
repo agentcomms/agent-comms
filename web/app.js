@@ -969,7 +969,9 @@ const jobCard = (job) => el("section", { className: `panel vm ${job.error ? "bad
   job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: openDesign("+") }),
     el("button", { textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: job.id }); await refresh(); }) })) : null);
 const sizeOf = (d) => `${d.processors} processor${d.processors === 1 ? "" : "s"}, ${d.dynamic ? "up to " : ""}${d.memory} GB memory, ${d.disk} GB disk`;
-const programTitle = (id) => state.vm_design.packs.find((p) => p.id === id)?.title ?? id;
+const programTitle = (id) => state.vm_design.packs.find((p) => p.id === id)?.title ?? id.replace(/^python:/, "Python ").replace(/^(pip|npm):/, "");
+/** The programs that come from one store, without its name in front. */
+const fromStore = (programs, store) => programs.filter((id) => id.startsWith(`${store}:`)).map((id) => id.slice(store.length + 1));
 /** Opens the settings of a VM in the VMs tab. "+" is a new one. */
 const openDesign = (name, seat) => go("vms", () => {
   machine.seat = seat ?? null;
@@ -986,7 +988,7 @@ const updateHelper = act(async () => {
 const helperNotice = () => (state.vm_helper_old ? el("div", { className: "panel row spread" },
   el("span", { textContent: "To change or delete VMs, the VM helper needs an update. Windows asks for your approval once." }), el("button", { type: "button", className: "main", textContent: "Update the helper", onclick: updateHelper })) : null);
 function designPage() {
-  const { usual, limits, packs } = state.vm_design;
+  const { usual, limits, packs, pythons } = state.vm_design;
   const vm = state.vms.find((v) => v.name === machine.open);
   const now = vm ?? machine.last ?? usual;
   const seat = vm?.seat && state.seats.find((s) => s.name === vm.seat);
@@ -1002,11 +1004,17 @@ function designPage() {
   const tick = (checked, change, words) => el("label", { className: "choice" }, el("input", { type: "checkbox", checked, onchange: (event) => change(event.target.checked) }), words);
   const kind = select("d-dynamic", ["yes", "no"], { yes: "Dynamic", no: "Fixed" }, now.dynamic ? "yes" : "no");
   kind.disabled = state.vm_helper_old;
-  const own = now.programs.filter((id) => !packs.some((p) => p.id === id)).join(" ");
+  const own = now.programs.filter((id) => !id.includes(":") && !packs.some((p) => p.id === id)).join(" ");
+  const python = fromStore(now.programs, "python")[0];
+  const version = select("d-python", pythons, Object.fromEntries(pythons.map((v) => [v, `Python ${v}`])), python ?? pythons[0]);
   const save = act(async () => {
     const input = {
       processors: Number($("d-processors").value), memory: Number($("d-memory").value), dynamic: $("d-dynamic").value === "yes", disk: Number($("d-disk").value),
-      programs: [...machine.ticks, ...$("d-own").value.split(/[\s,]+/).filter(Boolean)], usual: machine.usual,
+      programs: [...machine.ticks, ...$("d-own").value.split(/[\s,]+/).filter(Boolean),
+        // Every VM starts with the first version.
+        ...($("d-python").value === (python ?? pythons[0]) && !python ? [] : [`python:${$("d-python").value}`]),
+        // A comma between square brackets belongs to the name.
+        ...$("d-pip").value.split(/[\s,]+(?![^[]*\])/).filter(Boolean).map((name) => `pip:${name}`), ...$("d-npm").value.split(/[\s,]+/).filter(Boolean).map((name) => `npm:${name}`)], usual: machine.usual,
     };
     const mover = vm ? undefined : $("d-seat")?.value || undefined;
     const resized = vm && ["processors", "memory", "dynamic", "disk"].some((key) => input[key] !== vm[key]);
@@ -1032,6 +1040,9 @@ function designPage() {
       el("section", { className: "stack" }, el("h2", { textContent: "Programs" }),
         el("p", { className: "muted", textContent: "Every VM has Git, gh, Node.js, Python, build tools and Vibe. Tick what this one needs as well." }),
         el("div", { className: "programs" }, ...packs.map(({ id, title }) => tick(machine.ticks.has(id), (on) => machine.ticks[on ? "add" : "delete"](id), title))),
+        label("Python version", version),
+        label("Python packages (pip)", field("input", "d-pip", fromStore(now.programs, "pip").join(" "), { placeholder: "numpy requests==2.32.3", spellcheck: false }), "With a space between them. Add == and a number for one exact version."),
+        label("Node.js packages (npm)", field("input", "d-npm", fromStore(now.programs, "npm").join(" "), { placeholder: "typescript", spellcheck: false }), "Installed for the whole VM, with a space between them."),
         label("Other Ubuntu packages", field("input", "d-own", own, { placeholder: "ffmpeg imagemagick", spellcheck: false }), "Names of programs from Ubuntu's own store, with a space between them."),
         vm ? el("p", { className: "muted", textContent: "Unticking a program does not remove it from this VM." }) : null),
       tick(machine.usual, (on) => { machine.usual = on; }, "Also use these settings for new VMs from now on"),

@@ -22,6 +22,8 @@ echo "node $(node --version)"
 [ -x ~/.local/bin/uv ] || curl -fsSL https://astral.sh/uv/install.sh | sh >/dev/null 2>&1
 ~/.local/bin/uv tool install --quiet --upgrade mistral-vibe
 echo "$(~/.local/bin/vibe --version)"
+# Ubuntu does not let pip install into its own Python, so the agent gets one that is all its own.
+[ -x ~/.python/bin/python ] || ~/.local/bin/uv venv --quiet --seed --python 3.12 ~/.python
 
 # The board's command, and the ways Git and gh find the key that the board puts here.
 sudo mkdir -p /opt/agent-comms
