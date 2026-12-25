@@ -339,7 +339,7 @@ function branchLink(t) {
   const repo = github(t.target);
   return handedIn(t) && repo ? web(`https://github.com/${repo}/tree/${url(t.branch)}`, t.branch) : el("code", { textContent: t.branch ?? "" });
 }
-/** GitHub's page that compares the branch with where it goes. From there a pull request can be opened. */
+/** GitHub's page that compares the branch with where it goes. */
 function comparePage(t) {
   const into = t.target?.upstream ?? t.target;
   const [repo, from] = [github(into), github(t.target)];
@@ -348,7 +348,6 @@ function comparePage(t) {
   return `https://github.com/${repo}/compare/${into.branch ? `${url(into.branch)}...` : ""}${branch}`;
 }
 const changesLink = (t) => (comparePage(t) ? web(comparePage(t), "See the changes") : null);
-const openPrLink = (t) => (comparePage(t) && column(t) === "approved" ? web(`${comparePage(t)}?expand=1`, "Open it yourself on GitHub") : null);
 const intoText = (target) => (target.upstream ? targetText(target.upstream) : target.branch ?? "main branch");
 const targetText = (target) => `${target.repo.replace(/^https:\/\/|\.git$/g, "")}${target.branch ? `, branch ${target.branch}` : ""}`;
 
@@ -366,7 +365,7 @@ function flow() {
         el("td", {}, el("button", { className: "link", textContent: t.id, onclick: () => showTask(t.id) }), ` ${t.title}`),
         el("td", {}, branchLink(t), el("div", { className: "muted" }, t.owner ? `by ${t.owner} ` : "", changesLink(t))),
         el("td", { textContent: t.target ? intoText(t.target) : "" }),
-        el("td", {}, t.link ? web(t.link, /\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)?.[1] ? `PR ${/\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)[1]}` : "Open") : openPrLink(t)),
+        el("td", {}, t.link ? web(t.link, /\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)?.[1] ? `PR ${/\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)[1]}` : "Open") : ""),
         el("td", {}, turn(t)))))))
       : empty("No branches yet", "A branch appears here when an agent saves or hands in work with it."),
   ];
@@ -502,14 +501,7 @@ function taskParts(t) {
             el("dt", { textContent: "Repository" }), el("dd", { textContent: t.target ? targetText(t.target) : "Not set. Use Edit to paste the link." }),
             ...(t.target?.upstream ? [el("dt", { textContent: "Pull requests go to" }), el("dd", { textContent: targetText(t.target.upstream) })] : []),
             ...(goal ? [] : [el("dt", { textContent: "Work branch" }), el("dd", {}, t.branch ? branchLink(t) : "None yet", t.commit ? el("div", { className: "muted", textContent: `Commit ${t.commit}` }) : null, changesLink(t))]),
-            ...(goal ? [] : [el("dt", { textContent: "Pull request" }), el("dd", {}, t.link ? web(t.link, t.link.replace(/^https?:\/\/(github\.com\/)?/, "")) : openPrLink(t) ?? "None yet",
-              t.status === "approved" ? el("form", { className: "row nowrap", onsubmit: act(async () => {
-                await call("task_update", { id: t.id, action: "pr", link: $("t-link").value.trim() });
-                clear("t-link");
-                await refresh();
-                await loadLog();
-                drawTask();
-              }) }, field("input", "t-link", "", { required: true, placeholder: t.link ? "Link of the new pull request" : "Paste its link", "aria-label": "Link of the pull request" }), el("button", { textContent: "Save" })) : null)]),
+            ...(goal ? [] : [el("dt", { textContent: "Pull request" }), el("dd", {}, t.link ? web(t.link, t.link.replace(/^https?:\/\/(github\.com\/)?/, "")) : "None yet")]),
             ...(t.reviewer ? [el("dt", { textContent: "Approved by" }), el("dd", { textContent: you(t.reviewer) })] : []))),
         part("Files",
           ...t.attached.map((path) => el("div", { className: "row spread nowrap" }, el("button", { className: "link cut", textContent: path, onclick: (event) => { openTask.node.close(); openFile(state.files.find((f) => f.path === path || f.path.startsWith(`${path}/`))?.path ?? null)(event); } }),
