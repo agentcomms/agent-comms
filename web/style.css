@@ -186,7 +186,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .message.mine .bubble { grid-column: 1; grid-row: 1; justify-self: end; }
 .message.mine .avatar { grid-column: 2; grid-row: 1; }
 .output .message.first { margin-top: 0; }
-.bubble > .thinking + *, .bubble > .agent + *, .bubble > .plan + * { margin-top: 8px; }
+.bubble > .thinking + *, .bubble > .agent + *, .bubble > .sent + *, .bubble > .plan + * { margin-top: 8px; }
 .bubble > .thinking + .under { margin-top: 6px; }
 .message .text { overflow-wrap: anywhere; }
 .under { display: flex; align-items: center; gap: 4px; margin: 6px 0 -4px -5px; color: var(--muted); font-size: 12.5px; user-select: none; }

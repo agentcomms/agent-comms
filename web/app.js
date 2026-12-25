@@ -1640,10 +1640,11 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
-    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted out-note from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: `System to ${seat.name}: ` }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", { textContent: "Details" }), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))))]),
-  ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
-    // Its thinking and its answer share one bubble, which grows while it writes.
-    if (!own) all.push({ draw });
+    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted out-note from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: `System to ${seat.name}: ` }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", { textContent: "Details" }), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))), null, m.from === seat.name ? m : null]),
+  ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own, sent]) => {
+    // Its thinking, what it sent over the board meanwhile, and its answer share one bubble, which grows while it writes.
+    if (sent && all.at(-1)?.parts) all.at(-1).parts.push({ own: { ...sent, kind: "sent" }, draw: () => el("div", { className: "sent", "data-message": sent.id }, formatted(sent.text, links)) });
+    else if (!own) all.push({ draw });
     else if (all.at(-1)?.parts) all.at(-1).parts.push({ own, draw });
     else all.push({ at, parts: [{ own, draw }] });
     return all;
@@ -1651,16 +1652,18 @@ function agentPage(seat) {
     if (!parts) return draw();
     const busy = working && i === all.length - 1 ? seat : null;
     shown ||= Boolean(busy);
-    const answer = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
+    const words = ({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text;
+    const last = parts.findLast(words);
+    const answer = last && words(last);
     // Nobody knows yet whether what it writes is its answer. So it stays grey, in the same place, until the agent is done.
     const thinking = parts.findLast((part) => part.own.kind === "thinking");
     const newest = parts.at(-1);
-    const bubble = () => said(seat.name, { rows: parts.map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
+    const bubble = () => said(seat.name, { rows: parts.filter((part) => part.own.kind !== "sent").map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
       const node = part.draw(part === thinking ? busy : null);
       // One line shows how it starts. The rest shows when Thinking is open, or when the agent is done.
       if (part.own.kind === "agent") for (const name of ["still", "writing"]) node.classList.toggle(name, Boolean(busy));
       return node;
-    }), ...(busy ? latest(thinking?.own, newest.own.kind === "agent" ? newest.own.text : null) : []), underIt(seat.name, at, answer));
+    }), ...(busy ? latest(thinking?.own, newest.own.kind === "agent" ? newest.own.text : null) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
     return busy ? bubble() : kept(`bubble-${parts[0].own.id}`, parts.map((part) => part.own), bubble);
   });
   if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest()));
