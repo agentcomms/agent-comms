@@ -731,3 +731,35 @@ test("a free developer gets a task of any project, but only after the coordinato
   assert.equal(board.showTask(2).assignee, "dev-b");
   assert.equal(board.showTask(3).assignee, null, third.id);
 });
+
+test("a deleted agent leaves its work and its words behind", () => {
+  const { board, enter, lead, a, b } = setup();
+  const boss = enter("boss-b", "coordinator");
+  board.placeSeat(LEADER, { name: "boss-b", reports_to: "lead" });
+  board.placeSeat(LEADER, { name: "dev-b", reports_to: "boss-b" });
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" });
+  board.editChannel(LEADER, { name: "help", writers: ["dev-a", "dev-b"] });
+  const { id: words } = board.post(a, { to: "lead", text: "hello" });
+  board.createTask(lead, { title: "Handed in", body: "x", assignee: "dev-a" });
+  board.update(a, { id: "T-1", action: "claim" });
+  board.save(a, { id: "T-1", done: "all", next: "none" });
+  board.update(a, { id: "T-1", action: "submit", note: "tested" });
+  board.createTask(lead, { title: "Half", body: "x", assignee: "dev-a" });
+  board.update(a, { id: "T-2", action: "claim" });
+  assert.throws(() => board.removeSeat(lead, { name: "dev-a" }), /Only the leader/);
+  board.removeSeat(LEADER, { name: "dev-a" });
+  assert.ok(!board.seats().some((s) => s.name === "dev-a"));
+  assert.equal(board.memberIn("agent-1"), null);
+  assert.deepEqual(board.channels().find((c) => c.name === "help")!.writers, ["dev-b"]);
+  assert.match(texts(board.inbox(lead).messages).join(), /T-2 is free again/);
+  board.post(lead, { to: words, text: "bye" });
+  board.update(b, { id: "T-2", action: "claim" });
+  board.update(lead, { id: "T-1", action: "reject", note: "wrong" });
+  assert.equal((board.read(lead, { id: "T-1" }) as { task: { status: string } }).task.status, "open");
+  board.removeSeat(LEADER, { name: boss.name });
+  assert.equal(board.seat("dev-b").reports_to, "lead");
+  board.removeSeat(LEADER, { name: "lead" });
+  assert.equal(board.seat("dev-b").reports_to, null);
+  assert.equal(enter("dev-a").name, "dev-a", "the name is free again");
+});

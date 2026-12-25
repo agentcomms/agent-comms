@@ -827,6 +827,25 @@ function keyRow(seat) {
   };
   return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "settings") })), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }), got("github"), got("mistral"));
 }
+/** Asks first, because there is no way back. */
+const deleteAgent = (seat) => act(async () => {
+  const work = state.tasks.filter((t) => t.owner === seat.name && ["claimed", "blocked"].includes(t.status)).map((t) => t.id);
+  if (!confirm(`Delete ${seat.name}? It stops, and the record of its work in its chat is gone for good. Its messages and shared files stay.${work.length ? ` ${work.join(", ")} goes back to To do.` : ""}${seat.vm ? ` The VM ${vmTitle(seat.vm)} stays, free for another agent.` : ""}`)) return;
+  await call("seat_delete", { name: seat.name });
+  if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", replyTo: null });
+  say(`${seat.name} is deleted.`);
+  await refresh();
+});
+function agentsPage() {
+  const rows = tree().map(({ seat }) => el("tr", {},
+    el("td", {}, el("span", { className: "row nowrap" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }))),
+    el("td", { textContent: condition(seat).word }), el("td", { textContent: seat.role_name }), el("td", { textContent: seat.reports_to ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
+    el("td", {}, el("span", { className: "row nowrap" }, el("button", { textContent: "Settings", onclick: agentPanel(seat.name, "settings") }), el("button", { className: "plain", textContent: "Delete", "aria-label": `Delete ${seat.name}`, onclick: deleteAgent(seat) })))));
+  return [heading("Agents", "Everyone on your team", el("button", { className: "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length) })),
+    el("div", { className: "body", "data-scroll": "setup" }, rows.length
+      ? el("table", {}, el("thead", {}, el("tr", {}, ...["Agent", "Now", "Role", "Reports to", "VM", ""].map((t) => el("th", { textContent: t })))), el("tbody", {}, ...rows))
+      : empty("No agents yet", "Start with the coordinator. It splits up the work and directs the others."))];
+}
 function keysPage() {
   const table = (kind) => el("section", { className: "panel" },
     el("div", { className: "row spread" }, el("h2", { textContent: `${KINDS[kind]} keys` }), el("button", { className: keysOf(kind).length ? "" : "main", textContent: "Add key", onclick: () => keyForm(kind) })),
@@ -1143,7 +1162,8 @@ function settingsPanel(seat) {
     el("p", { className: "muted", textContent: `${seat.vm ? `Runs in the VM ${vmTitle(seat.vm)}` : "Has no VM"}. ${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : "Not joined yet."}` }),
     label("Role", role), label("Reports to", boss), placeForm(seat),
     el("h3", { textContent: `Extra instructions only for ${seat.name}` }),
-    instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })));
+    instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })),
+    el("div", {}, el("button", { className: "bad", textContent: "Delete agent", onclick: deleteAgent(seat) })));
 }
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function placeForm(seat) {
@@ -1162,6 +1182,7 @@ function placeForm(seat) {
 function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
+    group("Team", [page("agents", "Agents")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install")]),
     group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]),
     group("Access", [page("keys", "Keys")]));
@@ -1231,6 +1252,7 @@ function rolePage(role) {
 }
 function setupMain() {
   if (team.page === "keys") return keysPage();
+  if (team.page === "agents") return agentsPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (role) return rolePage(role);
   const shared = SETUP_FILES[team.page];
@@ -1445,6 +1467,7 @@ const HAPPENED = {
   alert: (d) => `${d.seat}: ${d.alert}`,
   "seat.joined": () => "joined the board",
   "seat.created": (d) => `added ${d.seat}`,
+  "seat.deleted": (d) => `deleted ${d.seat}`,
   "seat.replaced": (d) => `gave the place of ${d.seat} to a new agent`,
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
   "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
@@ -1493,7 +1516,8 @@ document.addEventListener("contextmenu", (event) => {
     choice("Settings", agentPanel(seat.name, "settings")),
     choice("Activity", agentPanel(seat.name, "activity")),
     seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
-    seat.vm ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null);
+    seat.vm ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,
+    choice("Delete", deleteAgent(seat)));
   document.body.append(menu);
   menu.showPopover();
   // The menu key of the keyboard gives no useful place, so then it opens at the name.

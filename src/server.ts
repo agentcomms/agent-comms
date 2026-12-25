@@ -134,6 +134,11 @@ export async function startServer(board: Board, options: ServerOptions) {
     role_edit: (actor, input) => board.editRole(actor, input),
     role_delete: (actor, input) => board.deleteRole(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
+    seat_delete(actor, input) {
+      const gone = board.removeSeat(actor, input);
+      agents?.drop(gone.deleted);
+      return gone;
+    },
     seat_vm(actor, input) {
       return settle(actor, input);
     },

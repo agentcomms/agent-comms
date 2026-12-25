@@ -266,8 +266,8 @@ export class Board {
     return [...found];
   }
   /** The PR authors of the nearest team that has one. */
-  private prFor(name: string): string[] {
-    for (let boss = this.seat(name).reports_to; boss; boss = this.seat(boss).reports_to) {
+  private prFor(name: string | null): string[] {
+    for (let boss = name && this.seat(name).reports_to; boss; boss = this.seat(boss).reports_to) {
       const near = this.under(boss).filter((n) => this.seat(n).role === "pr");
       if (near.length) return near;
     }
@@ -366,6 +366,31 @@ export class Board {
         this.log(actor.name, "seat.placed", { seat: seat.name, role: role.name, reports_to: boss ?? "leader" });
       }
       return this.seat(seat.name);
+    });
+  }
+
+  /** Takes a member off the team for good. What it wrote stays, and work it had not finished is free again. */
+  removeSeat(actor: Actor, input: { name?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const { name, reports_to: boss } = this.seat(String(input.name));
+      const coordinators = this.bosses(name);
+      const held = this.all<TaskRow>("SELECT * FROM tasks WHERE owner = ? AND status IN ('claimed', 'blocked')", name);
+      for (const task of held) this.set(task.id, "open", { owner: null, assignee: null });
+      this.run("UPDATE tasks SET assignee = NULL WHERE assignee = ?", name);
+      this.run("UPDATE tasks SET owner = NULL WHERE owner = ?", name);
+      this.run("UPDATE seats SET reports_to = ? WHERE reports_to = ?", boss, name);
+      for (const channel of this.channels()) {
+        const without = (names: string[]) => JSON.stringify(names.filter((n) => n !== name));
+        this.run("UPDATE channels SET writers = ?, readers = ? WHERE name = ?", without(channel.writers), without(channel.readers), channel.name);
+      }
+      this.run("DELETE FROM key_uses WHERE scope = 'seat' AND target = ?", name);
+      this.run("DELETE FROM inbox WHERE recipient = ?", name);
+      this.run("DELETE FROM output WHERE seat = ?", name);
+      this.run("DELETE FROM seats WHERE name = ?", name);
+      for (const task of held) this.tell(BOARD, task.id, `${taskRef(task.id)} is free again, because ${name} left the team.`, coordinators);
+      this.log(actor.name, "seat.deleted", { seat: name });
+      return { deleted: name };
     });
   }
 
@@ -787,6 +812,8 @@ export class Board {
     // Whatever the leader says, the coordinator hears it too.
     if (actor.name === "leader") for (const coordinator of this.top()) told.add(coordinator);
     told.delete(actor.name);
+    // Whoever left the team can still be named in an old conversation.
+    for (const name of told) if (!known.has(name)) told.delete(name);
     for (const name of told) if (name !== "leader" && !this.mayRead({ name, role: this.seat(name).role }, place)) told.delete(name);
     const { id } = this.get<{ id: number }>(
       `INSERT INTO messages (place, sender, text, reply_to, urgent, client_key, created_at)
@@ -1422,11 +1449,12 @@ export class Board {
           if (task.owner === actor.name) throw new BoardError("Someone other than the author must review it.");
           if (!note) throw new BoardError("Say what you checked or what must change: --note \"...\".");
           const good = input.action === "approve";
-          if (!good && this.current(task.owner!)) {
+          // An author that left the team cannot change it any more, so it is free for another one.
+          if (!good && (!task.owner || this.current(task.owner))) {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? "approved" : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          const authors = good ? this.prFor(task.owner!) : [];
+          const authors = good ? this.prFor(task.owner) : [];
           const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}${pr}`, [task.owner, ...coordinators(), ...authors]);
           break;
