@@ -112,6 +112,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     const { seat, vm } = moved;
     if (!("code" in moved)) return { seat, vm };
     agents?.drop(seat);
+    if (!vm && board.seat(seat).duty === "on") board.setDuty(actor, { seat, duty: "off" });
     if (vm && agents) {
       agents.mustHaveKey(seat);
       if (board.seat(seat).duty === "off") board.setDuty(actor, { seat, duty: "on" });

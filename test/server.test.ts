@@ -216,6 +216,9 @@ test("a member moves into a new VM, or a free one, and starts there", async () =
     assert.equal(board.memberIn("agent-2"), null);
     assert.equal((await post("seat_vm", { seat: "dev-b", vm: "agent-2" })).status, 200);
     assert.deepEqual(started, ["dev-a true", "dev-b true"]);
+    await post("seat_vm", { seat: "dev-b", vm: "" });
+    assert.equal(board.seat("dev-b").vm, null);
+    assert.equal(board.seat("dev-b").duty, "off");
   } finally {
     await running.close();
   }

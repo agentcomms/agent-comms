@@ -836,11 +836,9 @@ async function moveIn(seat, vm) {
   try { await call("seat_vm", { seat: seat.name, vm }); } finally { await refresh(); }
   await agentPanel(seat.name, "")();
 }
-/** With one agent to choose from there is nothing to ask. */
 function addExisting(movers, vm) {
-  if (movers.length === 1) return act(() => moveIn(movers[0], vm.name))();
   const who = select("x-seat", movers.map((s) => s.name), {}, movers[0].name);
-  form(`Add an existing agent to ${vmTitle(vm.name)}`, "Add", () => moveIn(movers.find((s) => s.name === who.value), vm.name), label("Agent", who, "These are on your team and have no VM. It starts by itself."));
+  form(`Add an existing agent to ${vmTitle(vm.name)}`, "Add", () => moveIn(movers.find((s) => s.name === who.value), vm.name), label("Agent", who, "Agents on your team that have no VM. The one you add starts working right away."));
 }
 /** On the page of a member without a VM: what is missing, and the ways to fix it. */
 function needsVm(seat) {
@@ -1125,14 +1123,15 @@ function settingsPanel(seat) {
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function placeForm(seat) {
   const free = freeVms();
-  const names = [seat.vm ?? "", ...free.map((vm) => vm.name)];
-  const place = select(`m-vm-${seat.name}`, names, { "": "No VM yet", ...vmTitles() }, seat.vm ?? "");
+  const names = ["", ...(seat.vm ? [seat.vm] : []), ...free.map((vm) => vm.name)];
+  const place = select(`m-vm-${seat.name}`, names, { "": "No VM", ...vmTitles() }, seat.vm ?? "");
   return el("form", { className: "stack", onsubmit: act(async () => {
-    if (!place.value || place.value === seat.vm) return;
-    if (seat.vm && seat.last_seen && !confirm(`Move ${seat.name} to ${vmTitle(place.value)}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
+    if (place.value === (seat.vm ?? "")) return;
+    if (!place.value && !confirm(`Take ${seat.name} out of ${vmTitle(seat.vm)}? It stops, and stays on your team. The VM stays too.`)) return;
+    if (place.value && seat.vm && seat.last_seen && !confirm(`Move ${seat.name} to ${vmTitle(place.value)}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
     place.dataset.original = place.value;
     await moveIn(seat, place.value);
-  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, free.length ? el("button", { textContent: "Move" }) : null), free.length ? "" : "No other VM is free."),
+  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, free.length || seat.vm ? el("button", { textContent: "Change" }) : null), free.length ? "" : "No other VM is free."),
   keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral"));
 }
 function setupSide() {
