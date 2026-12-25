@@ -546,3 +546,4 @@ dialog > * + * { margin-top: 14px; }
 .task-body .details[open] > summary { margin-bottom: 10px; color: var(--text); }
 .cut-5 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
 .link[data-task], .link[data-glimpse] { display: inline; white-space: normal; text-align: left; }
+.assignee { display: flex; align-items: center; gap: 10px; } .assignee p { margin: 0; }

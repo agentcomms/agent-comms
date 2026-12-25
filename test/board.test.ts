@@ -1089,3 +1089,22 @@ test("agents use paragraphs in what the leader reads", () => {
   board.post(a, { to: "lead", text: `${long} ${long}` });
   board.post(LEADER, { to: "T-1", text: `${long} ${long}` });
 });
+
+test("a task moves between agents on the board, and a message gives nobody a task", () => {
+  const { board, lead, a, b } = setup();
+  board.createTask(lead, { title: "Car", summary: "s", body: "x", assignee: "dev-a" });
+  const give = (to: string) => board.update(lead, { id: "T-1", action: "assign", to });
+  board.update(a, { id: "T-1", action: "claim" });
+  assert.throws(() => give("dev-a"), /already/);
+  assert.throws(() => give("nemo"), /no seat/);
+  assert.equal(board.showTask(1).owner, "dev-a", "a wrong name takes nothing away");
+  give("dev-b");
+  assert.deepEqual([board.showTask(1).status, board.showTask(1).owner, board.showTask(1).assignee], ["open", null, "dev-b"]);
+  assert.match(texts(board.inbox(a).messages).join(), /taken back from @dev-a/);
+  board.post(lead, { to: "dev-a", text: "Please take T-1" });
+  assert.match(board.inbox(a).messages.at(-1)!.text, /T-1 is assigned to dev-b\. Work only on what the board assigns/);
+  board.post(lead, { to: "dev-b", text: "T-1 is yours" });
+  assert.equal(board.inbox(b).messages.at(-1)!.text, "T-1 is yours");
+  give("nobody");
+  assert.equal(board.showTask(1).assignee, null);
+});

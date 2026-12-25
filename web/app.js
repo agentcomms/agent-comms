@@ -464,7 +464,7 @@ function showPeek(link) {
     el("button", { className: "link", textContent: `${you(m.from)}, ${time(m.at)}`, title: "Show it in its chat", onclick: () => { hidePeek(); showMention({ id: m.id })(); } }),
     el("p", { className: "cut-5", textContent: short(m.text, 380) })) : el("div", { className: "peek", "data-task": t.id },
     el("button", { className: "link", textContent: t.title, title: `Open ${t.id}`, onclick: () => { hidePeek(); showTask(t.id); } }),
-    el("p", { className: "muted", textContent: [t.id, statusName(t), who ?? "nobody yet", t.project?.name].filter(Boolean).join(", ") }),
+    el("p", { className: "muted", textContent: [t.id, statusName(t), who ? `assigned to ${who}` : "nobody assigned", t.project?.name].filter(Boolean).join(", ") }),
     why?.why ? el("p", { className: "cut-3" }, el("strong", { textContent: `${you(why.by)}: ` }), named(why.why)) : null,
     el("p", { className: "cut-3", textContent: short(t.summary || t.body, 400) }));
   // Outside an open dialog nothing can be clicked.
@@ -745,11 +745,11 @@ function tasksMain() {
   const goal = taskOf(filter);
   const project = projectOf(filter);
   if (board.edit) return projectPage(project);
-  const person = state.seats.some((s) => s.name === board.who) ? board.who : "";
+  const person = board.who === "nobody" || state.seats.some((s) => s.name === board.who) ? board.who : "";
   if (filter === "flow") return flow();
   if (filter === "finished") return finished();
-  const all = state.tasks.filter((t) => t.kind === "task" && (!goal || t.goal === goal.id) && (!project || t.project?.id === project.id) && (!person || (t.owner ?? t.assignee) === person));
-  const whose = select("t-who", ["", ...state.seats.map((s) => s.name)], { "": "Everyone's tasks" }, person);
+  const all = state.tasks.filter((t) => t.kind === "task" && (!goal || t.goal === goal.id) && (!project || t.project?.id === project.id) && (!person || (t.owner ?? t.assignee ?? "nobody") === person));
+  const whose = select("t-who", ["", "nobody", ...state.seats.map((s) => s.name)], { "": "Everyone's tasks", nobody: "Not assigned" }, person);
   whose.setAttribute("aria-label", "Whose tasks");
   whose.onchange = () => { whose.dataset.original = board.who = whose.value; render(); };
   return [
@@ -763,7 +763,7 @@ function tasksMain() {
         return el("section", { className: `column ${key}` }, el("h2", {}, title, el("span", { className: "muted", textContent: inIt.length })), ...items.map(card),
           inIt.length > items.length ? el("button", { className: "link", textContent: `${inIt.length - items.length} older in Finished`, onclick: show("finished") }) : null);
       }))
-      : empty(person ? `No tasks of ${person} here` : "No tasks here yet", person ? "" : state.seats.length ? "Set a goal, and the coordinator splits it into tasks." : "Add your coordinator in Chat first. Then set a goal, and it splits it into tasks."),
+      : empty(person ? person === "nobody" ? "Every task here is assigned" : `No tasks of ${person} here` : "No tasks here yet", person ? "" : state.seats.length ? "Set a goal, and the coordinator splits it into tasks." : "Add your coordinator in Chat first. Then set a goal, and it splits it into tasks."),
   ];
 }
 function card(t) {
@@ -778,7 +778,7 @@ function card(t) {
     waitsFor(t).length ? el("span", { className: "tag plain", textContent: "Waiting" }) : null,
     waitsFor(t).length ? el("span", { className: "why", textContent: `For ${waitsFor(t).map((one) => taskOf(one)?.title ?? one).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
-    el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody yet"}`),
+    el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody assigned"}`),
     t.project && !projectOf(board.filter) && state.projects.length > 1 ? el("span", { className: "muted", textContent: t.project.name }) : null);
 }
 
@@ -906,7 +906,7 @@ function editTask(kind, old) {
     label("Repository", target, state.projects.length ? "Leave it empty to use that of the project." : goal ? "Paste its link. Each agent clones it and makes its own branches. To send pull requests to another branch than the main one, paste the link to that branch." : "Leave it empty to use that of the goal."),
     label("Pull requests go to", upstream, "Only if the repository above is a fork: paste the link to the original."),
     el("div", {}, el("button", { type: "button", className: "link", textContent: "How to give agents access to GitHub", onclick: githubGuide })),
-    old || goal ? null : label("Who does it", who),
+    old || goal ? null : label("Assign to", who),
     old || goal ? null : label("Steps, one per line", steps, "The agent can add more, and ticks them off."),
     old ? null : el("fieldset", {}, el("legend", { textContent: "Files to give" }), given.node.childElementCount ? given.node : null, label("Add new files from this PC", upload)),
     goal ? null : el("details", {}, el("summary", { textContent: "Order and overlap" }), el("div", { className: "stack pad" },
@@ -966,6 +966,24 @@ function closeAs(t) {
     el("option", { value: "", textContent: "Close as..." }), ...Object.entries(ENDS).map(([value, textContent]) => el("option", { value, textContent })));
   return node;
 }
+/** Who has the task and whether they started, and a way to give it to someone else. */
+function assigneePart(t, people, move) {
+  const who = t.owner ?? t.assignee;
+  const does = closed(t) ? "Had this task" : !t.owner ? "Has not started yet" : { claimed: "Works on it", blocked: "Started, and stopped for now", submitted: "Handed it in", approved: "Handed it in, and it is approved" }[t.status] ?? "";
+  const choice = select("t-to", [who ?? "nobody", ...["nobody", ...people].filter((name) => name !== (who ?? "nobody"))], { nobody: "Nobody" }, who ?? "nobody");
+  choice.setAttribute("aria-label", "Assign to");
+  const give = move("assign", "Assign", true, () => ({ to: choice.value }));
+  const press = give.onclick;
+  give.onclick = (event) => {
+    if (t.owner && !confirm(`Take this task from ${t.owner}? What ${t.owner} saved stays with the task.`)) return;
+    press(event);
+  };
+  give.hidden = choice.value === (who ?? "nobody");
+  choice.onchange = () => { give.hidden = choice.value === (who ?? "nobody"); };
+  return el("section", {}, el("h2", { textContent: "Assigned to" }),
+    el("div", { className: "assignee" }, who ? avatar(who) : null, el("div", {}, el("strong", { textContent: who ?? "Nobody" }), who ? el("p", { className: "muted", textContent: does }) : null)),
+    ["open", "claimed", "blocked"].includes(t.status) && people.length ? el("div", { className: "row nowrap" }, choice, give) : null);
+}
 function taskParts(t) {
   const goal = t.kind === "goal";
   const isClosed = closed(t);
@@ -1008,7 +1026,7 @@ function taskParts(t) {
   return [
     el("header", { className: "row spread" },
       el("div", { className: "grow" }, el("h1", { textContent: t.title }),
-        el("p", { className: "muted" }, [t.id, goal ? "goal" : null, statusName(t), t.owner ?? (t.assignee ? `for ${t.assignee}` : null), `from ${you(t.created_by).toLowerCase()}`].filter(Boolean).join(", "),
+        el("p", { className: "muted" }, [t.id, goal ? "goal" : null, statusName(t), `from ${you(t.created_by).toLowerCase()}`].filter(Boolean).join(", "),
           t.project ? `, project ${t.project.name}` : "",
           t.goal ? [", part of ", el("button", { className: "link", textContent: taskOf(t.goal)?.title ?? t.goal, onclick: () => showTask(t.goal) })] : null)),
       el("div", { className: "row" },
@@ -1050,7 +1068,7 @@ function taskParts(t) {
           el("span", { className: "muted", textContent: time(e.at) }), " ", el("strong", { textContent: you(e.actor) }), ` ${WORDS[e.kind.slice(5)] ?? e.kind} `,
           el("span", { className: "muted", textContent: [{ ...ENDS, ...BLOCKS }[String(e.detail.as ?? "").replaceAll("-", "_")], e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.changes, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
       el("div", { className: "stack facts" },
-        goal || isClosed ? null : t.status === "open" && people.length ? part("Who does it", el("div", { className: "row nowrap" }, select("t-to", people, {}, t.assignee ?? people[0]), move("assign", "Assign", !t.assignee, () => ({ to: $("t-to").value })))) : null,
+        goal ? null : assigneePart(t, people, move),
         part("Branch and pull request",
           el("dl", {},
             el("dt", { textContent: "Repository" }), el("dd", { textContent: t.target ? targetText(t.target) : "Not set. Use Edit to paste the link." }),

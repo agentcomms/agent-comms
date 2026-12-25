@@ -113,7 +113,7 @@ const BLOCKS = { decision: "needs a decision", problem: "is stuck", stopped: "is
 /** How long an agent may write on a task. People read it. */
 const BRIEF = { reason: 240, summary: 400, comment: 500, evidence: 1500 };
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
-const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "general", "help", "alerts"]);
+const RESERVED = new Set(["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const taskRef = (id: number) => `T-${id}`;
 const messageRef = (id: number) => `M-${id}`;
@@ -1140,7 +1140,8 @@ export class Board {
       if (name !== "leader") this.seat(name);
       else paragraphs(actor, body);
       if (name === actor.name) throw new BoardError("You cannot message yourself.");
-      return this.store(actor, `dm:${[actor.name, name].sort().join("+")}`, body, [name], extra);
+      const whose = actor.role !== "leader" && name !== "leader" && this.seat(name).role === "dev" ? this.whose(body, name) : "";
+      return this.store(actor, `dm:${[actor.name, name].sort().join("+")}`, body + whose, [name], extra);
     });
   }
 
@@ -1759,9 +1760,21 @@ export class Board {
     this.store(actor, `task:${id}`, words, to.filter((n) => n !== null));
   }
 
-  private giveTo(actor: Actor, id: number, who: string): void {
+  private mayGive(actor: Actor, who: string): Seat {
     const seat = this.seat(who.replace(/^@/, ""));
     if (seat.name !== actor.name) this.mustDirect(actor, seat.name);
+    return seat;
+  }
+  /** Under a message between agents: whose the open tasks in it are, when they are not the reader's. A message gives nobody a task. */
+  private whose(words: string, reader: string): string {
+    const ids = [...new Set([...words.matchAll(/\bT-(\d{1,12})\b/g)].map((found) => Number(found[1])))];
+    const others = ids.map((id) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status IN ('open', 'claimed', 'blocked')", id))
+      .filter((task) => task && (task.owner ?? task.assignee) !== reader).map((task) => `${taskRef(task!.id)} is assigned to ${task!.owner ?? task!.assignee ?? "nobody"}`);
+    return others.length ? `\n\n(Board: ${others.join(", ")}. Work only on what the board assigns to you.)` : "";
+  }
+
+  private giveTo(actor: Actor, id: number, who: string): void {
+    const seat = this.mayGive(actor, who);
     this.run("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", seat.name, this.now(), id);
     this.log(actor.name, "task.assigned", { id: taskRef(id), to: seat.name });
     this.tell(actor, id, `${taskRef(id)} is assigned to @${seat.name}: ${this.task(id).title}`, [seat.name]);
@@ -1817,8 +1830,16 @@ export class Board {
       switch (input.action) {
         case "assign":
           this.mustLeadTask(actor, task);
-          if (task.status !== "open") throw new BoardError(`${name} is ${task.status}. Reclaim it first.`);
-          this.giveTo(actor, id, String(input.to ?? ""));
+          if (!["open", "claimed", "blocked"].includes(task.status)) throw new BoardError(`${name} is ${task.status}, so it stays with ${task.owner ?? "nobody"}.`);
+          if (task.owner && task.owner === String(input.to ?? "").replace(/^@/, "")) throw new BoardError(`${name} is with ${task.owner} already.`);
+          if (input.to !== "nobody") this.mayGive(actor, String(input.to ?? ""));
+          if (task.owner) {
+            // The last save stays, so the next one goes on from there.
+            this.set(id, "open", { owner: null, assignee: null, ...(task.blocked_by === task.owner ? FREE : {}) });
+            this.tell(actor, id, `${name} was taken back from @${task.owner}. Stop work on it.`, [task.owner]);
+          }
+          if (input.to === "nobody") this.set(id, "open", { assignee: null });
+          else this.giveTo(actor, id, String(input.to ?? ""));
           break;
         case "claim": {
           if (actor.role === "leader") throw new BoardError("Only agents claim tasks.");
