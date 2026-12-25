@@ -1,6 +1,6 @@
 // Edits Markdown the way it looks, or as raw text. The text field always holds the Markdown.
 import { dialog, el, field, icon } from "./dom.js";
-import { parse, table, write } from "./markdown.js";
+import { inline, parse, table, write } from "./markdown.js";
 
 const BLOCK = /^(P|DIV|H[1-6]|UL|OL|LI|PRE|BLOCKQUOTE|HR)$/;
 const isBlock = (node) => BLOCK.test(node.nodeName);
@@ -82,7 +82,9 @@ export function formatted(text, link = (part) => [part]) {
     const row = (tag, cells) => el("tr", {}, ...cells.map((cell, i) => { const node = el(tag, {}, ...read(cell)); node.style.textAlign = found.align[i]; return node; }));
     return el("div", { className: "wide" }, el("table", {}, el("thead", {}, row("th", found.head)), el("tbody", {}, ...found.rows.map((cells) => row("td", cells)))));
   };
-  return el("div", { className: "prose formatted" }, ...parse(text).map(draw));
+  const lines = text.replaceAll("\r\n", "\n").split("\n");
+  // Markdown drops the spaces that lines start with. Here they stay, as people and agents line up code and formulas with them.
+  return el("div", { className: "prose formatted" }, ...parse(text).map((block) => draw(block.type === "p" ? { ...block, c: inline(lines.slice(block.from, block.to).join("\n").trimEnd()) } : block)));
 }
 
 // ---- page to Markdown ----
