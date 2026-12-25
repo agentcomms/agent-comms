@@ -790,3 +790,17 @@ test("a sleeping agent does not count as one that hangs", () => {
   board.remindChecks();
   assert.equal(board.waiting("lead"), before);
 });
+
+test("a member gets its memory back, also a new agent in its place", () => {
+  const { board, a, b } = setup();
+  const save = (words: string, base?: number) => board.saveFile(a, { path: "agents/dev-a/memory.md", base64: Buffer.from(words).toString("base64"), base });
+  assert.match(board.briefing("dev-a").your_memory, /Nothing yet/);
+  save("Tests need Docker.");
+  const { code } = board.openSeat(LEADER, { name: "dev-a" });
+  assert.equal(board.join({ code, thread: "new" }).your_memory, "Tests need Docker.");
+  assert.ok(board.pull(a, {}).files.some((f) => f.path === "agents/dev-a/memory.md"));
+  assert.ok(!board.pull(b, {}).files.some((f) => f.path === "agents/dev-a/memory.md"));
+  assert.throws(() => board.saveFile(b, { path: "agents/dev-a/memory.md", base64: "eA==", base: 1 }), /You can write in/);
+  save("x".repeat(20_000), 1);
+  assert.ok(board.briefing("dev-a").your_memory.length < 12_200);
+});

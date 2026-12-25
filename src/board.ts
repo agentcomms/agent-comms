@@ -105,6 +105,8 @@ const HANGS = { checks: 3, time: 10 * 60_000 };
 const REMIND = 5 * 60_000;
 const QUIET = 2 * 60_000;
 const JUST_SAVED = 15 * 60_000;
+const MAX_MEMORY = 12_000;
+const memoryFile = (name: string) => `agents/${name}/memory.md`;
 const QUIET_MS = 45 * 60_000;
 
 function text(value: unknown, field: string, max = 20_000): string {
@@ -869,6 +871,12 @@ export class Board {
     const fill = this.around(seat);
     return this.role(seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key as "name" | "boss" | "team"]);
   }
+  /** What a member noted for later. Only its beginning when it grew too long, because it costs room every time. */
+  private memoryOf(name: string): string {
+    const all = this.fileText(memoryFile(name));
+    if (all.length <= MAX_MEMORY) return all || `Nothing yet. Keep it in ${memoryFile(name)}.`;
+    return `${all.slice(0, MAX_MEMORY)}\n\n[The rest is left out. Shorten ${memoryFile(name)} to ${MAX_MEMORY} characters.]`;
+  }
   /** What an agent needs to start, or to take over from another agent. */
   briefing(name: string) {
     const seat = this.seat(name);
@@ -885,6 +893,7 @@ export class Board {
       packages: this.fileText(PACKAGES_FILE),
       role_instructions: this.roleText(name),
       your_instructions: seat.instructions,
+      your_memory: this.memoryOf(name),
       team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
       current_task: task ? this.showTask(task.id, true) : null,
       takeover: task?.saved_at
@@ -1804,7 +1813,7 @@ export class Board {
     if (what && !/^T-\d+$/i.test(what)) paths = [cleanPath(what)];
     else {
       const task = what ? this.task(ref(what, "T")) : this.current(actor.name);
-      paths = [EVERYONE, ...(task ? [`tasks/${taskRef(task.id)}`, ...this.attached(task.id)] : []), ...(task?.goal_id ? this.attached(task.goal_id) : []), ...(task && this.projectOf(task) ? [`projects/${this.projectOf(task)!.folder}`] : [])];
+      paths = [EVERYONE, memoryFile(actor.name), ...(task ? [`tasks/${taskRef(task.id)}`, ...this.attached(task.id)] : []), ...(task?.goal_id ? this.attached(task.goal_id) : []), ...(task && this.projectOf(task) ? [`projects/${this.projectOf(task)!.folder}`] : [])];
     }
     const files = this.fileRows().filter((f) => paths.some((path) => within(f.path, path)));
     if (!files.length && what) throw new BoardError(`There are no files for ${what}.`);
