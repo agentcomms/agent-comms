@@ -334,13 +334,15 @@ function card(t) {
 
 const github = (target) => /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(target?.repo ?? "")?.[1];
 const url = (branch) => branch.split("/").map(encodeURIComponent).join("/");
+/** Before that, the branch may not be on GitHub yet. */
+const handedIn = (t) => t.branch && t.evidence;
 function branchLink(t) {
   const repo = github(t.target);
-  return t.branch && repo ? web(`https://github.com/${repo}/tree/${url(t.branch)}`, t.branch) : el("code", { textContent: t.branch ?? "" });
+  return handedIn(t) && repo ? web(`https://github.com/${repo}/tree/${url(t.branch)}`, t.branch) : el("code", { textContent: t.branch ?? "" });
 }
 function changesLink(t) {
   const repo = github(t.target);
-  return t.branch && repo && t.target.branch ? web(`https://github.com/${repo}/compare/${url(t.target.branch)}...${url(t.branch)}`, "See the changes") : null;
+  return handedIn(t) && repo ? web(`https://github.com/${repo}/compare/${t.target.branch ? `${url(t.target.branch)}...` : ""}${url(t.branch)}`, "See the changes") : null;
 }
 const targetText = (target) => `${target.repo.replace(/^https:\/\/|\.git$/g, "")}${target.branch ? `, branch ${target.branch}` : ""}`;
 
@@ -357,10 +359,10 @@ function flow() {
       el("tbody", {}, ...rows.map((t) => el("tr", {},
         el("td", {}, el("button", { className: "link", textContent: t.id, onclick: () => showTask(t.id) }), ` ${t.title}`),
         el("td", {}, branchLink(t), el("div", { className: "muted" }, t.owner ? `by ${t.owner} ` : "", changesLink(t))),
-        el("td", { textContent: t.target?.branch ?? "" }),
+        el("td", { textContent: t.target ? t.target.branch ?? "main branch" : "" }),
         el("td", {}, t.link ? web(t.link, /\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)?.[1] ? `PR ${/\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)[1]}` : "Open") : ""),
         el("td", {}, turn(t)))))))
-      : empty("No branches yet", "A branch appears here when an agent hands in its work."),
+      : empty("No branches yet", "A branch appears here when an agent saves or hands in work with it."),
   ];
 }
 
@@ -387,7 +389,7 @@ function editTask(kind, old) {
   const title = el("input", { required: true, maxLength: 200, value: old?.title ?? "", placeholder: goal ? "Create a racing game" : "Create a car" });
   const body = el("textarea", { required: true, rows: 4, value: old?.body ?? "" });
   const checks = el("textarea", { rows: 2, value: old?.checks ?? "" });
-  const target = el("input", { value: old?.own_target ? `${old.target.repo}${old.target.branch ? `#${old.target.branch}` : ""}` : "", placeholder: "https://github.com/you/game/tree/main" });
+  const target = el("input", { value: old?.own_target ? `${old.target.repo}${old.target.branch ? `#${old.target.branch}` : ""}` : "", placeholder: "https://github.com/you/game" });
   const steps = el("textarea", { rows: 3, placeholder: "add wheels" });
   const paths = el("textarea", { rows: 2, value: old?.paths.join("\n") ?? "", placeholder: "src/cars" });
   const openGoals = goals().filter((g) => !closed(g) || g.id === old?.goal);
@@ -410,7 +412,7 @@ function editTask(kind, old) {
     label("What to do", body),
     label("Done when", checks, "How anyone can check it. Optional."),
     goal ? null : label("Part of goal", under),
-    label("Branch the code goes into", target, goal ? "Paste the link to the branch. Agents clone it, and pull requests go there." : "Leave it empty to use that of the goal."),
+    label("Repository", target, goal ? "Paste its link. Each agent clones it and makes its own branches. To send pull requests to another branch than the main one, paste the link to that branch." : "Leave it empty to use that of the goal."),
     old || goal ? null : label("Who does it", who),
     old || goal ? null : label("Steps, one per line", steps, "The agent can add more, and ticks them off."),
     old ? null : el("fieldset", {}, el("legend", { textContent: "Files to give" }), given.node.childElementCount ? given.node : null, label("Add new files from this PC", upload)),
@@ -489,7 +491,7 @@ function taskParts(t) {
         goal || isClosed ? null : t.status === "open" && people.length ? part("Who does it", el("div", { className: "row nowrap" }, select("t-to", people, {}, t.assignee ?? people[0]), move("assign", "Assign", !t.assignee, () => ({ to: $("t-to").value })))) : null,
         part("Branch and pull request",
           el("dl", {},
-            el("dt", { textContent: "Goes into" }), el("dd", { textContent: t.target ? targetText(t.target) : "Not set. Use Edit to paste the link." }),
+            el("dt", { textContent: "Repository" }), el("dd", { textContent: t.target ? targetText(t.target) : "Not set. Use Edit to paste the link." }),
             ...(goal ? [] : [el("dt", { textContent: "Work branch" }), el("dd", {}, t.branch ? branchLink(t) : "None yet", t.commit ? el("div", { className: "muted", textContent: `Commit ${t.commit}` }) : null, changesLink(t))]),
             ...(goal ? [] : [el("dt", { textContent: "Pull request" }), el("dd", {}, t.link ? web(t.link, t.link.replace(/^https?:\/\/(github\.com\/)?/, "")) : "None yet")]),
             ...(t.reviewer ? [el("dt", { textContent: "Approved by" }), el("dd", { textContent: you(t.reviewer) })] : []))),

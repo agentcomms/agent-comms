@@ -552,7 +552,7 @@ export class Board {
     return rows.map((r) => this.showTask(r.id));
   }
 
-  /** Where the finished code goes: the task's own branch, or that of its goal. */
+  /** Where the finished code goes: the task's own repository, or that of its goal. A branch is optional. */
   private target(task: TaskRow): Target | null {
     if (task.target_repo) return { repo: task.target_repo, branch: task.target_branch };
     return task.goal_id ? this.target(this.task(task.goal_id)) : null;
@@ -895,7 +895,7 @@ export class Board {
   }
 
   /** Saves progress. The answer carries new messages, so an agent that saves cannot miss them. */
-  save(actor: Actor, input: { id?: unknown; done?: unknown; next?: unknown; blocker?: unknown; commit?: unknown }) {
+  save(actor: Actor, input: { id?: unknown; done?: unknown; next?: unknown; blocker?: unknown; commit?: unknown; branch?: unknown }) {
     const id = ref(input.id, "T");
     const done = text(input.done, "done");
     const next = text(input.next, "next");
@@ -912,7 +912,11 @@ export class Board {
         optional(input.commit, "commit"),
         this.now(),
       );
-      this.set(id, blocker ? "blocked" : "claimed", { saved_at: this.now(), quiet_alert: 0 });
+      this.set(id, blocker ? "blocked" : "claimed", {
+        saved_at: this.now(),
+        quiet_alert: 0,
+        ...(input.branch ? { branch: branchName(String(input.branch)) } : {}),
+      });
       this.run("UPDATE seats SET work_wakes = 0 WHERE name = ?", actor.name);
       if (blocker && task.status !== "blocked") this.tell(actor, id, `${taskRef(id)} is blocked: ${blocker}`, this.names("coordinator"));
       this.log(actor.name, "task.saved", { id: taskRef(id), done, next, ...(blocker ? { blocker } : {}) });

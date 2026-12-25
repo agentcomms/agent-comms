@@ -23,7 +23,7 @@ export function parseTarget(value: string): Target {
   try {
     url = new URL(address);
   } catch {
-    throw new BoardError("Paste the link to the branch, such as https://github.com/me/game/tree/main");
+    throw new BoardError("Paste the link to the repository, such as https://github.com/me/game");
   }
   if (url.protocol !== "https:") throw new BoardError("The link must start with https:// or be an SSH address.");
   if (url.username || url.password) throw new BoardError("Leave the user name and password out of the link: everyone on the team can read it.");
@@ -44,23 +44,23 @@ const git = async (...args: string[]) => {
 };
 
 /**
- * Puts the target branch in ~/src/<branch>. Agents that share a home folder each get their own copy,
- * because two agents in one checkout would overwrite each other.
+ * Clones the repository to ~/src/<repo>. The agent makes its own branches there. Agents that share a home
+ * folder each get their own clone, because two agents in one clone would overwrite each other.
  */
-export async function checkout(target: Target, seat: string, home = homedir()) {
-  const name = (target.branch ?? target.repo.replace(/\.git$/, "").split(/[/:]/).at(-1)!).replaceAll("/", "-");
+export async function clone(target: Target, seat: string, home = homedir()) {
+  const name = target.repo.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).at(-1)!;
   for (const folder of [join(home, "src", name), join(home, "src", `${name}-${seat}`)]) {
     const mark = join(folder, ".git", "agent-comms.json");
     if (existsSync(folder)) {
       const owner = existsSync(mark) ? (JSON.parse(readFileSync(mark, "utf8")) as { seat: string; repo: string }) : null;
       if (owner?.seat !== seat || owner.repo !== target.repo) continue;
       await git("-C", folder, "fetch", "origin");
-      return { folder, branch: target.branch, already_there: true };
+      return { folder, already_there: true };
     }
     mkdirSync(dirname(folder), { recursive: true });
     await git("clone", ...(target.branch ? ["--branch", target.branch] : []), "--", target.repo, folder);
     writeFileSync(mark, JSON.stringify({ seat, repo: target.repo }));
-    return { folder, branch: target.branch ?? (await git("-C", folder, "branch", "--show-current")), already_there: false };
+    return { folder, already_there: false };
   }
   throw new Error(`~/src/${name} and ~/src/${name}-${seat} already hold something else. Clone ${target.repo} yourself, somewhere else.`);
 }

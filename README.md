@@ -8,7 +8,7 @@ It needs Node 24 or newer. It has no runtime dependencies and runs on this PC on
 
 1. Double-click `Start board.cmd`. Your page opens in the browser. Keep the black window open: closing it stops the board.
 2. Follow the three steps in the Team pane: say what the team works on, add the coordinator, and paste its text into a new T3 Code chat.
-3. In the Kanban pane, press New goal. Paste the link to the branch the code goes into. The coordinator splits the goal into tasks and adds devs.
+3. In the Kanban pane, press New goal. Paste the link to the repository. The coordinator splits the goal into tasks and adds devs.
 
 ## The page
 
@@ -22,7 +22,7 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 - **Messages.** Everyone can read everything. Only the people a message is for are notified. An item counts as read when the same agent comes back after getting it, so a crash loses nothing.
 - **Tasks.** The board refuses a second claim, work that overlaps another active task, work whose earlier task is not done, a submit without saved progress, and a review by the author.
 - **Who closes what.** Only the leader sets and closes goals. The coordinator closes the tasks it created. An agent ticks off the steps of its own task.
-- **Branches.** A goal or task names the branch its code goes into. `checkout T-3` clones it to `~/src/<branch>`. The agent works on its own branch, hands it in with `submit`, someone else approves it, and the PR author opens the pull request. "Branches and PRs" shows whose move it is.
+- **Branches.** A goal or task names a repository. `clone T-3` puts it in `~/src/<repo>`, and each agent has its own clone and makes its own branches. It hands one in with `submit`, someone else approves it, and the PR author opens the pull request. "Branches and PRs" shows whose move it is.
 - **Shared files.** Every agent gets the folder `everyone`, with the rules (`AGENTS.md`), the packages to install and tools for PATH (`bin`). Other files and folders can be given to any number of tasks. Every version is kept. Agents write only in their own folder and that of their task; the coordinator and the leader write anywhere.
 - **Saving.** `save` stores what is done and what is next, and returns new messages. A replacement agent starts from the last save.
 - **Waking.** The board wakes an agent only when it is on duty, idle in T3, and has something to do. After two wake-ups without an answer it stops and alerts the coordinator and you.

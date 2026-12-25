@@ -9,7 +9,7 @@ import { Board, LEADER } from "../src/board.ts";
 import type { Actor } from "../src/board.ts";
 import { openDatabase, UPGRADES } from "../src/db.ts";
 import { overlaps } from "../src/paths.ts";
-import { checkout, parseTarget } from "../src/repo.ts";
+import { clone, parseTarget } from "../src/repo.ts";
 import type { ThreadState } from "../src/runner-t3.ts";
 import { wakeRound } from "../src/waker.ts";
 
@@ -269,7 +269,7 @@ test("the open chat wakes an agent only when it is new and it has no work", asyn
   assert.match(t3.sent[0]!, /open chat/);
 });
 
-test("a link names the branch the work goes into, and tasks take it from their goal", () => {
+test("a link names the repository, and tasks take it from their goal", () => {
   for (const [link, repo, branch] of [
     ["https://github.com/me/game/tree/feature/cars", "https://github.com/me/game", "feature/cars"],
     ["https://gitlab.com/a/b/game/-/tree/dev", "https://gitlab.com/a/b/game", "dev"],
@@ -289,19 +289,31 @@ test("a link names the branch the work goes into, and tasks take it from their g
   assert.equal(board.editTask(lead, { id: "T-3", target: "" }).target!.branch, "main");
 });
 
-test("each agent gets its own checkout of the branch", async () => {
+test("each agent gets its own clone, and keeps its branches in it", async () => {
   const home = mkdtempSync(join(tmpdir(), "agent-comms-home-"));
-  const repo = join(home, "origin");
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { stdio: "pipe" });
-  git("init", "-q", "-b", "team/cars", repo);
+  const repo = join(home, "game");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "-q", "-b", "main", repo);
   git("-C", repo, "commit", "-q", "--allow-empty", "-m", "start");
-  const target = { repo, branch: "team/cars" };
-  const first = await checkout(target, "dev-a", home);
-  assert.deepEqual([first.folder, first.already_there], [join(home, "src", "team-cars"), false]);
-  assert.equal((await checkout(target, "dev-a", home)).already_there, true);
-  assert.equal((await checkout(target, "dev-b", home)).folder, join(home, "src", "team-cars-dev-b"));
-  await assert.rejects(checkout({ repo, branch: "none" }, "dev-a", home), /git failed/);
+  const target = { repo, branch: null };
+  const first = await clone(target, "dev-a", home);
+  assert.deepEqual([first.folder, first.already_there], [join(home, "src", "game"), false]);
+  git("-C", first.folder, "switch", "-q", "-c", "wheels");
+  assert.equal((await clone(target, "dev-a", home)).already_there, true);
+  assert.equal(git("-C", first.folder, "branch", "--show-current"), "wheels");
+  assert.equal((await clone(target, "dev-b", home)).folder, join(home, "src", "game-dev-b"));
+  await assert.rejects(clone({ repo: join(home, "none"), branch: null }, "dev-a", home), /git failed/);
   rmSync(home, { recursive: true, force: true });
+});
+
+test("a branch shows on the board as soon as it is saved", () => {
+  const { board, lead, a } = setup();
+  board.createTask(lead, { title: "Car", body: "x" });
+  board.update(a, { id: "T-1", action: "claim" });
+  assert.throws(() => board.save(a, { id: "T-1", done: "x", next: "y", branch: "-x" }), /not a branch name/);
+  board.save(a, { id: "T-1", done: "x", next: "y", branch: "wheels" });
+  board.save(a, { id: "T-1", done: "x", next: "y" });
+  assert.equal(board.update(a, { id: "T-1", action: "submit", note: "ok", commit: "abc" }).branch, "wheels");
 });
 
 const bytes = (value: string) => Buffer.from(value).toString("base64");

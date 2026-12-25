@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
-import { checkout } from "./repo.ts";
+import { clone } from "./repo.ts";
 import { noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -16,8 +16,8 @@ const HELP = `Agents:
   search "words"
   post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
   claim T-3
-  checkout T-3              get the branch this work goes into, in ~/src/<branch>
-  save T-3 --done "..." --next "..." [--commit ID] [--blocker "..."]
+  clone T-3                 get the repository of this task, in ~/src/<repo>
+  save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   step T-3 "add wheels"     add a small step to your own task
   tick S-4 [--undo]         tick a step off, or open it again
   submit T-3 --note "how you checked it" [--branch NAME --commit ID]
@@ -34,8 +34,8 @@ PR author:
 Coordinator:
   task "title" --body "..." [--goal T-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap]
-       [--target LINK]     the branch its code goes into, if not that of the goal
-  edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--target LINK]
+       [--repo LINK]       its repository, if not that of the goal
+  edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK]
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
   done T-3 --note "..."     close a task you created
   assign T-3 --to dev-a     reclaim T-3     cancel T-3
@@ -62,7 +62,7 @@ const options = {
   instructions: { type: "string" },
   branch: { type: "string" },
   goal: { type: "string" },
-  target: { type: "string" },
+  repo: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
   undo: { type: "boolean" },
@@ -167,7 +167,7 @@ async function run(): Promise<unknown> {
     case "post":
       return act("post", { to: first, text: words(second), urgent: flags.urgent, key: randomUUID() });
     case "save":
-      return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), commit: flags.commit });
+      return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
     case "claim":
     case "submit":
     case "release":
@@ -184,7 +184,7 @@ async function run(): Promise<unknown> {
         title: first,
         body: words(flags.body),
         goal: flags.goal,
-        target: flags.target,
+        target: flags.repo,
         checks: words(flags.check),
         steps: flags.step,
         attach: flags.attach,
@@ -200,15 +200,16 @@ async function run(): Promise<unknown> {
         body: words(flags.body),
         checks: words(flags.check),
         goal: flags.goal,
-        target: flags.target,
+        target: flags.repo,
         paths: flags.path,
         depends_on: flags.after,
       });
-    case "checkout": {
-      const { result } = await act("read", { id: first });
-      if (!result.task?.target) throw new Error("This task has no target branch. Ask the coordinator which repository to use.");
-      const place = await checkout(result.task.target, (await act("me")).result.seat);
-      return { ...place, next: `Make your own branch from ${place.branch ?? "the current one"} and work on that. The pull request brings it into ${place.branch ?? "the default branch"}.` };
+    case "clone": {
+      const { result, notice } = await act("read", { id: first });
+      const target = result.task?.target;
+      if (!target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
+      const place = await clone(target, (await act("me")).result.seat);
+      return { ...place, next: "Make your own branches here as you need them.", pull_requests_go_into: target.branch ?? "the default branch", notice };
     }
     case "step":
       return act("step", { id: first, title: second });
