@@ -107,3 +107,15 @@ test("the team hears when the pull request of a task itself is merged", () => {
   assert.match(board.inbox(lead).messages.at(-1)!.text, /The pull request of T-1 is merged.*done T-1/);
   assert.deepEqual(board.watched(), []);
 });
+
+test("work that still waits for something is not approved, so nobody opens its pull request too early", () => {
+  const { board, lead, dev } = setup();
+  const run = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-1", action, ...more });
+  run(dev, "claim");
+  board.save(dev, { id: "T-1", done: "x", next: "y" });
+  run(dev, "submit", { note: "ok" });
+  board.addNeed(lead, { id: "T-1", title: "The leader agrees" });
+  assert.throws(() => run(lead, "approve", { note: "ok" }), /T-1 still waits: The leader agrees/);
+  board.meetNeed(lead, { id: board.showTask(1).needs[0]!.id, note: "In the chat" });
+  run(lead, "approve", { note: "ok" });
+});

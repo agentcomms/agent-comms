@@ -1976,13 +1976,16 @@ export class Board {
           if (task.owner === actor.name) throw new BoardError("Someone other than the author must review it.");
           if (!note) throw new BoardError("Say what you checked or what must change: --note \"...\".");
           const good = input.action === "approve";
+          // An approval tells the PR author to go on, so nothing may hold the task any more.
+          const waits = good ? this.waitsFor(task) : [];
+          if (waits.length) throw new BoardError(`${name} still waits: ${waits.join(". ")}. Mark that with met first, or send the task back.`);
           // An author that left the team cannot change it any more, so it is free for another one.
           if (!good && (!task.owner || this.current(task.owner))) {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? "approved" : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
           const authors = good ? this.prFor(task.owner) : [];
-          const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${goesInto(this.target(task))}` : "";
+          const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL. If the branch is not on GitHub, ask ${task.owner ?? "the developer"} to push it.${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}${pr}`, [task.owner, ...coordinators(), ...authors]);
           break;
         }
