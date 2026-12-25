@@ -85,6 +85,11 @@ async function readInput(req: http.IncomingMessage, action: string): Promise<Inp
 
 export async function startServer(board: Board, options: ServerOptions) {
   const { agents } = options;
+  /** Enough to say on every page what an agent does. */
+  const glance = (seat: string) => {
+    const { state, since, doing } = agents!.of(seat);
+    return { state, since, doing };
+  };
   const common = shared(board, options);
   const running = () => {
     if (!agents) throw new BoardError("This board cannot run agents.");
@@ -137,7 +142,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     history: (_, input) => board.history(String(input.place)),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
-      seats: board.seats().map((seat) => ({ ...seat, unread: board.unread(seat.name), agent: seat.vm && agents ? agents.of(seat.name).state : null, started: !!board.agentOf(seat.name).session, task: board.current(seat.name)?.id ?? null })),
+      seats: board.seats().map((seat) => ({ ...seat, unread: board.unread(seat.name), agent: seat.vm && agents ? glance(seat.name) : null, started: !!board.agentOf(seat.name).session, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),
       places: board.places(),
@@ -157,7 +162,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     for (const stream of streams) stream.write("data: changed\n\n");
   });
   const stopOutput = agents?.onOutput((seat) => {
-    for (const stream of streams) stream.write(`event: agent\ndata: ${seat}\n\n`);
+    for (const stream of streams) stream.write(`event: agent\ndata: ${JSON.stringify({ seat, ...glance(seat) })}\n\n`);
   });
   const heartbeat = setInterval(() => {
     for (const stream of streams) stream.write(": still here\n\n");

@@ -64,6 +64,7 @@ test("messages wait for the turn to end, and a turn can be interrupted", async (
     await agents.send("dev-a", you("hang"));
     await until(() => board.output({ seat: "dev-a" }).some((r) => r.kind === "tool"));
     assert.equal(agents.threadState("dev-a"), "busy");
+    assert.equal(agents.of("dev-a").doing, "sleep");
     await agents.send("dev-a", you("next"));
     assert.equal(agents.of("dev-a").waiting, 1);
     agents.interrupt("dev-a");

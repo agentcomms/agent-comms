@@ -10,6 +10,8 @@ export type AgentStatus = {
   state: "off" | "starting" | "idle" | "busy";
   since: number;
   waiting: number;
+  /** What it does in this turn, in a few words. */
+  doing: string;
   options: Option[];
   /** How full the agent's memory of this conversation is. */
   used: number;
@@ -32,7 +34,7 @@ type Live = {
 type Said = { kind: "you" | "board"; text: string };
 
 const WORK = "/home/agent/src";
-const OFF: AgentStatus = { state: "off", since: 0, waiting: 0, options: [], used: 0, size: 0 };
+const OFF: AgentStatus = { state: "off", since: 0, waiting: 0, doing: "", options: [], used: 0, size: 0 };
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[...]` : text);
 /** Vibe reports a command's result as JSON. People want what it printed. */
 function printed(text: string): string {
@@ -83,7 +85,8 @@ export class Agents {
   }
   private set(seat: string, change: Partial<AgentStatus>): void {
     const old = this.status.get(seat) ?? OFF;
-    this.status.set(seat, { ...old, ...change, since: change.state && change.state !== old.state ? this.board.now() : old.since });
+    const doing = change.state && change.state !== old.state ? "" : old.doing;
+    this.status.set(seat, { ...old, doing, ...change, since: change.state && change.state !== old.state ? this.board.now() : old.since });
     this.tell(seat);
   }
   /** Vibe sends text a few letters at a time. They are saved together, a few times per second. */
@@ -111,6 +114,9 @@ export class Agents {
   /** What a message from Vibe adds to the page. */
   private update(seat: string, update: Json): void {
     const key = String(update.messageId ?? update.toolCallId ?? "") || null;
+    const doing = update.sessionUpdate === "agent_message_chunk" ? "Writing" : update.sessionUpdate === "agent_thought_chunk" ? "Thinking"
+      : update.sessionUpdate === "tool_call" && update.title ? cut(String(update.title), 120) : null;
+    if (doing && doing !== this.of(seat).doing && this.of(seat).state === "busy") this.set(seat, { doing });
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         return this.stream(seat, "agent", key, words(update.content));

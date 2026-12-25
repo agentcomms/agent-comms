@@ -97,6 +97,7 @@ function drawBar() {
       id: `v-${view}`, "aria-pressed": shown.includes(view), title: shown.includes(view) ? `Close ${title}` : `Show ${title}`, textContent: title,
       onclick: () => (shown.includes(view) ? (shown.length > 1 ? space.hide(view) : null) : space.reveal(view)),
     }))),
+    state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does right now", onclick: teamPage("all") }, ...overview()) : null,
     el("div", { className: "end" },
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
@@ -155,7 +156,8 @@ function avatar(name) {
   const letters = name === "leader" ? "You" : (parts.length > 1 ? parts[0][0] + parts.at(-1)[0] : name.slice(0, 2)).toUpperCase();
   return el("span", { className: `avatar ${special ?? `a${number}`}`, textContent: letters, "aria-hidden": "true" });
 }
-const dot = (seat) => el("span", { className: `dot ${seat.alert ? "bad" : seat.duty === "on" && seat.last_seen ? "on" : ""}`, "aria-hidden": "true" });
+const mark = (look) => el("span", { className: `dot ${look}`, "aria-hidden": "true" });
+const dot = (seat) => mark(condition(seat).look);
 const count = (n, hot = false) => (n ? el("span", { className: `count ${hot ? "hot" : ""}`, textContent: n }) : null);
 const heading = (title, note, ...actions) => el("header", { className: "top" },
   el("div", { className: "grow" }, el("h1", { textContent: title }), note ? el("p", { className: "muted", textContent: note }) : null),
@@ -225,7 +227,7 @@ function chatMain() {
   const seat = mine ? state.seats.find((s) => s.name === placeName(place)) : null;
   const task = place.startsWith("task:") ? taskOf(placeName(place)) : null;
   const note = state.channels.find((c) => `#${c.name}` === place)?.topic ?? task?.title
-    ?? (seat ? condition(seat) : pair ? "You can read this and join in" : place === "#alerts" ? "Problems the board noticed" : "");
+    ?? (seat ? [condition(seat).word, condition(seat).more].filter(Boolean).join(": ") : pair ? "You can read this and join in" : place === "#alerts" ? "Problems the board noticed" : "");
   const day = (m) => new Date(m.at).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const items = history.flatMap((m, index) => {
     const before = history[index - 1];
@@ -542,13 +544,36 @@ const MAY = {
 };
 const RULES = "everyone/AGENTS.md";
 const PACKAGES = "everyone/packages.md";
+/** What a member does right now, in one or two words and one line. */
 function condition(seat) {
-  if (seat.alert) return `Needs attention: ${seat.alert}`;
-  if (seat.agent === "busy") return seat.task ? `Working on T-${seat.task}` : "Working";
-  if (seat.agent === "starting") return "Starting";
-  if (!seat.last_seen) return seat.vm ? "Not started yet" : "Waiting for an agent to join";
-  if (seat.duty === "off") return "Off duty";
-  return seat.task ? `Working on T-${seat.task}` : "On duty, no task right now";
+  const vm = seat.vm && state.vms.find((v) => v.name === seat.vm);
+  const task = state.tasks.find((t) => t.id === `T-${seat.task}`);
+  const on = task ? ` on ${task.id}` : "";
+  const say = (word, look, more = "") => ({ word, look, more });
+  if (seat.alert) return say("Needs you", "bad", seat.alert);
+  if (vm && vm.state !== "ready") return say("VM is off", "", vm.note || "The board cannot reach its VM.");
+  if (seat.agent?.state === "starting") return say("Starting", "busy");
+  if (seat.agent?.state === "busy") return say("Working", "busy", `${seat.agent.doing || "Thinking"}${on}`);
+  if (seat.vm ? !seat.started : !seat.last_seen) return say("Not started", "", seat.vm ? "Open it and press Start." : "Waiting for an agent to join.");
+  if (seat.duty === "off") return say("Off duty", "", "The board does not wake it.");
+  if (task?.status === "blocked") return say("Blocked", "wait", `${task.id} cannot go on yet.`);
+  // The board does not see inside T3 Code, only when the agent last used the board.
+  if (!seat.vm && Date.now() - seat.last_seen < 120_000) return say("Active", "busy", `Used the board just now${on}`);
+  if (task?.status === "claimed") return say("Pausing", "wait", `Between two turns${on}. The board wakes it.`);
+  const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
+  if (handed) return say("Sleeping", "sleep", `Waits for the review of ${handed.id}.`);
+  return say("Sleeping", "sleep", "Nothing to do. The board wakes it when something comes up.");
+}
+/** How many members do what, for the top bar. */
+function overview() {
+  const words = new Map();
+  for (const seat of state.seats) {
+    const { word, look } = condition(seat);
+    words.set(word, { look, n: (words.get(word)?.n ?? 0) + 1 });
+  }
+  const order = ["bad", "busy", "wait", "sleep", ""];
+  return [...words].sort((a, b) => order.indexOf(a[1].look) - order.indexOf(b[1].look))
+    .map(([word, { look, n }]) => el("span", { className: "row nowrap" }, mark(look), `${n} ${word === "VM is off" ? "with its VM off" : word.toLowerCase()}`));
 }
 const teamPage = (page) => go("team", () => { team.page = page; team.settings = false; });
 const ready = () => state.seats.some((s) => s.role === "coordinator" && s.last_seen);
@@ -671,7 +696,6 @@ async function loadAgent() {
   }
   live.agent = agent;
 }
-const DOING = { off: "Asleep. It starts when there is something to do", starting: "Starting", idle: "Ready", busy: "Working" };
 function outputRow(row) {
   if (row.kind === "tool") {
     const word = { completed: "done", failed: "failed", stopped: "stopped" }[row.status] ?? "running";
@@ -699,15 +723,14 @@ function agentPage(seat) {
     $("a-say").value = "";
     await refresh();
   });
-  const vm = state.vms.find((v) => v.name === seat.vm);
-  return [heading(seat.name, `${seat.role_name} in ${seat.vm}. ${vm?.state !== "ready" ? "The VM is not connected." : seat.started || agent.state !== "off" ? DOING[agent.state] : "Not started yet"}${full ? `. Memory ${full}% full` : ""}`,
+  const now = condition(seat);
+  return [heading(seat.name, `${seat.role_name} in ${seat.vm}. ${now.word}${now.more && !seat.alert ? `: ${now.more.replace(/\.$/, "")}` : ""}${full ? `. Memory ${full}% full` : ""}`,
       ...agent.options.map((o) => {
         const node = select(`a-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name])), o.value);
-        node.setAttribute("aria-label", o.name);
-        node.title = o.name;
+        node.title = agent.state === "busy" ? "You can change this when it is done" : "";
         node.disabled = agent.state === "busy";
         node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); await refresh(); });
-        return node;
+        return el("label", { className: "pick" }, o.id === "thinking" ? "Effort" : o.name, node);
       }),
       agent.state === "busy" ? el("button", { textContent: "Interrupt", title: "Stop what it does right now", onclick: run("agent_interrupt") }) : null,
       seat.started ? el("button", { textContent: seat.duty === "on" ? "Off duty" : "On duty", title: "Off duty, the board does not wake it", onclick: act(() => call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" })) }) : null,
@@ -742,7 +765,9 @@ function teamSide() {
     [maker("Add member", () => addMember(), ready()), maker("New role", () => newRole())],
     group("Members", [item("Everyone", team.page === "all", teamPage("all"), { after: count(state.seats.filter((s) => s.alert).length, true) }),
       ...tree().map(({ seat, depth }) => {
-        const node = item(seat.name, team.page === seat.name, teamPage(seat.name), { before: dot(seat) });
+        const { word, more } = condition(seat);
+        const node = item(seat.name, team.page === seat.name, teamPage(seat.name), { before: dot(seat), after: el("span", { className: "muted", textContent: word }) });
+        node.title = more;
         node.classList.add(`deep-${Math.min(depth, 4)}`);
         return node;
       })]),
@@ -840,7 +865,7 @@ function teamMain() {
   if (!ready()) return [heading("Set up your team", "Three steps, then the coordinator takes over"), el("div", { className: "body", "data-scroll": "team" }, setup())];
   const everyone = (duty) => act(async () => { for (const s of state.seats) await call("duty", { seat: s.name, duty }); });
   return [
-    heading("Everyone", `${state.seats.filter((s) => s.duty === "on" && s.last_seen).length} of ${state.seats.length} on duty`,
+    heading("Everyone", "What each member does right now",
       el("button", { textContent: "Start all", onclick: everyone("on") }), el("button", { textContent: "Stop all", onclick: everyone("off") })),
     el("div", { className: "body", "data-scroll": "team" }, el("div", { className: "seats" }, ...tree().map(({ seat: s, boss }) => seatCard(s, boss))))];
 }
@@ -856,7 +881,8 @@ function seatCard(seat, boss = seat.reports_to) {
   return el("section", { className: `panel ${seat.alert ? "bad-edge" : ""}` },
     el("div", { className: "row nowrap" }, avatar(seat.name), el("div", {}, el("h2", { textContent: seat.name }), el("p", { className: "muted", textContent: `${seat.role_name}${boss ? `, reports to ${boss}` : ""}` }))),
     el("div", {},
-      el("p", { className: `condition ${seat.alert ? "bad" : ""}` }, dot(seat), el("span", {}, ...rich(condition(seat)))),
+      el("p", { className: `condition ${seat.alert ? "bad" : ""}` }, dot(seat), el("strong", { textContent: condition(seat).word })),
+      el("p", { className: "muted clip", title: condition(seat).more }, ...rich(condition(seat).more)),
       el("p", { className: "muted", textContent: seat.last_seen ? `Last seen ${time(seat.last_seen)}${seat.unread ? `, ${seat.unread} unread` : ""}` : "Start an agent with its text" }),
       seat.vm || seat.machine ? el("p", { className: "muted", textContent: seat.vm ? `Runs in the VM ${seat.vm}` : `Runs on ${seat.machine}` }) : null),
     el("div", { className: "row" },
@@ -1085,8 +1111,14 @@ function listen() {
     timer = setTimeout(act(refresh), 150);
   };
   events.addEventListener("agent", ({ data }) => {
-    if (data !== live.seat || !space.shown().includes("team") || drawing) return;
-    drawing = setTimeout(act(async () => { drawing = null; await loadAgent(); render(); }), 200);
+    const { seat: name, ...now } = JSON.parse(data);
+    const seat = state?.seats.find((s) => s.name === name);
+    if (!seat?.vm) return;
+    const changed = seat.agent?.state !== now.state || seat.agent?.doing !== now.doing;
+    seat.agent = now;
+    const open = name === live.seat && space.shown().includes("team");
+    if ((!changed && !open) || drawing) return;
+    drawing = setTimeout(act(async () => { drawing = null; if (space.shown().includes("team")) await loadAgent(); render(); }), 200);
   });
   events.onerror = () => say("Lost the connection to the board. Trying again.");
 }
