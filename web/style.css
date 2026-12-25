@@ -549,3 +549,16 @@ dialog > * + * { margin-top: 14px; }
 .assignee { display: flex; align-items: center; gap: 10px; } .assignee p { margin: 0; }
 .answer { display: flex; gap: 8px; align-items: end; margin-top: 10px; }
 .answer textarea { flex: 1; min-width: 0; min-height: 38px; max-height: 30vh; resize: none; field-sizing: content; }
+.watch { display: block; font-size: 13px; }
+#t-until { flex: 0 0 auto; width: auto; }
+#t-until[hidden] { display: none; }
+/* While an agent works its message keeps one size, whatever it writes. */
+.message.in-work .bubble { width: 100%; }
+.in-work p.latest { margin-top: 8px; color: var(--muted); font-size: 14px; line-height: 22px; white-space: nowrap; }
+.in-work .runs { height: 32px; }
+.in-work .runs.none { visibility: hidden; }
+.in-work .writing { display: none; }
+.in-work .thinking[open] ~ .writing { display: block; }
+.in-work .under { min-height: 26px; }
+.in-work .latest, .in-work .runs { cursor: pointer; }
+.in-work .latest:hover { color: var(--text); }

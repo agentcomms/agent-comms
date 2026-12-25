@@ -308,6 +308,14 @@ CREATE INDEX needs_task ON needs (task_id, id);
 -- What a task is about in plain words, for the leader. The body holds the details for the agents.
 ALTER TABLE tasks ADD COLUMN summary TEXT NOT NULL DEFAULT '';
 `,
+  `
+-- A pull request or issue that the board watches: what it must become, and how it stood last. Empty when there is none.
+ALTER TABLE needs ADD COLUMN link TEXT NOT NULL DEFAULT '';
+ALTER TABLE needs ADD COLUMN until TEXT NOT NULL DEFAULT '';
+ALTER TABLE needs ADD COLUMN standing TEXT NOT NULL DEFAULT '';
+-- How the pull request of the task itself stood last.
+ALTER TABLE tasks ADD COLUMN link_standing TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

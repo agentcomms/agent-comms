@@ -26,6 +26,9 @@ const HELP = `Agents:
   submit T-3 --note "how you checked it" [--branch NAME --commit ID]
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
+  need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
+                            the board watches this pull request or issue on GitHub, and wakes you when it gets there.
+                            rejected: closed without a merge, or marked as invalid. failed: also when its checks fail
   met N-1 --note "where you saw it"        it is there now [--undo]
   block T-3 --as decision --note "the question"      someone must decide
   block T-3 --as problem --note "what does not work"
@@ -76,6 +79,7 @@ const options = {
   commit: { type: "string" },
   note: { type: "string" },
   link: { type: "string" },
+  until: { type: "string" },
   body: { type: "string" },
   summary: { type: "string" },
   to: { type: "string" },
@@ -255,7 +259,7 @@ async function run(): Promise<unknown> {
     case "step":
       return act("step", { id: first, title: second });
     case "need":
-      return act("need", { id: first, title: second, met: words(flags.note) });
+      return act("need", { id: first, title: second, met: words(flags.note), link: flags.link, until: flags.until });
     case "met":
       return act("met", { id: first, note: words(flags.note), done: !flags.undo });
     case "tick":

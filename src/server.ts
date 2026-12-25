@@ -224,6 +224,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
       page: pageVersion(),
+      watches: true,
       seats: board.seats().map((seat) => ({ ...seat, role_text: board.roleText(seat.name), unread: board.unread(seat.name), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),

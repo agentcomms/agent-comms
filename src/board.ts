@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { place } from "./github.ts";
+import type { Standing } from "./github.ts";
 import { BoardError } from "./error.ts";
 import { cleanPath, EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, within } from "./files.ts";
 import { overlaps } from "./paths.ts";
@@ -48,6 +50,7 @@ type TaskRow = {
   blocked_why: string;
   blocked_as: string;
   summary: string;
+  link_standing: string;
   closed_as: string;
   closed_by: string | null;
   closed_why: string;
@@ -79,7 +82,7 @@ type TaskRow = {
   updated_at: number;
 };
 export type Vm = Design & { name: string; address: string; state: "offline" | "ready"; note: string; since: number; problem: string | null; programs_note: string; label: string };
-type NeedRow = { id: number; task_id: number; title: string; created_by: string; created_at: number; met_by: string | null; met_at: number | null; met_how: string };
+type NeedRow = { id: number; task_id: number; title: string; created_by: string; created_at: number; met_by: string | null; met_at: number | null; met_how: string; link: string; until: string; standing: string };
 export type OutputKind = "you" | "board" | "agent" | "thought" | "tool" | "plan" | "note";
 export type OutputRow = { id: number; rev: number; at: number; kind: OutputKind; title: string; status: string; text: string };
 export type KeyKind = "github" | "mistral";
@@ -110,6 +113,14 @@ const NAME = /^[a-z][a-z0-9-]{0,30}$/;
 const ENDS = { already_done: "already done", not_possible: "not possible", not_needed: "not needed" };
 /** Why a task is blocked, in words that follow its number. What it only waits for is a need or another task, and finished work is closed. */
 const BLOCKS = { decision: "needs a decision", problem: "is stuck", stopped: "is stopped" };
+/** What a watched pull request must become: the words for it, and how it stands then. */
+const UNTIL: Record<string, { words: string; good: Standing[]; never: Standing[] }> = {
+  merged: { words: "is merged", good: ["merged"], never: ["closed", "invalid"] },
+  rejected: { words: "is turned down", good: ["closed", "invalid"], never: ["merged"] },
+  failed: { words: "fails its checks or is turned down", good: ["failing", "closed", "invalid"], never: ["merged"] },
+  decided: { words: "is merged or turned down", good: ["merged", "closed", "invalid"], never: [] },
+};
+const STANDS: Record<Standing, string> = { open: "is still open", failing: "fails its checks", merged: "is merged", closed: "was closed without a merge", invalid: "is marked as invalid", unseen: "cannot be found on GitHub, or the key may not see it" };
 /** How long an agent may write on a task. People read it. */
 const BRIEF = { reason: 240, summary: 400, comment: 500, evidence: 1500 };
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
@@ -1464,7 +1475,7 @@ export class Board {
       closed: task.closed_as ? { as: task.closed_as, by: task.closed_by, why: task.closed_why } : null,
       assignee: task.assignee,
       owner: task.owner,
-      needs: this.needsOf(id).map((n) => ({ id: `N-${n.id}`, title: n.title, by: n.created_by, met: n.met_at !== null, how: n.met_how })),
+      needs: this.needsOf(id).map((n) => ({ id: `N-${n.id}`, title: n.title, by: n.created_by, met: n.met_at !== null, how: n.met_how, ...(n.link ? { link: n.link, until: UNTIL[n.until]!.words, stands: n.standing ? STANDS[n.standing as Standing] : null } : {}) })),
       paths: JSON.parse(task.paths) as string[],
       depends_on: (JSON.parse(task.depends_on) as number[]).map(taskRef),
       commit: task.commit_id,
@@ -1700,18 +1711,73 @@ export class Board {
     return task;
   }
   /** Adds what must be there before a task can start. With `met` it is there already, and that says where. */
-  addNeed(actor: Actor, input: { id?: unknown; title?: unknown; met?: unknown }) {
-    const title = text(input.title, "title", BRIEF.reason);
+  addNeed(actor: Actor, input: { id?: unknown; title?: unknown; met?: unknown; link?: unknown; until?: unknown }) {
+    const link = webLink(input.link) ?? "";
+    const until = link ? String(input.until || "merged") : "";
+    const where = place(link);
+    if (link && !where) throw new BoardError("The board can watch a pull request or an issue on GitHub: --link https://github.com/OWNER/NAME/pull/12");
+    if (link && !Object.hasOwn(UNTIL, until)) throw new BoardError("Say what it must become: --until merged, rejected (closed, or marked as invalid), failed (its checks fail, or it is rejected) or decided (merged or rejected).");
+    if (!link && input.until) throw new BoardError("Give the link of the pull request too: --link URL.");
+    const title = where && !input.title ? `PR ${where.number} ${UNTIL[until]!.words}` : text(input.title, "title", BRIEF.reason);
     const how = optional(input.met, "met");
     brief(actor, how, BRIEF.reason);
     return this.change(() => {
       const id = ref(input.id, "T");
       const task = this.canPrepare(actor, id);
-      const need = `N-${this.get<{ id: number }>("INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
-        id, title, actor.name, this.now(), how ? actor.name : null, how ? this.now() : null, how ?? "")!.id}`;
+      const need = `N-${this.get<{ id: number }>("INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how, link, until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        id, title, actor.name, this.now(), how ? actor.name : null, how ? this.now() : null, how ?? "", link, until)!.id}`;
       this.log(actor.name, "task.need_added", { id: taskRef(id), title, ...(how ? { note: how } : {}) });
-      if (!how) this.tell(actor, id, `${taskRef(id)} waits until this is there: ${title}`, [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)]);
+      if (!how) this.tell(actor, id, `${taskRef(id)} waits until this is there: ${title}${link ? `. The board watches ${link} and tells you.` : ""}`, [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)]);
       return { need, title, met: how !== null };
+    });
+  }
+  /** The links to look at on GitHub, and the member whose key can see them. */
+  watched(): { link: string; checks: boolean; member: string | null }[] {
+    const found = new Map<string, { link: string; checks: boolean; member: string | null }>();
+    const add = (link: string, checks: boolean, member: string | null) => {
+      const old = found.get(link);
+      found.set(link, { link, checks: checks || !!old?.checks, member: old?.member ?? member });
+    };
+    const known = new Set(this.names("coordinator"));
+    const keeper = (task: TaskRow, by: string) => task.owner ?? task.assignee ?? (this.get("SELECT 1 FROM seats WHERE name = ?", by) ? by : [...known][0] ?? null);
+    for (const need of this.all<NeedRow>("SELECT n.* FROM needs n JOIN tasks t ON t.id = n.task_id WHERE n.link <> '' AND n.met_at IS NULL AND t.status NOT IN ('done', 'cancelled') ORDER BY n.id")) {
+      add(need.link, need.until === "failed", keeper(this.task(need.task_id), need.created_by));
+    }
+    for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' AND link IS NOT NULL AND link_standing NOT IN ('merged') ORDER BY id")) {
+      if (place(task.link!)) add(task.link!, false, keeper(task, task.created_by));
+    }
+    return [...found.values()];
+  }
+  /** What GitHub says about a link now. The agents hear it when it changes something for them. */
+  sawLink(link: string, standing: Standing): void {
+    const needs = this.all<NeedRow>("SELECT * FROM needs WHERE link = ? AND met_at IS NULL", link).filter((n) => {
+      // Whether its checks fail is looked at for some only.
+      return n.standing !== standing && !["done", "cancelled"].includes(this.task(n.task_id).status);
+    });
+    const tasks = this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' AND link = ? AND link_standing <> ?", link, standing);
+    if (!needs.length && !tasks.length) return;
+    this.change(() => {
+      for (const need of needs) {
+        const task = this.task(need.task_id);
+        const [name, until, says] = [taskRef(task.id), UNTIL[need.until]!, `${link} ${STANDS[standing]}`];
+        const good = until.good.includes(standing);
+        this.run("UPDATE needs SET standing = ?1, met_by = CASE WHEN ?2 THEN 'board' END, met_at = CASE WHEN ?2 THEN ?3 END, met_how = CASE WHEN ?2 THEN ?4 ELSE '' END WHERE id = ?5", standing, good ? 1 : 0, this.now(), good ? `GitHub: it ${STANDS[standing]}` : "", need.id);
+        const to = [task.owner ?? task.assignee, ...this.leadersOf(task)];
+        if (good) {
+          this.log("board", "task.need_met", { id: name, title: need.title });
+          const left = this.waitsFor(task);
+          this.tell(BOARD, task.id, `${says}. ${name} waited for that. ${left.length ? `It still waits: ${left.join("; ")}.` : "It waits for nothing more."}`, to);
+        } else if (until.never.includes(standing)) {
+          this.tell(BOARD, task.id, `${says}. ${name} waits until it ${until.words}, and that will not happen now. ${standing === "merged" ? `If the work is there already, close ${name} --as already-done.` : `Change the plan, or ask the leader: block ${name} --as decision.`}`, to);
+        } else if (standing === "unseen") this.tell(BOARD, task.id, `${says}. So the board cannot tell when ${name} can go on. Check the link and the key.`, to);
+      }
+      for (const task of tasks) {
+        this.run("UPDATE tasks SET link_standing = ? WHERE id = ?", standing, task.id);
+        const name = taskRef(task.id);
+        const to = [task.owner, ...this.leadersOf(task), ...this.prFor(task.owner)];
+        if (standing === "merged") this.tell(BOARD, task.id, `The pull request of ${name} is merged: ${link}. PR author or coordinator: finish it with done ${name}.`, to);
+        else if (["closed", "invalid"].includes(standing)) this.tell(BOARD, task.id, `The pull request of ${name} ${STANDS[standing]}: ${link}. Find out why, then send it back with reject ${name} --note "...", or close ${name}.`, to);
+      }
     });
   }
   meetNeed(actor: Actor, input: { id?: unknown; note?: unknown; done?: unknown }) {
@@ -1723,7 +1789,7 @@ export class Board {
       const task = this.canPrepare(actor, need.task_id);
       const met = input.done !== false;
       if (met && !how && actor.role !== "leader") throw new BoardError("Say in the note where you saw that it is there: --note \"...\".");
-      this.run("UPDATE needs SET met_by = ?, met_at = ?, met_how = ? WHERE id = ?", met ? actor.name : null, met ? this.now() : null, met ? how ?? "" : "", need.id);
+      this.run("UPDATE needs SET met_by = ?, met_at = ?, met_how = ?, standing = '' WHERE id = ?", met ? actor.name : null, met ? this.now() : null, met ? how ?? "" : "", need.id);
       this.log(actor.name, met ? "task.need_met" : "task.need_unmet", { id: taskRef(task.id), title: need.title, ...(how ? { note: how } : {}) });
       const left = this.waitsFor(task);
       this.tell(actor, task.id, `${met ? "There now" : "Not there after all"}: ${need.title}.${left.length ? ` ${taskRef(task.id)} still waits: ${left.join("; ")}.` : ` ${taskRef(task.id)} waits for nothing more.`}`, [task.owner ?? task.assignee]);
@@ -1924,7 +1990,7 @@ export class Board {
           if (actor.role === "dev") throw new BoardError("The PR author, the coordinator or the leader adds the pull request.");
           if (task.status !== "approved") throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
           const link = webLink(text(input.link, "link"));
-          this.set(id, "approved", { link });
+          this.set(id, "approved", { link, link_standing: "" });
           this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, [task.owner, ...coordinators()]);
           break;
         }

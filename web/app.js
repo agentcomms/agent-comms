@@ -144,8 +144,8 @@ function render() {
   for (const view of space.shown()) {
     const { side, main } = panes[view];
     redraw(side, view, VIEWS[view].side);
-    // A redraw would drop the text that is selected in a message, so it waits.
-    held = view === "chat" && main.dataset.subject === VIEWS.chat.subject() && Boolean(citable());
+    // A redraw would drop the text that is selected in a message, or take away what is being clicked, so it waits.
+    held = view === "chat" && main.dataset.subject === VIEWS.chat.subject() && (pressing || Boolean(citable()));
     if (held) continue;
     redraw(main, VIEWS[view].subject(), VIEWS[view].main);
   }
@@ -195,11 +195,14 @@ document.addEventListener("selectionchange", offerCite);
 document.addEventListener("scroll", offerCite, true);
 document.addEventListener("pointerdown", (event) => {
   if (citeButton.contains(event.target)) return;
-  pressing = true;
+  pressing = Boolean(event.target.closest?.(".bubble"));
   // What a button changes must show at once.
   if (event.target.closest?.("button, summary")) getSelection().removeAllRanges();
 }, true);
-for (const over of ["pointerup", "pointercancel"]) document.addEventListener(over, () => { pressing = false; setTimeout(offerCite); }, true);
+const released = () => { pressing = false; setTimeout(offerCite); };
+for (const over of ["pointerup", "pointercancel"]) document.addEventListener(over, released, true);
+// Browsers do not always tell that a scroll bar was let go.
+document.addEventListener("pointermove", (event) => { if (pressing && !event.buttons) released(); }, true);
 /** Shows a view with a change to what it displays. */
 const go = (view, change = () => {}) => act(async () => {
   await change();
@@ -322,18 +325,22 @@ function atWork(seat) {
   return [mark(known ?? BRAIN, "", true), el("span", { className: "at-work", textContent: known ? condition(seat).more : `Working${seat.task ? ` on ${seat.task}` : ""}` }),
     inStep(el("span", { className: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))];
 }
-/** The last thing it said on the way, or else the end of its thoughts, and the newest command of this turn. Both stay until something newer comes, so nothing jumps. */
-function latest(thinking) {
-  const update = thinking?.steps.findLast((step) => step.text)?.text;
-  const thought = thinking?.steps.at(-1)?.thoughts.split(/\n{2,}/).at(-1) ?? "";
+/** The fold of an agent at work that has no thoughts to show yet. */
+const noThoughts = (seat) => el("details", { id: "o-work", className: "thinking" }, el("summary", {}, ...atWork(seat)), el("div", { className: "steps-in" }, el("p", { textContent: "No thoughts to show yet." })));
+/** One line of what it said or thought last, and one of its newest command. Both lines are always there, so the message keeps its size while the agent works. The whole text is under Thinking. */
+function latest(thinking, writes = null) {
+  const said = writes ?? thinking?.steps.findLast((step) => step.text)?.text;
+  const thought = thinking?.steps.at(-1)?.thoughts.trim().split(/\n{2,}/).at(-1) ?? "";
   const rows = [...live.rows.values()].sort((a, b) => a.id - b.id);
   const tool = rows.slice(rows.findLastIndex((row) => row.kind === "you" || row.kind === "board") + 1).findLast((row) => row.kind === "tool");
   const over = tool && ["completed", "failed", "stopped"].includes(tool.status);
   const runs = tool ? describe(tool.title) : null;
-  return [update ? el("div", { className: "latest still" }, formatted(update, links))
-    : thought ? el("p", { className: "latest muted", textContent: thought.length > 300 ? `...${thought.slice(-300).replace(/^\S*\s/, "")}` : thought }) : null,
-  runs ? el("p", { className: "doing runs" }, mark("\u{1F527}", over ? "Its last command" : "Running", !over), el("span", { className: "words", textContent: runs.words }), runs.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
-    over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))) : null];
+  const line = named(short((said || thought).replace(/[`*#>]/g, ""), 300));
+  // Selecting a part of it is not a click.
+  const unfold = (event) => { if (getSelection().isCollapsed) { const fold = event.currentTarget.parentElement.querySelector(".thinking"); fold.open = !fold.open; } };
+  return [el("p", { className: "latest cut", title: "Show all of it", textContent: line || "\u00a0", onclick: unfold }),
+    el("p", { className: `doing runs ${runs ? "" : "none"}`, onclick: unfold }, mark("\u{1F527}", over ? "Its last command" : "Running", Boolean(runs) && !over), el("span", { className: "words", textContent: runs?.words ?? "No command yet" }), runs?.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
+      !runs || over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })))];
 }
 const dot = (seat) => {
   const { word, more, picture } = condition(seat);
@@ -971,6 +978,16 @@ function closeAs(t) {
     el("option", { value: "", textContent: "Close as..." }), ...Object.entries(ENDS).map(([value, textContent]) => el("option", { value, textContent })));
   return node;
 }
+/** The link of a pull request or an issue in a text. The board can watch that. */
+const prLink = (words) => /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+[^\s]*/.exec(words)?.[0] ?? null;
+const showUntil = () => { $("t-until").hidden = !state.watches || !prLink($("t-need").value); };
+/** What a pull request must become. It shows when there is a link to one. */
+function untilPick() {
+  const node = select("t-until", ["merged", "rejected", "failed", "decided"], { merged: "until it is merged", rejected: "until it is closed or invalid", failed: "until it fails its checks", decided: "until it is merged or closed" }, "merged");
+  node.setAttribute("aria-label", "What must happen to it");
+  node.hidden = !prLink($("t-need")?.value ?? "");
+  return node;
+}
 /** Who has the task and whether they started, and a way to give it to someone else. */
 function assigneePart(t, people, move) {
   const who = t.owner ?? t.assignee;
@@ -1054,10 +1071,18 @@ function taskParts(t) {
           ...t.depends_on.map((id) => el("p", { className: "need" }, taskOf(id)?.status === "done" ? "\u2705" : "\u23F3", " ", ...rich(id))),
           ...(t.needs ?? []).map((n) => el("label", { className: "choice" },
             el("input", { type: "checkbox", checked: n.met, disabled: isClosed, onchange: (event) => change("met", { id: n.id, done: event.target.checked })() }),
-            el("span", {}, ...rich(n.title), n.how ? el("span", { className: "muted" }, " ", ...rich(n.how)) : null), el("span", { className: "muted", textContent: n.met ? "There" : "Not there yet" }))),
+            el("span", {}, ...rich(n.title), n.how ? el("span", { className: "muted" }, " ", ...rich(n.how)) : null,
+              n.link ? el("span", { className: "watch muted" }, web(n.link, n.link.replace("https://github.com/", "")), n.met ? null : ` ${n.stands ?? "is being looked up"}. The board waits until it ${n.until}, and then tells the agents.`) : null),
+            el("span", { className: "muted", textContent: n.met ? "There" : "Not there yet" }))),
           t.depends_on.length || t.needs?.length ? null : el("p", { className: "muted", textContent: "Nothing" }),
-          isClosed ? null : el("form", { className: "row nowrap", onsubmit: act(async () => { await call("need", { id: t.id, title: $("t-need").value }); clear("t-need"); await refresh(); }) },
-            field("input", "t-need", "", { required: true, maxLength: 240, placeholder: "Such as a pull request that must be merged", "aria-label": "Needed first" }), el("button", { textContent: "Add" }))),
+          isClosed ? null : el("form", { className: "row nowrap", onsubmit: act(async () => {
+            const words = $("t-need").value;
+            const link = state.watches ? prLink(words) : null;
+            await call("need", { id: t.id, title: link ? words.replace(link, "").trim() : words, ...(link ? { link, until: $("t-until").value } : {}) });
+            clear("t-need");
+            await refresh();
+          }) },
+            field("input", "t-need", "", { required: true, maxLength: 400, placeholder: state.watches ? "Paste the link of a pull request, or write what must be there" : "Such as a pull request that must be merged", "aria-label": "Needed first", oninput: showUntil }), untilPick(), el("button", { textContent: "Add" }))),
         t.summary || t.created_by !== "leader" || t.checks ? el("details", { id: "t-details", className: "details" }, el("summary", { textContent: "Details for the agents" }), el("div", { className: "stack" },
           t.summary || t.created_by !== "leader" ? part("What to do", text(t.body)) : null, t.checks ? part("Done when", text(t.checks)) : null)) : null,
         goal ? null : part("Steps",
@@ -1534,7 +1559,8 @@ function outputRow(row, seat = null) {
   if (row.kind === "thinking") {
     const thoughts = (text) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
     const updates = row.steps.filter((step) => step.text !== null);
-    return el("details", { id: `o-${row.id}`, className: "thinking" },
+    // The first thoughts take the place of an empty fold, open or not.
+    return el("details", { id: `o-${row.id}`, className: "thinking", open: Boolean(seat && $("o-work")?.open) },
       el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thinking" })]), el("span", { className: "cut", textContent: updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "" })),
       el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => (step.text !== null && !step.thoughts ? formatted(step.text, links)
         : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step.thoughts)))) : [thoughts(row.steps[0].thoughts)])));
@@ -1604,13 +1630,14 @@ function agentPage(seat) {
     // Nobody knows yet whether what it writes is its answer. So it stays grey, in the same place, until the agent is done.
     const thinking = parts.findLast((part) => part.own.kind === "thinking");
     const newest = parts.at(-1);
-    return said(seat.name, { rows: parts.map((part) => part.own.id).join(" ") }, busy && !thinking ? el("p", { className: "doing" }, ...atWork(seat)) : null, ...parts.map((part) => {
+    return said(seat.name, { rows: parts.map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
       const node = part.draw(part === thinking ? busy : null);
-      if (busy && part === newest && part !== thinking) node.classList.add("still");
+      // One line shows how it starts. The rest shows when Thinking is open, or when the agent is done.
+      if (busy && part.own.kind === "agent") node.classList.add("still", "writing");
       return node;
-    }), ...(busy ? latest(newest === thinking ? thinking.own : null) : []), underIt(seat.name, at, answer));
+    }), ...(busy ? latest(thinking?.own, newest.own.kind === "agent" ? newest.own.text : null) : []), underIt(seat.name, at, answer));
   });
-  if (working && !shown) talk.push(said(seat.name, {}, el("p", { className: "doing" }, ...atWork(seat)), ...latest()));
+  if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest()));
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });

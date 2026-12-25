@@ -10,7 +10,9 @@ import { machines } from "./machines.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
 import { openVibe, startVms } from "./vms.ts";
+import { unseal } from "./secret.ts";
 import { startWaker } from "./waker.ts";
+import { startWatcher } from "./watcher.ts";
 
 /** With --open, for the double-click file: show the page in the browser. */
 function showPage(port: number, key: string): void {
@@ -52,6 +54,7 @@ const stopWaker = startWaker(board, {
 }, { browseMinutes, cli });
 const vms = startVms(board, { openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
 const stopKeeper = keeper.start();
+const stopWatcher = startWatcher(board, unseal);
 showPage(server.port, leaderKey);
 console.log(`agent-comms is running on http://127.0.0.1:${server.port}`);
 console.log("Your link: node src/cli.ts open");
@@ -63,6 +66,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     closing = true;
     stopWaker();
     stopKeeper();
+    stopWatcher();
     vms.stop();
     agents.closeAll();
     await server.close();
