@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -17,6 +18,8 @@ type Input = Record<string, unknown>;
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; onChange(listener: () => void): void };
 export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper };
 
+/** Changes when a file of the web page does, so that an open page can say that it is an old one. */
+const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
 const PAGES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html"],
   "/app.js": ["app.js", "text/javascript"],
@@ -216,6 +219,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     history: (_, input) => board.history(String(input.place)),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
+      page: pageVersion(),
       seats: board.seats().map((seat) => ({ ...seat, role_text: board.roleText(seat.name), unread: board.unread(seat.name), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),

@@ -115,9 +115,12 @@ const space = workspace($("space"), {
 });
 if (!alone) for (const [view, { bar }] of Object.entries(panes)) space.draggable(bar, view);
 
+/** The version of this page. The board may have a newer one by now. */
+let opened;
 async function refresh() {
   const before = state;
   state = await call("state");
+  opened ??= state.page;
   for (const vm of state.vms) if (vm.state === "ready" && before?.vms.some((old) => old.name === vm.name && old.fresh)) say(`${vmTitle(vm.name)} is ready.`);
   const shown = space.shown();
   if (shown.includes("chat")) {
@@ -216,6 +219,7 @@ function drawBar() {
       el("button", { className: "tool", title: `Open ${title} in a window`, "aria-label": `Open ${title} in a window`, "aria-pressed": space.isFloating(view), onclick: () => space.float(view) }, icon("window"))))),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
+      state.page !== opened ? el("button", { id: "newer", className: "main", title: "This page has changed since you opened it", textContent: "Update page", onclick: () => location.reload() }) : null,
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
         event.target.value = "";
