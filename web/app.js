@@ -1040,7 +1040,10 @@ function taskParts(t) {
         ...(t.summary ? [part("In short", text(t.summary))] : t.created_by === "leader" ? [part("What to do", text(t.body))]
           : [part("In short", el("p", { className: "muted", textContent: `${t.created_by} has not written this part yet.` }))]),
         goal || isClosed ? null : part("What blocks it", t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" },
-          el("strong", { textContent: `${blockName(t)}, ${t.blocked.by === "leader" ? "by you" : `says ${t.blocked.by}`}` }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : el("p", { className: "muted", textContent: "Nothing" })),
+          el("strong", { textContent: `${blockName(t)}, ${t.blocked.by === "leader" ? "by you" : `says ${t.blocked.by}`}` }), el("p", {}, ...rich(t.blocked.why || "No reason given")),
+          el("div", { className: "answer" }, field("textarea", "t-answer", "", { rows: 1, "aria-label": "Message with the unblock", placeholder: t.blocked.as === "decision" ? "Your answer" : "Message to the agents (optional)" }),
+            // What stands in the comment box goes along too, so that nothing typed is lost.
+            move("unblock", "Unblock", true, () => ({ note: [$("t-answer").value.trim(), $("t-note").value.trim()].filter(Boolean).join("\n\n") }))))) : el("p", { className: "muted", textContent: "Nothing" })),
         goal ? part("Tasks", inGoal(t.id).length ? el("div", {}, ...inGoal(t.id).reverse().map((c) => item(`${c.id} ${c.title}`, false, () => showTask(c.id), { after: el("span", { className: "muted", textContent: statusName(c) }) }))) : el("p", { className: "muted", textContent: "The coordinator has not split it yet." })) : null,
         goal ? null : part("Needed first",
           ...t.depends_on.map((id) => el("p", { className: "need" }, taskOf(id)?.status === "done" ? "\u2705" : "\u23F3", " ", ...rich(id))),

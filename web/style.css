@@ -547,3 +547,5 @@ dialog > * + * { margin-top: 14px; }
 .cut-5 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
 .link[data-task], .link[data-glimpse] { display: inline; white-space: normal; text-align: left; }
 .assignee { display: flex; align-items: center; gap: 10px; } .assignee p { margin: 0; }
+.answer { display: flex; gap: 8px; align-items: end; margin-top: 10px; }
+.answer textarea { flex: 1; min-width: 0; min-height: 38px; max-height: 30vh; resize: none; field-sizing: content; }
