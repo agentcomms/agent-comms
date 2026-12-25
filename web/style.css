@@ -249,6 +249,8 @@ legend { font-weight: 500; padding: 0 4px; }
 .output > * { flex: none; }
 .out .prose { max-width: 90ch; }
 .out.you { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 12px; background: var(--hover); }
+.out.unread { border: 1px dashed var(--line); background: none; }
+.out.unread .row { margin-top: 8px; }
 .out.plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .tool-row summary { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-weight: 400; font-size: 13.5px; list-style: none; }
 .tool-row .box { margin-top: 4px; }
@@ -321,8 +323,8 @@ dialog > * + * { margin-top: 14px; }
 .pick select { width: auto; max-width: 190px; padding: 4px 6px; border: 0; background: none; color: inherit; font-size: 13px; field-sizing: content; }
 .pick option { background: var(--raised); color: var(--text); }
 .adds { display: flex; align-items: center; justify-content: space-between; }
-#others { margin-top: 10px; }
-#others summary { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 13px; cursor: pointer; }
+.others { margin-top: 10px; }
+.others summary { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 13px; cursor: pointer; }
 @container (max-width: 860px) {
   .talk.with-panel { grid-template-columns: minmax(0, 1fr); }
   .talk.with-panel > .main-part { display: none; }

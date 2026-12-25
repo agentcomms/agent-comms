@@ -985,6 +985,7 @@ export class Board {
       role_instructions: this.roleText(name),
       your_instructions: seat.instructions,
       your_memory: this.memoryOf(name),
+      github: this.sealedKeys(name).github ? "You have a key. git and gh use it by themselves, with https links." : "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, on your page under Agents. Do not run gh auth login, and do not use SSH links.",
       your_history: this.fileRows().filter((f) => within(f.path, historyFolder(name))).map((f) => f.path),
       team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
       current_task: task ? this.showTask(task.id, true) : null,

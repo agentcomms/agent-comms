@@ -79,6 +79,26 @@ test("messages wait for the turn to end, and a turn can be interrupted", async (
   }
 });
 
+test("a waiting message can be taken back, or be read at once", async () => {
+  const { board, agents, ready, idle, until } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hang"));
+    await until(() => agents.of("dev-a").state === "busy");
+    for (const text of ["one", "two", "three"]) await agents.send("dev-a", you(text));
+    const [one, two, three] = agents.unread("dev-a");
+    assert.deepEqual([one!.text, two!.text, three!.text], ["one", "two", "three"]);
+    agents.unsend("dev-a", one!.id);
+    assert.throws(() => agents.unsend("dev-a", one!.id), /already read/);
+    agents.sendNow("dev-a", three!.id);
+    await idle();
+    assert.deepEqual(board.output({ seat: "dev-a" }).filter((r) => r.kind === "you").map((r) => r.text), ["hang", "three", "two"]);
+    assert.throws(() => agents.sendNow("dev-a", three!.id), /already read/);
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("a chosen model stays after a restart, in the same conversation", async () => {
   const { board, agents, ready, said, idle, started } = setup();
   ready();

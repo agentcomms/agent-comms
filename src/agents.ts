@@ -30,7 +30,8 @@ type Live = {
   /** Closed on purpose, so the end of its turn is not a failure. */
   stopped: boolean;
 };
-type Said = { kind: "you" | "board"; text: string };
+type Said = { kind: "you" | "board"; text: string; id?: number; /** It interrupted the turn before it. */ cutIn?: boolean };
+const CUT_IN = "\n\n[agent-comms board] The leader interrupted you to say this. Act on it, then go on with what you were doing, unless this changes it.";
 
 const WORK = "/home/agent/src";
 const OFF: AgentStatus = { state: "off", since: 0, waiting: 0, doing: "", options: [], used: 0, size: 0 };
@@ -63,6 +64,7 @@ export class Agents {
   private readonly status = new Map<string, AgentStatus>();
   private readonly text = new Map<string, { kind: OutputKind; key: string | null; text: string; timer: NodeJS.Timeout }>();
   private readonly queue = new Map<string, Said[]>();
+  private count = 0;
   private readonly listeners = new Set<(seat: string) => void>();
   /** The first messages of agents that wait until their VM is up. */
   private readonly briefs = new Map<string, string>();
@@ -238,6 +240,7 @@ export class Agents {
   /** Gives the agent a message. It returns once the agent has it, not when the work is done. */
   async send(seat: string, said: Said): Promise<void> {
     this.mustReach(seat);
+    said.id = ++this.count;
     this.queue.set(seat, [...(this.queue.get(seat) ?? []), said]);
     this.tell(seat);
     const live = await this.connect(seat).catch((error) => {
@@ -253,7 +256,7 @@ export class Agents {
     if (!said) return;
     this.write(seat, said.kind, null, said.text);
     this.set(seat, { state: "busy" });
-    live.acp.request("session/prompt", { sessionId: live.session, prompt: [{ type: "text", text: said.text }] }).then(
+    live.acp.request("session/prompt", { sessionId: live.session, prompt: [{ type: "text", text: said.text + (said.cutIn ? CUT_IN : "") }] }).then(
       ({ stopReason }) => {
         if (stopReason === "cancelled") this.write(seat, "note", null, "Interrupted.");
         else if (stopReason && stopReason !== "end_turn") this.write(seat, "note", null, `The agent stopped: ${String(stopReason).replaceAll("_", " ")}.`);
@@ -277,6 +280,26 @@ export class Agents {
         else this.pump(seat, live);
       }
     });
+  }
+  /** What the leader wrote that the agent has not read yet. */
+  unread(seat: string): { id: number; text: string }[] {
+    return (this.queue.get(seat) ?? []).filter((said) => said.kind === "you").map(({ id, text }) => ({ id: id!, text }));
+  }
+  /** Takes a waiting message back. */
+  unsend(seat: string, id: number): void {
+    const queue = this.queue.get(seat) ?? [];
+    if (!queue.some((said) => said.id === id)) throw new BoardError(`${seat} has already read it.`);
+    this.queue.set(seat, queue.filter((said) => said.id !== id));
+    this.tell(seat);
+  }
+  /** Vibe cannot take a message during a turn, so the turn ends first. The conversation goes on with the message. */
+  sendNow(seat: string, id: number): void {
+    const said = this.queue.get(seat)?.find((one) => one.id === id);
+    if (!said) throw new BoardError(`${seat} has already read it.`);
+    this.queue.set(seat, [said, ...this.queue.get(seat)!.filter((one) => one !== said)]);
+    if (this.of(seat).state !== "busy") return;
+    said.cutIn = true;
+    this.interrupt(seat);
   }
   private async flush(seat: string): Promise<void> {
     try {

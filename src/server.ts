@@ -178,10 +178,12 @@ export async function startServer(board: Board, options: ServerOptions) {
       if (!seat.thread_id && !board.agentOf(seat.name).session) throw new BoardError(`Start ${seat.name} first.`);
       await running().send(seat.name, { kind: "you", text: words });
     },
+    agent_send_now: (_, input) => running().sendNow(board.seat(String(input.seat)).name, Number(input.id)),
+    agent_unsend: (_, input) => running().unsend(board.seat(String(input.seat)).name, Number(input.id)),
     agent_interrupt: (_, input) => running().interrupt(board.seat(String(input.seat)).name),
     agent_restart: (actor, input) => running().restart(board.restarted(actor, input)),
     agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
-    agent_output: (_, input) => ({ rows: board.output(input), agent: agents?.of(board.seat(String(input.seat)).name) ?? null }),
+    agent_output: (_, input) => ({ rows: board.output(input), agent: agents ? { ...agents.of(board.seat(String(input.seat)).name), unread: agents.unread(board.seat(String(input.seat)).name) } : null }),
     agent_events: (_, input) => board.eventsOf(input),
     async vm(actor, input) {
       if (!options.machines) throw new BoardError("This board cannot manage VMs.");

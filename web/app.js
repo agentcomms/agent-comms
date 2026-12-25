@@ -270,8 +270,9 @@ function chatSide() {
     }), ["Add an agent", () => addMember(!state.seats.length)]),
     group("Channels", [...state.channels.map((c) => talk(`#${c.name}`, `# ${c.name}`)),
       ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])], ["New channel", newChannel]),
-    others.length ? el("details", { id: "others", open: others.includes(chat.place) }, el("summary", {}, "Other conversations", count(others.reduce((sum, id) => sum + unreadIn(id), 0), true)),
-      ...others.slice(0, 24).map((id) => talk(id, id.startsWith("task:") ? `${placeName(id)} ${taskOf(placeName(id))?.title ?? ""}` : placeName(id)))) : null);
+    ...[["about-tasks", "About tasks", "What was said about a task. Discuss in a task opens this", others.filter((id) => id.startsWith("task:"))], ["others", "Between agents", "What agents say to each other", others.filter((id) => !id.startsWith("task:"))]]
+      .map(([id, title, hint, places]) => (places.length ? el("details", { id, className: "others", open: places.includes(chat.place) }, el("summary", { title: hint }, title, count(places.reduce((sum, place) => sum + unreadIn(place), 0), true)),
+        ...places.slice(0, 24).map((place) => talk(place, place.startsWith("task:") ? `${placeName(place)} ${taskOf(placeName(place))?.title ?? ""}` : placeName(place)))) : null)));
 }
 function newChannel() {
   const name = el("input", { required: true, maxLength: 30, placeholder: "design" });
@@ -1159,10 +1160,25 @@ function agentPage(seat) {
     ...[...live.rows.values()].map((row) => [row.at, () => outputRow(row)]),
     ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
+  // Vibe reads a message only between two turns, so until then it stands here.
+  for (const { id, text } of agent.unread ?? []) {
+    const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
+    talk.push(el("div", { className: "out you unread" }, el("span", { className: "muted", textContent: "You, not read yet" }), el("div", { className: "prose" }, ...rich(text)),
+      el("div", { className: "row" },
+        agent.state === "busy" ? el("button", { className: "main", textContent: "Send now", title: "Interrupts what it does, so it reads this at once and then goes on", onclick: act(async () => { await call("agent_send_now", { seat: seat.name, id }); await refresh(); }) }) : null,
+        el("button", { textContent: "Edit", title: "Puts it back in the message box", onclick: act(async () => {
+          await call("agent_unsend", { seat: seat.name, id });
+          const box = $("message");
+          box.value = [box.value.trim(), text].filter(Boolean).join("\n\n");
+          await refresh();
+          $("message").focus();
+        }) }),
+        el("button", { className: "plain", textContent: "Delete", onclick: back }))));
+  }
   const now = condition(seat);
   const toggle = (panel, picture, title) => el("button", { className: "with-icon", "aria-pressed": chat.panel === panel, onclick: agentPanel(seat.name, chat.panel === panel ? "" : panel) }, icon(picture), title);
   const hint = !started ? `${seat.name} reads this once it has started` : seat.vm && !listens ? `${seat.name} reads this when it runs again`
-    : agent.waiting ? `${agent.waiting} waiting until it is done` : agent.state === "busy" ? "It reads this when it is done. Stop it to be sooner" : `Message ${seat.name}`;
+    : agent.state === "busy" ? "It reads this when it is done, or press Send now after you send it" : `Message ${seat.name}`;
   return [
     el("header", { className: "top" }, avatar(seat.name),
       el("div", { className: "grow" },
@@ -1401,6 +1417,7 @@ function githubGuide() {
     words("An agent does not use your own GitHub login. It needs a key to clone, push and open pull requests."),
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
+      row("td", "Coordinator", "Fine-grained, **Public repositories**. It only reads, so it needs no permissions. For a private repository: only that one, with **Contents: Read-only**"),
       row("td", "PR author, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
       row("td", "PR author, fork and original in one organization", "Fine-grained, both repositories. **Contents** and **Pull requests: Read and write**"),
       row("td", "PR author, original belongs to someone else", "Classic. A fine-grained key does not work there"),
