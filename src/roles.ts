@@ -8,6 +8,7 @@ const SHORT = `- The leader reads what you write, also in your chat. Write few w
   - Leave out commit IDs, checksums and message numbers, unless someone needs them.
   - Name a pull request, an issue or a file on GitHub by its full link and say in a few words what it is, such as: https://github.com/OWNER/NAME/pull/12 (adds the wheels). The leader has not read what you read.
   - Put longer details in a shared file only when someone needs them for their next step.
+- Do not wait with one long sleep: you would sleep on after the work is done. Give a slow command a long timeout and let it finish. If it must run in the background, keep its process number and wait for its end with: timeout 240 tail --pid=NUMBER -f /dev/null - which stops the moment it is done.
 - Do not collect proof of what you did, did not do, or cannot do, and write no file about it. One sentence is enough.
 - When an instruction does not fit, such as a pull request for a task without code, do not investigate it. Say so in one sentence to whoever gave it, and go on with your work.`;
 /** The text of the built-in roles. {name}, {boss} and {team} are filled in for each member. */
