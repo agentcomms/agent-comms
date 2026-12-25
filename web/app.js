@@ -304,7 +304,15 @@ function pictureForm(name) {
     el("div", { className: "faces" }, ...faces.map((one) => el("button", { type: "button", className: "avatar", "aria-pressed": one === now, "aria-label": one ? "Use this face" : "Use the face of the name", onclick: use("picture", () => ({ name, picture: one })) }, drawn(one, name))),
       el("button", { type: "button", textContent: "More", onclick: () => { offered.set(name, round + 1); render(); } })));
 }
-const mark = (picture, title = "", moving = false) => el("span", { className: `mark ${moving ? "moving" : ""}`, textContent: picture, title, "aria-hidden": "true" });
+const BRAIN = "\u{1F9E0}";
+const mark = (picture, title = "", moving = false) => inStep(el("span", { className: `mark ${moving ? "moving" : ""} ${moving && picture === BRAIN ? "brain" : ""}`, textContent: picture, title, "aria-hidden": "true" }));
+/** The page is drawn again with every new word. The clock keeps what moves from starting over each time. */
+function inStep(node) {
+  node.style.setProperty("--clock", `-${Date.now() % 16800}ms`);
+  return node;
+}
+/** What an agent does right now, inside its message. */
+const atWork = (seat) => [dot(seat), el("span", { className: "at-work", textContent: condition(seat).more || "Working" }), inStep(el("span", { className: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))];
 const dot = (seat) => {
   const { word, more, picture } = condition(seat);
   return mark(picture, [word, more].filter(Boolean).join(": "), word === "Working");
@@ -1264,7 +1272,8 @@ async function loadAgent() {
   }
   live.agent = agent;
 }
-function outputRow(row) {
+/** `seat` is given for the row that its agent works on right now. */
+function outputRow(row, seat = null) {
   if (row.kind === "tool") {
     const { words, command } = describe(row.title);
     // Only what is not simply finished gets a mark.
@@ -1281,9 +1290,9 @@ function outputRow(row) {
     const thoughts = (text) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
     const updates = row.steps.filter((step) => step.text !== null);
     // While it works, the newest update shows without opening anything.
-    const newest = row.last && updates.length ? updates.at(-1).text.replace(/[`*]/g, "").replace(/\s+/g, " ") : "";
+    const newest = seat && updates.length ? updates.at(-1).text.replace(/[`*]/g, "").replace(/\s+/g, " ") : "";
     return el("details", { id: `o-${row.id}`, className: "thinking" },
-      el("summary", {}, el("span", { textContent: "Thinking" }), el("span", { className: "cut", textContent: newest || (updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "") })),
+      el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thinking" })]), el("span", { className: "cut", textContent: newest || (updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "") })),
       el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => (step.text !== null && !step.thoughts ? formatted(step.text, links)
         : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step.thoughts)))) : [thoughts(row.steps[0].thoughts)])));
   }
@@ -1332,9 +1341,11 @@ function agentPage(seat) {
   // An agent that cannot listen now finds the message on the board as soon as it can.
   const listens = seat.vm && started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
   const deliver = (text, id) => (listens && !id ? call("agent_say", { seat: seat.name, text }) : call("post", { to: id ?? seat.name, text }));
+  const working = condition(seat).word === "Working";
+  let shown = false;
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken([...live.rows.values()]).map((row, i, rows) => ({ ...row, last: i === rows.length - 1 })).map((row) => [row.at, () => outputRow(row), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
+    ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => outputRow(row, busy), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
     ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
     // Its thinking and its answer share one bubble, which grows while it writes.
@@ -1342,11 +1353,15 @@ function agentPage(seat) {
     else if (all.at(-1)?.parts) all.at(-1).parts.push({ own, draw });
     else all.push({ at, parts: [{ own, draw }] });
     return all;
-  }, []).map(({ at, draw, parts }) => {
+  }, []).map(({ at, draw, parts }, i, all) => {
     if (!parts) return draw();
+    const busy = working && i === all.length - 1 ? seat : null;
+    shown ||= Boolean(busy);
     const answer = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
-    return said(seat.name, {}, ...parts.map((part) => part.draw()), underIt(seat.name, at, answer));
+    return said(seat.name, {}, ...parts.map((part, n) => part.draw(n === parts.length - 1 ? busy : null)),
+      busy && parts.at(-1).own.kind !== "thinking" ? el("p", { className: "doing" }, ...atWork(seat)) : null, underIt(seat.name, at, answer));
   });
+  if (working && !shown) talk.push(said(seat.name, {}, el("p", { className: "doing" }, ...atWork(seat))));
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
@@ -1384,8 +1399,7 @@ function agentPage(seat) {
         talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
           : empty(started ? "Nothing yet" : "Not started yet", started ? "" : "Once it runs, it joins the board by itself, and you see here what it does.",
             started || !seat.vm ? null : startButton(seat)),
-        // What it does right now, where the next words will appear.
-        now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
+        now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
       ...(chat.panel === "activity" ? [activityPanel(seat), splitter("beside")] : chat.panel === "commands" ? [commandsPanel(seat), splitter("beside")] : []))];
