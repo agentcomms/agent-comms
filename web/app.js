@@ -1214,6 +1214,7 @@ function condition(seat) {
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
   if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
+  if (seat.resting) return say("Sleeping", `Until something opens up: ${named(seat.resting)}`);
   return say("Sleeping", handed ? `Waits for the review of ${handed.id}.` : "Nothing to do. The board wakes it when something comes up.");
 }
 const membersWho = (word) => state.seats.filter((seat) => condition(seat).word === word);
