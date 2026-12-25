@@ -62,12 +62,13 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 
 ## Example
 
-A second board, apart from your own: its own port (47700), database, logins and VMs. A coordinator and two developers build a small web app on it, and share its code through the board, so it needs no GitHub key.
+A second board, apart from your own: its own port (47700), database, logins and VMs. A coordinator, two developers and a PR author build a small web app on it, in a GitHub repository of yours: a branch and a pull request for each task. You merge.
 
 1. `npm run example` starts the board. Set `AGENT_COMMS_HOME` to keep its data somewhere else than `data/example`.
-2. `npm run example:setup -- KEYFILE` adds the project, the team, its VMs and the goal. KEYFILE holds a Mistral key. Without it, the board uses the key you saved on its Keys page. You can run it again: it adds only what is missing.
+2. Make a private repository with a first commit, and a fine-grained GitHub token for that repository only: read and write for Contents and Pull requests.
+3. `npm run example:setup -- --repo LINK --github FILE --mistral FILE` adds the project, the team, its VMs and the goal. Each FILE holds a key. Leave them out if you saved the keys on the board's Keys page. You can run it again: it adds only what is missing.
 
-It needs the VM helper, and memory for three VMs.
+Open its page as `localhost`, not `127.0.0.1`, if your own board still runs an older version: they shared one login cookie. It needs the VM helper, and memory for four VMs.
 
 ## Work on it
 

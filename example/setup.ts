@@ -1,13 +1,15 @@
 import "./env.ts";
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
-/** Fills the example board: a project, a team with VMs, and a goal. It adds only what is missing. */
+/** Fills the example board: a project with its repository, a team with VMs, and a goal. It adds only what is missing. */
+const { values: given } = parseArgs({ options: { repo: { type: "string" }, github: { type: "string" }, mistral: { type: "string" } } });
 const { SERVER_FILE } = await import("../src/home.ts");
 const { port, leaderKey } = JSON.parse(readFileSync(SERVER_FILE, "utf8")) as { port: number; leaderKey: string };
 
 type State = {
   seats: { name: string; vm: string | null }[];
-  projects: { id: string; name: string }[];
+  projects: { id: string; name: string; repo: string }[];
   tasks: { kind: string }[];
   keys: { list: { id: number; kind: string }[] };
   vms: { name: string }[];
@@ -24,8 +26,7 @@ const PROJECT = "Fair Share";
 const ABOUT = `A small web app that splits the costs of a trip: who paid what, and who owes whom.
 
 - Node 24 or newer, plain JavaScript modules, no packages and no build.
-- There is no Git repository. The code lives on the board, in projects/fair-share/app. Get it with: board pull projects/fair-share - and share a file with: board put FILE projects/fair-share/app/FILE. Pull again before you change a file that somebody else may have changed.
-- Hand in with: board submit T-3 --no-code --note "how you checked it".
+- All code goes through the Git repository of this project: a branch for each task, checked by somebody else, then a pull request. Do not share code as files on the board.
 - Files: split.js (the calculation), server.js (the web server), index.html (the page), test/ (tests for node --test).`;
 const GOAL = {
   kind: "goal",
@@ -35,26 +36,31 @@ const GOAL = {
 server.js uses only node:http. It listens on 127.0.0.1 at PORT, or 4180. GET / gives index.html, POST /api/settle takes { expenses } and answers { payments }. Bad input gets status 400 with { error }.
 index.html adds and removes expenses, and shows the payments from the server. It works on a phone.
 Give each developer a part that the other does not touch. Agree on the shapes above, so both can start at once.`,
-  checks: "node --test passes in projects/fair-share/app\nnode server.js serves the page, and the page shows the right payments\nSomebody other than its author checked each part",
+  checks: "every part came in through its own branch and pull request\nnode --test passes\nnode server.js serves the page, and the page shows the right payments\nSomebody other than its author checked each part",
 };
 const TEAM = [
   { name: "lead", role: "coordinator", vm: "example-lead" },
   { name: "dev-a", role: "dev", vm: "example-dev-a" },
   { name: "dev-b", role: "dev", vm: "example-dev-b" },
+  { name: "pr", role: "pr", vm: "example-pr" },
 ];
 const SIZE = { processors: 2, memory: 4, dynamic: true, disk: 60, programs: [] };
 
 let now = await state();
-if (!now.projects.some((p) => p.name === PROJECT)) await leader("project_save", { name: PROJECT, about: ABOUT });
+const project = now.projects.find((p) => p.name === PROJECT);
+if (!project?.repo && !given.repo) throw new Error("Say which repository the team works in: --repo https://github.com/YOU/NAME. It needs a first commit.");
 for (const { name, role } of TEAM) {
-  if (!now.seats.some((s) => s.name === name)) await leader("seat", { name, role, ...(role === "dev" ? { reports_to: "lead" } : {}) });
+  if (!now.seats.some((s) => s.name === name)) await leader("seat", { name, role, ...(role !== "coordinator" ? { reports_to: "lead" } : {}) });
 }
 
-let key = now.keys.list.find((k) => k.kind === "mistral")?.id;
-const file = process.argv[2];
-if (!key && file) key = ((await leader("key_save", { name: "Example", kind: "mistral", value: readFileSync(file, "utf8") })) as { id: number }).id;
-if (!key) throw new Error("The agents need a Mistral key. Give a file that holds one, or save it on the Keys page of the example board, and run this again.");
-await leader("key_use", { scope: "everyone", kind: "mistral", key });
+for (const [kind, file] of [["mistral", given.mistral], ["github", given.github]] as const) {
+  let key = now.keys.list.find((k) => k.kind === kind)?.id;
+  if (!key && file) key = ((await leader("key_save", { name: `Example ${kind}`, kind, value: readFileSync(file, "utf8") })) as { id: number }).id;
+  if (!key) throw new Error(`The agents need a ${kind} key. Give a file that holds one with --${kind}, or save it on the Keys page of the example board, and run this again.`);
+  await leader("key_use", { scope: "everyone", kind, key });
+}
+// The repository comes after the keys, so nobody tries to clone it without one.
+if (!project?.repo) await leader("project_save", { id: project?.id, name: PROJECT, about: ABOUT, target: given.repo });
 
 now = await state();
 if (!now.tasks.some((t) => t.kind === "goal")) await leader("task_create", { ...GOAL, project: now.projects.find((p) => p.name === PROJECT)!.id });
