@@ -8,7 +8,7 @@ import type { Board } from "./board.ts";
 import { BoardError } from "./error.ts";
 import { HOME } from "./home.ts";
 import type { Machines } from "./server.ts";
-import { pairLink } from "./vms.ts";
+import { showInT3 } from "./vms.ts";
 
 const KEYS = join(HOME, "vms");
 const EXCHANGE = join(process.env.ProgramData ?? "C:\\ProgramData", "agent-comms");
@@ -55,7 +55,8 @@ export function machines(board: Board): Machines {
       if (action === "pair") {
         const vm = board.vms().find((v) => v.name === name);
         if (vm?.state !== "ready") throw new BoardError("This VM is not connected yet.");
-        return { link: await pairLink(vm) };
+        await showInT3(vm);
+        return { vm: vm.name };
       }
       if (!installed()) throw new BoardError("The helper for VMs is not installed.");
       if (busy) throw new BoardError("Still busy with a VM. Try again in a moment.");

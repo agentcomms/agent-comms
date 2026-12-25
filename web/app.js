@@ -645,21 +645,12 @@ function machinesPage() {
         el("p", { className: "condition" }, vmDot(vm), el("span", { textContent: vm.state === "ready" ? "Connected" : `Not connected since ${time(vm.since)}` })),
         vm.note ? el("p", { className: "muted", textContent: vm.note }) : null,
         el("p", {}, vm.seat ? el("button", { className: "link", textContent: vm.seat, onclick: teamPage(vm.seat) }) : "Free. Open a member and choose this VM under Runs in."),
-        vm.state === "ready" ? el("div", {}, el("button", { textContent: "Show in T3 Code", onclick: act(() => showPair(vm.name)) })) : null,
+        vm.state === "ready" ? el("div", {}, el("button", { textContent: "Show in T3 Code", title: "Adds this VM to T3 Code's list of environments",
+          onclick: act(async () => { await call("vm", { action: "pair", name: vm.name }); say("T3 Code opens now. Confirm there if it asks."); }) })) : null,
         state.vm_helper ? el("div", { className: "row" }, vm.state === "ready"
           ? el("button", { textContent: "Shut down", onclick: act(async (event) => { if (confirm(`Shut down ${vm.name}? Its agent stops.`)) await run("stop", vm.name)(event); }) })
           : el("button", { textContent: "Start", onclick: run("start", vm.name) })) : null))),
       el("p", { className: "muted", textContent: "A VM uses up to 4 processor threads and 6 GB of memory, and this PC's own work goes first." }))];
-}
-async function showPair(name) {
-  const { link } = await call("vm", { action: "pair", name });
-  const node = dialog("", el("h1", { textContent: `Show ${name} in T3 Code` }),
-    el("p", { textContent: "You do this once for each VM. After that you can open chats in it like on this PC." }),
-    el("ol", { className: "guide" }, ...["Press **Copy link**.", "In T3 Code, open **Settings**, then **Environments**, then **Add environment**.", "Paste the link and confirm."].map((line) => el("li", {}, ...bold(line)))),
-    el("p", { className: "muted", textContent: "The link works once, for ten minutes. It opens the VM, so do not share it." }),
-    el("div", { className: "row" },
-      el("button", { className: "main", textContent: "Copy link", onclick: act(async (event) => { await navigator.clipboard.writeText(link); event.target.textContent = "Copied"; }) }),
-      el("button", { textContent: "Close", onclick: () => node.close() })));
 }
 function placeForm(seat) {
   const free = state.vms.filter((vm) => !vm.seat || vm.seat === seat.name).map((vm) => vm.name);

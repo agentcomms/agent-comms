@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
+import { BoardError } from "./error.ts";
 import { HOME } from "./home.ts";
 import { unseal } from "./secret.ts";
 import type { Delivery } from "./vm-keys.ts";
@@ -113,6 +114,7 @@ async function linkT3(vm: Vm, link: NonNullable<VmOptions["link"]>): Promise<voi
   if (typeof code !== "string") throw new Error("T3 Code in the VM gave no pairing code.");
   await link(`http://127.0.0.1:${t3Port(vm)} ${code}\n`);
   await inVm(vm, "date > ~/.agent-comms/linked");
+  await showInT3(vm);
 }
 
 /** Keeps every VM connected, set up, and in step with the keys on the Keys page. */
@@ -174,6 +176,17 @@ export async function pairLink(vm: Vm): Promise<string> {
   const base = `http://127.0.0.1:${t3Port(vm)}`;
   const made = JSON.parse(await t3InVm(vm, ["auth", "pairing", "create", "--ttl", "10m", "--label", "leader", "--base-url", base, "--json"], "")) as { credential: string };
   return `${base}/pair#token=${made.credential}`;
+}
+
+/** Hands the VM to the T3 Code app on this PC, which adds it to its environments. */
+export async function showInT3(vm: Vm): Promise<void> {
+  if (process.platform !== "win32") throw new BoardError("This works only when the board runs on Windows.");
+  const link = `t3code://pair?${new URLSearchParams({ pairingUrl: await pairLink(vm) })}`;
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("rundll32", ["url.dll,FileProtocolHandler", link], { stdio: "ignore" });
+    child.on("error", reject);
+    child.on("close", () => resolve());
+  });
 }
 
 /** Runs T3 Code's command line inside a VM. */
