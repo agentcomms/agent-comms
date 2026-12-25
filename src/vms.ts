@@ -141,9 +141,9 @@ export type VmOptions = {
   keysChanged?: (vm: string) => void;
 };
 
-/** Starts Vibe in a VM. The board talks to it over this process's input and output. */
+/** Starts Vibe in a VM. The board talks to it over this process's input and output. Tools other than git and gh look for the GitHub key in these variables. */
 export const openVibe = (vm: Vm): ChildProcess =>
-  spawn(SSH, ["-F", "none", "-T", ...login(vm), target(vm), 'mkdir -p ~/src && cd ~/src && PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  spawn(SSH, ["-F", "none", "-T", ...login(vm), target(vm), 'key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; mkdir -p ~/src && cd ~/src && PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
 
 /** Keeps every VM connected, set up, and in step with the keys on the Keys page. */
 export function startVms(board: Board, options: VmOptions): { stop(): void; deliver(vm: string): Promise<void> } {
