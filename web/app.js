@@ -580,11 +580,13 @@ function chatMain() {
   const note = (channel && [channel.topic, ...access].filter(Boolean).join(". ")) ?? (task && [task.project?.name, statusName(task)].filter(Boolean).join(", "))
     ?? (pair ? "You can read this and join in" : place === "#alerts" ? "Problems the board noticed" : "");
   const day = (m) => new Date(m.at).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+  keepDrawn();
   const items = history.flatMap((m, index) => {
     const before = history[index - 1];
     const newDay = !before || day(m) !== day(before);
+    const first = newDay || before.from !== m.from || new Date(m.at) - new Date(before.at) > 300_000;
     return [newDay ? el("div", { className: "day", textContent: day(m) }) : null,
-      message(m, newDay || before.from !== m.from || new Date(m.at) - new Date(before.at) > 300_000)];
+      kept(m.id, [m, first], () => message(m, first))];
   });
   const talk = [
     heading(task ? `${task.id} ${task.title}` : placeName(place), note, channel ? el("button", { className: "with-icon", "aria-pressed": chat.panel === "settings", onclick: () => { chat.panel = chat.panel === "settings" ? "" : "settings"; render(); } }, icon("sliders"), "Settings") : task ? el("button", { textContent: "Open task", onclick: () => showTask(task.id) }) : null),
@@ -642,6 +644,25 @@ function underIt(name, at, text, id = null) {
     text ? tool("copy", "Copy", act(async () => { await navigator.clipboard.writeText(text); say("Copied."); })) : null,
     text && name !== "board" ? tool("reply", "Reply", () => { chat.cites = [{ id, name, text, whole: true }, ...chat.cites.filter((c) => !c.whole)]; render(); $("message").focus(); }) : null,
     el("span", { textContent: time(at), title: id ?? "" }));
+}
+/** What was drawn of a conversation. Only new text is drawn again: an agent that writes changes the page several times a second. */
+const drawnParts = { of: "", nodes: new Map() };
+/** Call this before a conversation is drawn. Whatever a message shows besides its own text is in here, such as the names of tasks. */
+function keepDrawn() {
+  const of = JSON.stringify([chat.place, new Date().toDateString(), repoHere(), state.tasks.map((t) => [t.id, t.title]), [...glimpses], state.pictures]);
+  if (of !== drawnParts.of || drawnParts.nodes.size > 5000) Object.assign(drawnParts, { of, nodes: new Map() });
+}
+/** The node drawn before under this key, while what it was made of is the same. */
+function kept(key, source, draw) {
+  const madeOf = JSON.stringify(source);
+  const last = drawnParts.nodes.get(key);
+  if (last?.madeOf === madeOf) {
+    last.node.classList.remove("found");
+    return last.node;
+  }
+  const node = draw();
+  drawnParts.nodes.set(key, { madeOf, node });
+  return node;
 }
 /** One bubble with the picture of who says it. */
 function said(name, { id, rows, first = true, kind = "" }, ...content) {
@@ -1562,8 +1583,8 @@ function outputRow(row, seat = null) {
     // The first thoughts take the place of an empty fold, open or not.
     return el("details", { id: `o-${row.id}`, className: "thinking", open: Boolean(seat && $("o-work")?.open) },
       el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thinking" })]), el("span", { className: "cut", textContent: updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "" })),
-      el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => (step.text !== null && !step.thoughts ? formatted(step.text, links)
-        : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step)))) : [thoughts(row.steps[0])])));
+      el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => kept(`step-${step.id}`, step, () => (step.text !== null && !step.thoughts ? formatted(step.text, links)
+        : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step))))) : [thoughts(row.steps[0])])));
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
@@ -1612,10 +1633,11 @@ function agentPage(seat) {
   const deliver = (text, id) => (listens && !id ? call("agent_say", { seat: seat.name, text }) : call("post", { to: id ?? seat.name, text }));
   const working = condition(seat).word === "Working";
   let shown = false;
+  keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => outputRow(row, busy), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
-    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))]),
+    ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => (busy || row.kind === "thinking" ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
+    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
     // Its thinking and its answer share one bubble, which grows while it writes.
     if (!own) all.push({ draw });
@@ -1630,12 +1652,13 @@ function agentPage(seat) {
     // Nobody knows yet whether what it writes is its answer. So it stays grey, in the same place, until the agent is done.
     const thinking = parts.findLast((part) => part.own.kind === "thinking");
     const newest = parts.at(-1);
-    return said(seat.name, { rows: parts.map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
+    const bubble = () => said(seat.name, { rows: parts.map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
       const node = part.draw(part === thinking ? busy : null);
       // One line shows how it starts. The rest shows when Thinking is open, or when the agent is done.
-      if (busy && part.own.kind === "agent") node.classList.add("still", "writing");
+      if (part.own.kind === "agent") for (const name of ["still", "writing"]) node.classList.toggle(name, Boolean(busy));
       return node;
     }), ...(busy ? latest(thinking?.own, newest.own.kind === "agent" ? newest.own.text : null) : []), underIt(seat.name, at, answer));
+    return busy ? bubble() : kept(`bubble-${parts[0].own.id}`, parts.map((part) => part.own), bubble);
   });
   if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest()));
   // Vibe reads a message only between two turns, so until then it stands here.
@@ -1687,7 +1710,7 @@ const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h
 function commandsPanel(seat) {
   const rows = [...live.rows.values()].filter((row) => row.kind === "tool").sort((a, b) => a.id - b.id).slice(-400);
   return el("aside", { className: "beside commands", "aria-label": "Commands" }, panelHead("Commands"),
-    rows.length ? el("div", { className: "follow", "data-scroll": "commands" }, ...rows.map(outputRow))
+    rows.length ? el("div", { className: "follow", "data-scroll": "commands" }, ...rows.map((row) => kept(`tool-${row.id}`, row, () => outputRow(row))))
       : el("p", { className: "muted", textContent: `What ${seat.name} runs, reads and changes appears here.` }));
 }
 /** What an agent does now, its tasks, and what happened with it. */

@@ -109,6 +109,8 @@ addEventListener("pointerdown", (event) => { const node = event.target.closest?.
 addEventListener("pointerup", letGo, true);
 // Browsers do not always tell that a corner was let go.
 addEventListener("pointermove", (event) => { if (held && !event.buttons) letGo(); }, true);
+// What is folded away has no place to keep, and the browser takes long to measure it.
+const scrollers = (root) => [...root.querySelectorAll("[data-scroll]")].filter((node) => !node.closest("details:not([open])"));
 export function redraw(root, subject, build) {
   const same = root.dataset.subject === subject;
   // Nothing moves under someone who is typing in the editor.
@@ -120,7 +122,7 @@ export function redraw(root, subject, build) {
   const folds = new Map([...root.querySelectorAll("details[id]")].map((d) => [d.id, d.open]));
   const active = root.contains(document.activeElement) ? document.activeElement : null;
   const cursor = active && [active.selectionStart, active.selectionEnd];
-  const scrolls = new Map([...root.querySelectorAll("[data-scroll]")].map((s) => [s.dataset.scroll, {
+  const scrolls = new Map(scrollers(root).map((s) => [s.dataset.scroll, {
     top: s.scrollTop, left: s.scrollLeft, end: s.scrollHeight - s.scrollTop - s.clientHeight < 60,
   }]));
   root.replaceChildren(...build().flat().filter(present));
@@ -136,7 +138,7 @@ export function redraw(root, subject, build) {
     $(active.id).focus({ preventScroll: true });
     if (typeof cursor[0] === "number") $(active.id).setSelectionRange?.(...cursor);
   }
-  for (const s of root.querySelectorAll("[data-scroll]")) {
+  for (const s of scrollers(root)) {
     const was = scrolls.get(s.dataset.scroll);
     const follow = s.matches(".messages, .follow") && (!same || !was || was.end);
     if (follow) s.scrollTop = s.scrollHeight;
