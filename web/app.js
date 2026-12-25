@@ -6,15 +6,18 @@ import { workspace } from "./layout.js";
 let state = null;
 const VIEWS = {
   chat: { title: "Chat", icon: "chat", side: chatSide, main: chatMain, subject: () => `${chat.place} ${chat.panel}` },
+  agents: { title: "Agents", icon: "people", side: crewSide, main: crewMain, subject: () => crew.page },
   tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => `${board.filter} ${board.edit}` },
   files: { title: "Files", icon: "folder", side: filesSide, main: filesMain, subject: () => `${files.path} ${files.version}` },
   vms: { title: "VMs", icon: "vm", side: () => [], main: machinesPage, subject: () => `vms ${machine.open}` },
-  setup: { title: "Setup", icon: "sliders", side: setupSide, main: setupMain, subject: () => team.page },
+  setup: { title: "Settings", icon: "sliders", side: setupSide, main: setupMain, subject: () => team.page },
 };
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
 const chat = { place: "#general", history: [], replyTo: null, panel: "" };
 const board = { filter: "all", who: "", edit: false };
-/** The open page of Setup, and its file. */
+/** The open page of Agents: "all", "seat dev-a" or "role 2". */
+const crew = { page: "all" };
+/** The open page of Settings, and its file. */
 const team = { page: "project", file: null };
 /** The VM whose settings are open, "+" for a new one, with what is ticked there. */
 const machine = { open: null, ticks: new Set(), usual: false, last: null, seat: null };
@@ -22,11 +25,13 @@ const machine = { open: null, ticks: new Set(), usual: false, last: null, seat: 
 const live = { seat: null, rev: 0, rows: new Map(), agent: null, events: [] };
 const files = { path: null, version: null, open: null };
 /** What is selected in each view. The browser keeps it, so the page opens where you left it. */
-const SELECTED = { chat: [[chat, "place"], [chat, "panel"]], tasks: [[board, "filter"], [board, "who"]], files: [[files, "path"]], vms: [], setup: [[team, "page"]] };
+const SELECTED = { chat: [[chat, "place"], [chat, "panel"]], agents: [[crew, "page"]], tasks: [[board, "filter"], [board, "who"]], files: [[files, "path"]], vms: [], setup: [[team, "page"]] };
 const selected = (view, key) => (["place", "filter", "path"].includes(key) ? `selected-${view}` : `selected-${view}-${key}`);
 for (const [view, all] of Object.entries(SELECTED)) for (const [holder, key] of all) holder[key] = localStorage.getItem(selected(view, key)) ?? holder[key];
 // The Kanban had one list of goals and people before.
 if (board.filter.startsWith("by ")) board.filter = "all";
+// Agents and roles were pages of Settings before.
+if (/^(agents|role )/.test(team.page)) team.page = "project";
 function remember() {
   // A view that is open in its own window is remembered by that window.
   for (const view of space.shown()) for (const [holder, key] of SELECTED[view]) {
@@ -673,7 +678,7 @@ const MAY = {
 };
 const RULES = "everyone/AGENTS.md";
 const PACKAGES = "everyone/packages.md";
-/** Shared files that are edited in Setup. */
+/** Shared files that are edited in Settings. */
 const SETUP_FILES = {
   rules: [RULES, "Rules for everyone", "Every agent follows these."],
   packages: [PACKAGES, "Packages to install", "What every agent needs on its machine. One per line, with the command if it is unusual."],
@@ -739,9 +744,9 @@ function statusGuide() {
       el("button", { className: "plain", textContent: "Everything that happened", onclick: () => { node.close(); historyWindow(); } })));
 }
 
-/** Whether the open page of Setup may close. What was typed there is then forgotten, so it cannot end up on the next page. */
-function leaveSetup() {
-  const { main } = panes.setup;
+/** Whether the open page of Settings or Agents may close. What was typed there is then forgotten, so it cannot end up on the next page. */
+function mayLeave(view) {
+  const { main } = panes[view];
   if (!edited(main)) return true;
   if (!confirm("Leave without saving your changes?")) return false;
   for (const node of main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
@@ -755,11 +760,18 @@ async function loadSetupFile() {
   const { version, base64: data } = await call("file_read", { path });
   team.file = { path, version, text: new TextDecoder().decode(bytes(data)) };
 }
-/** Opens a page of Setup. */
+/** Opens a page of Settings. */
 const setupPage = (page) => act(async () => {
-  if (page !== team.page && !leaveSetup()) return;
+  if (page !== team.page && !mayLeave("setup")) return;
   team.page = page;
   space.reveal("setup");
+  await refresh();
+});
+/** Opens a page of Agents. */
+const crewPage = (page) => act(async () => {
+  if (page !== crew.page && !mayLeave("agents")) return;
+  crew.page = page;
+  space.reveal("agents");
   await refresh();
 });
 /** Opens the conversation with an agent, with a panel beside it. */
@@ -825,7 +837,7 @@ function keyRow(seat) {
     const use = useOf("seat", seat.name, kind);
     return el("td", { textContent: use ? keyName(use.key) : inherited("seat", seat.name, kind) });
   };
-  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "settings") })), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }), got("github"), got("mistral"));
+  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) })), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }), got("github"), got("mistral"));
 }
 /** Asks first, because there is no way back. */
 const deleteAgent = (seat) => act(async () => {
@@ -833,14 +845,15 @@ const deleteAgent = (seat) => act(async () => {
   if (!confirm(`Delete ${seat.name}? It stops, and the record of its work in its chat is gone for good. Its messages and shared files stay.${work.length ? ` ${work.join(", ")} goes back to To do.` : ""}${seat.vm ? ` The VM ${vmTitle(seat.vm)} stays, free for another agent.` : ""}`)) return;
   await call("seat_delete", { name: seat.name });
   if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", replyTo: null });
+  if (crew.page === `seat ${seat.name}`) crew.page = "all";
   say(`${seat.name} is deleted.`);
   await refresh();
 });
 function agentsPage() {
-  const rows = tree().map(({ seat }) => el("tr", {},
-    el("td", {}, el("span", { className: "row nowrap" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }))),
-    el("td", { textContent: condition(seat).word }), el("td", { textContent: seat.role_name }), el("td", { textContent: seat.reports_to ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
-    el("td", {}, el("span", { className: "row nowrap" }, el("button", { textContent: "Settings", onclick: agentPanel(seat.name, "settings") }), el("button", { className: "plain", textContent: "Delete", "aria-label": `Delete ${seat.name}`, onclick: deleteAgent(seat) })))));
+  const rows = tree().map(({ seat, boss }) => el("tr", {},
+    el("td", {}, el("span", { className: "row nowrap" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }))),
+    el("td", { textContent: condition(seat).word }), el("td", { textContent: seat.role_name }), el("td", { textContent: boss ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
+    el("td", {}, el("span", { className: "row nowrap" }, el("button", { textContent: "Open chat", onclick: agentPanel(seat.name, "") }), el("button", { className: "plain", textContent: "Delete", "aria-label": `Delete ${seat.name}`, onclick: deleteAgent(seat) })))));
   return [heading("Agents", "Everyone on your team", el("button", { className: "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length) })),
     el("div", { className: "body", "data-scroll": "setup" }, rows.length
       ? el("table", {}, el("thead", {}, el("tr", {}, ...["Agent", "Now", "Role", "Reports to", "VM", ""].map((t) => el("th", { textContent: t })))), el("tbody", {}, ...rows))
@@ -878,7 +891,7 @@ const homeless = () => state.seats.filter((seat) => !seat.vm && !movesSoon(seat)
 /** A new agent starts there at once. */
 async function moveIn(seat, vm) {
   try { await call("seat_vm", { seat: seat.name, vm }); } finally { await refresh(); }
-  await agentPanel(seat.name, "")();
+  say(vm ? `${seat.name} starts in ${vmTitle(vm)}.` : `${seat.name} has no VM now.`);
 }
 function addExisting(movers, vm) {
   const who = select("x-seat", movers.map((s) => s.name), {}, movers[0].name);
@@ -1061,9 +1074,9 @@ function outputRow(row) {
   return el("div", { className: `out ${row.kind}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, el("div", { className: "prose" }, ...rich(row.text)));
 }
 /** Its model and effort, beside Send. They save at once. */
-const modelPicks = (seat) => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
+const modelPicks = (seat, id = "a") => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
   const name = o.id === "thinking" ? "Effort" : o.name;
-  const node = select(`a-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name.replace(/ \((Preview|Mistral Hosted)\)$/, "")])), o.value);
+  const node = select(`${id}-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name.replace(/ \((Preview|Mistral Hosted)\)$/, "")])), o.value);
   node.setAttribute("aria-label", name);
   node.disabled = seat.agent.state === "busy";
   node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); await refresh(); });
@@ -1114,8 +1127,8 @@ function agentPage(seat) {
       el("div", { className: "grow" },
         el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
         el("p", { className: "muted", textContent: `${seat.role_name}${full ? ` \u00B7 memory ${full}% full` : ""}` })),
-      el("div", { className: "row" }, toggle("activity", "pulse", "Activity"), toggle("settings", "sliders", "Settings"))),
-    el("div", { className: `talk ${chat.panel ? "with-panel" : ""}` },
+      el("div", { className: "row" }, toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
+    el("div", { className: `talk ${chat.panel === "activity" ? "with-panel" : ""}` },
       el("div", { className: "main-part" },
         needsVm(seat),
         vmProblem(seat),
@@ -1127,7 +1140,7 @@ function agentPage(seat) {
         now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
-      chat.panel === "activity" ? activityPanel(seat) : chat.panel === "settings" ? settingsPanel(seat) : null)];
+      chat.panel === "activity" ? activityPanel(seat) : null)];
 }
 const startButton = (seat) => el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") });
 const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),
@@ -1143,8 +1156,8 @@ function activityPanel(seat) {
     el("h3", { textContent: "What happened" }),
     live.events.length ? timeline(live.events, seat.name) : el("p", { className: "muted", textContent: "Nothing yet." }));
 }
-/** Everything about an agent that you can change, apart from its model. */
-function settingsPanel(seat) {
+/** Everything about one agent, and what it was told. */
+function agentSettings(seat) {
   const [role, boss] = [roleField(`m-role-${seat.name}`, seat.role_id), bossField(`m-boss-${seat.name}`, seat)];
   const place = act(async () => {
     for (const node of [role, boss]) node.dataset.original = node.value;
@@ -1154,16 +1167,29 @@ function settingsPanel(seat) {
   });
   role.onchange = boss.onchange = place;
   const { started } = seat;
-  return el("aside", { className: "beside", "aria-label": "Settings", "data-scroll": "settings" }, panelHead("Settings"),
-    seat.vm ? el("div", { className: "row" },
-      !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
-      started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
-      started ? el("button", { textContent: "New agent", title: "Ends this conversation. A new agent goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null) : null,
-    el("p", { className: "muted", textContent: `${seat.vm ? `Runs in the VM ${vmTitle(seat.vm)}` : "Has no VM"}. ${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : "Not joined yet."}` }),
-    label("Role", role), label("Reports to", boss), placeForm(seat),
-    el("h3", { textContent: `Extra instructions only for ${seat.name}` }),
-    instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })),
-    el("div", {}, el("button", { className: "bad", textContent: "Delete agent", onclick: deleteAgent(seat) })));
+  const now = condition(seat);
+  const picks = modelPicks(seat, "m-pick");
+  return [
+    el("header", { className: "top" }, avatar(seat.name),
+      el("div", { className: "grow" },
+        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
+        el("p", { className: "muted", textContent: `${now.more ? `${now.more} ` : ""}${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : ""}` })),
+      el("div", { className: "row" },
+        el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
+        !seat.vm ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
+        seat.vm && started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
+        seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null,
+        el("button", { className: "plain", textContent: "Delete", onclick: deleteAgent(seat) }))),
+    el("div", { className: "body stack agent", "data-scroll": "agent" },
+      needsVm(seat), vmProblem(seat),
+      el("section", { className: "sizes" }, label("Role", role), label("Reports to", boss), placeForm(seat),
+        label("Model", picks.length ? el("span", { className: "row" }, ...picks) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
+        keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")),
+      el("section", { className: "stack" },
+        el("div", { className: "row spread" }, el("h2", { textContent: "What its role tells it" }), el("button", { textContent: `Edit role ${seat.role_name}`, onclick: crewPage(`role ${seat.role_id}`) })),
+        el("div", { className: "panel prose" }, ...rich(seat.role_text))),
+      el("section", { className: "stack" }, el("h2", { textContent: `Extra instructions only for ${seat.name}` }),
+        instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text }))))];
 }
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function placeForm(seat) {
@@ -1176,21 +1202,39 @@ function placeForm(seat) {
     if (place.value && seat.vm && seat.last_seen && !confirm(`Move ${seat.name} to ${vmTitle(place.value)}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
     place.dataset.original = place.value;
     await moveIn(seat, place.value);
-  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, free.length || seat.vm ? el("button", { textContent: "Change" }) : null), free.length ? "" : "No other VM is free."),
-  keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral"));
+  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, free.length || seat.vm ? el("button", { textContent: "Change" }) : null), free.length ? "" : "No other VM is free."));
 }
 function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
-    group("Team", [page("agents", "Agents")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install")]),
-    group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]),
     group("Access", [page("keys", "Keys")]));
+}
+function crewSide() {
+  const page = (id, title, more) => item(title, crew.page === id, crewPage(id), more);
+  return list("crew-list", [],
+    group("Team", [page("all", "Everyone")]),
+    group("Agents", tree().map(({ seat: s, depth }) => {
+      const node = page(`seat ${s.name}`, s.name, { member: s.name, before: dot(s), after: el("span", { className: "muted", textContent: condition(s).word }) });
+      node.title = condition(s).more;
+      node.classList.add(`deep-${Math.min(depth, 4)}`);
+      return node;
+    }), ["Add new agent", () => addMember(!state.seats.length)]),
+    group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]));
+}
+function crewMain() {
+  const role = state.roles.find((r) => crew.page === `role ${r.id}`);
+  if (role) return rolePage(role);
+  const seat = state.seats.find((s) => crew.page === `seat ${s.name}`);
+  return seat ? agentSettings(seat) : agentsPage();
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
   const options = coordinators().filter((n) => n !== seat?.name);
-  return select(id, ["", ...options], { "": "You, the leader" }, seat ? seat.reports_to ?? "" : options[0] ?? "");
+  if (!seat) return select(id, ["", ...options], { "": "You, the leader" }, options[0] ?? "");
+  // With one coordinator on top, everyone without another boss belongs to it, so "you" is no choice then.
+  const boss = tree().find((t) => t.seat.name === seat.name)?.boss ?? "";
+  return select(id, boss && state.seats.filter((s) => s.role === "coordinator" && !s.reports_to).length === 1 && seat.role !== "coordinator" ? options : ["", ...options], { "": "You, the leader" }, boss);
 };
 const roleField = (id, chosen) => select(id, state.roles.map((r) => String(r.id)), Object.fromEntries(state.roles.map((r) => [r.id, r.name])), String(chosen));
 function addMember(first = false, vm = "") {
@@ -1218,7 +1262,7 @@ function newRole(from = state.roles[0].id) {
   explain();
   form("New role", "Create role", async () => {
     const role = await call("role_copy", { name: name.value, from: source.value });
-    await setupPage(`role ${role.id}`)();
+    await crewPage(`role ${role.id}`)();
   }, label("Name", name), label("Copy from", source, "You can change the text next. The role may do the same as the one you copy."), may);
 }
 function rolePage(role) {
@@ -1246,15 +1290,12 @@ function rolePage(role) {
         role.builtin ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
           if (!confirm(`Delete the role ${role.name}?`)) return;
           await call("role_delete", { id: role.id });
-          team.page = "project";
+          crew.page = "all";
           await refresh();
         }) })))];
 }
 function setupMain() {
   if (team.page === "keys") return keysPage();
-  if (team.page === "agents") return agentsPage();
-  const role = state.roles.find((r) => team.page === `role ${r.id}`);
-  if (role) return rolePage(role);
   const shared = SETUP_FILES[team.page];
   if (shared) return [heading(shared[1], shared[2]), el("form", { className: "body editor", onsubmit: act(async () => {
     const node = $("p-shared");
@@ -1513,7 +1554,7 @@ document.addEventListener("contextmenu", (event) => {
   $("member-menu")?.remove();
   const choice = (textContent, work) => el("button", { className: "item", role: "menuitem", textContent, onclick: (click) => { menu.hidePopover(); work(click); } });
   const menu = el("div", { id: "member-menu", popover: "auto", role: "menu", "aria-label": seat.name, ontoggle: ({ newState }) => { if (newState === "closed") menu.remove(); } },
-    choice("Settings", agentPanel(seat.name, "settings")),
+    choice("Settings", crewPage(`seat ${seat.name}`)),
     choice("Activity", agentPanel(seat.name, "activity")),
     seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
     seat.vm ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,

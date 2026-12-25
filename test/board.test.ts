@@ -732,6 +732,12 @@ test("a free developer gets a task of any project, but only after the coordinato
   assert.equal(board.showTask(3).assignee, null, third.id);
 });
 
+test("the leader sees the text of a role as the member gets it", () => {
+  const { board } = setup();
+  assert.match(board.roleText("dev-a"), /You are dev-a, a developer\. You report to lead\./);
+  assert.equal(board.briefing("dev-a").role_instructions, board.roleText("dev-a"));
+});
+
 test("a deleted agent leaves its work and its words behind", () => {
   const { board, enter, lead, a, b } = setup();
   const boss = enter("boss-b", "coordinator");

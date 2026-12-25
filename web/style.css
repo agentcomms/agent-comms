@@ -298,6 +298,11 @@ dialog > * + * { margin-top: 14px; }
 .beside { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; padding: 12px 14px 20px; border-left: 1px solid var(--line); background: var(--side); }
 .beside > * { flex: none; }
 .beside h3 { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.agent > * { flex: none; max-width: 860px; }
+.agent { gap: 20px; }
+.agent .panel.prose { max-width: none; }
+.agent .notice { margin: 0; }
+.agent .body { overflow: visible; padding: 0; }
 .beside .body { flex: none; overflow: visible; padding: 0; }
 .with-icon { display: inline-flex; align-items: center; gap: 6px; }
 .with-icon .icon, .views .icon { width: 16px; height: 16px; }

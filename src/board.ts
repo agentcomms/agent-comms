@@ -770,23 +770,33 @@ export class Board {
     });
   }
 
+  /** Who a member reports to and who reports to it, in words. */
+  private around(seat: Seat) {
+    const boss = seat.reports_to ?? (seat.role === "coordinator" ? "" : this.top().join(" and "));
+    const own = this.seats().filter((s) => (s.reports_to ?? (this.top().length === 1 ? this.top()[0] : null)) === seat.name && s.name !== seat.name).map((s) => s.name);
+    return { name: seat.name, boss: boss || "the leader", team: own.join(", ") || "nobody yet", members: own };
+  }
+  /** The text of a member's role, as that member gets it. */
+  roleText(name: string): string {
+    const seat = this.seat(name);
+    const fill = this.around(seat);
+    return this.role(seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key as "name" | "boss" | "team"]);
+  }
   /** What an agent needs to start, or to take over from another agent. */
   briefing(name: string) {
     const seat = this.seat(name);
     const task = this.current(name);
-    const boss = seat.reports_to ?? (seat.role === "coordinator" ? "" : this.top().join(" and "));
-    const own = this.seats().filter((s) => (s.reports_to ?? (this.top().length === 1 ? this.top()[0] : null)) === name && s.name !== name).map((s) => s.name);
-    const fill: Record<string, string> = { name, boss: boss || "the leader", team: own.join(", ") || "nobody yet" };
+    const fill = this.around(seat);
     return {
       seat: name,
       role: seat.role_name,
       reports_to: fill.boss,
-      your_team: own,
+      your_team: fill.members,
       duty: seat.duty,
       theme: this.setting("theme"),
       rules_for_everyone: this.fileText(RULES_FILE),
       packages: this.fileText(PACKAGES_FILE),
-      role_instructions: this.role(seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key]!),
+      role_instructions: this.roleText(name),
       your_instructions: seat.instructions,
       team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
       current_task: task ? this.showTask(task.id, true) : null,
