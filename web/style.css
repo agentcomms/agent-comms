@@ -314,6 +314,9 @@ dialog > * + * { margin-top: 14px; }
 .beside { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; padding: 12px 14px 20px; border-left: 1px solid var(--line); background: var(--side); }
 .beside > * { flex: none; }
 .beside h3 { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.beside.commands { overflow: hidden; padding-bottom: 0; }
+.commands .follow { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; overflow: auto; padding-bottom: 16px; }
+.commands .follow > * { flex: none; min-width: 0; }
 .agent > * { flex: none; max-width: 860px; }
 .agent { gap: 20px; }
 .agent .panel.prose { max-width: none; }

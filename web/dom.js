@@ -135,7 +135,7 @@ export function redraw(root, subject, build) {
   }
   for (const s of root.querySelectorAll("[data-scroll]")) {
     const was = scrolls.get(s.dataset.scroll);
-    const follow = s.classList.contains("messages") && (!same || !was || was.end);
+    const follow = s.matches(".messages, .follow") && (!same || !was || was.end);
     if (follow) s.scrollTop = s.scrollHeight;
     else if (was && (same || s.classList.contains("list"))) Object.assign(s, { scrollTop: was.top, scrollLeft: was.left });
   }

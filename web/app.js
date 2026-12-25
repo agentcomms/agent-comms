@@ -1208,7 +1208,7 @@ function agentPage(seat) {
   const deliver = (text) => (listens && !chat.replyTo ? call("agent_say", { seat: seat.name, text }) : call("post", { to: chat.replyTo ?? seat.name, text }));
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...[...live.rows.values()].map((row) => [row.at, () => outputRow(row)]),
+    ...[...live.rows.values()].filter((row) => !WORK.includes(row.kind)).map((row) => [row.at, () => outputRow(row)]),
     ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
   // Vibe reads a message only between two turns, so until then it stands here.
@@ -1235,8 +1235,8 @@ function agentPage(seat) {
       el("div", { className: "grow" },
         el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
         el("p", { className: "muted", title: full ? "How much of its room for this conversation is used. When that is full, the agent sums up the older part by itself and goes on. Its memory file is not part of this." : "", textContent: `${seat.role_name}${full ? ` \u00B7 conversation ${full}% full` : ""}` })),
-      el("div", { className: "row" }, toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
-    el("div", { className: `talk ${chat.panel === "activity" ? "with-panel" : ""}` },
+      el("div", { className: "row" }, toggle("commands", "code", "Commands"), toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
+    el("div", { className: `talk ${["activity", "commands"].includes(chat.panel) ? "with-panel" : ""}` },
       el("div", { className: "main-part" },
         needsVm(seat),
         vmProblem(seat),
@@ -1248,11 +1248,19 @@ function agentPage(seat) {
         now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
-      ...(chat.panel === "activity" ? [activityPanel(seat), splitter("beside")] : []))];
+      ...(chat.panel === "activity" ? [activityPanel(seat), splitter("beside")] : chat.panel === "commands" ? [commandsPanel(seat), splitter("beside")] : []))];
 }
 const startButton = (seat) => el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") });
 const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),
   el("button", { className: "tool", title: "Close", "aria-label": `Close ${title}`, onclick: act(async () => { chat.panel = ""; await refresh(); }) }, icon("close")));
+/** What an agent runs and thinks. Its page shows only what it says. */
+const WORK = ["tool", "thought"];
+function commandsPanel(seat) {
+  const rows = [...live.rows.values()].filter((row) => WORK.includes(row.kind)).sort((a, b) => a.at - b.at).slice(-400);
+  return el("aside", { className: "beside commands", "aria-label": "Commands" }, panelHead("Commands"),
+    rows.length ? el("div", { className: "follow", "data-scroll": "commands" }, ...rows.map(outputRow))
+      : el("p", { className: "muted", textContent: `What ${seat.name} runs, reads and changes appears here.` }));
+}
 /** What an agent does now, its tasks, and what happened with it. */
 function activityPanel(seat) {
   const now = condition(seat);

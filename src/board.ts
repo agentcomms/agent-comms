@@ -775,7 +775,8 @@ export class Board {
            text = CASE WHEN ?9 THEN text || ?8 WHEN ?8 = '' THEN text ELSE ?8 END`,
       seat, rev, this.now(), piece.kind, piece.key, piece.title ?? null, piece.status ?? null, text, piece.append ? 1 : 0,
     );
-    if (rev % 200 === 0) this.run("DELETE FROM output WHERE seat = ?1 AND id < (SELECT id FROM output WHERE seat = ?1 ORDER BY id DESC LIMIT 1 OFFSET 2000)", seat);
+    // Commands and thoughts are counted apart from what was said, so many of them do not push out the conversation.
+    if (rev % 200 === 0) for (const work of [0, 1]) this.run("DELETE FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 AND id < (SELECT id FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 ORDER BY id DESC LIMIT 1 OFFSET 2000)", seat, work);
   }
   /** A tool that was still running when the turn ended will not report back. */
   closeOutput(seat: string): void {
@@ -785,7 +786,8 @@ export class Board {
   /** The newest output, or what changed after `after`. */
   output(input: { seat?: unknown; after?: unknown }): OutputRow[] {
     const { name } = this.seat(String(input.seat));
-    return this.all<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? ORDER BY id DESC LIMIT 400", name, Number(input.after) || 0).reverse();
+    const last = (work: number) => this.all<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? AND (kind IN ('tool', 'thought')) = ? ORDER BY id DESC LIMIT 400", name, Number(input.after) || 0, work);
+    return [...last(0), ...last(1)].sort((a, b) => a.id - b.id);
   }
 
   // ---- keys ----

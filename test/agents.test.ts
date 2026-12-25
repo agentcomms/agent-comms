@@ -160,6 +160,14 @@ test("a new key and a lost process both lead to a fresh process at the next mess
   }
 });
 
+test("many commands do not push out what was said", () => {
+  const { board } = setup();
+  board.addOutput("dev-a", { kind: "you", key: null, text: "hello" });
+  for (let i = 0; i < 2300; i++) board.addOutput("dev-a", { kind: "tool", key: null, text: "x" });
+  const rows = board.output({ seat: "dev-a" });
+  assert.deepEqual([rows[0]!.text, rows.length], ["hello", 401]);
+});
+
 test("only what changed is sent to the page", async () => {
   const { board } = setup();
   board.addOutput("dev-a", { kind: "agent", key: "a", text: "one" });
