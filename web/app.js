@@ -834,7 +834,9 @@ function showTask(id) {
   if (!taskOf(id)) return say(`There is no task ${id}.`);
   openTask?.node.close();
   openTask = { id, log: [], comments: [], mentions: [], tab: "comments", node: dialog("wide-dialog", el("div", { className: "task" })) };
-  openTask.node.addEventListener("close", () => { openTask = null; });
+  const mine = openTask;
+  // The one before it tells that it closed only after this one is open.
+  mine.node.addEventListener("close", () => { if (openTask === mine) openTask = null; });
   // The task itself shows at once, also when its history cannot be read.
   drawTask();
   act(async () => { await loadLog(); drawTask(); })();
