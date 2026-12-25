@@ -17,6 +17,17 @@ const team = { page: "all" };
 const live = { seat: null, rev: 0, rows: new Map(), agent: null };
 const files = { path: null, version: null, open: null };
 const activity = { who: "" };
+/** What is selected in each view. The browser keeps it, so the page opens where you left it. */
+const SELECTED = { chat: [chat, "place"], tasks: [board, "filter"], team: [team, "page"], files: [files, "path"], activity: [activity, "who"] };
+for (const [view, [holder, key]] of Object.entries(SELECTED)) holder[key] = localStorage.getItem(`selected-${view}`) ?? holder[key];
+function remember() {
+  // A view that is open in its own window is remembered by that window.
+  for (const view of space.shown()) {
+    const [holder, key] = SELECTED[view];
+    if (holder[key] === null) localStorage.removeItem(`selected-${view}`);
+    else localStorage.setItem(`selected-${view}`, holder[key]);
+  }
+}
 
 const only = new URLSearchParams(location.search).get("only");
 const alone = Object.hasOwn(VIEWS, only ?? "") ? only : null;
@@ -68,6 +79,7 @@ async function refresh() {
   render();
 }
 function render() {
+  remember();
   drawBar();
   drawAlerts();
   for (const view of space.shown()) {
