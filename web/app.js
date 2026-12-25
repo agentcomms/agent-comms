@@ -6,9 +6,9 @@ import { workspace } from "./layout.js";
 let state = null;
 const VIEWS = {
   chat: { title: "Chat", icon: "chat", side: chatSide, main: chatMain, subject: () => `${chat.place} ${chat.panel}` },
-  agents: { title: "Agents", icon: "people", side: crewSide, main: crewMain, subject: () => crew.page },
   tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => `${board.filter} ${board.edit}` },
   files: { title: "Files", icon: "folder", side: filesSide, main: filesMain, subject: () => `${files.path} ${files.version}` },
+  agents: { title: "Agents", icon: "people", side: crewSide, main: crewMain, subject: () => crew.page },
   vms: { title: "VMs", icon: "vm", side: () => [], main: machinesPage, subject: () => `vms ${machine.open}` },
   setup: { title: "Settings", icon: "sliders", side: setupSide, main: setupMain, subject: () => team.page },
 };
