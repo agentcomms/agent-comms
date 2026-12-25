@@ -12,7 +12,7 @@ const VIEWS = {
 const chat = { place: "#general", history: [], replyTo: null, panel: "" };
 const board = { filter: "all", who: "" };
 /** The Setup window. */
-const team = { page: "project", node: null };
+const team = { page: "project", node: null, file: null };
 /** The agent whose conversation is open: its live output, and what happened with it. */
 const live = { seat: null, rev: 0, rows: new Map(), agent: null, events: [] };
 const files = { path: null, version: null, open: null };
@@ -75,6 +75,7 @@ async function refresh() {
     }
   }
   if (shown.includes("files")) await loadFile();
+  if (team.node) await loadSetupFile();
   render();
 }
 function render() {
@@ -572,6 +573,11 @@ const MAY = {
 };
 const RULES = "everyone/AGENTS.md";
 const PACKAGES = "everyone/packages.md";
+/** Shared files that are edited in Setup. */
+const SETUP_FILES = {
+  rules: [RULES, "Rules for everyone", "Every agent follows these."],
+  packages: [PACKAGES, "Packages to install", "What every agent needs on its machine. One per line, with the command if it is unusual."],
+};
 /** Every status a member can have, the most urgent first: its picture and what it means. */
 const STATUSES = {
   "Needs you": ["\u{1F6A8}", "Something is wrong, or it waits for an answer from you. Its page says what."],
@@ -627,12 +633,31 @@ function statusGuide() {
     })),
     el("div", { className: "row" }, el("button", { textContent: "Start everyone", onclick: everyone("on") }), el("button", { textContent: "Stop everyone", onclick: everyone("off") })));
 }
+
+/** Whether the open page of Setup may close. What was typed there is then forgotten, so it cannot end up on the next page. */
+function leaveSetup() {
+  const main = team.node?.querySelector(".main-part");
+  if (!main || !edited(main)) return true;
+  if (!confirm("Leave without saving your changes?")) return false;
+  clear(...[...main.querySelectorAll("[data-original]")].map((node) => node.id));
+  return true;
+}
+async function loadSetupFile() {
+  const [path] = SETUP_FILES[team.page] ?? [];
+  const now = state.files.find((f) => f.path === path);
+  if (!now) return void (team.file = null);
+  if (team.file?.path === path && (team.file.version === now.version || ($("p-shared") && edited(team.node)))) return;
+  const { version, base64: data } = await call("file_read", { path });
+  team.file = { path, version, text: new TextDecoder().decode(bytes(data)) };
+}
 /** Opens the Setup window, or another page in it. */
 const setupPage = (page = team.page) => act(async () => {
+  if (page !== team.page && !leaveSetup()) return;
   team.page = page;
   if (!team.node) {
     team.node = dialog("setup-dialog", el("div", { className: "pane-body" }, el("nav", { className: "side", "aria-label": "Setup" }), el("div", { className: "main-part" })),
-      el("button", { className: "tool close", "aria-label": "Close", onclick: () => team.node.close() }, icon("close")));
+      el("button", { className: "tool close", "aria-label": "Close", onclick: () => { if (leaveSetup()) team.node.close(); } }, icon("close")));
+    team.node.addEventListener("cancel", (event) => { if (!leaveSetup()) event.preventDefault(); });
     team.node.addEventListener("close", () => { team.node = null; });
   }
   await refresh();
@@ -894,7 +919,7 @@ function placeForm(seat) {
 function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [el("h1", { textContent: "Setup" })],
-    group("For everyone", [page("project", "Project"), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]),
+    group("For everyone", [page("project", "Project"), page("rules", "Rules"), page("packages", "Packages to install")]),
     group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]),
     group("Access", [page("keys", "Keys"), page("machines", "Machines", { after: count(state.vms.filter((vm) => vm.seat && vm.problem).length, true) })]),
     group("History", [page("log", "Everything that happened")]));
@@ -974,6 +999,15 @@ function setupMain() {
   if (team.page === "log") return [heading("Everything that happened", "Newest first"), el("div", { className: "body", "data-scroll": "log" }, timeline(state.events))];
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (role) return rolePage(role);
+  const shared = SETUP_FILES[team.page];
+  if (shared) return [heading(shared[1], shared[2]), el("form", { className: "body editor", onsubmit: act(async () => {
+    const node = $("p-shared");
+    const { version } = await saveText(shared[0], node.value, team.file?.version);
+    node.dataset.original = node.value;
+    team.file = { path: shared[0], version, text: node.value };
+    say("Saved. The agents are told.");
+    await refresh();
+  }) }, field("textarea", "p-shared", team.file?.text ?? "", { "aria-label": shared[1], className: "words" }), el("div", {}, el("button", { className: "main", textContent: "Save" })))];
   return [heading(PROJECT[0], "Agents get this when they join."), instructions("project", PROJECT[1], state.theme, (text) => call("instructions", { key: "theme", text }))];
 }
 function instructions(id, hint, value, save) {
@@ -1112,7 +1146,7 @@ function filesMain() {
   const file = files.open;
   if (!files.path || !file) {
     return [empty("Pick a file on the left", "Shared files live here. Give a file or a whole folder to any task, and reuse it for others.",
-      el("div", { className: "row" }, el("button", { textContent: "Rules for everyone", onclick: openFile(RULES) }), el("button", { textContent: "Packages to install", onclick: openFile(PACKAGES) })))];
+      el("div", { className: "row" }, el("button", { textContent: "Rules for everyone", onclick: setupPage("rules") }), el("button", { textContent: "Packages to install", onclick: setupPage("packages") })))];
   }
   const old = file.version !== file.latest;
   const newer = state.files.find((f) => f.path === file.path);
@@ -1244,11 +1278,13 @@ document.addEventListener("contextmenu", (event) => {
 
 let timer;
 let drawing = null;
+/** Refreshes for a change from elsewhere. A message such as "Saved." stays. */
+const update = () => refresh().catch((error) => say(error.message));
 function listen() {
   const events = new EventSource("/leader/events");
   events.onmessage = () => {
     clearTimeout(timer);
-    timer = setTimeout(act(refresh), 150);
+    timer = setTimeout(update, 150);
   };
   events.addEventListener("agent", ({ data }) => {
     const { seat: name, ...now } = JSON.parse(data);
@@ -1258,11 +1294,15 @@ function listen() {
     seat.agent = { ...seat.agent, ...now };
     const open = name === live.seat && space.shown().includes("chat");
     if ((!changed && !open) || drawing) return;
-    drawing = setTimeout(act(async () => { drawing = null; if (space.shown().includes("chat")) await loadAgent(); render(); }), 200);
+    drawing = setTimeout(async () => {
+      drawing = null;
+      if (space.shown().includes("chat")) await loadAgent().catch((error) => say(error.message));
+      render();
+    }, 200);
   });
   events.onerror = () => say("Lost the connection to the board. Trying again.");
 }
-document.addEventListener("visibilitychange", () => { if (state && document.visibilityState === "visible") act(refresh)(); });
+document.addEventListener("visibilitychange", () => { if (state && document.visibilityState === "visible") update(); });
 
 act(async () => {
   if (location.hash.length > 1) {
