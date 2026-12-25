@@ -11,7 +11,7 @@ const apt = (packages: string) => `sudo apt-get -qq update && sudo DEBIAN_FRONTE
 /** Programs that need more than one package, or that people know by another name. */
 const PACKS: Record<string, { title: string; script: string }> = {
   docker: { title: "Docker", script: `${apt("docker.io docker-compose-v2")} && sudo usermod -aG docker "$USER"` },
-  browser: { title: "Browser for testing web pages", script: "npx -y playwright install --with-deps chromium >/dev/null" },
+  browser: { title: "Browser for testing web pages", script: "sudo npm install -g playwright >/dev/null && playwright install --with-deps chromium >/dev/null" },
   postgres: { title: "PostgreSQL", script: apt("postgresql") },
   dotnet: { title: ".NET 8", script: apt("dotnet-sdk-8.0") },
   go: { title: "Go", script: apt("golang-go") },

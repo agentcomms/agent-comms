@@ -33,6 +33,10 @@ sudo tee /usr/local/bin/board >/dev/null <<'S'
 #!/bin/sh
 AGENT_COMMS_HOME="$HOME/.agent-comms" exec node /opt/agent-comms/src/cli.ts "$@"
 S
+sudo tee /usr/local/bin/look >/dev/null <<'S'
+#!/bin/sh
+exec node /opt/agent-comms/src/look.ts "$@"
+S
 sudo tee /usr/local/bin/board-git-credential >/dev/null <<'S'
 #!/bin/sh
 key="$HOME/.agent-comms/github"
@@ -45,7 +49,7 @@ key="$HOME/.agent-comms/github"
 [ -s "$key" ] && export GH_TOKEN="$(cat "$key")"
 exec /usr/bin/gh "$@"
 S
-sudo chmod 755 /usr/local/bin/board /usr/local/bin/board-git-credential /usr/local/bin/gh
+sudo chmod 755 /usr/local/bin/board /usr/local/bin/look /usr/local/bin/board-git-credential /usr/local/bin/gh
 mkdir -p -m 700 ~/.agent-comms
 mkdir -p ~/src
 echo '{"port":47600}' > ~/.agent-comms/server.json

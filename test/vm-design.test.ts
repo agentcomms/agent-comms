@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { steps } from "../src/look.ts";
 import { design, freeNumber, STANDARD } from "../src/vm-design.ts";
 
 const most = { processors: 8, memory: 32, disk: 500, free: 20, total: 64 };
@@ -25,4 +26,10 @@ test("a new VM gets the first free number, from where this board starts", () => 
   assert.equal(freeNumber(["10.87.0.11", "10.87.0.13"], 11), 12);
   assert.equal(freeNumber(["10.87.0.101"], 101), 102);
   assert.throws(() => freeNumber([], 5), /11 to 250/);
+});
+
+test("look reads what a person does on a page", () => {
+  assert.deepEqual(steps("click #start; hold ArrowUp+ArrowLeft 800; type #name Ann B; "), [
+    { act: "click", what: "#start", more: "" }, { act: "hold", what: "ArrowUp+ArrowLeft", more: "800" }, { act: "type", what: "#name", more: "Ann B" }]);
+  assert.throws(() => steps("jump high"), /not something to do/);
 });

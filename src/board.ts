@@ -1041,7 +1041,7 @@ export class Board {
   /** What a member noted for later. Only its beginning when it grew too long, because it costs room every time. */
   private memoryOf(name: string): string {
     const all = this.fileText(memoryFile(name));
-    if (all.length <= MAX_MEMORY) return all || `Nothing yet. Keep it in ${memoryFile(name)}.`;
+    if (all.length <= MAX_MEMORY) return all || `Nothing yet. Keep it in ${memoryFile(name)}, once per finished task: only what the next one needs to know and the board does not say.`;
     return `${all.slice(0, MAX_MEMORY)}\n\n[The rest is left out. Shorten ${memoryFile(name)} to ${MAX_MEMORY} characters.]`;
   }
   /** Adds a dated line to the member's history of this month. Nobody gets that by itself, so it may grow. */
