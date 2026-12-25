@@ -1,6 +1,6 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, say, select, time } from "./dom.js";
-import { describe, spoken } from "./commands.js";
+import { describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
@@ -396,14 +396,26 @@ function links(text) {
   return text.split(/\b([TM]-\d+)\b|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part) => {
     if (/^https:/.test(part)) return web(part, part);
     // Such as an example in an instruction.
-    if (!/^[TM]-\d+$/.test(part) || (part.startsWith("T") && !taskOf(part))) return part;
+    if (/^T-\d+$/.test(part) && !taskOf(part)) return part;
+    if (!/^[TM]-\d+$/.test(part)) {
+      const repo = repoHere();
+      return repo ? numbered(part).map((piece) => (piece.number ? web(`https://github.com/${repo}/issues/${piece.number}`, piece.words) : piece)) : part;
+    }
     return el("button", {
       className: "link",
       textContent: part.startsWith("T") ? part : messageName(part),
       ...(part.startsWith("T") ? { "data-task": part } : { title: `Show message ${part}` }),
       onclick: part.startsWith("T") ? act(() => showTask(part)) : showMessage(part),
     });
-  });
+  }).flat();
+}
+/** The repository that a number such as PR 12 belongs to: where the pull requests of the open task go, or those of the only project. GitHub itself sends an issue link on to the pull request. */
+function repoHere() {
+  const t = taskOf(openTask?.id) ?? (chat.place.startsWith("task:") ? taskOf(placeName(chat.place)) : null);
+  if (t?.target) return github(t.target.upstream ?? t.target);
+  const open = state.projects.filter((p) => !p.closed && p.repo);
+  const link = open.length === 1 ? open[0].upstream || open[0].repo : "";
+  return github({ repo: link.split("#")[0] });
 }
 
 /** The details of a task, beside its number while the pointer is on one of the two. */
@@ -606,13 +618,16 @@ const COLUMNS = {
   open: "To do", claimed: "In progress", submitted: "In review", approved: "Ready for PR", pr: "PR open", done: "Done",
 };
 /** The tasks that must be done before this one can start. */
-const waitsFor = (t) => (t.status === "open" ? t.depends_on.filter((id) => taskOf(id)?.status !== "done") : []);
+const waitsFor = (t) => (closed(t) ? [] : [...(t.status === "open" ? t.depends_on.filter((id) => taskOf(id)?.status !== "done") : []), ...(t.needs ?? []).filter((n) => !n.met).map((n) => n.title)]);
+/** Why a task is blocked. What it only waits for is no block. */
+const BLOCKS = { decision: "Needs a decision", problem: "Something is broken", stopped: "Stopped" };
+const blockName = (t) => BLOCKS[t.blocked.as] ?? "Blocked";
 /** How a task ended that nobody had to work on. */
 const ENDS = { already_done: "Already done", not_possible: "Not possible", not_needed: "Not needed" };
 const column = (t) => (t.closed ? "done" : t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
 const statusName = (t) => (t.kind === "goal"
   ? { open: "Being worked on", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
-  : t.closed ? ENDS[t.closed.as] : t.blocked ? "Blocked" : COLUMNS[column(t)] ?? "Cancelled");
+  : t.closed ? ENDS[t.closed.as] : t.blocked ? blockName(t) : waitsFor(t).length ? "Waiting" : COLUMNS[column(t)] ?? "Cancelled");
 const closed = (t) => ["done", "cancelled"].includes(t.status);
 const goals = () => state.tasks.filter((t) => t.kind === "goal").reverse();
 const inGoal = (id) => state.tasks.filter((t) => t.goal === id && t.status !== "cancelled");
@@ -726,11 +741,12 @@ function card(t) {
   const ticked = t.steps.filter((s) => s.done).length;
   return el("button", { className: "card", onclick: () => showTask(t.id) },
     el("span", { textContent: t.title }),
-    t.blocked ? el("span", { className: "tag bad", textContent: "Blocked" }) : null,
+    t.blocked ? el("span", { className: `tag ${t.blocked.as === "decision" ? "ask" : "bad"}`, textContent: blockName(t) }) : null,
     t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${t.blocked.why}` }) : null,
     t.closed ? el("span", { className: `tag ${t.closed.as === "already_done" ? "good" : "plain"}`, textContent: ENDS[t.closed.as] }) : null,
     t.closed?.why ? el("span", { className: "why", title: t.closed.why, textContent: `${you(t.closed.by)}: ${t.closed.why}` }) : null,
-    !t.blocked && waitsFor(t).length ? el("span", { className: "muted", textContent: `Waits for ${waitsFor(t).join(", ")}` }) : null,
+    waitsFor(t).length ? el("span", { className: "tag plain", textContent: "Waiting" }) : null,
+    waitsFor(t).length ? el("span", { className: "why", textContent: `For ${waitsFor(t).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
     el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody yet"}`),
     t.project && !projectOf(board.filter) && state.projects.length > 1 ? el("span", { className: "muted", textContent: t.project.name }) : null);
@@ -870,7 +886,7 @@ let openTask = null;
 function showTask(id) {
   if (!taskOf(id)) return say(`There is no task ${id}.`);
   openTask?.node.close();
-  openTask = { id, log: [], comments: [], mentions: [], tab: "comments", node: dialog("wide-dialog", el("div", { className: "task" })) };
+  openTask = { id, log: [], comments: [], mentions: [], tab: "comments", unfolded: new Set(), node: dialog("wide-dialog", el("div", { className: "task" })) };
   const mine = openTask;
   // The one before it tells that it closed only after this one is open.
   mine.node.addEventListener("close", () => { if (openTask === mine) openTask = null; });
@@ -896,7 +912,7 @@ function drawTask() {
 }
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
-  created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", step_done: "ticked off",
+  created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
   step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "closed it", close: "closed it", reopen: "opened it again",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
@@ -935,7 +951,15 @@ function taskParts(t) {
   const people = state.seats.map((s) => s.name);
   const tab = (name, title, all) => el("button", { id: `t-${name}`, "aria-pressed": openTask.tab === name, onclick: () => { openTask.tab = name; drawTask(); } }, title, count(all.length));
   const comment = (m, where = null) => el("article", { className: "comment" }, avatar(m.from),
-    el("div", {}, el("p", {}, el("strong", { textContent: m.from === "board" ? "Board" : you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) }), where ? [" ", where] : null), text(m.text)));
+    el("div", {}, el("p", {}, el("strong", { textContent: m.from === "board" ? "Board" : you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) }), where ? [" ", where] : null), ...folded(m.id ?? `o${m.row}`, m.text)));
+  /** A long comment shows its start until you ask for the rest. */
+  const folded = (id, words) => {
+    if (words.length < 500) return [text(words)];
+    const open = openTask.unfolded.has(id);
+    const node = text(words);
+    if (!open) node.classList.add("folded");
+    return [node, el("button", { className: "link", textContent: open ? "Show less" : "Show all", onclick: () => { openTask.unfolded[open ? "delete" : "add"](id); drawTask(); } })];
+  };
   const send = act(async () => {
     const words = $("t-note").value.trim();
     if (!words) return void $("t-note").focus();
@@ -955,14 +979,22 @@ function taskParts(t) {
         isClosed ? null : el("button", { textContent: "Edit", onclick: () => editTask(t.kind, t) }),
         el("button", { className: "tool", "aria-label": "Close", onclick: () => openTask.node.close() }, icon("close")))),
     goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
-      el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? "Blocked" : TRACK[key] }))),
-    t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" }, el("strong", { textContent: `Blocked by ${t.blocked.by === "leader" ? "you" : t.blocked.by}` }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : null,
+      el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? blockName(t) : index === at && waitsFor(t).length ? "Waiting" : TRACK[key] }))),
+    t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" }, el("strong", { textContent: `${blockName(t)}, says ${t.blocked.by === "leader" ? "you" : t.blocked.by}`.replace("says you", "by you") }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : null,
     t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
       el("div", { className: "stack" },
         part("What to do", text(t.body)),
         t.checks ? part("Done when", text(t.checks)) : null,
         goal ? part("Tasks", inGoal(t.id).length ? el("div", {}, ...inGoal(t.id).reverse().map((c) => item(`${c.id} ${c.title}`, false, () => showTask(c.id), { after: el("span", { className: "muted", textContent: statusName(c) }) }))) : el("p", { className: "muted", textContent: "The coordinator has not split it yet." })) : null,
+        goal ? null : part("Needed first",
+          ...t.depends_on.map((id) => el("p", { className: "need" }, taskOf(id)?.status === "done" ? "\u2705" : "\u23F3", " ", ...rich(id), ` ${taskOf(id)?.title ?? ""}`)),
+          ...(t.needs ?? []).map((n) => el("label", { className: "choice" },
+            el("input", { type: "checkbox", checked: n.met, disabled: isClosed, onchange: (event) => change("met", { id: n.id, done: event.target.checked })() }),
+            el("span", {}, ...rich(n.title), n.how ? el("span", { className: "muted" }, " ", ...rich(n.how)) : null), el("span", { className: "muted", textContent: n.met ? "There" : "Not there yet" }))),
+          t.depends_on.length || t.needs?.length ? null : el("p", { className: "muted", textContent: "Nothing" }),
+          isClosed ? null : el("form", { className: "row nowrap", onsubmit: act(async () => { await call("need", { id: t.id, title: $("t-need").value }); clear("t-need"); await refresh(); }) },
+            field("input", "t-need", "", { required: true, maxLength: 240, placeholder: "Such as a pull request that must be merged", "aria-label": "Needed first" }), el("button", { textContent: "Add" }))),
         goal ? null : part("Steps",
           ...t.steps.map((s) => el("label", { className: "choice" },
             el("input", { type: "checkbox", checked: s.done, disabled: !canStep, onchange: (event) => change("tick", { id: s.id, done: event.target.checked })() }), el("span", { textContent: s.title }), el("span", { className: "muted", textContent: you(s.by) }))),
@@ -975,9 +1007,9 @@ function taskParts(t) {
             el("button", { className: "with-icon", title: `The chat about ${t.id} only`, onclick: (event) => { openTask.node.close(); openPlace(`task:${t.id.slice(2)}`)(event); } }, icon("chat"), "Open in chat")),
           ...(openTask.tab === "comments" ? openTask.comments.map((m) => comment(m)) : openTask.mentions.map((m) => comment(m, el("button", { className: "link", title: "Show it in the chat", textContent: m.place.startsWith("dm:") ? `Chat with ${placeName(m.place)}` : placeName(m.place), onclick: showMention(m) })))),
           openTask[openTask.tab].length ? null : el("p", { className: "muted", textContent: openTask.tab === "comments" ? "None yet" : `Nothing yet. Write ${t.id} in a message in any chat, and it shows up here.` })),
-        part("History", el("ul", { className: "history" }, ...openTask.log.map((e) => el("li", {},
+        part("History", el("ul", { className: "history" }, ...openTask.log.map((e) => el("li", { className: "cut-3", title: e.detail.changes ?? e.detail.note ?? "" },
           el("span", { className: "muted", textContent: time(e.at) }), " ", el("strong", { textContent: you(e.actor) }), ` ${WORDS[e.kind.slice(5)] ?? e.kind} `,
-          el("span", { className: "muted", textContent: [ENDS[String(e.detail.as ?? "").replaceAll("-", "_")], e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
+          el("span", { className: "muted", textContent: [{ ...ENDS, ...BLOCKS }[String(e.detail.as ?? "").replaceAll("-", "_")], e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.changes, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
       el("div", { className: "stack facts" },
         goal || isClosed ? null : t.status === "open" && people.length ? part("Who does it", el("div", { className: "row nowrap" }, select("t-to", people, {}, t.assignee ?? people[0]), move("assign", "Assign", !t.assignee, () => ({ to: $("t-to").value })))) : null,
         part("Branch and pull request",
@@ -998,7 +1030,7 @@ function taskParts(t) {
             await refresh();
           }) }))),
         t.paths.length ? part("Changes only", el("pre", { textContent: t.paths.join("\n") })) : null,
-        t.depends_on.length ? part("Starts after", el("div", { className: "row" }, ...rich(t.depends_on.join(" ")))) : null)),
+        null)),
     el("footer", { className: "stack" },
       el("form", { className: "write", onsubmit: send },
         field("textarea", "t-note", "", { "aria-label": "Comment", placeholder: t.status === "submitted" ? "Write what you checked, or what should change" : "Write a comment", rows: 1, onkeydown: (event) => {

@@ -287,6 +287,23 @@ ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
 UPDATE messages SET seen = 1;
 CREATE INDEX messages_unseen ON messages (place) WHERE seen = 0;
 `,
+  `
+-- Why a task is blocked: decision, problem or stopped. Empty for blocks from before this.
+ALTER TABLE tasks ADD COLUMN blocked_as TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET blocked_as = 'stopped' WHERE blocked_by = 'leader';
+-- What must be there before a task can start, and is not a task on the board. A block is something else.
+CREATE TABLE needs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks (id),
+  title TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  met_by TEXT,
+  met_at INTEGER,
+  met_how TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX needs_task ON needs (task_id, id);
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

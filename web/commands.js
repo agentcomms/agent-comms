@@ -90,3 +90,20 @@ export function spoken(all) {
   });
   return rows;
 }
+
+/** Finds pull requests and issues named by their number, such as "PRs 12 and 15" or "#300", and gives the pieces of the text: words, or the number with its words. */
+export function numbered(text) {
+  const pieces = [];
+  let from = 0;
+  const add = (start, end, number) => {
+    if (start > from) pieces.push(text.slice(from, start));
+    pieces.push({ number, words: text.slice(start, end) });
+    from = end;
+  };
+  for (const found of text.matchAll(/\b(?:PRs?|pull requests?|issues?)\s+#?\d+(?:(?:\s*(?:,|\/|&|\band\b|\bor\b)\s*)+#?\d{3,})*\b|(?<![\w&/])#\d{3,}\b/gi)) {
+    const all = [...found[0].matchAll(/#?(\d+)/g)];
+    all.forEach((one, i) => add(found.index + (all.length === 1 ? 0 : i ? one.index : 0), found.index + one.index + one[0].length, one[1]));
+  }
+  if (from < text.length) pieces.push(text.slice(from));
+  return pieces;
+}

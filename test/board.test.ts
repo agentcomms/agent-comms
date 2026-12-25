@@ -399,7 +399,7 @@ test("a task can be edited, but not into a circle or onto other work", () => {
   assert.throws(() => board.editTask(lead, { id: "T-3", paths: ["src/a/x.ts"] }), /T-1 \(dev-a\)/);
   const edited = board.editTask(lead, { id: "T-1", title: "new", checks: "tests pass" });
   assert.deepEqual([edited.title, edited.body, edited.checks, edited.status], ["new", "x", "tests pass", "claimed"]);
-  assert.match(board.inbox(a).messages.at(-1)!.text, /Read it again/);
+  assert.match(board.inbox(a).messages.at(-1)!.text, /The title: new \(was one\)\.\nDone when: Added: "tests pass"\./);
 });
 
 test("shared files have a place, a history and an owner", () => {
@@ -720,11 +720,11 @@ test("the agent, the coordinator and the leader can block a task, and say why", 
   const { board, enter, lead, a } = setup();
   const b = enter("dev-z");
   const first = board.createTask(lead, { title: "Car", body: "b", assignee: "dev-a" }).id;
-  const run = (actor: Parameters<Board["update"]>[0], action: string, note?: string) => board.update(actor, { id: first, action, note });
+  const run = (actor: Parameters<Board["update"]>[0], action: string, note?: string) => board.update(actor, { id: first, action, note, ...(action === "block" ? { as: "problem" } : {}) });
   assert.throws(() => run(lead, "block"), /why/);
   assert.throws(() => run(b, "block", "No"), /coordinator/);
   run(lead, "block", "No wheels yet");
-  assert.deepEqual(board.showTask(1).blocked, { by: "lead", why: "No wheels yet" });
+  assert.deepEqual(board.showTask(1).blocked, { by: "lead", as: "problem", why: "No wheels yet" });
   assert.match(JSON.stringify(board.notifications()), /No wheels yet/);
   assert.equal(board.ready("dev-a"), undefined);
   assert.throws(() => run(a, "claim"), /lead blocked it: No wheels yet/);
@@ -942,7 +942,7 @@ test("a task that nobody has to work on is closed with a reason, and can come ba
   board.createTask(lead, { title: "Proof", body: "x" });
   board.createTask(lead, { title: "Next", body: "x", depends_on: ["T-1"] });
   board.createTask(lead, { title: "Last", body: "x", depends_on: ["T-2"] });
-  board.update(lead, { id: "T-1", action: "block", note: "Already on main" });
+  board.update(lead, { id: "T-1", action: "block", as: "problem", note: "Already on main" });
   assert.throws(() => board.update(a, { id: "T-1", action: "close", as: "already-done", note: "x" }));
   assert.throws(() => board.update(lead, { id: "T-1", action: "close", note: "x" }), /how it ends/);
   assert.throws(() => board.update(lead, { id: "T-1", action: "close", as: "toString", note: "x" }), /how it ends/);
@@ -1016,4 +1016,44 @@ test("what is said about a task in other chats is found with the task", () => {
   assert.deepEqual(texts(board.mentions({ id: "T-1" })).sort(), ["Look at T-1", "Nearly there", "T-1 comes first", "T-1 is fine", "how is t-1?"]);
   assert.deepEqual(texts(board.mentions({ id: "T-12" })), ["T-12 and NOT-1 are others"]);
   assert.throws(() => board.mentions({ id: "T-99" }));
+});
+
+test("what a task needs first is apart from what blocks it", () => {
+  const { board, lead, a, b } = setup();
+  board.createTask(lead, { title: "Proof", body: "x", assignee: "dev-a" });
+  const run = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-1", action, ...more });
+  assert.throws(() => run(lead, "block", { note: "It waits" }), /need T-1.*already-done/);
+  assert.throws(() => run(a, "block", { note: "x", as: "stopped" }), /what kind/);
+  assert.throws(() => run(lead, "block", { note: "x", as: "toString" }), /what kind/);
+  assert.throws(() => board.addNeed(b, { id: "T-1", title: "x" }), /Only the coordinator/);
+  board.addNeed(lead, { id: "T-1", title: "The reduction is merged", met: "https://github.com/o/r/pull/5" });
+  const { need } = board.addNeed(lead, { id: "T-1", title: "The library is out" });
+  assert.equal(board.showTask(1).blocked, null, "waiting is no block");
+  assert.deepEqual(board.showTask(1).needs.map((n) => n.met), [true, false]);
+  assert.equal(board.ready("dev-a"), undefined);
+  assert.throws(() => run(a, "claim"), /N-2 must be there first: The library is out/);
+  assert.throws(() => board.meetNeed(a, { id: need }), /where you saw/);
+  assert.deepEqual(board.meetNeed(a, { id: need, note: "It is on the site" }).waits_for, []);
+  run(a, "claim");
+  run(LEADER, "block", { note: "Wait" });
+  assert.deepEqual(board.showTask(1).blocked, { by: "leader", as: "stopped", why: "Wait" });
+  run(LEADER, "unblock");
+  run(lead, "block", { as: "decision", note: "Which one?" });
+  assert.match(board.history("task:1").at(-1)!.text, /T-1 needs a decision: Which one\?/);
+});
+
+test("agents write short on a task, and a change says what changed", () => {
+  const { board, lead, a } = setup();
+  board.createTask(lead, { title: "Car", body: "Build it. Paint it red.", assignee: "dev-a" });
+  assert.throws(() => board.post(a, { to: "T-1", text: "y".repeat(701) }), /701 characters, and 700/);
+  const { id } = board.post(a, { to: "T-1", text: "Short" });
+  assert.throws(() => board.post(a, { to: id, text: "y".repeat(701) }), /Too long/);
+  board.post(LEADER, { to: "T-1", text: "y".repeat(3000) });
+  board.post(a, { to: "lead", text: "y".repeat(3000) });
+  assert.throws(() => board.update(lead, { id: "T-1", action: "block", as: "decision", note: "y".repeat(241) }), /Too long/);
+  board.editTask(lead, { id: "T-1", body: "Build it. Paint it blue.", paths: ["src/a"] });
+  assert.equal(board.history("task:1").at(-1)!.text, 'T-1 was changed. What to do: Added: "Paint it blue.". Removed: "Paint it red.".\nThe files it changes: src/a (was nothing).');
+  const before = board.history("task:1").length;
+  board.editTask(lead, { id: "T-1", paths: ["src/a"] });
+  assert.equal(board.history("task:1").length, before, "nothing changed, nothing said");
 });

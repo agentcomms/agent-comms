@@ -46,6 +46,7 @@ type TaskStatus = "open" | "claimed" | "blocked" | "submitted" | "approved" | "d
 type TaskRow = {
   blocked_by: string | null;
   blocked_why: string;
+  blocked_as: string;
   closed_as: string;
   closed_by: string | null;
   closed_why: string;
@@ -77,6 +78,7 @@ type TaskRow = {
   updated_at: number;
 };
 export type Vm = Design & { name: string; address: string; state: "offline" | "ready"; note: string; since: number; problem: string | null; programs_note: string; label: string };
+type NeedRow = { id: number; task_id: number; title: string; created_by: string; created_at: number; met_by: string | null; met_at: number | null; met_how: string };
 export type OutputKind = "you" | "board" | "agent" | "thought" | "tool" | "plan" | "note";
 export type OutputRow = { id: number; rev: number; at: number; kind: OutputKind; title: string; status: string; text: string };
 export type KeyKind = "github" | "mistral";
@@ -105,7 +107,11 @@ const NAME = /^[a-z][a-z0-9-]{0,30}$/;
 /** What a task looks like that nobody blocks. */
 /** Ends for a task that nobody has to work on any more. */
 const ENDS = { already_done: "already done", not_possible: "not possible", not_needed: "not needed" };
-const FREE = { blocked_by: null, blocked_why: "" };
+/** Why a task is blocked, in words that follow its number. What it only waits for is a need or another task, and finished work is closed. */
+const BLOCKS = { decision: "needs a decision", problem: "is stuck", stopped: "is stopped" };
+/** How long an agent may write on a task. People read it. */
+const BRIEF = { reason: 240, comment: 700, evidence: 1500 };
+const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const taskRef = (id: number) => `T-${id}`;
@@ -129,7 +135,20 @@ function text(value: unknown, field: string, max = 20_000): string {
 }
 const optional = (value: unknown, field: string) =>
   value === undefined || value === null || value === "" ? null : text(value, field);
-function ref(value: unknown, letter: "T" | "M" | "S"): number {
+/** What an agent writes on a task stays short, so that the leader can follow it. */
+function brief(actor: Actor, words: string | null, max: number): void {
+  if (!words || words.length <= max || actor.role === "leader") return;
+  throw new BoardError(`Too long for a task: ${words.length} characters, and ${max} is the most. Start with the answer. Say only what is new, in plain words. Put details in a shared file with put, and name it.`);
+}
+/** What was added to and removed from a text, by sentence. */
+function difference(before: string, after: string): string {
+  const parts = (value: string) => value.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
+  const [old, now] = [parts(before), parts(after)];
+  const show = (words: string, all: string[]) => (all.length
+    ? ` ${words}: ${all.slice(0, 3).map((part) => `"${part.length > 160 ? `${part.slice(0, 160)}...` : part}"`).join(" ")}${all.length > 3 ? ` and ${all.length - 3} more` : ""}.` : "");
+  return `${show("Added", now.filter((part) => !old.includes(part)))}${show("Removed", old.filter((part) => !now.includes(part)))}` || " Only the order or the spacing.";
+}
+function ref(value: unknown, letter: "T" | "M" | "S" | "N"): number {
   const match = new RegExp(`^${letter}-(\\d{1,12})$`, "i").exec(String(value ?? "").trim());
   if (!match) throw new BoardError(`Give an id such as ${letter}-3.`);
   return Number(match[1]);
@@ -466,7 +485,7 @@ export class Board {
       this.run("INSERT OR IGNORE INTO pictures VALUES (?, ?)", name, `face:${name}`);
       const places: [string, string[]][] = [
         ["pictures", ["name"]],
-        ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by", "blocked_by", "closed_by"]], ["steps", ["created_by", "done_by"]],
+        ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by", "blocked_by", "closed_by"]], ["needs", ["created_by", "met_by"]], ["steps", ["created_by", "done_by"]],
         ["checkpoints", ["seat"]], ["events", ["actor"]], ["file_versions", ["saved_by"]], ["project_texts", ["saved_by"]], ["output", ["seat"]],
       ];
       for (const [table, columns] of places) for (const column of columns) this.run(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, to, name);
@@ -1091,10 +1110,12 @@ export class Board {
       if (/^M-\d+$/i.test(to)) {
         const parent = this.message(ref(to, "M"));
         this.mustWrite(actor, parent.place);
+        if (parent.place.startsWith("task:")) brief(actor, body, BRIEF.comment);
         const pair = parent.place.startsWith("dm:") ? parent.place.slice(3).split("+") : [];
         return this.store(actor, parent.place, body, [parent.sender, ...pair], { ...extra, reply_to: parent.id });
       }
       if (/^T-\d+$/i.test(to)) {
+        brief(actor, body, BRIEF.comment);
         const task = this.task(ref(to, "T"));
         const told = [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)].filter((n) => n !== null);
         return this.store(actor, `task:${task.id}`, body, told, extra);
@@ -1405,10 +1426,11 @@ export class Board {
       own_upstream: task.upstream_repo !== null,
       branch: task.branch,
       status: task.status,
-      blocked: task.blocked_by ? { by: task.blocked_by, why: task.blocked_why } : null,
+      blocked: task.blocked_by ? { by: task.blocked_by, as: task.blocked_as || null, why: task.blocked_why } : null,
       closed: task.closed_as ? { as: task.closed_as, by: task.closed_by, why: task.closed_why } : null,
       assignee: task.assignee,
       owner: task.owner,
+      needs: this.needsOf(id).map((n) => ({ id: `N-${n.id}`, title: n.title, by: n.created_by, met: n.met_at !== null, how: n.met_how })),
       paths: JSON.parse(task.paths) as string[],
       depends_on: (JSON.parse(task.depends_on) as number[]).map(taskRef),
       commit: task.commit_id,
@@ -1539,7 +1561,7 @@ export class Board {
       if (task.kind === "goal") this.leader(actor);
       else this.mustLeadTask(actor, task);
       if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${taskRef(id)} is ${task.status}.`);
-      const next: Record<string, SQLInputValue> = {};
+      const next: Partial<Record<keyof TaskRow, SQLInputValue>> = {};
       if (input.title !== undefined) next.title = text(input.title, "title", 200);
       if (input.body !== undefined) next.body = text(input.body, "body");
       if (input.checks !== undefined) next.checks = optional(input.checks, "checks") ?? "";
@@ -1559,9 +1581,15 @@ export class Board {
           next.depends_on = JSON.stringify(depends);
         }
       }
-      this.set(id, task.status, next);
-      this.log(actor.name, "task.edited", { id: taskRef(id) });
-      this.tell(actor, id, `The text of ${taskRef(id)} was changed. Read it again.`, [task.owner ?? task.assignee]);
+      const names: Partial<Record<keyof TaskRow, string>> = { title: "The title", body: "What to do", checks: "Done when", paths: "The files it changes", depends_on: "The tasks before it", goal_id: "Its goal", project_id: "Its project", target_repo: "The repository", target_branch: "The branch", upstream_repo: "Where pull requests go", upstream_branch: "The branch for pull requests" };
+      const plain = (field: keyof TaskRow, value: unknown) => (value === null || value === "" ? "nothing" : field === "goal_id" ? taskRef(Number(value)) : field === "project_id" ? `P-${String(value)}`
+        : field === "depends_on" ? (JSON.parse(String(value)) as number[]).map(taskRef).join(", ") || "nothing" : field === "paths" ? (JSON.parse(String(value)) as string[]).join(", ") || "nothing" : String(value));
+      const changes = (Object.keys(next) as (keyof TaskRow)[]).filter((field) => next[field] !== task[field]).map((field) => (field === "body" || field === "checks"
+        ? `${names[field]}:${difference(String(task[field]), String(next[field]))}` : `${names[field]}: ${plain(field, next[field])} (was ${plain(field, task[field])}).`));
+      if (!changes.length) return this.showTask(id);
+      this.set(id, task.status, next as Record<string, SQLInputValue>);
+      this.log(actor.name, "task.edited", { id: taskRef(id), changes: changes.join("\n") });
+      this.tell(actor, id, `${taskRef(id)} was changed. ${changes.join("\n")}`, [task.owner ?? task.assignee]);
       return this.showTask(id);
     });
   }
@@ -1615,6 +1643,57 @@ export class Board {
     });
   }
 
+  // ---- needs ----
+
+  private needsOf(id: number): NeedRow[] {
+    return this.all<NeedRow>("SELECT * FROM needs WHERE task_id = ? ORDER BY id", id);
+  }
+  /** What a task still waits for. Nobody did anything wrong, and nobody has to decide anything. */
+  waitsFor(task: TaskRow): string[] {
+    return [
+      ...(JSON.parse(task.depends_on) as number[]).map((id) => this.task(id)).filter((t) => t.status !== "done").map((t) => `${taskRef(t.id)} must be done first (it is ${t.status})`),
+      ...this.needsOf(task.id).filter((n) => n.met_at === null).map((n) => `N-${n.id} must be there first: ${n.title}`),
+    ];
+  }
+  private canPrepare(actor: Actor, id: number): TaskRow {
+    const task = this.task(id);
+    if (task.kind === "goal") throw new BoardError("Only a task can need something first.");
+    if ((task.owner ?? task.assignee) !== actor.name) this.mustLeadTask(actor, task);
+    if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${taskRef(id)} is ${task.status}.`);
+    return task;
+  }
+  /** Adds what must be there before a task can start. With `met` it is there already, and that says where. */
+  addNeed(actor: Actor, input: { id?: unknown; title?: unknown; met?: unknown }) {
+    const title = text(input.title, "title", BRIEF.reason);
+    const how = optional(input.met, "met");
+    brief(actor, how, BRIEF.reason);
+    return this.change(() => {
+      const id = ref(input.id, "T");
+      const task = this.canPrepare(actor, id);
+      const need = `N-${this.get<{ id: number }>("INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        id, title, actor.name, this.now(), how ? actor.name : null, how ? this.now() : null, how ?? "")!.id}`;
+      this.log(actor.name, "task.need_added", { id: taskRef(id), title, ...(how ? { note: how } : {}) });
+      if (!how) this.tell(actor, id, `${taskRef(id)} waits for ${need}: ${title}`, [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)]);
+      return { need, title, met: how !== null };
+    });
+  }
+  meetNeed(actor: Actor, input: { id?: unknown; note?: unknown; done?: unknown }) {
+    const how = optional(input.note, "note");
+    brief(actor, how, BRIEF.reason);
+    return this.change(() => {
+      const need = this.get<NeedRow>("SELECT * FROM needs WHERE id = ?", ref(input.id, "N"));
+      if (!need) throw new BoardError(`There is no ${String(input.id)}.`);
+      const task = this.canPrepare(actor, need.task_id);
+      const met = input.done !== false;
+      if (met && !how && actor.role !== "leader") throw new BoardError("Say in the note where you saw that it is there: --note \"...\".");
+      this.run("UPDATE needs SET met_by = ?, met_at = ?, met_how = ? WHERE id = ?", met ? actor.name : null, met ? this.now() : null, met ? how ?? "" : "", need.id);
+      this.log(actor.name, met ? "task.need_met" : "task.need_unmet", { id: taskRef(task.id), title: need.title, ...(how ? { note: how } : {}) });
+      const left = this.waitsFor(task);
+      this.tell(actor, task.id, `${met ? "There now" : "Not there after all"}: ${need.title}.${left.length ? ` ${taskRef(task.id)} still waits: ${left.join("; ")}.` : ` ${taskRef(task.id)} waits for nothing more.`}`, [task.owner ?? task.assignee]);
+      return { need: `N-${need.id}`, met, waits_for: left };
+    });
+  }
+
   /** The real history of one task, oldest first. */
   taskLog(input: { id?: unknown }) {
     return this.all<{ at: number; actor: string; kind: string; detail: string }>(
@@ -1661,10 +1740,7 @@ export class Board {
   }
 
   private obstacles(task: TaskRow): string[] {
-    const found = (JSON.parse(task.depends_on) as number[])
-      .map((id) => this.task(id))
-      .filter((t) => t.status !== "done")
-      .map((t) => `${taskRef(t.id)} must be done first (it is ${t.status})`);
+    const found = this.waitsFor(task);
     if (task.blocked_by) found.unshift(`${task.blocked_by} blocked it: ${task.blocked_why}`);
     return task.allow_overlap ? found : [...found, ...this.overlapping(task)];
   }
@@ -1702,6 +1778,7 @@ export class Board {
     const note = optional(input.note, "note");
     return this.change(() => {
       const task = this.task(id);
+      brief(actor, note, input.action === "submit" ? BRIEF.evidence : BRIEF[input.action === "block" ? "reason" : "comment"]);
       const name = taskRef(id);
       const coordinators = () => this.leadersOf(task, actor.role === "leader" ? undefined : actor.name);
       if (task.kind === "goal") {
@@ -1738,11 +1815,15 @@ export class Board {
           if (!mine) this.mustLeadTask(actor, task);
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
           if (!note) throw new BoardError("Write in the note why it is blocked.");
+          const as = String(input.as ?? (actor.role === "leader" ? "stopped" : "")) as keyof typeof BLOCKS;
+          if (!Object.hasOwn(BLOCKS, as) || (as === "stopped" && actor.role === "dev")) {
+            throw new BoardError(`Say what kind of block it is. --as decision: someone must decide, and the note is the question. --as problem: something does not work.${actor.role === "dev" ? "" : " --as stopped: work on it must stop."} It is no block when it only waits for something: need ${name} "what" (or edit ${name} --after T-2 for a task). When the result is already there: close ${name} --as already-done.`);
+          }
           if (task.blocked_by && task.blocked_by !== actor.name && mine) throw new BoardError(`${task.blocked_by} already blocked ${name}: ${task.blocked_why}`);
-          this.set(id, task.status === "claimed" ? "blocked" : task.status, { blocked_by: actor.name, blocked_why: note });
+          this.set(id, task.status === "claimed" ? "blocked" : task.status, { blocked_by: actor.name, blocked_why: note, blocked_as: as });
           const stop = task.owner && task.owner !== actor.name && ["claimed", "blocked"].includes(task.status) ? ` @${task.owner}: save your progress and stop work on it.` : "";
           // The coordinator hears it from an agent, and the leader from the coordinator.
-          this.tell(actor, id, `${name} is blocked: ${note}${stop}`, [task.owner ?? task.assignee, ...coordinators(), ...(actor.role === "coordinator" ? ["leader"] : [])]);
+          this.tell(actor, id, `${name} ${BLOCKS[as]}: ${note}${stop}`, [task.owner ?? task.assignee, ...coordinators(), ...(actor.role === "coordinator" ? ["leader"] : [])]);
           break;
         }
         case "unblock":
@@ -1880,6 +1961,7 @@ export class Board {
     const done = text(input.done, "done");
     const next = text(input.next, "next");
     const blocker = optional(input.blocker, "blocker");
+    brief(actor, blocker, BRIEF.reason);
     return this.change(() => {
       const task = this.mine(actor, id, ["claimed", "blocked"]);
       this.run(
@@ -1895,13 +1977,13 @@ export class Board {
       // Its own block ends when it saves without one. One by somebody else stays.
       const others = task.blocked_by && task.blocked_by !== actor.name;
       this.set(id, blocker || others ? "blocked" : "claimed", {
-        ...(others ? {} : blocker ? { blocked_by: actor.name, blocked_why: blocker } : FREE),
+        ...(others ? {} : blocker ? { blocked_by: actor.name, blocked_why: blocker, blocked_as: "problem" } : FREE),
         saved_at: this.now(),
         quiet_alert: 0,
         ...(input.branch ? { branch: branchName(String(input.branch)) } : {}),
       });
       this.run("UPDATE seats SET work_wakes = 0 WHERE name = ?", actor.name);
-      if (blocker && task.status !== "blocked") this.tell(actor, id, `${taskRef(id)} is blocked: ${blocker}`, this.leadersOf(task));
+      if (blocker && task.status !== "blocked") this.tell(actor, id, `${taskRef(id)} ${BLOCKS.problem}: ${blocker}`, this.leadersOf(task));
       this.log(actor.name, "task.saved", { id: taskRef(id), done, next, ...(blocker ? { blocker } : {}) });
       return { saved: taskRef(id), messages: this.take(actor.name) };
     });

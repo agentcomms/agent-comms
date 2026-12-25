@@ -25,7 +25,10 @@ const HELP = `Agents:
   tick S-4 [--undo]         tick a step off, or open it again
   submit T-3 --note "how you checked it" [--branch NAME --commit ID]
   release T-3 [--note "..."]
-  block T-3 --note "why"    it cannot go on; everyone sees it on the board, and nobody can start it
+  need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
+  met N-1 --note "where you saw it"        it is there now [--undo]
+  block T-3 --as decision --note "the question"      someone must decide
+  block T-3 --as problem --note "what does not work"
   unblock T-3 [--note "..."]
   approve|reject T-3 --note "..."
 Shared files:
@@ -247,6 +250,10 @@ async function run(): Promise<unknown> {
     }
     case "step":
       return act("step", { id: first, title: second });
+    case "need":
+      return act("need", { id: first, title: second, met: words(flags.note) });
+    case "met":
+      return act("met", { id: first, note: words(flags.note), done: !flags.undo });
     case "tick":
       return act("tick", { id: first, done: !flags.undo });
     case "project":

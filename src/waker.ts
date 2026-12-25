@@ -29,7 +29,7 @@ function reason(board: Board, seat: Seat, options: WakerOptions): { words: strin
   const waiting = board.waiting(seat.name);
   if (waiting) return { words: `You have ${waiting} new board item${waiting === 1 ? "" : "s"}. Run: ${run} inbox - and act on it.`, forWork: false };
   const task = board.current(seat.name);
-  if (task?.status === "claimed" && !task.blocked_by) {
+  if (task?.status === "claimed" && !task.blocked_by && !board.waitsFor(task).length) {
     return { words: `You still hold T-${task.id}. Run: ${run} me - then continue from your last checkpoint, and save, submit or report a blocker.`, forWork: true };
   }
   const ready = task ? undefined : board.ready(seat.name);

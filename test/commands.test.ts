@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-ignore the page's scripts have no types
-import { describe, spoken } from "../web/commands.js";
+import { describe, numbered, spoken } from "../web/commands.js";
 
 test("commands are told in plain words", () => {
   const cases: [string, string][] = [
@@ -37,4 +37,12 @@ test("what comes before an answer is one row with steps", () => {
 test("another model after the answer does not fold the answer away", () => {
   const rows = [{ id: 1, kind: "thought", text: "a" }, { id: 2, kind: "agent", text: "Done" }, { id: 3, kind: "tool", title: "Model changed to large", text: "" }];
   assert.deepEqual(spoken(rows).map((r: { kind: string }) => r.kind), ["thinking", "agent"]);
+});
+
+test("numbers of pull requests and issues are found in a text", () => {
+  const found = (text: string) => (numbered(text) as (string | { number: string; words: string })[]).filter((p) => typeof p !== "string").map((p) => p.number);
+  assert.deepEqual(found("PRs 300663 and 247733 failed, PR 12 is merged"), ["300663", "247733", "12"]);
+  assert.deepEqual(found("root-proof PRs 300663/247733, or issue #7 and #4012"), ["300663", "247733", "7", "4012"]);
+  assert.deepEqual(found("In 2026 step #3 had 5000 lines, PR and 12 more"), []);
+  assert.equal(numbered("see PRs 300663 and 247733.").map((p: string | { words: string }) => (typeof p === "string" ? p : p.words)).join(""), "see PRs 300663 and 247733.");
 });
