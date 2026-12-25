@@ -157,18 +157,22 @@ function citable() {
   // A triple click ends the selection at the start of what comes next.
   return from && text && (bubble(spot.focusNode) === from || from.textContent.replace(/\s+/g, "").includes(text.replace(/\s+/g, ""))) ? { bubble: from, text, spot } : null;
 }
-const citeButton = el("button", { id: "cite", className: "main", textContent: "Cite", hidden: true, title: "Put this part in your message", onpointerdown: (event) => event.preventDefault(), onclick: () => cite() });
+const citeButton = el("button", { id: "cite", className: "with-icon", hidden: true, title: "Put this part in your message", onpointerdown: (event) => event.preventDefault(), onclick: () => cite() }, icon("quote"), "Cite");
 document.body.append(citeButton);
 let pressing = false;
 function offerCite() {
   const now = pressing || !$("message") ? null : citable();
   citeButton.hidden = !now;
   if (now) {
-    const box = [...now.spot.getRangeAt(0).getClientRects()].findLast((r) => r.width) ?? now.bubble.getBoundingClientRect();
+    const lines = [...now.spot.getRangeAt(0).getClientRects()].filter((r) => r.width);
+    const box = now.spot.getRangeAt(0).getBoundingClientRect();
     const view = now.bubble.closest(".messages").getBoundingClientRect();
     citeButton.hidden = box.bottom < view.top || box.top > view.bottom;
-    citeButton.style.left = `${Math.min(box.right + 6, innerWidth - 70)}px`;
-    citeButton.style.top = `${Math.min(box.bottom + 4, view.bottom - 34)}px`;
+    // Above the selection, or under it when there is no room.
+    const { offsetWidth: width, offsetHeight: height } = citeButton;
+    const above = box.top - height - 6;
+    citeButton.style.left = `${Math.max(view.left + 4, Math.min(lines[0]?.left ?? box.left, view.right - width - 12))}px`;
+    citeButton.style.top = `${above >= view.top ? above : Math.min(box.bottom + 6, view.bottom - height - 4)}px`;
   }
   if (held && !pressing && !citable()) render();
 }
@@ -191,7 +195,7 @@ function cite() {
 document.addEventListener("selectionchange", offerCite);
 document.addEventListener("scroll", offerCite, true);
 document.addEventListener("pointerdown", (event) => {
-  if (event.target === citeButton) return;
+  if (citeButton.contains(event.target)) return;
   pressing = true;
   // What a button changes must show at once.
   if (event.target.closest?.("button, summary")) getSelection().removeAllRanges();
@@ -463,18 +467,24 @@ const short = (text, length = 200) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > length ? `${line.slice(0, length)}...` : line;
 };
-/** The top line of a bubble. What an agent says in its own chat has no number, so a reply to that quotes it. */
-const saidBy = (name, at, text, id = null) => el("div", { className: "who" }, el("strong", { textContent: you(name) }), el("span", { className: "muted", textContent: time(at), title: id ?? "" }),
-  name === "board" || !text ? null : el("button", { className: "link reply", textContent: "Reply", "aria-label": `Reply to ${you(name)}, ${time(at)}`, onclick: () => { chat.replyTo = { id, name, text }; render(); $("message").focus(); } }));
+/** What stands above and below the words in a bubble. What an agent says in its own chat has no number, so a reply to that quotes it. */
+const saidBy = (name) => el("div", { className: "who" }, el("strong", { textContent: you(name) }));
+function underIt(name, at, text, id = null) {
+  const tool = (picture, title, onclick) => el("button", { className: "tool", title, "aria-label": `${title}: ${you(name)}, ${time(at)}`, onclick }, icon(picture));
+  return el("div", { className: "under" },
+    text ? tool("copy", "Copy", act(async () => { await navigator.clipboard.writeText(text); say("Copied."); })) : null,
+    text && name !== "board" ? tool("reply", "Reply", () => { chat.replyTo = { id, name, text }; render(); $("message").focus(); }) : null,
+    el("span", { textContent: time(at), title: id ?? "" }));
+}
 function message(m, first) {
   const mine = m.from === "leader";
   return el("article", { className: `message ${first ? "first" : ""} ${mine ? "mine" : ""}`, "data-message": m.id },
     first && !mine ? avatar(m.from) : null,
-    el("div", { className: "bubble" }, saidBy(m.from, m.at, m.text, m.id),
+    el("div", { className: "bubble" }, first ? saidBy(m.from) : null,
       el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
       m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
       m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
-      formatted(m.text, links))));
+      formatted(m.text, links)), underIt(m.from, m.at, m.text, m.id)));
 }
 
 // ---- kanban ----
@@ -1242,7 +1252,7 @@ function outputRow(row) {
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
-  if (row.kind === "you") return el("div", { className: "out bubble you" }, saidBy("leader", row.at, row.text), formatted(row.text, links));
+  if (row.kind === "you") return el("div", { className: "out bubble you" }, saidBy("leader"), formatted(row.text, links), underIt("leader", row.at, row.text));
   return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
@@ -1292,8 +1302,8 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row, i, rows) => ({ ...row, last: i === rows.length - 1 })).map((row) => [row.at, () => outputRow(row), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
-    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out bubble you", "data-message": m.id }, saidBy("leader", m.at, m.text, m.id), formatted(m.text, links))
-      : el("div", { className: "out bubble", "data-message": m.id }, saidBy(m.from, m.at, m.text, m.id), formatted(m.text, links)))]),
+    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out bubble you", "data-message": m.id }, saidBy("leader"), formatted(m.text, links), underIt("leader", m.at, m.text, m.id))
+      : el("div", { className: "out bubble", "data-message": m.id }, saidBy(m.from), formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
     // Its thinking and its answer share one bubble, which grows while it writes.
     if (!own) all.push({ draw });
@@ -1303,7 +1313,7 @@ function agentPage(seat) {
   }, []).map(({ at, draw, parts }) => {
     if (!parts) return draw();
     const said = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
-    return el("div", { className: "out bubble" }, saidBy(seat.name, at, said), ...parts.map((part) => part.draw()));
+    return el("div", { className: "out bubble" }, saidBy(seat.name), ...parts.map((part) => part.draw()), underIt(seat.name, at, said));
   });
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {

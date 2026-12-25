@@ -169,15 +169,18 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .bubble { width: fit-content; min-width: 0; max-width: min(92%, 94ch); padding: 8px 14px 10px; border: 1px solid var(--line); border-radius: 4px 14px 14px; background: var(--raised); }
 .bubble.you, .mine .bubble { border-color: transparent; border-radius: 14px 4px 14px 14px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); }
 .bubble .who { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-bottom: 2px; }
-.bubble .who .muted { font-size: 12.5px; }
+.bubble ::selection { background: #0b45c4; color: #fff; }
 .message { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 0 10px; padding: 2px 0; border-radius: 8px; }
 .message.first { margin-top: 10px; }
 .message .bubble { grid-column: 2; max-width: min(100%, 82ch); }
 .message.mine .bubble { justify-self: end; }
 .message .text { overflow-wrap: anywhere; }
-.who .reply { margin-left: auto; padding-left: 14px; color: var(--muted); font-size: 12.5px; }
-.who .reply:hover, .who .reply:focus-visible { color: var(--accent); }
-#cite { position: fixed; z-index: 50; padding: 3px 12px; font-size: 13px; box-shadow: 0 2px 8px rgb(0 0 0 / 35%); }
+.under { display: flex; align-items: center; gap: 4px; margin: 6px 0 -4px -5px; color: var(--muted); font-size: 12.5px; user-select: none; }
+.under span { margin-left: 4px; }
+.under .tool { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 6px; }
+.under .tool:hover { background: var(--hover); }
+#cite { position: fixed; z-index: 50; padding: 7px 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); font-size: 14px; font-weight: 600; box-shadow: 0 4px 16px rgb(0 0 0 / 40%); }
+#cite:hover { background: var(--hover); }
 #cite[hidden] { display: none; }
 .bubble .who { user-select: none; }
 .replying { padding: 2px 4px 8px; }
@@ -337,8 +340,10 @@ dialog > * + * { margin-top: 14px; }
   .list h3 { display: none; }
   .item { width: auto; white-space: nowrap; }
   .item .label { max-width: 150px; }
-  .list details { flex: none; }
-
+  /* Everything in the list stands in one row, also what folds open. */
+  .side { max-height: 72px; }
+  .list details { flex: none; display: flex; align-items: center; }
+  .list details::details-content { display: flex; align-items: center; }
 }
 @media (max-width: 760px) {
   #bar { flex-wrap: wrap; gap: 8px; }
