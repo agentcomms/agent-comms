@@ -117,8 +117,7 @@ export async function push(target: Code, folder: string, wanted?: string) {
   const start = name ? await startOf(folder) : null;
   if (start && !(await git("ls-remote", "--", target.repo, `refs/heads/${branch}`)))
     await gh("api", `repos/${name}/git/refs`, "-f", `ref=refs/heads/${branch}`, "-f", `sha=${start}`).catch(() => {});
-  // Otherwise git first downloads what a light copy lacks, one folder at a time, only to make the push a little smaller.
-  await git("-C", folder, "push", "--no-thin", "--", target.repo, `HEAD:refs/heads/${branch}`);
+  await git("-C", folder, "push", "--", target.repo, `HEAD:refs/heads/${branch}`);
   const commit = await pushed(target.repo, branch, await git("-C", folder, "rev-parse", "HEAD"));
   return { branch, commit, repo: target.repo, ...(note ? { note } : {}) };
 }
