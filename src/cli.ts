@@ -45,7 +45,9 @@ Coordinator:
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
   done T-3 --note "..."     close a task you created
-  assign T-3 --to dev-a     reclaim T-3     cancel T-3
+  close T-3 --as already-done --note "where you saw it"    nobody has to work on it; or --as not-possible, or --as not-needed
+  reopen T-3                a task that was closed that way
+  assign T-3 --to dev-a     reclaim T-3
   seat NAME [--role ROLE] [--under NAME] [--instructions "..."]    create a seat, or give it to a new agent
   roles                     list the roles; the leader makes them
   check NAME                whether a member is alive, and what it does; the board reminds you to look again
@@ -71,6 +73,7 @@ const options = {
   to: { type: "string" },
   role: { type: "string" },
   under: { type: "string" },
+  as: { type: "string" },
   instructions: { type: "string" },
   branch: { type: "string" },
   goal: { type: "string" },
@@ -144,7 +147,7 @@ function token(): string {
 }
 const act = (action: string, input: object = {}) => call(`agent/${action}`, input, { authorization: `Bearer ${token()}` });
 const move = (action: string) =>
-  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to });
+  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as });
 
 async function run(): Promise<unknown> {
   switch (command) {
@@ -197,6 +200,8 @@ async function run(): Promise<unknown> {
     case "assign":
     case "reclaim":
     case "cancel":
+    case "close":
+    case "reopen":
       return move(command);
     case "task":
       return act("task_create", {

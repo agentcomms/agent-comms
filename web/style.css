@@ -202,6 +202,10 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .cited p { max-height: 6.2em; overflow: auto; margin: 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .formatted blockquote { padding: 5px 12px; border-left-color: var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--text) 7%, transparent); }
 .tag { justify-self: start; padding: 0 7px; border-radius: 6px; background: var(--bad-soft); font-size: 12px; font-weight: 600; }
+.tag.good { background: color-mix(in srgb, var(--good) 25%, transparent); }
+.tag.plain { background: color-mix(in srgb, var(--text) 13%, transparent); }
+.stopped.ended { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.stopped.already_done { background: color-mix(in srgb, var(--good) 18%, transparent); }
 .card .why { font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .stopped { display: flex; align-items: center; gap: 16px; margin: 0 20px 14px; padding: 10px 14px; border-radius: 8px; background: var(--bad-soft); }
 .stopped .grow { flex: 1; min-width: 0; }

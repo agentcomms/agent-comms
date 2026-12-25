@@ -275,6 +275,12 @@ UPDATE tasks SET blocked_by = owner, blocked_why = coalesce((SELECT blocker FROM
 -- The pictures of agents and of the leader. Who has none gets a face drawn from the name.
 CREATE TABLE pictures (name TEXT PRIMARY KEY, picture TEXT NOT NULL) STRICT;
 `,
+  `
+-- Why a task ended without the usual way: already_done (its status is done), not_possible or not_needed (cancelled).
+ALTER TABLE tasks ADD COLUMN closed_as TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN closed_by TEXT;
+ALTER TABLE tasks ADD COLUMN closed_why TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

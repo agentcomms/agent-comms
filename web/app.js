@@ -556,10 +556,12 @@ const COLUMNS = {
 };
 /** The tasks that must be done before this one can start. */
 const waitsFor = (t) => (t.status === "open" ? t.depends_on.filter((id) => taskOf(id)?.status !== "done") : []);
-const column = (t) => (t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
+/** How a task ended that nobody had to work on. */
+const ENDS = { already_done: "Already done", not_possible: "Not possible", not_needed: "Not needed" };
+const column = (t) => (t.closed ? "done" : t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
 const statusName = (t) => (t.kind === "goal"
   ? { open: "Being worked on", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
-  : t.blocked ? "Blocked" : COLUMNS[column(t)] ?? "Cancelled");
+  : t.closed ? ENDS[t.closed.as] : t.blocked ? "Blocked" : COLUMNS[column(t)] ?? "Cancelled");
 const closed = (t) => ["done", "cancelled"].includes(t.status);
 const goals = () => state.tasks.filter((t) => t.kind === "goal").reverse();
 const inGoal = (id) => state.tasks.filter((t) => t.goal === id && t.status !== "cancelled");
@@ -671,6 +673,8 @@ function card(t) {
     el("span", { textContent: t.title }),
     t.blocked ? el("span", { className: "tag bad", textContent: "Blocked" }) : null,
     t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${t.blocked.why}` }) : null,
+    t.closed ? el("span", { className: `tag ${t.closed.as === "already_done" ? "good" : "plain"}`, textContent: ENDS[t.closed.as] }) : null,
+    t.closed?.why ? el("span", { className: "why", title: t.closed.why, textContent: `${you(t.closed.by)}: ${t.closed.why}` }) : null,
     !t.blocked && waitsFor(t).length ? el("span", { className: "muted", textContent: `Waits for ${waitsFor(t).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
     el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody yet"}`),
@@ -801,16 +805,30 @@ function drawTask() {
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
   created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", step_done: "ticked off",
-  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "cancelled it",
+  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "closed it", close: "closed it", reopen: "opened it again",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
+/** Closes a task that nobody has to work on. What is in the note becomes the reason. */
+function closeAs(t) {
+  const node = el("select", { "aria-label": "Close without work", title: "For a task that nobody has to work on. A note says why", onchange: act(async () => {
+    const as = node.value;
+    node.value = "";
+    await call("task_update", { id: t.id, action: "close", as, note: $("t-note").value });
+    clear("t-note");
+    await refresh();
+    await loadLog();
+    drawTask();
+  }) },
+    el("option", { value: "", textContent: "Close as..." }), ...Object.entries(ENDS).map(([value, textContent]) => el("option", { value, textContent })));
+  return node;
+}
 function taskParts(t) {
   const goal = t.kind === "goal";
   const isClosed = closed(t);
   const change = (action, input) => act(async () => { await call(action, input); await refresh(); await loadLog(); drawTask(); });
   const move = (action, words, main = false, more = () => ({})) => el("button", { className: main ? "main" : "", textContent: words, onclick: act(async () => {
     await call("task_update", { id: t.id, action, note: $("t-note")?.value, ...more() });
-    clear("t-note");
+    if ($("t-note")) clear("t-note");
     await refresh();
     await loadLog();
     drawTask();
@@ -832,9 +850,10 @@ function taskParts(t) {
       el("div", { className: "row" },
         isClosed ? null : el("button", { textContent: "Edit", onclick: () => editTask(t.kind, t) }),
         el("button", { className: "tool", "aria-label": "Close", onclick: () => openTask.node.close() }, icon("close")))),
-    goal || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
+    goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
       el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? "Blocked" : TRACK[key] }))),
     t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" }, el("strong", { textContent: `Blocked by ${t.blocked.by === "leader" ? "you" : t.blocked.by}` }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : null,
+    t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
     el("div", { className: "task-body" },
       el("div", { className: "stack" },
         part("What to do", text(t.body)),
@@ -849,7 +868,7 @@ function taskParts(t) {
         t.evidence ? part("How it was checked", text(t.evidence)) : null,
         part("History", el("ul", { className: "history" }, ...openTask.log.map((e) => el("li", {},
           el("span", { className: "muted", textContent: time(e.at) }), " ", el("strong", { textContent: you(e.actor) }), ` ${WORDS[e.kind.slice(5)] ?? e.kind} `,
-          el("span", { className: "muted", textContent: [e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
+          el("span", { className: "muted", textContent: [ENDS[String(e.detail.as ?? "").replaceAll("-", "_")], e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
       el("div", { className: "stack facts" },
         goal || isClosed ? null : t.status === "open" && people.length ? part("Who does it", el("div", { className: "row nowrap" }, select("t-to", people, {}, t.assignee ?? people[0]), move("assign", "Assign", !t.assignee, () => ({ to: $("t-to").value })))) : null,
         part("Branch and pull request",
@@ -885,7 +904,7 @@ function taskParts(t) {
         } }) : null,
         t.owner && !isClosed ? move("reclaim", "Take back") : null,
         el("button", { textContent: "Discuss", onclick: (event) => { openTask.node.close(); openPlace(`task:${t.id.slice(2)}`)(event); } }),
-        isClosed ? null : move("cancel", goal ? "Cancel goal" : "Cancel task"))),
+        isClosed ? null : goal ? move("cancel", "Cancel goal") : closeAs(t))),
   ];
 }
 

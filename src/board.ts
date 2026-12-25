@@ -46,6 +46,9 @@ type TaskStatus = "open" | "claimed" | "blocked" | "submitted" | "approved" | "d
 type TaskRow = {
   blocked_by: string | null;
   blocked_why: string;
+  closed_as: string;
+  closed_by: string | null;
+  closed_why: string;
   id: number;
   kind: "goal" | "task";
   goal_id: number | null;
@@ -100,6 +103,8 @@ type MessageRow = {
 
 const NAME = /^[a-z][a-z0-9-]{0,30}$/;
 /** What a task looks like that nobody blocks. */
+/** Ends for a task that nobody has to work on any more. */
+const ENDS = { already_done: "already done", not_possible: "not possible", not_needed: "not needed" };
 const FREE = { blocked_by: null, blocked_why: "" };
 const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -461,7 +466,7 @@ export class Board {
       this.run("INSERT OR IGNORE INTO pictures VALUES (?, ?)", name, `face:${name}`);
       const places: [string, string[]][] = [
         ["pictures", ["name"]],
-        ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by", "blocked_by"]], ["steps", ["created_by", "done_by"]],
+        ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by", "blocked_by", "closed_by"]], ["steps", ["created_by", "done_by"]],
         ["checkpoints", ["seat"]], ["events", ["actor"]], ["file_versions", ["saved_by"]], ["project_texts", ["saved_by"]], ["output", ["seat"]],
       ];
       for (const [table, columns] of places) for (const column of columns) this.run(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, to, name);
@@ -1398,6 +1403,7 @@ export class Board {
       branch: task.branch,
       status: task.status,
       blocked: task.blocked_by ? { by: task.blocked_by, why: task.blocked_why } : null,
+      closed: task.closed_as ? { as: task.closed_as, by: task.closed_by, why: task.closed_why } : null,
       assignee: task.assignee,
       owner: task.owner,
       paths: JSON.parse(task.paths) as string[],
@@ -1635,7 +1641,7 @@ export class Board {
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
   update(
     actor: Actor,
-    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown },
+    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown },
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
@@ -1752,15 +1758,29 @@ export class Board {
           this.tell(actor, id, `${name} was taken back from @${task.owner}. Stop work on it. ${note ?? ""}`, [task.owner]);
           break;
         case "cancel":
+        case "close": {
           this.mustLeadTask(actor, task);
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
-          this.set(id, "cancelled", FREE);
-          this.tell(actor, id, `${name} is cancelled. ${note ?? ""}`, [task.owner ?? task.assignee]);
+          const as = (input.action === "cancel" ? "not_needed" : String(input.as ?? "").replaceAll("-", "_")) as keyof typeof ENDS;
+          if (!Object.hasOwn(ENDS, as)) throw new BoardError("Say how it ends: --as already-done, --as not-possible or --as not-needed.");
+          if (!note && input.action === "close" && actor.role !== "leader") throw new BoardError("Say in the note why, and where you saw it: --note \"...\".");
+          this.set(id, as === "already_done" ? "done" : "cancelled", { ...FREE, closed_as: as, closed_by: actor.name, closed_why: note ?? "" });
+          const waiting = as === "already_done" ? [] : this.tasks().filter((t) => t.depends_on.includes(name)).map((t) => t.id);
+          this.tell(actor, id, `${name} is closed: ${ENDS[as]}. ${note ?? ""}${waiting.length ? ` ${waiting.join(", ")} still waits for it. Change that with edit --after, or close it too.` : ""}`,
+            [task.owner ?? task.assignee, ...coordinators()]);
+          break;
+        }
+        case "reopen":
+          this.mustLeadTask(actor, task);
+          if (!task.closed_as && task.status !== "cancelled") throw new BoardError(`${name} is ${task.status}. Only a task that was closed without work can be opened again.`);
+          if (task.goal_id && ["done", "cancelled"].includes(this.task(task.goal_id).status)) throw new BoardError(`Its goal ${taskRef(task.goal_id)} is closed.`);
+          this.set(id, "open", { owner: null, assignee: null, closed_as: "", closed_by: null, closed_why: "" });
+          this.tell(actor, id, `${name} is open again. ${note ?? ""}`, coordinators());
           break;
         default:
-          throw new BoardError("`action` is assign, claim, release, block, unblock, submit, approve, reject, pr, done, reclaim or cancel.");
+          throw new BoardError("`action` is assign, claim, release, block, unblock, submit, approve, reject, pr, done, close, reopen, reclaim or cancel.");
       }
-      const detail = Object.entries({ note, branch: input.branch, commit: input.commit, link: input.link, to: input.to }).filter(([, value]) => value);
+      const detail = Object.entries({ note, branch: input.branch, commit: input.commit, link: input.link, to: input.to, as: input.as }).filter(([, value]) => value);
       this.log(actor.name, `task.${String(input.action)}`, { id: name, ...Object.fromEntries(detail) });
       return this.showTask(id);
     });

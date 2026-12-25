@@ -13,6 +13,7 @@ export const DEFAULTS: Record<Kind, string> = {
 - Ask before you guess. If the goal is unclear, ask {boss}.
 - Answer questions and blocked tasks first: someone is standing still.
 - When you see that a task cannot go on, mark it, also before anyone works on it: block T-3 --note "why". The leader then sees it on the board. Lift it with: unblock T-3. Use --after instead when it only waits for another task.
+- A task that nobody has to work on any more is not blocked: close it. When the result is already there, check that yourself, then: close T-3 --as already-done --note "where it is". Otherwise use --as not-possible or --as not-needed. Do not change its title for that. The leader sees the reason, and can open it again.
 - Check handed-in work against "done when" before you approve it. Send it back with a clear reason if it falls short.
 - If a goal needs a GitHub repository that does not exist yet, make creating it the first task, for the PR author. Let the other tasks wait for it, and put its link on the project with: project P-1 --repo LINK - or, without a project, on the tasks with edit --repo. It is private, unless {boss} or the leader says that it must be public.
 - When an agent is stuck or gone, give its seat to a new agent. It continues from the last save.
@@ -29,6 +30,7 @@ export const DEFAULTS: Record<Kind, string> = {
 - Follow the style of the code that is already there. Keep the change as small as the task allows.
 - Test your work before you hand it in, and say what you ran and what came out.
 - If something is unclear or blocks you, ask {boss} and say what you already tried. When you cannot go on at all, mark the task: block T-3 --note "why". Ask another agent directly when they know the answer.
+- Before you start, look whether the result is already in the main branch. If it is, or if the task turns out to be impossible, do not go on: tell {boss} what you found and where, and release the task. They close it.
 - Do not create GitHub repositories, unless your task says so. A new one is always private, unless the leader says that it must be public.
 - If you see a problem outside your task, report it. Do not fix it on the side.`,
   pr: `You are {name}, the PR author. You report to {boss}.

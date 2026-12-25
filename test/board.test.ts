@@ -936,3 +936,27 @@ test("notes go into a history by month, and old ones are to be summed up once a 
   assert.equal(board.waiting("dev-a"), 0);
   assert.equal(board.readFile({ path, version: 3 }).version, 3, "the full month can still be read");
 });
+
+test("a task that nobody has to work on is closed with a reason, and can come back", () => {
+  const { board, lead, a, b } = setup();
+  board.createTask(lead, { title: "Proof", body: "x" });
+  board.createTask(lead, { title: "Next", body: "x", depends_on: ["T-1"] });
+  board.createTask(lead, { title: "Last", body: "x", depends_on: ["T-2"] });
+  board.update(lead, { id: "T-1", action: "block", note: "Already on main" });
+  assert.throws(() => board.update(a, { id: "T-1", action: "close", as: "already-done", note: "x" }));
+  assert.throws(() => board.update(lead, { id: "T-1", action: "close", note: "x" }), /how it ends/);
+  assert.throws(() => board.update(lead, { id: "T-1", action: "close", as: "toString", note: "x" }), /how it ends/);
+  assert.throws(() => board.update(lead, { id: "T-1", action: "close", as: "already-done" }), /in the note why/);
+  assert.throws(() => board.update(b, { id: "T-2", action: "claim" }), /must be done first/);
+  const ended = board.update(lead, { id: "T-1", action: "close", as: "already-done", note: "proofs/a.lean is on main" }) as ReturnType<typeof board.showTask>;
+  assert.equal(ended.status, "done");
+  assert.equal(ended.blocked, null);
+  assert.deepEqual(ended.closed, { as: "already_done", by: "lead", why: "proofs/a.lean is on main" });
+  board.update(b, { id: "T-2", action: "claim" });
+  board.update(LEADER, { id: "T-2", action: "close", as: "not-possible" });
+  assert.equal(board.showTask(2).status, "cancelled");
+  assert.match(board.history("task:2").at(-1)!.text, /T-3 still waits/);
+  board.update(lead, { id: "T-2", action: "reopen" });
+  assert.deepEqual([board.showTask(2).status, board.showTask(2).closed, board.showTask(2).owner], ["open", null, null]);
+  assert.throws(() => board.update(lead, { id: "T-2", action: "reopen" }), /can be opened again/);
+});
