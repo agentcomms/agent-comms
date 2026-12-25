@@ -1119,3 +1119,33 @@ test("a change that is told never cuts a link in two", () => {
   board.editTask(lead, { id: "T-1", body: "word ".repeat(60) });
   assert.match(board.history("task:1").at(-1)!.text, /Added: "(word )+\.\.\."/);
 });
+
+test("the coordinator is woken when its developers have nothing to do, and less often while nothing changes", () => {
+  const { board, pass } = housed();
+  const lead = { name: "lead", role: "coordinator" as const };
+  const clear = () => { for (const name of ["lead", "dev-a", "dev-b"]) { const who = { name, role: name === "lead" ? "coordinator" as const : "dev" as const }; board.inbox(who); board.inbox(who); } };
+  const asked = () => { board.askForWork(); const n = board.waiting("lead"); const words = texts(board.inbox(lead).messages).join(); clear(); return n ? words : null; };
+  clear();
+  pass(5);
+  assert.equal(asked(), null, "there is no project to work on");
+  board.saveProject(LEADER, { name: "Shop" });
+  board.createTask(LEADER, { title: "Wheels", body: "Make them.", assignee: "dev-a" });
+  clear();
+  assert.equal(asked(), null, "it just happened");
+  pass(3);
+  assert.match(asked()!, /^dev-b has nothing to do/);
+  pass(3);
+  assert.equal(asked(), null, "asked a moment ago");
+  pass(13);
+  assert.match(asked()!, /nothing to do/);
+  pass(16);
+  assert.equal(asked(), null);
+  board.update(LEADER, { id: "T-1", action: "block", note: "Wait." });
+  clear();
+  pass(3);
+  assert.match(asked()!, /^dev-a and dev-b have nothing to do/, "something changed, so it is asked soon again");
+  for (const seat of ["dev-a", "dev-b"]) board.setDuty(LEADER, { seat, duty: "off" });
+  clear();
+  pass(100);
+  assert.equal(asked(), null, "nobody is there to work");
+});
