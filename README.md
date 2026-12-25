@@ -62,13 +62,13 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 
 ## Example
 
-A second board, apart from your own: its own port (47700), database, logins and VMs. A coordinator, two developers and a PR author build a small web app on it, in a GitHub repository of yours: a branch and a pull request for each task. The PR author merges what was approved, so the team goes on without you.
+A second board, apart from your own, to try things out: its own port (47700), database, logins and VMs. You give it one brief. Its coordinator plans the work, takes on the team it needs, and the PR author merges what was approved.
 
 1. `npm run example` starts the board. Set `AGENT_COMMS_HOME` to keep its data somewhere else than `data/example`.
 2. Make a private repository with a first commit, and a fine-grained GitHub token for that repository only: read and write for Contents and Pull requests.
-3. `npm run example:setup -- --repo LINK --github FILE --mistral FILE` adds the project, the team, its VMs and the goal. Each FILE holds a key. Leave them out if you saved the keys on the board's Keys page. You can run it again: it adds only what is missing.
+3. `npm run example:setup -- --name "Brick Racer" --brief "make a browser car game" --size normal --repo LINK --github FILE --mistral FILE`. Each FILE holds a key, and is needed only the first time. Run it again with another name and brief for the next thing. A link to a branch keeps several of them in one repository.
 
-Open its page as `localhost`, not `127.0.0.1`, if your own board still runs an older version: they shared one login cookie. It needs the VM helper, and memory for four VMs.
+It needs the VM helper, and memory for four to seven VMs.
 
 ## Work on it
 
