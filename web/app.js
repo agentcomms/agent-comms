@@ -836,12 +836,18 @@ async function moveIn(seat, vm) {
   try { await call("seat_vm", { seat: seat.name, vm }); } finally { await refresh(); }
   await agentPanel(seat.name, "")();
 }
+/** With one agent to choose from there is nothing to ask. */
+function addExisting(movers, vm) {
+  if (movers.length === 1) return act(() => moveIn(movers[0], vm.name))();
+  const who = select("x-seat", movers.map((s) => s.name), {}, movers[0].name);
+  form(`Add an existing agent to ${vmTitle(vm.name)}`, "Add", () => moveIn(movers.find((s) => s.name === who.value), vm.name), label("Agent", who, "These are on your team and have no VM. It starts by itself."));
+}
 /** On the page of a member without a VM: what is missing, and the ways to fix it. */
 function needsVm(seat) {
   if (seat.vm || movesSoon(seat)) return null;
   const free = freeVms();
-  return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} has no VM, so it cannot run. ${free.length ? "Move it into a free one, or make a new one." : "No VM is free. Make a new one for it."}` }),
-    el("div", { className: "row" }, ...free.map((vm, i) => el("button", { className: i ? "" : "main", textContent: `Move into VM ${vmTitle(vm.name)}`, onclick: act(() => moveIn(seat, vm.name)) })),
+  return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} has no VM, so it cannot run. ${free.length ? "Add it to a free one, or make a new one." : "No VM is free. Make a new one for it."}` }),
+    el("div", { className: "row" }, ...free.map((vm, i) => el("button", { className: i ? "" : "main", textContent: `Add to VM ${vmTitle(vm.name)}`, onclick: act(() => moveIn(seat, vm.name)) })),
       el("button", { className: free.length ? "" : "main", textContent: "New VM", onclick: openDesign("+", seat.name) })));
 }
 const jobOn = (vm) => state.vm_jobs.find((job) => job.name === vm.name && !job.error);
@@ -885,8 +891,8 @@ function vmCard(vm) {
     seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }), el("span", { className: "muted", textContent: condition(seat).word }))
       : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent lives here yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
     state.vm_helper && !job ? el("div", { className: "row" },
-      ...movers.map((s, i) => el("button", { className: i ? "" : "main", textContent: `Move ${s.name} in`, onclick: act(() => moveIn(s, vm.name)) })),
-      free ? el("button", { className: movers.length ? "" : "main", textContent: movers.length ? "Add a new agent" : "Add an agent here", onclick: () => addMember(!state.seats.length, vm.name) }) : null,
+      movers.length ? el("button", { className: "main", textContent: "Add existing agent", onclick: () => addExisting(movers, vm) }) : null,
+      free ? el("button", { className: movers.length ? "" : "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length, vm.name) }) : null,
       el("button", { textContent: "Settings", onclick: openDesign(vm.name) }),
       missing && !vm.problem ? el("button", { textContent: "Install again", onclick: run("change") }) : null,
       failed ? el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: failed.id }); await refresh(); }) }) : null,
