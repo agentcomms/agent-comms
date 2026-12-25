@@ -636,7 +636,10 @@ function machinesPage() {
     await refresh();
   });
   return [heading("Machines", "Each VM holds one member, who has full access inside it",
-      state.vm_helper ? el("button", { className: "main", textContent: "Add VM", onclick: run("add") }) : null),
+      state.vm_helper ? el("button", { className: "main", textContent: "Add VM", onclick: act(async (event) => {
+        await run("add")(event);
+        if (!$("status").textContent) say("The VM is made. In a few minutes it is ready, and T3 Code asks you to add it.");
+      }) }) : null),
     el("div", { className: "body stack", "data-scroll": "team" },
       state.vms.length ? null : el("p", { textContent: "There are no VMs yet. All members run on this PC." }),
       state.vm_helper ? null : el("p", { className: "muted", textContent: "To add, start and stop VMs from here, the VM helper must be installed once. Until then, use Hyper-V Manager to start and stop them." }),
