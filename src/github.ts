@@ -42,8 +42,14 @@ export class GitHub {
 
   /** `checks` also looks at the checks of a pull request that is open. That takes more questions. */
   async standing({ repo, number }: Place, key: string | null, checks: boolean): Promise<Standing> {
-    const issue = (await this.get(`${repo}/issues/${number}`, key)) as { state: string; state_reason?: string | null; labels?: ({ name?: string } | string)[]; pull_request?: { merged_at?: string | null } } | null;
-    if (!issue) return "unseen";
+    type Issue = { state: string; state_reason?: string | null; labels?: ({ name?: string } | string)[]; pull_request?: { merged_at?: string | null } };
+    let issue = (await this.get(`${repo}/issues/${number}`, key)) as Issue | null;
+    if (!issue) {
+      // A key that may open pull requests, but not see issues, gets an answer only here.
+      const pull = (await this.get(`${repo}/pulls/${number}`, key)) as (Issue & { merged_at?: string | null }) | null;
+      if (!pull) return "unseen";
+      issue = { ...pull, pull_request: { merged_at: pull.merged_at } };
+    }
     if (issue.pull_request ? issue.pull_request.merged_at : issue.state === "closed" && issue.state_reason === "completed") return "merged";
     if (issue.state === "closed") return "closed";
     if (issue.labels?.some((label) => TURNED_DOWN.has(String(typeof label === "string" ? label : label.name).toLowerCase()))) return "invalid";

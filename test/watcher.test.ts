@@ -43,6 +43,11 @@ test("GitHub says how a pull request or an issue stands", async () => {
   assert.equal(await stand({ ...open, labels: [{ name: "Invalid" }] }), "invalid");
   assert.equal(await stand({ state: "closed", state_reason: "completed" }), "merged");
   assert.equal(await stand({ state: "closed", state_reason: "not_planned" }), "closed");
+  // A key without the right to see issues still sees the pull request.
+  const hidden = (pull: unknown) => new GitHub(fake({ "o/r/pulls/5": pull }).load).standing({ repo: "o/r", number: 5 }, null, false);
+  assert.equal(await hidden({ state: "open", merged_at: null, labels: [] }), "open");
+  assert.equal(await hidden({ state: "closed", merged_at: "2026-01-01" }), "merged");
+  assert.equal(await hidden({ state: "closed", merged_at: null }), "closed");
   assert.equal(await new GitHub(fake({}).load).standing({ repo: "o/r", number: 5 }, null, false), "unseen");
   const runs = (...all: [string, string | null][]) => ({ "o/r/pulls/5": { head: { sha: "abc" } }, "o/r/commits/abc/check-runs?per_page=100": { check_runs: all.map(([status, conclusion]) => ({ status, conclusion })) } });
   assert.equal(await stand(open, true, runs(["completed", "success"], ["completed", "failure"])), "failing");
