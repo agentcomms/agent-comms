@@ -51,6 +51,7 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
     roles: () => board.roles(),
     projects: () => board.projects(),
     project_save: (actor, input) => board.saveProject(actor, input),
+    project_text: (_, input) => board.projectText(input),
     files: () => board.files(),
     file_read: (_, input) => board.readFile(input),
     file_save: (actor, input) => board.saveFile(actor, input),
@@ -146,6 +147,14 @@ export async function startServer(board: Board, options: ServerOptions) {
     role_edit: (actor, input) => board.editRole(actor, input),
     role_delete: (actor, input) => board.deleteRole(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
+    seat_rename(actor, input) {
+      const { name, to } = board.newName(actor, input);
+      if (name === to) return { seat: to };
+      if (options.machines?.jobs().some((job) => job.seat === name && !job.error)) throw new BoardError(`A VM is being made for ${name}. Rename it when that is done.`);
+      if (agents) agents.rename(name, to, () => board.renameSeat(actor, { name, to }));
+      else board.renameSeat(actor, { name, to });
+      return { seat: to };
+    },
     seat_delete(actor, input) {
       const gone = board.removeSeat(actor, input);
       agents?.drop(gone.deleted);
@@ -207,6 +216,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       theme: board.setting("theme"),
       roles: board.roles(),
       projects: board.projects(),
+      project_versions: board.projectVersions(),
       keys: board.keys(),
       // `fresh` until it was ready for the first time.
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),

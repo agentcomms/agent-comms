@@ -418,6 +418,50 @@ export class Board {
   // ---- seats and login ----
 
   /** Creates a seat, or gives an existing one a new code. A new code locks out the old agent. */
+  /** Checks a new name for a member, before anything changes. */
+  newName(actor: Actor, input: { name?: unknown; to?: unknown }): { name: string; to: string } {
+    this.leader(actor);
+    const { name } = this.seat(String(input.name));
+    const to = String(input.to ?? "").trim().replace(/^@/, "").toLowerCase();
+    if (!NAME.test(to) || RESERVED.has(to)) throw new BoardError("Use a short name such as dev-a: letters, digits and hyphens.");
+    if (to !== name && this.seats().some((s) => s.name === to)) throw new BoardError(`There is already an agent named ${to}.`);
+    if (this.isChannel(to)) throw new BoardError("A channel has this name. Pick another one.");
+    if (to !== name && this.fileRows().some((f) => within(f.path, `agents/${to}`))) throw new BoardError(`The files of an earlier ${to} are still in agents/${to}. Pick another name, or move those files first.`);
+    return { name, to };
+  }
+  /** Gives a member another name. Its login, work, conversations, files and record all go along. Only the words of old messages stay as they were. */
+  renameSeat(actor: Actor, input: { name?: unknown; to?: unknown }) {
+    const { name, to } = this.newName(actor, input);
+    if (name === to) return { seat: to };
+    return this.change(() => {
+      this.run("PRAGMA defer_foreign_keys = ON");
+      this.run("UPDATE seats SET name = ? WHERE name = ?", to, name);
+      const places: [string, string[]][] = [
+        ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by"]], ["steps", ["created_by", "done_by"]],
+        ["checkpoints", ["seat"]], ["events", ["actor"]], ["file_versions", ["saved_by"]], ["project_texts", ["saved_by"]], ["output", ["seat"]],
+      ];
+      for (const [table, columns] of places) for (const column of columns) this.run(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, to, name);
+      this.run("UPDATE key_uses SET target = ? WHERE scope = 'seat' AND target = ?", to, name);
+      for (const key of ["$.seat", "$.to"]) this.run("UPDATE events SET detail = json_set(detail, ?1, ?2) WHERE json_extract(detail, ?1) = ?3", key, to, name);
+      for (const { place } of this.all<{ place: string }>("SELECT DISTINCT place FROM messages WHERE place LIKE 'dm:%'")) {
+        const pair = place.slice(3).split("+");
+        if (pair.includes(name)) this.run("UPDATE messages SET place = ? WHERE place = ?", `dm:${pair.map((n) => (n === name ? to : n)).sort().join("+")}`, place);
+      }
+      for (const channel of this.channels()) {
+        const renamed = (names: string[]) => JSON.stringify(names.map((n) => (n === name ? to : n)));
+        this.run("UPDATE channels SET writers = ?, readers = ? WHERE name = ?", renamed(channel.writers), renamed(channel.readers), channel.name);
+      }
+      const old = `agents/${name}`;
+      for (const f of this.fileRows()) if (within(f.path, old)) this.run("UPDATE files SET path = ? WHERE id = ?", `agents/${to}${f.path.slice(old.length)}`, f.id);
+      for (const a of this.all<{ task_id: number; path: string }>("SELECT * FROM attachments")) {
+        if (within(a.path, old)) this.run("UPDATE OR REPLACE attachments SET path = ? WHERE task_id = ? AND path = ?", `agents/${to}${a.path.slice(old.length)}`, a.task_id, a.path);
+      }
+      this.log(actor.name, "seat.renamed", { seat: to, from: name });
+      this.store(BOARD, `dm:${["leader", to].sort().join("+")}`, `Your name is now ${to}, not ${name}. Your login, tasks and memory are the same, and your folder on the board is now agents/${to}. Run: me - and go on with your work.`, [to]);
+      this.store(BOARD, NEWS, `${name} is now called ${to}.`, this.seats().filter((s) => s.name !== to && s.role === "coordinator").map((s) => s.name));
+      return { seat: to };
+    });
+  }
   openSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown; instructions?: unknown }) {
     this.lead(actor);
     const name = String(input.name ?? "").replace(/^@/, "").toLowerCase();
@@ -1194,6 +1238,17 @@ export class Board {
   projects() {
     return this.all<ProjectRow>("SELECT * FROM projects ORDER BY closed_at IS NOT NULL, name").map((p) => this.showProject(p));
   }
+  /** The versions of the text of every project, newest first, without the text itself. */
+  projectVersions() {
+    return this.all<{ project: string; version: number; by: string; at: number }>("SELECT 'P-' || project_id project, version, saved_by \"by\", saved_at \"at\" FROM project_texts ORDER BY project_id, version DESC");
+  }
+  /** An earlier text of a project. Saving it again brings it back, as a new version. */
+  projectText(input: { id?: unknown; version?: unknown }) {
+    const project = this.project(input.id);
+    const row = this.get<{ version: number; text: string }>("SELECT version, text FROM project_texts WHERE project_id = ? AND version = ?", project.id, Number(input.version) || 0);
+    if (!row) throw new BoardError(`${project.name} has no version ${String(input.version)}.`);
+    return row;
+  }
   /** A project by its P-1 or its name. */
   private project(value: unknown): ProjectRow {
     const row = this.get<ProjectRow>("SELECT * FROM projects WHERE 'P-' || id = upper(?1) OR name = ?1", String(value).trim());
@@ -1236,6 +1291,9 @@ export class Board {
         next.closed_at = input.closed ? this.now() : null;
       }
       this.run(`UPDATE projects SET ${Object.keys(next).map((key) => `${key} = ?`).join(", ")} WHERE id = ?`, ...Object.values(next), id);
+      if (next.about !== undefined && next.about !== (old?.about ?? "")) {
+        this.run("INSERT INTO project_texts SELECT ?1, coalesce(max(version), 0) + 1, ?2, ?3, ?4 FROM project_texts WHERE project_id = ?1", id, next.about, actor.name, this.now());
+      }
       this.log(actor.name, old ? "project.changed" : "project.created", { project: `P-${id}`, name });
       return this.showProject(this.project(`P-${id}`));
     });
@@ -1752,12 +1810,16 @@ export class Board {
       ),
     };
   }
-  /** The leader and the coordinator write anywhere. An agent writes in its own folder and in that of a task it holds. */
-  private mayWrite(actor: Actor, path: string): void {
+  /** The leader and the coordinator write anywhere. An agent writes in its own folder and in that of a task it holds. In the folder of its project it adds and changes files, but does not move or delete those of others. */
+  private mayWrite(actor: Actor, path: string, saving = false): void {
     if (actor.role === "leader" || actor.role === "coordinator" || within(path, `agents/${actor.name}`)) return;
     const task = /^tasks\/T-(\d{1,12})\//i.exec(path);
     if (task && this.get("SELECT 1 FROM tasks WHERE id = ? AND owner = ?", Number(task[1]), actor.name)) return;
-    throw new BoardError(`You can write in agents/${actor.name}/ and in tasks/T-3/ of your own task. Ask the coordinator for other places.`);
+    const mine = this.all<TaskRow>("SELECT * FROM tasks WHERE owner = ?", actor.name).map((t) => this.projectOf(t));
+    const shared = mine.some((p) => p && within(path, `projects/${p.folder}`));
+    if (shared && saving) return;
+    if (shared) throw new BoardError("Only the coordinator and the leader move or delete files of a project. You can add and change them.");
+    throw new BoardError(`You can write in agents/${actor.name}/, in tasks/T-3/ of your own task and in the folder of its project. Ask the coordinator for other places.`);
   }
   private freePath(path: string, files: FileRow[]): void {
     const clash = files.find((f) => within(f.path, path) || within(path, f.path));
@@ -1769,7 +1831,7 @@ export class Board {
     if (typeof input.base64 !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.base64)) throw new BoardError("`base64` must hold the file's bytes.");
     const content = Buffer.from(input.base64, "base64");
     if (content.length > MAX_FILE) throw new BoardError("The file is over 5 MB. Share it through Git or a link.");
-    this.mayWrite(actor, path);
+    this.mayWrite(actor, path, true);
     return this.change(() => {
       const files = this.fileRows();
       const old = files.find((f) => f.path.toLowerCase() === path.toLowerCase());

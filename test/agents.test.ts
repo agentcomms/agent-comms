@@ -100,6 +100,26 @@ test("a chosen model stays after a restart, in the same conversation", async () 
   }
 });
 
+test("a renamed agent goes on in the same conversation", async () => {
+  const { board, agents, ready, until, idle, started } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    const { session } = board.agentOf("dev-a");
+    await agents.send("dev-a", you("hang"));
+    await until(() => agents.of("dev-a").state === "busy");
+    agents.rename("dev-a", "ann", () => board.renameSeat({ name: "leader", role: "leader" }, { name: "dev-a", to: "ann" }));
+    assert.equal(agents.of("dev-a").state, "off");
+    await agents.send("ann", you("hi"));
+    await until(() => agents.of("ann").state === "idle");
+    assert.equal(started(), 2);
+    assert.equal(board.agentOf("ann").session, session);
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("a new key and a lost process both lead to a fresh process at the next message", async () => {
   const { board, agents, ready, idle, until, started } = setup();
   ready();

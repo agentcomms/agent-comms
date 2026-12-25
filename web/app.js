@@ -397,15 +397,30 @@ function projectPage(project) {
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
     await show(project?.id ?? "all")();
   });
+  const saved = state.project_versions.filter((v) => v.project === project?.id);
+  const versions = saved.length > 1 ? select("j-version", saved.map((v) => String(v.version)), Object.fromEntries(saved.map((v) => [v.version, `Version ${v.version}, ${you(v.by)}, ${time(v.at)}`]))) : null;
+  if (versions) {
+    versions.ariaLabel = "Earlier versions";
+    let shown = null;
+    versions.onchange = act(async () => {
+      const text = $("j-about");
+      if (text.value !== (shown ?? text.dataset.original) && !confirm("Replace what you typed?")) return void (versions.value = versions.dataset.original);
+      const old = await call("project_text", { id: project.id, version: Number(versions.value) });
+      text.value = shown = old.text;
+      text.closest(".md").fill();
+      say(old.version === saved[0].version ? "This is the newest version." : `This is version ${old.version}. Save to bring it back.`);
+    });
+  }
   return [heading(project ? project.name : "New project", "Every goal and task in it gets this", el("button", { textContent: "Back", onclick: leave })),
     el("form", { className: "body stack design", "data-scroll": "project", onsubmit: save },
       label("Name", field("input", "j-name", project?.name ?? "", { required: true, maxLength: 60, placeholder: "Racing game" })),
-      el("div", { className: "stack" }, el("strong", { textContent: "What agents need to know" }), markdown("j-about", project?.about ?? "", { "aria-label": "What agents need to know" })),
+      el("div", { className: "stack" }, el("div", { className: "row spread" }, el("strong", { textContent: "What agents need to know" }), versions), markdown("j-about", project?.about ?? "", { "aria-label": "What agents need to know" })),
       label("Repository", field("input", "j-repo", project?.repo ?? "", { placeholder: "https://github.com/you/game" }), "Paste its link. If it does not exist yet, leave this empty: the agents make a private one and fill it in."),
       label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
-      project ? el("section", { className: "stack" }, el("h2", { textContent: "Files" }),
+      project ? el("section", { className: "stack" }, el("h2", { textContent: "Shared files" }),
+        el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
         ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
-        label("Add from this PC", el("input", { type: "file", multiple: true, onchange: act(async (event) => { await uploadTo(event.target.files, project.files); await refresh(); }) }), "Every agent that works on this project gets them.")) : null,
+        label("Add from this PC", el("input", { type: "file", multiple: true, onchange: act(async (event) => { await uploadTo(event.target.files, project.files); await refresh(); }) }))) : null,
       el("div", { className: "row" }, el("button", { className: "main", textContent: project ? "Save" : "Create project" }),
         project ? el("button", { type: "button", className: "plain", textContent: project.closed ? "Open it again" : "Close this project", onclick: act(async () => { await call("project_save", { id: project.id, closed: !project.closed }); await show(project.closed ? project.id : "all")(); }) }) : null))];
 }
@@ -1132,7 +1147,7 @@ function agentPage(seat) {
     el("header", { className: "top" }, avatar(seat.name),
       el("div", { className: "grow" },
         el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
-        el("p", { className: "muted", textContent: `${seat.role_name}${full ? ` \u00B7 memory ${full}% full` : ""}` })),
+        el("p", { className: "muted", title: full ? "How much of its room for this conversation is used. When that is full, the agent sums up the older part by itself and goes on. Its memory file is not part of this." : "", textContent: `${seat.role_name}${full ? ` \u00B7 conversation ${full}% full` : ""}` })),
       el("div", { className: "row" }, toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
     el("div", { className: `talk ${chat.panel === "activity" ? "with-panel" : ""}` },
       el("div", { className: "main-part" },
@@ -1188,7 +1203,7 @@ function agentSettings(seat) {
         el("button", { className: "plain", textContent: "Delete", onclick: deleteAgent(seat) }))),
     el("div", { className: "body stack agent", "data-scroll": "agent" },
       needsVm(seat), vmProblem(seat),
-      el("section", { className: "sizes" }, label("Role", role), label("Reports to", boss), placeForm(seat),
+      el("section", { className: "sizes" }, nameForm(seat), label("Role", role), label("Reports to", boss), placeForm(seat),
         label("Model", picks.length ? el("span", { className: "row" }, ...picks) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
         keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")),
       el("section", { className: "stack" },
@@ -1198,6 +1213,22 @@ function agentSettings(seat) {
         instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text }))))];
 }
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
+function nameForm(seat) {
+  const name = field("input", `m-name-${seat.name}`, seat.name, { required: true, maxLength: 31, spellcheck: false });
+  return el("form", { className: "stack", onsubmit: act(async () => {
+    const wanted = name.value.trim().toLowerCase();
+    if (wanted === seat.name) return;
+    if (seat.agent?.state === "busy" && !confirm(`${seat.name} is working right now. Rename it anyway? It stops for a moment and then goes on.`)) return;
+    const { seat: to } = await call("seat_rename", { name: seat.name, to: wanted });
+    name.dataset.original = name.value;
+    if (chat.place === directPlace(seat.name)) chat.place = directPlace(to);
+    if (crew.page === `seat ${seat.name}`) crew.page = `seat ${to}`;
+    if (board.who === seat.name) board.who = to;
+    if (files.path?.startsWith(`agents/${seat.name}/`)) Object.assign(files, { path: files.path.replace(seat.name, to), open: null });
+    say(`${seat.name} is now called ${to}.`);
+    await refresh();
+  }) }, label("Name", el("span", { className: "row nowrap" }, name, el("button", { textContent: "Rename" })), "Small letters, digits and hyphens"));
+}
 function placeForm(seat) {
   const free = freeVms();
   const names = ["", ...(seat.vm ? [seat.vm] : []), ...free.map((vm) => vm.name)];
@@ -1418,9 +1449,11 @@ function filesSide() {
     for (const part of parts.slice(0, -1)) node = node[`${part}/`] ??= {};
     node[parts.at(-1)] = f;
   }
-  const hints = { "everyone/": "all agents get these", "agents/": "made by agents", "tasks/": "belong to one task" };
+  // The folder of a project is there before its first file, so it can be found.
+  for (const p of state.projects.filter((p) => !p.closed)) (tree["projects/"] ??= {})[`${p.files.split("/")[1]}/`] ??= {};
+  const hints = { "everyone/": "All agents get these", "agents/": "Each agent's own files", "tasks/": "Files of one task", "projects/": "Shared by the agents that work on the project" };
   const draw = (node, path = "") => Object.entries(node).sort(([a], [b]) => b.endsWith("/") - a.endsWith("/") || a.localeCompare(b)).map(([name, value]) => (name.endsWith("/")
-    ? el("details", { id: `d-${path}${name}`, open: path === "" || (files.path ?? "").startsWith(path + name) }, el("summary", {}, name.slice(0, -1), path === "" && hints[name] ? el("span", { className: "muted", textContent: ` ${hints[name]}` }) : null), el("div", { className: "indent" }, ...draw(value, path + name)))
+    ? el("details", { id: `d-${path}${name}`, open: path === "" || (files.path ?? "").startsWith(path + name) }, el("summary", { title: (path === "" && hints[name]) || name.slice(0, -1) }, name.slice(0, -1)), el("div", { className: "indent" }, ...(Object.keys(value).length ? draw(value, path + name) : [el("p", { className: "muted none", textContent: "No files yet" })])))
     : item(name, files.path === value.path, openFile(value.path))));
   return list("files", [maker("New file", newFile, true), maker("Upload", upload)], group("", draw(tree)));
 }
@@ -1463,7 +1496,7 @@ function filesMain() {
   });
   const image = /\.(png|jpe?g|gif|webp)$/i.test(file.path);
   return [
-    heading(file.path, file.path.startsWith("everyone/") ? "Every agent gets this" : users.length ? `Given to ${users.map((t) => t.id).join(", ")}` : "Not given to a task yet", versions),
+    heading(file.path, file.path.startsWith("everyone/") ? "Every agent gets this" : file.path.startsWith("projects/") ? "Every agent that works on this project gets this" : users.length ? `Given to ${users.map((t) => t.id).join(", ")}` : "Not given to a task yet", versions),
     newer && !old && newer.version !== file.version ? el("p", { className: "notice", textContent: `${you(newer.by)} saved version ${newer.version} while you were editing. Copy your change, then reload the page.` }) : null,
     file.text !== null
       ? el("form", { className: "body editor", onsubmit: save(() => $("f-text").value) }, (/\.(md|markdown)$/i.test(file.path) ? markdown : (id, ...rest) => field("textarea", id, ...rest))("f-text", file.text, { "aria-label": file.path, spellcheck: false, readOnly: old }),

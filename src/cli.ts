@@ -27,8 +27,9 @@ const HELP = `Agents:
   approve|reject T-3 --note "..."
 Shared files:
   files                     list them
-  pull [T-3|PATH]           copy everyone's files and those of your task into .board/
+  pull [T-3|PATH]           copy everyone's files and those of your task and its project into .board/
   put FILE [PATH]           share a file; without PATH it goes to your own folder on the board
+                            projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task
 PR author:
   pr T-3 --link URL         the pull request is open

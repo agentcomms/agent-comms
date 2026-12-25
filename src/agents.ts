@@ -348,6 +348,17 @@ export class Agents {
     this.queue.delete(seat);
     this.briefs.delete(seat);
   }
+  /** `apply` changes the name on the board. The conversation opens again under the new name when the next message comes. */
+  rename(seat: string, to: string, apply: () => void): void {
+    if (this.of(seat).state === "starting") throw new BoardError(`${seat} is just starting. Try again in a minute.`);
+    this.close(seat);
+    apply();
+    for (const map of [this.status, this.queue, this.briefs, this.resumed] as Map<string, unknown>[]) {
+      if (map.has(seat)) map.set(to, map.get(seat));
+      map.delete(seat);
+    }
+    this.tell(to);
+  }
   /** Vibe reads its key when it starts, so a new key needs a new process. */
   keysChanged(vm: string): void {
     for (const [seat, live] of this.live) {

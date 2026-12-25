@@ -253,6 +253,18 @@ ALTER TABLE vms ADD COLUMN label TEXT NOT NULL DEFAULT '';
 -- Whether it gives back memory that it does not need. The VMs until now hold all of it.
 ALTER TABLE vms ADD COLUMN dynamic INTEGER NOT NULL DEFAULT 0;
 `,
+  `
+-- Every version of what agents need to know about a project. The last one is also in projects.about.
+CREATE TABLE project_texts (
+  project_id INTEGER NOT NULL REFERENCES projects (id),
+  version INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  saved_by TEXT NOT NULL,
+  saved_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, version)
+) STRICT;
+INSERT INTO project_texts SELECT id, 1, about, 'leader', unixepoch() * 1000 FROM projects WHERE about <> '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

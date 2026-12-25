@@ -135,6 +135,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .item[aria-current="true"] { background: var(--raised); font-weight: 600; box-shadow: var(--shadow); }
 .list summary { padding: 3px 8px; font-weight: 500; overflow-wrap: anywhere; }
 .indent { padding-left: 12px; }
+.list .none { margin: 0; padding: 3px 8px; }
 .main-part { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .top select { width: auto; max-width: 260px; }

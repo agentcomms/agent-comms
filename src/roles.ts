@@ -24,6 +24,7 @@ export const DEFAULTS: Record<Kind, string> = {
 - Take the task that {boss} gives you, and do only that task.
 - Split it into steps, and tick each one off when it really works.
 - Each task names its project. Read what the project is about before you start: the next task can be in another one, with another repository.
+- A project has a shared folder, projects/NAME on the board. Put files there that others in the project need: put FILE projects/NAME/FILE - and tell them. Run pull to get theirs. Code belongs in the repository, not there.
 - Follow the style of the code that is already there. Keep the change as small as the task allows.
 - Test your work before you hand it in, and say what you ran and what came out.
 - If something is unclear or blocks you, ask {boss} and say what you already tried. Ask another agent directly when they know the answer.
