@@ -13,7 +13,7 @@ const RETRY = 5 * MINUTE;
 /** What the note of a VM starts with while its programs are installed. */
 export const GETTING_READY = "Installing";
 
-/** Starts, stops or adds a VM. Null without the helper, or on a system without Hyper-V. */
+/** Starts, stops or adds a VM. With "add", the name is the VM that the new one takes after. Null without the helper, or on a system without Hyper-V. */
 export type Act = (action: "add" | "start" | "stop", name?: string) => Promise<{ vm?: string }>;
 type Outage = { step: "new" | "started" | "restarted" | "problem"; at: number };
 
@@ -95,7 +95,7 @@ export class VmKeeper {
     // It may be past stopping. Its disk stays, so nothing in it is lost.
     await act("stop", old).catch(() => {});
     const free = this.board.vms().find((vm) => !vm.seat && !vm.problem && vm.state === "ready")?.name;
-    const vm = free ?? (await act("add")).vm!;
+    const vm = free ?? (await act("add", old)).vm!;
     // The leader may have moved or removed it during those minutes.
     if (this.board.seat(seat).vm !== old) return;
     const moved = this.board.setVm(LEADER, { seat, vm });

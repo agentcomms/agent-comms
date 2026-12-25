@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
 import { HOME } from "./home.ts";
 import { unseal } from "./secret.ts";
+import { program } from "./vm-design.ts";
 import { GETTING_READY } from "./vm-keeper.ts";
 import type { Delivery } from "./vm-keys.ts";
 
@@ -66,6 +67,33 @@ async function setUp(vm: Vm, note: (what: string) => void): Promise<void> {
   await inVm(vm, "sudo sh", `set -e\nmkdir -p /opt/agent-comms/src\necho '{"type":"module"}' > /opt/agent-comms/package.json\n${files.join("")}`);
 }
 
+/** What the note about a VM's programs starts with when some are missing. Saving its settings tries them again. */
+export const MISSING = "Not installed:";
+const programsMark = (vm: Vm) => digest(JSON.stringify([...vm.programs].sort()));
+/** Installs the programs that the leader chose for this VM. One that fails does not stop the others. */
+async function installPrograms(board: Board, name: string, note: (what: string) => void): Promise<void> {
+  const vm = board.vms().find((v) => v.name === name)!;
+  if (!vm.programs.length || vm.programs_note.startsWith(MISSING)) return;
+  const mark = programsMark(vm);
+  const done = JSON.parse((await inVm(vm, "cat ~/.agent-comms/programs 2>/dev/null || true")).trim() || "{}") as Record<string, 1>;
+  const failed: string[] = [];
+  for (const id of vm.programs.filter((id) => !done[id])) {
+    const { title, script } = program(id);
+    note(title);
+    try {
+      await inVm(vm, `set -e; export DEBIAN_FRONTEND=noninteractive; ${script}`, "", 1200);
+      done[id] = 1;
+      await inVm(vm, "cat > ~/.agent-comms/programs", JSON.stringify(done));
+    } catch (error) {
+      // The last line says why. SSH's own words about a lost connection end up here too.
+      failed.push(`${title} (${(error as Error).message.split("\n").filter(Boolean).at(-1)!.slice(0, 160)})`);
+    }
+  }
+  // The leader may have changed the list meanwhile. Then the next round does the rest.
+  const now = board.vms().find((v) => v.name === name)!;
+  if (programsMark(now) === mark) board.noteProgramsOf(name, failed.length ? `${MISSING} ${failed.join(", ")}` : "");
+}
+
 type Link = { stop(): void; closed: Promise<string> };
 /** The only way from the VM to this PC: the agents' part of the board. */
 function connect(vm: Vm, boardPort: number): Link {
@@ -124,12 +152,30 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
 
   async function look(vm: Vm) {
     const port = await options.openPort(vm.name);
-    while (!signal.aborted) {
+    const exists = () => board.vms().some((v) => v.name === vm.name && v.address === vm.address);
+    while (!signal.aborted && exists()) {
       let link: Link | undefined;
       try {
         await inVm(vm, "true");
         if (board.vms().find((v) => v.name === vm.name)?.state === "offline") board.noteVm(vm.name, "offline", GETTING_READY);
         await setUp(vm, (what) => board.noteVm(vm.name, "offline", `${GETTING_READY} ${what}`));
+        // A new VM gets its programs before an agent starts to work in it.
+        const now = board.vms().find((v) => v.name === vm.name)!;
+        let installed = "";
+        if (board.isFresh(now)) {
+          await installPrograms(board, vm.name, (what) => board.noteVm(vm.name, "offline", `${GETTING_READY} ${what}`));
+          installed = programsMark(now);
+        }
+        let installing = false;
+        const programs = () => {
+          const { programs_note: said, ...latest } = board.vms().find((v) => v.name === vm.name)!;
+          if (installing || said.startsWith(MISSING) || programsMark({ ...latest, programs_note: said }) === installed) return;
+          installing = true;
+          const mark = programsMark({ ...latest, programs_note: said });
+          installPrograms(board, vm.name, (what) => board.noteProgramsOf(vm.name, `${GETTING_READY} ${what}`))
+            .then(() => (installed = mark), (error: Error) => console.error(`${vm.name}:`, error.message))
+            .finally(() => (installing = false));
+        };
         link = connect(vm, port);
         let over = "";
         void link.closed.then((why) => (over = why));
@@ -144,11 +190,12 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
         push.set(vm.name, keys);
         for (let first = true; !signal.aborted; first = false) {
           await wait(first ? 1500 : 3000, signal);
-          if (signal.aborted) break;
+          if (signal.aborted || !exists()) break;
           if (over) throw new Error(over);
           await keys();
           if (first && !(await boardAnswers(vm))) throw new Error("The VM cannot reach the board.");
           board.noteVm(vm.name, "ready");
+          programs();
         }
       } catch (error) {
         if (!signal.aborted) board.noteVm(vm.name, "offline", (error as Error).message.split("\n").at(-1)!.slice(0, 300));
@@ -166,7 +213,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
       if (known.has(vm.name)) continue;
       known.add(vm.name);
       board.noteVm(vm.name, "offline", "Connecting.");
-      look(vm).catch((error) => { known.delete(vm.name); console.error(`${vm.name}:`, error); });
+      look(vm).catch((error) => console.error(`${vm.name}:`, error)).finally(() => known.delete(vm.name));
     }
   };
   watch();

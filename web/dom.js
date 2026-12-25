@@ -15,6 +15,13 @@ export function el(tag, props = {}, ...children) {
 const ICONS = {
   bell: "M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0",
   window: "M8 4h12v11H8zM16 15v5H4V9h4",
+  code: "M8 7l-5 5 5 5M16 7l5 5-5 5",
+  link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
+  bullets: "M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01",
+  numbers: "M10 6h11M10 12h11M10 18h11M4 4l1.5-1v6M3.5 14h3l-3 4h3",
+  check: "M4 5h14v14H4zM8 12l3 3 5-6",
+  quote: "M5 6v12M10 8h10M10 12h10M10 16h6",
+  line: "M4 12h16",
   dock: "M4 5h16v14H4zM13 5v14",
   out: "M14 4h6v6M20 4 11 13M18 14v6H4V6h6",
   close: "M6 6l12 12M18 6 6 18",
@@ -86,6 +93,9 @@ export const edited = (root) => fieldsIn(root).some((f) => f.value !== f.dataset
 /** Redraws a part of the page, but keeps what is typed, unfolded, focused and scrolled in it. */
 export function redraw(root, subject, build) {
   const same = root.dataset.subject === subject;
+  // Nothing moves under someone who is typing in the editor.
+  const writing = same && root.querySelector(".rich:focus, .rich[data-busy]");
+  if (writing) return void (writing.dataset.stale = "1");
   const old = new Map(fieldsIn(root).map((f) => [f.id, f]));
   const folds = new Map([...root.querySelectorAll("details[id]")].map((d) => [d.id, d.open]));
   const active = root.contains(document.activeElement) ? document.activeElement : null;
@@ -100,6 +110,7 @@ export function redraw(root, subject, build) {
     if (before && before.value !== before.dataset.original) f.value = before.value;
   }
   for (const d of root.querySelectorAll("details[id]")) if (folds.has(d.id)) d.open = folds.get(d.id);
+  for (const editor of root.querySelectorAll(".md")) editor.fill();
   if (active?.id && $(active.id)) {
     $(active.id).focus({ preventScroll: true });
     if (typeof cursor[0] === "number") $(active.id).setSelectionRange?.(...cursor);

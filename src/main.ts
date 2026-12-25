@@ -28,7 +28,7 @@ const db = openDatabase(join(HOME, "board.sqlite"));
 const board = new Board(db);
 const agents = new Agents(board, (name) => openVibe(board.vms().find((vm) => vm.name === name)!), (name) => vms.deliver(name));
 const helper = machines(board);
-const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act({ action, name })) as { vm?: string } : null, agents, cli });
+const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });
 
 // The port also keeps a second copy from starting on the same database.
 const server = await startServer(board, {

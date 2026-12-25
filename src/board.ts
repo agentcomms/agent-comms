@@ -7,6 +7,8 @@ import { branchName, parseTarget } from "./repo.ts";
 import type { Code } from "./repo.ts";
 import { DEFAULTS } from "./roles.ts";
 import type { Kind } from "./roles.ts";
+import { design, STANDARD } from "./vm-design.ts";
+import type { Design } from "./vm-design.ts";
 
 export { BoardError };
 
@@ -63,10 +65,13 @@ type TaskRow = {
   link: string | null;
   updated_at: number;
 };
-export type Vm = { name: string; address: string; state: "offline" | "ready"; note: string; since: number; problem: string | null };
+export type Vm = Design & { name: string; address: string; state: "offline" | "ready"; note: string; since: number; problem: string | null; programs_note: string };
 export type OutputKind = "you" | "board" | "agent" | "thought" | "tool" | "plan" | "note";
 export type OutputRow = { id: number; rev: number; at: number; kind: OutputKind; title: string; status: string; text: string };
 export type KeyKind = "github" | "mistral";
+/** The board itself, when it has something to say. */
+const BOARD: Actor = { name: "board", role: "leader" };
+const NEWS = "#announcements";
 const KEY_KINDS: KeyKind[] = ["github", "mistral"];
 type KeyRow = { id: number; name: string; kind: KeyKind; sealed: string; changed_at: number };
 type KeyUse = { scope: "everyone" | "role" | "seat"; target: string; kind: KeyKind; key_id: number | null };
@@ -330,7 +335,7 @@ export class Board {
   private tellChange(actor: Actor, names: string[]): void {
     for (const name of names) {
       if (!this.seat(name).last_seen) continue;
-      this.store(actor, `dm:${[actor.name, name].sort().join("+")}`, "Your instructions or your place in the team changed. Run: me - and follow them from now on.", [name]);
+      this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, "Your instructions or your place in the team changed. Run: me - and follow them from now on.", [name]);
     }
   }
   private bossFor(value: unknown, member?: string): string | null {
@@ -439,25 +444,73 @@ export class Board {
   // ---- VMs ----
 
   vms() {
-    return this.all<Vm>("SELECT * FROM vms ORDER BY name").map((vm) => ({ ...vm, seat: this.memberIn(vm.name) }));
+    return this.all<Omit<Vm, "programs"> & { programs: string }>("SELECT * FROM vms ORDER BY name").map((vm) => ({ ...vm, programs: JSON.parse(vm.programs) as string[], seat: this.memberIn(vm.name) }));
   }
   /** Whether a VM was never ready: it is still being set up for the first time. */
   isFresh(vm: { name: string; state: Vm["state"] }): boolean {
-    return vm.state !== "ready" && !this.get("SELECT 1 FROM events WHERE kind = 'vm.ready' AND json_extract(detail, '$.vm') = ? LIMIT 1", vm.name);
+    // A deleted VM may have had the same name.
+    return vm.state !== "ready" && !this.get(`SELECT 1 FROM events WHERE kind = 'vm.ready' AND json_extract(detail, '$.vm') = ?1
+      AND seq > coalesce((SELECT max(seq) FROM events WHERE kind = 'vm.added' AND json_extract(detail, '$.vm') = ?1), 0) LIMIT 1`, vm.name);
   }
   memberIn(vm: string): string | null {
     return this.get<{ name: string }>("SELECT name FROM seats WHERE vm = ?", vm)?.name ?? null;
   }
-  addVm(actor: Actor, input: { name?: unknown; address?: unknown }) {
+  /** What a new VM is made of when nothing else is asked for. */
+  usualDesign(): Design {
+    return { ...STANDARD, ...JSON.parse(this.setting("vm") || "{}") };
+  }
+  setUsualDesign(actor: Actor, next: Design): void {
     this.leader(actor);
+    this.change(() => {
+      this.run("INSERT INTO settings (key, value) VALUES ('vm', ?) ON CONFLICT DO UPDATE SET value = excluded.value", JSON.stringify(next));
+      this.log(actor.name, "vm.usual", next);
+    });
+  }
+  /** Notes what a VM is made of. Its programs are installed, or tried again, after this. */
+  setDesign(actor: Actor, name: string, next: Design): void {
+    this.leader(actor);
+    this.change(() => {
+      this.run("UPDATE vms SET processors = ?, memory = ?, disk = ?, programs = ?, programs_note = '' WHERE name = ?", next.processors, next.memory, next.disk, JSON.stringify(next.programs), name);
+      this.log(actor.name, "vm.changed", { vm: name, ...next });
+    });
+  }
+  noteProgramsOf(name: string, note: string): void {
+    this.change(() => this.run("UPDATE vms SET programs_note = ? WHERE name = ?", note.slice(0, 600), name));
+  }
+  /** The name of a new VM: the one asked for, or the next free one. */
+  nameForVm(wanted: unknown): string {
+    const taken = new Set(this.vms().map((vm) => vm.name));
+    if (wanted === undefined || wanted === "") {
+      let number = 1;
+      while (taken.has(`agent-${number}`)) number++;
+      return `agent-${number}`;
+    }
+    const name = String(wanted);
+    if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) throw new BoardError("The name of a VM starts with a small letter and has at most 15 small letters, digits and hyphens.");
+    if (taken.has(name)) throw new BoardError(`There is already a VM named ${name}.`);
+    return name;
+  }
+  addVm(actor: Actor, input: { name?: unknown; address?: unknown; design?: Design }) {
+    this.leader(actor);
+    const { processors, memory, disk, programs } = input.design ?? design({}, STANDARD);
     const [name, address] = [String(input.name), String(input.address)];
     // This range is the private network that vm/create-vm.ps1 makes.
     if (!/^[a-z][a-z0-9-]{0,14}$/.test(name) || !/^10\.87\.0\.(1[1-9]|[2-9]\d|1\d\d|2[0-4]\d|250)$/.test(address)) throw new BoardError("Give a VM name and its address, 10.87.0.11 to 10.87.0.250.");
     if (this.vms().some((vm) => vm.name === name || vm.address === address)) throw new BoardError("There is already a VM with this name or address.");
     return this.change(() => {
-      this.run("INSERT INTO vms (name, address, since) VALUES (?, ?, ?)", name, address, this.now());
+      this.run("INSERT INTO vms (name, address, since, processors, memory, disk, programs) VALUES (?, ?, ?, ?, ?, ?, ?)", name, address, this.now(), processors, memory, disk, JSON.stringify(programs));
       this.log(actor.name, "vm.added", { vm: name });
       return { vm: name };
+    });
+  }
+  /** Forgets a VM that was deleted. A member that lived there stays on the team, without a machine. */
+  removeVm(actor: Actor, name: string): void {
+    this.leader(actor);
+    const member = this.memberIn(name);
+    if (member) this.setVm(actor, { seat: member, vm: "" });
+    this.change(() => {
+      this.run("DELETE FROM vms WHERE name = ?", name);
+      this.log(actor.name, "vm.deleted", { vm: name });
     });
   }
   /** Moves a member into a VM, or back to this PC. The agent it had is locked out: a new one starts there. */
@@ -717,6 +770,7 @@ export class Board {
     // Whatever the leader says, the coordinator hears it too.
     if (actor.name === "leader") for (const coordinator of this.top()) told.add(coordinator);
     told.delete(actor.name);
+    for (const name of told) if (name !== "leader" && !this.mayRead({ name, role: this.seat(name).role }, place)) told.delete(name);
     const { id } = this.get<{ id: number }>(
       `INSERT INTO messages (place, sender, text, reply_to, urgent, client_key, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
@@ -745,19 +799,22 @@ export class Board {
       const extra = { urgent, key };
       if (to === "all") {
         this.lead(actor);
+        this.mustWrite(actor, NEWS);
         const everyone = this.seats().map((s) => s.name).filter((n) => n === actor.name || this.directs(actor, n));
-        return this.store(actor, "#general", body, everyone, extra);
+        return this.store(actor, NEWS, body, everyone, extra);
       }
       // A shell reads "#general" as a comment, so the plain name works too.
       if (to.startsWith("#") || this.isChannel(to)) {
         const channel = to.replace(/^#/, "").toLowerCase();
         if (!this.isChannel(channel)) {
-          throw new BoardError(`No channel ${to}. Channels: ${this.channels().map((c) => `#${c.name}`).join(", ")}.`);
+          throw new BoardError(`No channel ${to}. Channels: ${this.channels().filter((c) => this.mayRead(actor, `#${c.name}`)).map((c) => `#${c.name}`).join(", ")}.`);
         }
+        this.mustWrite(actor, `#${channel}`);
         return this.store(actor, `#${channel}`, body, [], extra);
       }
       if (/^M-\d+$/i.test(to)) {
         const parent = this.message(ref(to, "M"));
+        this.mustWrite(actor, parent.place);
         const pair = parent.place.startsWith("dm:") ? parent.place.slice(3).split("+") : [];
         return this.store(actor, parent.place, body, [parent.sender, ...pair], { ...extra, reply_to: parent.id });
       }
@@ -836,7 +893,41 @@ export class Board {
     return !!this.get("SELECT 1 FROM channels WHERE name = ?", name.toLowerCase());
   }
   channels() {
-    return this.all<{ name: string; topic: string }>("SELECT name, topic FROM channels ORDER BY name");
+    return this.all<{ name: string; topic: string; writers: string; readers: string }>("SELECT * FROM channels ORDER BY name")
+      .map((c) => ({ ...c, writers: JSON.parse(c.writers) as string[], readers: JSON.parse(c.readers) as string[] }));
+  }
+  private allows(actor: Actor, list: string[]): boolean {
+    return actor.role === "leader" || list.includes("everyone") || list.includes(actor.name) || (actor.role === "coordinator" && list.includes("coordinators"));
+  }
+  /** Whether someone may see what is said in a place. Only channels can be closed. Who may write there may also read. */
+  private mayRead(actor: Actor, place: string): boolean {
+    const channel = this.channels().find((c) => `#${c.name}` === place);
+    return !channel || this.allows(actor, [...channel.readers, ...channel.writers]);
+  }
+  private mustRead(actor: Actor, place: string): void {
+    if (!this.mayRead(actor, place)) throw new BoardError(`You may not read ${place}. The leader decides who can.`);
+  }
+  private mustWrite(actor: Actor, place: string): void {
+    this.mustRead(actor, place);
+    const channel = this.channels().find((c) => `#${c.name}` === place);
+    if (channel && !this.allows(actor, channel.writers)) throw new BoardError(`You may read ${place}, but not write there. Use help, or write to someone directly.`);
+  }
+  /** Changes what a channel is for, or who may write and read there. */
+  editChannel(actor: Actor, input: { name?: unknown; topic?: unknown; writers?: unknown; readers?: unknown }) {
+    this.leader(actor);
+    const channel = this.channels().find((c) => c.name === input.name);
+    if (!channel) throw new BoardError("There is no such channel.");
+    const list = (value: unknown, now: string[]) => {
+      if (value === undefined) return JSON.stringify(now);
+      const names = Array.isArray(value) ? [...new Set(value.map(String))] : [];
+      for (const name of names) if (name !== "everyone" && name !== "coordinators") this.seat(name);
+      return JSON.stringify(names.includes("everyone") ? ["everyone"] : names);
+    };
+    return this.change(() => {
+      this.run("UPDATE channels SET topic = ?, writers = ?, readers = ? WHERE name = ?", input.topic === undefined ? channel.topic : optional(input.topic, "topic") ?? "", list(input.writers, channel.writers), list(input.readers, channel.readers), channel.name);
+      this.log(actor.name, "channel.changed", { channel: `#${channel.name}` });
+      return { channel: `#${channel.name}` };
+    });
   }
   addChannel(actor: Actor, input: { name?: unknown; topic?: unknown }) {
     this.lead(actor);
@@ -844,8 +935,9 @@ export class Board {
     if (!NAME.test(name) || this.seats().some((s) => s.name === name)) {
       throw new BoardError("Use a short channel name that no seat has: letters, digits and hyphens.");
     }
+    if (this.isChannel(name)) this.mustWrite(actor, `#${name}`);
     return this.change(() => {
-      this.run("INSERT INTO channels VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET topic = excluded.topic", name, optional(input.topic, "topic") ?? "");
+      this.run("INSERT INTO channels (name, topic) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET topic = excluded.topic", name, optional(input.topic, "topic") ?? "");
       return { channel: `#${name}` };
     });
   }
@@ -858,15 +950,17 @@ export class Board {
     return /^[\w-]+\+[\w-]+$/.test(place) ? `dm:${place.split("+").sort().join("+")}` : place;
   }
   /** Opens a message with its replies, a task, or the latest messages of a channel or conversation. */
-  read(input: { id?: unknown; before?: unknown }) {
+  read(actor: Actor, input: { id?: unknown; before?: unknown }) {
     const id = String(input.id ?? "").trim();
     if (/^M-/i.test(id)) {
       const row = this.message(ref(id, "M"));
+      this.mustRead(actor, row.place);
       const replies = this.all<MessageRow>("SELECT * FROM messages WHERE reply_to = ? ORDER BY id LIMIT 50", row.id);
       return { message: this.showMessage(row), replies: replies.map((r) => this.showMessage(r)) };
     }
     if (/^T-/i.test(id)) return { task: this.showTask(ref(id, "T")), messages: this.history(this.place(id)) };
     const place = this.place(id);
+    this.mustRead(actor, place);
     return { place, messages: this.history(place, input.before ? ref(input.before, "M") : undefined) };
   }
   history(place: string, before = Number.MAX_SAFE_INTEGER, limit = 30) {
@@ -887,9 +981,10 @@ export class Board {
        FROM messages GROUP BY place ORDER BY last DESC LIMIT 200`,
     );
   }
-  search(input: { text?: unknown }) {
+  search(actor: Actor, input: { text?: unknown }) {
     const like = `%${text(input.text, "text", 200).replace(/[\\%_]/g, "\\$&")}%`;
-    const messages = this.all<MessageRow>("SELECT * FROM messages WHERE text LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 20", like);
+    const messages = this.all<MessageRow>("SELECT * FROM messages WHERE text LIKE ? ESCAPE '\\' AND place NOT IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT 20", like,
+      JSON.stringify(this.channels().map((c) => `#${c.name}`).filter((place) => !this.mayRead(actor, place))));
     const tasks = this.all<TaskRow>("SELECT * FROM tasks WHERE title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT 20", like);
     return {
       tasks: tasks.map((t) => ({ id: taskRef(t.id), title: t.title, status: t.status })),
@@ -1405,7 +1500,7 @@ export class Board {
       this.log(actor.name, "file.saved", { path: old?.path ?? path, version });
       if (old && (old.path === RULES_FILE || old.path === PACKAGES_FILE)) {
         const news = old.path === RULES_FILE ? "The rules for everyone changed" : "The list of packages changed";
-        this.store(actor, "#general", `${news}. Run: pull - and read ${old.path}.`, ["leader", ...this.seats().map((s) => s.name)]);
+        this.store(BOARD, NEWS, `${news}. Run: pull - and read ${old.path}.`, ["leader", ...this.seats().map((s) => s.name)].filter((name) => name !== actor.name));
       }
       return { path: old?.path ?? path, version };
     });

@@ -1,5 +1,5 @@
 # The only part of agent-comms with administrator rights. Windows runs the copy in Program Files, as a
-# scheduled task that the board may start. It adds, starts and stops agent VMs, and does nothing else.
+# scheduled task that the board may start. It adds, changes, starts, stops and deletes agent VMs, and does nothing else.
 # A request is a small file. Every value in it is checked here, because any program of the user can write one.
 $ErrorActionPreference = 'Stop'
 $note = 'Made by agent-comms'
@@ -18,6 +18,25 @@ function Get-AgentVM([string]$name) {
 function Assert-FreeMemory([int64]$needed) {
   $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB
   if ($free - $needed -lt 10GB) { throw "Only $([math]::Round($free / 1GB, 1)) GB of memory is free. This VM needs $($needed / 1GB) GB, and 10 GB must stay free for this PC." }
+}
+
+# A size from a request: a whole number between two limits.
+function Get-Size($value, [int]$low, [int]$high, [string]$what) {
+  if ("$value" -notmatch '\A\d{1,4}\z' -or [int]$value -lt $low -or [int]$value -gt $high) { throw "Give the VM $low to $high $what." }
+  [int]$value
+}
+function Get-Sizes($request) {
+  @{
+    processors = Get-Size $request.processors 1 ([Environment]::ProcessorCount) 'processors'
+    memory = [int64](Get-Size $request.memory 2 64 'GB of memory') * 1GB
+    disk = [uint64](Get-Size $request.disk 60 500 'GB of disk space') * 1GB
+  }
+}
+# Windows refuses to make a disk smaller here. Ubuntu takes the new room at its next start.
+function Set-DiskSize([string]$path, [uint64]$size) {
+  $now = (Get-VHD -Path $path).Size
+  if ($size -lt $now) { throw "The disk has $($now / 1GB) GB, and cannot get smaller." }
+  if ($size -gt $now) { Resize-VHD -Path $path -SizeBytes $size }
 }
 
 function New-Seed([string]$name, [string]$address, [string]$internetMac, [string]$boardMac, [string]$sshKey, [string]$iso) {
@@ -103,7 +122,7 @@ function Set-Limits([string]$name) {
   Add-VMNetworkAdapterExtendedAcl -VMName $name -VMNetworkAdapterName 'board' -Action Allow -Direction Inbound -LocalPort 22 -Protocol TCP -Weight 10 -Stateful $true
 }
 
-function Add-AgentVM([string]$name, [int]$number, [string]$sshKey) {
+function Add-AgentVM([string]$name, [int]$number, [string]$sshKey, $sizes) {
   if ($number -lt 11 -or $number -gt 250) { throw 'Wrong number.' }
   if ($sshKey -notmatch '\Assh-ed25519 [A-Za-z0-9+/=]{60,80}\z') { throw 'Wrong SSH key.' }
   if (Get-VM -Name $name -ErrorAction SilentlyContinue) { throw "A VM named $name already exists." }
@@ -111,7 +130,7 @@ function Add-AgentVM([string]$name, [int]$number, [string]$sshKey) {
   $folder = Join-Path $root $name
   if (Test-Path $folder) { throw "The folder $folder already exists." }
   if ((Get-PSDrive $root.Substring(0, 1)).Free -lt 80GB) { throw 'Less than 80 GB is free on the disk for VMs.' }
-  Assert-FreeMemory 6GB
+  Assert-FreeMemory $sizes.memory
   if (-not (Get-VMSwitch -Name $network -ErrorAction SilentlyContinue)) { New-VMSwitch -Name $network -SwitchType Internal -Notes $note | Out-Null }
   $card = "vEthernet ($network)"
   if (-not (Get-NetIPAddress -InterfaceAlias $card -IPAddress '10.87.0.1' -ErrorAction SilentlyContinue)) {
@@ -126,11 +145,12 @@ function Add-AgentVM([string]$name, [int]$number, [string]$sshKey) {
     $hostKey = New-Seed $name $address $internetMac $boardMac $sshKey (Join-Path $folder 'seed.iso')
     $disk = Join-Path $folder 'disk.vhdx'
     New-VHD -Path $disk -ParentPath (Join-Path $root 'images\noble-base.vhdx') -Differencing | Out-Null
-    New-VM -Name $name -Generation 2 -MemoryStartupBytes 6GB -VHDPath $disk -Path $root -SwitchName 'Default Switch' | Out-Null
+    Set-DiskSize $disk $sizes.disk
+    New-VM -Name $name -Generation 2 -MemoryStartupBytes $sizes.memory -VHDPath $disk -Path $root -SwitchName 'Default Switch' | Out-Null
     $made = $true
     Set-VM -Name $name -StaticMemory -AutomaticStartAction StartIfRunning -AutomaticStopAction ShutDown -AutomaticCheckpointsEnabled $false -Notes $note
     # Work on this PC goes first when both want the processor.
-    Set-VMProcessor -VMName $name -Count 4 -Maximum 100 -RelativeWeight 50
+    Set-VMProcessor -VMName $name -Count $sizes.processors -Maximum 100 -RelativeWeight 50
     Set-VMNetworkAdapter -VMName $name -StaticMacAddress $internetMac
     Rename-VMNetworkAdapter -VMName $name -NewName 'internet'
     Add-VMNetworkAdapter -VMName $name -Name 'board' -SwitchName $network -StaticMacAddress $boardMac
@@ -148,11 +168,46 @@ function Add-AgentVM([string]$name, [int]$number, [string]$sshKey) {
   }
 }
 
+# Changes the size of a VM. A VM that runs is shut down for it, and started again, also when a change fails.
+function Set-AgentVM([string]$name, $sizes) {
+  $vm = Get-AgentVM $name
+  $disk = (Get-VMHardDiskDrive -VMName $name | Select-Object -First 1).Path
+  if ($sizes.disk -lt (Get-VHD -Path $disk).Size) { throw 'A disk cannot get smaller.' }
+  $ran = $vm.State -ne 'Off'
+  if ($ran) {
+    if ($sizes.memory -gt $vm.MemoryStartup) { Assert-FreeMemory ($sizes.memory - $vm.MemoryStartup) }
+    Stop-VM -VM $vm -Force
+  }
+  try {
+    Set-VMProcessor -VMName $name -Count $sizes.processors
+    Set-VMMemory -VMName $name -StartupBytes $sizes.memory
+    Set-DiskSize $disk $sizes.disk
+  } finally { if ($ran) { Start-VM -Name $name } }
+}
+
+# Deletes a VM with its disk. Also what is left of one that was removed in Hyper-V Manager.
+function Remove-AgentVM([string]$name) {
+  if ($name -eq 'images') { throw 'Wrong name.' }
+  $folder = Join-Path $root $name
+  if (Get-VM -Name $name -ErrorAction SilentlyContinue) {
+    $vm = Get-AgentVM $name
+    if ($vm.State -ne 'Off') { Stop-VM -VM $vm -TurnOff -Force }
+    Remove-VM -VM $vm -Force
+  }
+  if (-not (Test-Path $folder)) { return }
+  # Windows lets go of the disk a moment after the VM is gone.
+  for ($try = 1; $try -le 10; $try++) {
+    try { Remove-Item $folder -Recurse -Force; return } catch { if ($try -eq 10) { throw }; Start-Sleep 1 }
+  }
+}
+
 function Invoke-Request($request) {
   $name = [string]$request.name
   if ($name -notmatch '\A[a-z][a-z0-9-]{0,14}\z') { throw 'Wrong name.' }
   switch ([string]$request.action) {
-    'add' { return Add-AgentVM $name ([int]$request.number) ([string]$request.sshKey) }
+    'add' { return Add-AgentVM $name ([int]$request.number) ([string]$request.sshKey) (Get-Sizes $request) }
+    'delete' { Remove-AgentVM $name; return @{} }
+    'change' { Set-AgentVM $name (Get-Sizes $request); return @{} }
     'start' {
       $vm = Get-AgentVM $name
       if ($vm.State -eq 'Off') { Assert-FreeMemory $vm.MemoryStartup; Start-VM -VM $vm }

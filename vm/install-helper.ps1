@@ -1,6 +1,7 @@
 #Requires -RunAsAdministrator
 # Installs helper.ps1 where only administrators can change it, and lets one Windows account start it.
-param([Parameter(Mandatory)][ValidatePattern('^S-1-5-21-[\d-]+$')][string]$User, [ValidatePattern('^[A-Z]:\\[\w\\-]+$')][string]$Root = 'E:\AgentVMs')
+# With -HelperOnly it replaces an older helper.ps1 and leaves the rest as it is.
+param([Parameter(Mandatory, ParameterSetName = 'All')][ValidatePattern('^S-1-5-21-[\d-]+$')][string]$User, [Parameter(Mandatory, ParameterSetName = 'Helper')][switch]$HelperOnly, [ValidatePattern('^[A-Z]:\\[\w\\-]+$')][string]$Root = 'E:\AgentVMs')
 $ErrorActionPreference = 'Stop'
 $program = Join-Path $env:ProgramFiles 'agent-comms'
 $exchange = Join-Path $env:ProgramData 'agent-comms'
@@ -12,6 +13,12 @@ function Set-Rights([string]$path, [string[]]$grants) {
 }
 $log = 'nothing done yet'
 try {
+  if ($HelperOnly) {
+    if (-not (Test-Path "$program\config.json")) { throw 'The helper was never installed.' }
+    Copy-Item (Join-Path $PSScriptRoot 'helper.ps1') "$program\helper.ps1" -Force
+    Set-Content "$exchange\results\install.txt" 'ok' -Encoding utf8
+    return
+  }
   New-Item -ItemType Directory -Force $program, "$exchange\requests", "$exchange\results" | Out-Null
   Set-Rights $program @('*S-1-5-32-545:(OI)(CI)RX')
   Set-Rights $exchange @("*${User}:(OI)(CI)RX")

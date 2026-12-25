@@ -91,7 +91,7 @@ test("a coordinator moves a member out of a broken VM, once a day", async () => 
   keeper.replace(lead, { seat: "dev-a" });
   assert.throws(() => keeper.replace(lead, { seat: "dev-a" }), /busy|24 hours/);
   for (let i = 0; i < 5; i++) await settle();
-  assert.deepEqual(did, ["start agent-1", "stop agent-1", "add"]);
+  assert.deepEqual(did, ["start agent-1", "stop agent-1", "add agent-1"]);
   assert.equal(board.seat("dev-a").vm, "agent-2");
   assert.throws(() => board.setVm(LEADER, { seat: "coordinator", vm: "agent-1" }), /has a problem/);
   board.vmProblem("agent-2", "Broken too.");

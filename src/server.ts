@@ -8,18 +8,21 @@ import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
 import { seal } from "./secret.ts";
+import { limits, packs } from "./vm-design.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
 
 type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
-export type Machines = { installed(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; onChange(listener: () => void): void };
+export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; onChange(listener: () => void): void };
 export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper };
 
 const PAGES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html"],
   "/app.js": ["app.js", "text/javascript"],
   "/dom.js": ["dom.js", "text/javascript"],
+  "/editor.js": ["editor.js", "text/javascript"],
   "/layout.js": ["layout.js", "text/javascript"],
+  "/markdown.js": ["markdown.js", "text/javascript"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
   "/style.css": ["style.css", "text/css"],
 };
@@ -36,8 +39,8 @@ function same(a: string, b: string): boolean {
 function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<string, (actor: Actor, input: Input) => unknown> {
   return {
     post: (actor, input) => board.post(actor, input),
-    read: (_, input) => board.read(input),
-    search: (_, input) => board.search(input),
+    read: (actor, input) => board.read(actor, input),
+    search: (actor, input) => board.search(actor, input),
     tasks: (_, input) => board.tasks(input),
     task_create: (actor, input) => board.createTask(actor, input),
     task_update: (actor, input) => board.update(actor, input),
@@ -141,17 +144,20 @@ export async function startServer(board: Board, options: ServerOptions) {
     agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
     agent_output: (_, input) => ({ rows: board.output(input), agent: agents?.of(board.seat(String(input.seat)).name) ?? null }),
     agent_events: (_, input) => board.eventsOf(input),
-    vm(actor, input) {
+    async vm(actor, input) {
       if (!options.machines) throw new BoardError("This board cannot manage VMs.");
       if (input.action === "retry") return options.keeper?.retry(String(input.name));
       // Otherwise the board would start it again at once.
-      const member = input.action === "stop" && board.memberIn(String(input.name));
+      const member = (input.action === "stop" || input.action === "delete") && board.memberIn(String(input.name));
       if (member && board.seat(member).duty === "on") board.setDuty(actor, { seat: member, duty: "off" });
-      return options.machines.act(input);
+      const done = await options.machines.act(input);
+      if (member && input.action === "delete") agents?.drop(member);
+      return done;
     },
     key_save: async (actor, input) => board.saveKey(actor, { id: input.id, name: input.name, kind: input.kind, sealed: await seal(keyValue(input.kind, input.value)) }),
     key_delete: (actor, input) => board.deleteKey(actor, input),
     key_use: (actor, input) => board.useKey(actor, input),
+    channel_edit: (actor, input) => board.editChannel(actor, input),
     history: (_, input) => board.history(String(input.place)),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
@@ -168,6 +174,8 @@ export async function startServer(board: Board, options: ServerOptions) {
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
+      vm_helper_old: options.machines?.outdated() ?? false,
+      vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs() },
       events: board.events(100),
     }),
   };

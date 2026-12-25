@@ -216,6 +216,23 @@ CREATE INDEX output_rev ON output (seat, rev);
 ALTER TABLE vms ADD COLUMN problem TEXT;
 UPDATE seats SET alert = NULL WHERE alert = 'its VM does not answer';
 `,
+  `
+-- What each VM is made of. Memory and disk are in GB. Until now every VM was the same.
+ALTER TABLE vms ADD COLUMN processors INTEGER NOT NULL DEFAULT 4;
+ALTER TABLE vms ADD COLUMN memory INTEGER NOT NULL DEFAULT 6;
+ALTER TABLE vms ADD COLUMN disk INTEGER NOT NULL DEFAULT 60;
+ALTER TABLE vms ADD COLUMN programs TEXT NOT NULL DEFAULT '[]';
+-- How the installation of its programs goes, or what went wrong.
+ALTER TABLE vms ADD COLUMN programs_note TEXT NOT NULL DEFAULT '';
+-- News for everyone gets a place of its own. The board wrote it in the general channel before, in the name of the leader.
+INSERT OR IGNORE INTO channels VALUES ('announcements', 'News for the whole team');
+-- Who may write and read, as a list of names, "coordinators" or "everyone". The leader always may.
+ALTER TABLE channels ADD COLUMN writers TEXT NOT NULL DEFAULT '["everyone"]';
+ALTER TABLE channels ADD COLUMN readers TEXT NOT NULL DEFAULT '["everyone"]';
+UPDATE channels SET writers = '["coordinators"]' WHERE name = 'announcements';
+UPDATE messages SET place = '#announcements', sender = 'board'
+  WHERE place = '#general' AND (text LIKE 'The rules for everyone changed. Run: %' OR text LIKE 'The list of packages changed. Run: %');
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
