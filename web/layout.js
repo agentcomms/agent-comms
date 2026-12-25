@@ -178,6 +178,8 @@ export function workspace(root, { known, start, pane, changed, key }) {
   function frame(view) {
     const node = document.createElement("div");
     node.className = "float";
+    // Its share of the page while it was docked does not count here.
+    pane(view).style.flex = "";
     node.append(pane(view));
     for (const sides of ["n", "s", "w", "e", "nw", "ne", "sw", "se"]) {
       const grip = document.createElement("div");
