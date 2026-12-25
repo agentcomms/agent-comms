@@ -53,6 +53,8 @@ Coordinator:
   edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
+  report complete "..."     pass the work back to the leader: all of it is finished
+  report blocked "..."      or nobody can go on with anything: what stops it, and what you need
   done T-3 --note "..."     close a task you created
   close T-3 --as already-done --note "where you saw it"    nobody has to work on it; or --as not-possible, or --as not-needed
   reopen T-3                a task that was closed that way
@@ -200,6 +202,8 @@ async function run(): Promise<unknown> {
       return act("post", { to: first, text: words(second), urgent: flags.urgent, key: randomUUID() });
     case "save":
       return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
+    case "report":
+      return act("report", { as: first, note: words(second) });
     case "note":
       return act("note", { text: words(first) });
     case "submit": {

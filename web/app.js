@@ -272,7 +272,7 @@ const placeName = (id) =>
 const directPlace = (name) => `dm:${["leader", name].sort().join("+")}`;
 const unreadIn = (id) => state.places.find((p) => p.place === id)?.unread ?? 0;
 const taskOf = (id) => state.tasks.find((t) => t.id === id);
-const you = (name) => (name === "leader" ? "You" : name);
+const you = (name) => (name === "leader" ? "You" : name === "board" ? "System" : name);
 
 /** The picture someone chose, or else the face that belongs to the name. */
 const drawn = (picture, name) => (picture?.startsWith("data:") ? el("img", { src: picture, alt: "" }) : (name === "leader" ? person : face)(picture ? picture.slice(5) : name));
@@ -517,7 +517,7 @@ function chatSide() {
     const task = taskOf(placeName(id));
     const node = talk(id, task ? `${task.id} ${task.title}` : placeName(id));
     const last = state.places.find((p) => p.place === id);
-    node.querySelector(".label").append(el("span", { className: "from", textContent: `${last.sender === "board" ? "Board" : you(last.sender)}, ${time(last.at)}` }));
+    node.querySelector(".label").append(el("span", { className: "from", textContent: `${you(last.sender)}, ${time(last.at)}` }));
     return node;
   };
   // What is said about a task stands under its project, until the task is closed.
@@ -1050,7 +1050,7 @@ function taskParts(t) {
   const people = state.seats.map((s) => s.name);
   const tab = (name, title, all) => el("button", { id: `t-${name}`, "aria-pressed": openTask.tab === name, onclick: () => { openTask.tab = name; drawTask(); } }, title, count(all.length));
   const comment = (m, where = null) => el("article", { className: "comment" }, avatar(m.from),
-    el("div", {}, el("p", {}, el("strong", { textContent: m.from === "board" ? "Board" : you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) }), where ? [" ", where] : null), ...folded(m.id ?? `o${m.row}`, m.text)));
+    el("div", {}, el("p", {}, el("strong", { textContent: you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) }), where ? [" ", where] : null), ...folded(m.id ?? `o${m.row}`, m.text)));
   /** A long comment shows its start until you ask for the rest. */
   const folded = (id, words) => {
     if (words.length < 500) return [text(words)];
@@ -1589,7 +1589,7 @@ function outputRow(row, seat = null) {
         : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step))))) : [thoughts(row.steps[0])])));
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
-  if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
+  if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `System: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
   if (row.kind === "you") return said("leader", { rows: String(row.id) }, formatted(row.text, links), underIt("leader", row.at, row.text));
   return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
@@ -1639,7 +1639,7 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
-    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))))]),
+    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted out-note from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: `System to ${seat.name}: ` }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", { textContent: "Details" }), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
     // Its thinking and its answer share one bubble, which grows while it writes.
     if (!own) all.push({ draw });
@@ -2140,7 +2140,7 @@ function happened(e) {
 /** Events, newest first. The name is left out for the agent whose list it is. */
 const timeline = (events, own) => el("div", { className: "log" }, ...events.flatMap((e) => [
   el("span", { className: "muted", textContent: time(e.at) }),
-  el("span", {}, e.actor === own ? null : el("strong", { textContent: `${e.actor === "board" ? "Board" : you(e.actor)} ` }), ...rich(happened(e)))]));
+  el("span", {}, e.actor === own ? null : el("strong", { textContent: `${you(e.actor)} ` }), ...rich(happened(e)))]));
 
 // ---- menu of a member ----
 

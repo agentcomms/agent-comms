@@ -57,6 +57,7 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
     step: (actor, input) => board.addStep(actor, input),
     tick: (actor, input) => board.tick(actor, input),
     need: (actor, input) => board.addNeed(actor, input),
+    report: (actor, input) => board.report(actor, input),
     met: (actor, input) => board.meetNeed(actor, input),
     roles: () => board.roles(),
     projects: () => board.projects(),
