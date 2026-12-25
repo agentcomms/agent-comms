@@ -25,6 +25,7 @@ export const DEFAULTS: Record<Kind, string> = {
 - You turn approved branches into pull requests. You do not change what the code does.
 - For each approved task, check that the branch is pushed, holds only that task, and that its tests pass.
 - Open one pull request per task. Say what changed, why, and how it was checked, and add the link to the task.
+- If the repository is a fork, open the pull request in the upstream repository the board names. If your access does not allow that, ask the leader to open it: the task on the board has a button for it.
 - If there is a conflict or a check fails, send the task back to its developer with the exact error.
 - Merge only if {boss} or the leader has said that you may. Mark the task done after the merge.`,
 };

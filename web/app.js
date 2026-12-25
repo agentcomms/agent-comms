@@ -339,10 +339,17 @@ function branchLink(t) {
   const repo = github(t.target);
   return handedIn(t) && repo ? web(`https://github.com/${repo}/tree/${url(t.branch)}`, t.branch) : el("code", { textContent: t.branch ?? "" });
 }
-function changesLink(t) {
-  const repo = github(t.target);
-  return handedIn(t) && repo ? web(`https://github.com/${repo}/compare/${t.target.branch ? `${url(t.target.branch)}...` : ""}${url(t.branch)}`, "See the changes") : null;
+/** GitHub's page that compares the branch with where it goes. From there a pull request can be opened. */
+function comparePage(t) {
+  const into = t.target?.upstream ?? t.target;
+  const [repo, from] = [github(into), github(t.target)];
+  if (!handedIn(t) || !repo || !from) return null;
+  const branch = t.target.upstream ? `${from.replace("/", ":")}:${url(t.branch)}` : url(t.branch);
+  return `https://github.com/${repo}/compare/${into.branch ? `${url(into.branch)}...` : ""}${branch}`;
 }
+const changesLink = (t) => (comparePage(t) ? web(comparePage(t), "See the changes") : null);
+const openPrLink = (t) => (comparePage(t) && column(t) === "approved" ? web(`${comparePage(t)}?expand=1`, "Open it yourself on GitHub") : null);
+const intoText = (target) => (target.upstream ? targetText(target.upstream) : target.branch ?? "main branch");
 const targetText = (target) => `${target.repo.replace(/^https:\/\/|\.git$/g, "")}${target.branch ? `, branch ${target.branch}` : ""}`;
 
 /** Every branch on its way in, and whose move it is. */
@@ -358,8 +365,8 @@ function flow() {
       el("tbody", {}, ...rows.map((t) => el("tr", {},
         el("td", {}, el("button", { className: "link", textContent: t.id, onclick: () => showTask(t.id) }), ` ${t.title}`),
         el("td", {}, branchLink(t), el("div", { className: "muted" }, t.owner ? `by ${t.owner} ` : "", changesLink(t))),
-        el("td", { textContent: t.target ? t.target.branch ?? "main branch" : "" }),
-        el("td", {}, t.link ? web(t.link, /\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)?.[1] ? `PR ${/\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)[1]}` : "Open") : ""),
+        el("td", { textContent: t.target ? intoText(t.target) : "" }),
+        el("td", {}, t.link ? web(t.link, /\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)?.[1] ? `PR ${/\/(?:pull|merge_requests)\/(\d+)/.exec(t.link)[1]}` : "Open") : openPrLink(t)),
         el("td", {}, turn(t)))))))
       : empty("No branches yet", "A branch appears here when an agent saves or hands in work with it."),
   ];
@@ -389,6 +396,7 @@ function editTask(kind, old) {
   const body = el("textarea", { required: true, rows: 4, value: old?.body ?? "" });
   const checks = el("textarea", { rows: 2, value: old?.checks ?? "" });
   const target = el("input", { value: old?.own_target ? `${old.target.repo}${old.target.branch ? `#${old.target.branch}` : ""}` : "", placeholder: "https://github.com/you/game" });
+  const upstream = el("input", { value: old?.own_upstream ? `${old.target.upstream.repo}${old.target.upstream.branch ? `#${old.target.upstream.branch}` : ""}` : "", placeholder: "https://github.com/original/game" });
   const steps = el("textarea", { rows: 3, placeholder: "add wheels" });
   const paths = el("textarea", { rows: 2, value: old?.paths.join("\n") ?? "", placeholder: "src/cars" });
   const openGoals = goals().filter((g) => !closed(g) || g.id === old?.goal);
@@ -399,7 +407,7 @@ function editTask(kind, old) {
   const given = choices(attachable());
   const upload = el("input", { type: "file", multiple: true });
   form(old ? `Change ${old.id}` : goal ? "New goal" : "New task", old ? "Save" : goal ? "Set goal" : "Create task", async () => {
-    const input = { kind, title: title.value, body: body.value, checks: checks.value, target: target.value.trim() };
+    const input = { kind, title: title.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
     if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: after.value() });
     if (old) return void await call("task_edit", { id: old.id, ...input });
     const { id } = await call("task_create", { ...input, steps: linesOf(steps), attach: given.value(), assignee: who.value });
@@ -412,6 +420,7 @@ function editTask(kind, old) {
     label("Done when", checks, "How anyone can check it. Optional."),
     goal ? null : label("Part of goal", under),
     label("Repository", target, goal ? "Paste its link. Each agent clones it and makes its own branches. To send pull requests to another branch than the main one, paste the link to that branch." : "Leave it empty to use that of the goal."),
+    label("Pull requests go to", upstream, "Only if the repository above is a fork: paste the link to the original."),
     old || goal ? null : label("Who does it", who),
     old || goal ? null : label("Steps, one per line", steps, "The agent can add more, and ticks them off."),
     old ? null : el("fieldset", {}, el("legend", { textContent: "Files to give" }), given.node.childElementCount ? given.node : null, label("Add new files from this PC", upload)),
@@ -485,14 +494,22 @@ function taskParts(t) {
         t.evidence ? part("How it was checked", text(t.evidence)) : null,
         part("History", el("ul", { className: "history" }, ...openTask.log.map((e) => el("li", {},
           el("span", { className: "muted", textContent: time(e.at) }), " ", el("strong", { textContent: you(e.actor) }), ` ${WORDS[e.kind.slice(5)] ?? e.kind} `,
-          el("span", { className: "muted", textContent: [e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.done, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
+          el("span", { className: "muted", textContent: [e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
       el("div", { className: "stack facts" },
         goal || isClosed ? null : t.status === "open" && people.length ? part("Who does it", el("div", { className: "row nowrap" }, select("t-to", people, {}, t.assignee ?? people[0]), move("assign", "Assign", !t.assignee, () => ({ to: $("t-to").value })))) : null,
         part("Branch and pull request",
           el("dl", {},
             el("dt", { textContent: "Repository" }), el("dd", { textContent: t.target ? targetText(t.target) : "Not set. Use Edit to paste the link." }),
+            ...(t.target?.upstream ? [el("dt", { textContent: "Pull requests go to" }), el("dd", { textContent: targetText(t.target.upstream) })] : []),
             ...(goal ? [] : [el("dt", { textContent: "Work branch" }), el("dd", {}, t.branch ? branchLink(t) : "None yet", t.commit ? el("div", { className: "muted", textContent: `Commit ${t.commit}` }) : null, changesLink(t))]),
-            ...(goal ? [] : [el("dt", { textContent: "Pull request" }), el("dd", {}, t.link ? web(t.link, t.link.replace(/^https?:\/\/(github\.com\/)?/, "")) : "None yet")]),
+            ...(goal ? [] : [el("dt", { textContent: "Pull request" }), el("dd", {}, t.link ? web(t.link, t.link.replace(/^https?:\/\/(github\.com\/)?/, "")) : openPrLink(t) ?? "None yet",
+              t.status === "approved" ? el("form", { className: "row nowrap", onsubmit: act(async () => {
+                await call("task_update", { id: t.id, action: "pr", link: $("t-link").value.trim() });
+                clear("t-link");
+                await refresh();
+                await loadLog();
+                drawTask();
+              }) }, field("input", "t-link", "", { required: true, placeholder: t.link ? "Link of the new pull request" : "Paste its link", "aria-label": "Link of the pull request" }), el("button", { textContent: "Save" })) : null)]),
             ...(t.reviewer ? [el("dt", { textContent: "Approved by" }), el("dd", { textContent: you(t.reviewer) })] : []))),
         part("Files",
           ...t.attached.map((path) => el("div", { className: "row spread nowrap" }, el("button", { className: "link cut", textContent: path, onclick: (event) => { openTask.node.close(); openFile(state.files.find((f) => f.path === path || f.path.startsWith(`${path}/`))?.path ?? null)(event); } }),

@@ -285,7 +285,7 @@ test("a link names the repository, and tasks take it from their goal", () => {
   board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", target: "https://github.com/me/game/tree/main" });
   board.createTask(lead, { goal: "T-1", title: "Car", body: "x" });
   board.createTask(lead, { goal: "T-1", title: "Site", body: "x", target: "https://github.com/me/site#dev" });
-  assert.deepEqual(board.showTask(2).target, { repo: "https://github.com/me/game", branch: "main" });
+  assert.deepEqual(board.showTask(2).target, { repo: "https://github.com/me/game", branch: "main", upstream: null });
   assert.equal(board.showTask(3).target!.branch, "dev");
   assert.equal(board.editTask(lead, { id: "T-3", target: "" }).target!.branch, "main");
 });
@@ -296,15 +296,37 @@ test("each agent gets its own clone, and keeps its branches in it", async () => 
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { encoding: "utf8", stdio: "pipe" }).trim();
   git("init", "-q", "-b", "main", repo);
   git("-C", repo, "commit", "-q", "--allow-empty", "-m", "start");
-  const target = { repo, branch: null };
+  const target = { repo, branch: null, upstream: null };
   const first = await clone(target, "dev-a", home);
   assert.deepEqual([first.folder, first.already_there], [join(home, "src", "game"), false]);
   git("-C", first.folder, "switch", "-q", "-c", "wheels");
   assert.equal((await clone(target, "dev-a", home)).already_there, true);
   assert.equal(git("-C", first.folder, "branch", "--show-current"), "wheels");
+  const original = join(home, "original");
+  git("clone", "-q", repo, original);
+  for (let round = 0; round < 2; round++) await clone({ ...target, upstream: { repo: original, branch: null } }, "dev-a", home);
+  assert.equal(git("-C", first.folder, "remote", "get-url", "upstream"), original);
+  assert.match(git("-C", first.folder, "branch", "--remotes"), /upstream\/main/);
   assert.equal((await clone(target, "dev-b", home)).folder, join(home, "src", "game-dev-b"));
-  await assert.rejects(clone({ repo: join(home, "none"), branch: null }, "dev-a", home), /git failed/);
+  await assert.rejects(clone({ ...target, repo: join(home, "none") }, "dev-a", home), /git failed/);
   rmSync(home, { recursive: true, force: true });
+});
+
+test("work in a fork goes to the upstream repository", () => {
+  const { board, enter, lead, a } = setup();
+  const pr = enter("pr-1", "pr");
+  const [fork, original] = ["https://github.com/me/game", "https://github.com/them/game"];
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", target: fork, upstream: `${original}/tree/dev` });
+  board.createTask(lead, { goal: "T-1", title: "Car", body: "x" });
+  board.createTask(lead, { goal: "T-1", title: "Site", body: "x", target: "https://github.com/me/site" });
+  assert.deepEqual(board.showTask(2).target, { repo: fork, branch: null, upstream: { repo: original, branch: "dev" } });
+  assert.equal(board.showTask(3).target!.upstream, null);
+  assert.throws(() => board.editTask(lead, { id: "T-2", upstream: "ext::x" }), /./);
+  board.update(a, { id: "T-2", action: "claim" });
+  board.save(a, { id: "T-2", done: "x", next: "y", branch: "car" });
+  board.update(a, { id: "T-2", action: "submit", note: "ok" });
+  board.update(lead, { id: "T-2", action: "approve", note: "ok" });
+  assert.match(board.inbox(pr).messages.at(-1)!.text, /goes to https:\/\/github\.com\/them\/game, dev/);
 });
 
 test("a branch shows on the board as soon as it is saved", () => {

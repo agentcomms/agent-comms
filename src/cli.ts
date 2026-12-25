@@ -35,7 +35,8 @@ Coordinator:
   task "title" --body "..." [--goal T-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap]
        [--repo LINK]       its repository, if not that of the goal
-  edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK]
+       [--upstream LINK]   where pull requests go, if the repository is a fork
+  edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
   done T-3 --note "..."     close a task you created
   assign T-3 --to dev-a     reclaim T-3     cancel T-3
@@ -65,6 +66,7 @@ const options = {
   branch: { type: "string" },
   goal: { type: "string" },
   repo: { type: "string" },
+  upstream: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
   undo: { type: "boolean" },
@@ -187,6 +189,7 @@ async function run(): Promise<unknown> {
         body: words(flags.body),
         goal: flags.goal,
         target: flags.repo,
+        upstream: flags.upstream,
         checks: words(flags.check),
         steps: flags.step,
         attach: flags.attach,
@@ -203,6 +206,7 @@ async function run(): Promise<unknown> {
         checks: words(flags.check),
         goal: flags.goal,
         target: flags.repo,
+        upstream: flags.upstream,
         paths: flags.path,
         depends_on: flags.after,
       });
@@ -211,7 +215,11 @@ async function run(): Promise<unknown> {
       const target = result.task?.target;
       if (!target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
       const place = await clone(target, (await act("me")).result.seat);
-      return { ...place, next: "Make your own branches here as you need them.", pull_requests_go_into: target.branch ?? "the default branch", notice };
+      const into = target.upstream ?? target;
+      const next = target.upstream
+        ? "This is a fork. Start your branches from the upstream remote, so they hold its latest work, and push them to origin."
+        : "Make your own branches here as you need them.";
+      return { ...place, next, pull_requests_go_into: `${into.repo}, ${into.branch ?? "the default branch"}`, notice };
     }
     case "step":
       return act("step", { id: first, title: second });

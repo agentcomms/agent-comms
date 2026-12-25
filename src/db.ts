@@ -158,6 +158,11 @@ ALTER TABLE seats ADD COLUMN role_id INTEGER REFERENCES roles (id);
 ALTER TABLE seats ADD COLUMN reports_to TEXT REFERENCES seats (name);
 UPDATE seats SET role_id = (SELECT id FROM roles WHERE builtin = 1 AND kind = seats.role);
 `,
+  `
+-- Where pull requests go when that is not the repository the agents push to, as with a fork.
+ALTER TABLE tasks ADD COLUMN upstream_repo TEXT;
+ALTER TABLE tasks ADD COLUMN upstream_branch TEXT;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

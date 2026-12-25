@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { BoardError } from "./error.ts";
 
 export type Target = { repo: string; branch: string | null };
+/** With an upstream, agents push to `repo` (a fork) and pull requests go to the upstream. */
+export type Code = Target & { upstream: Target | null };
 
 export function branchName(value: string): string {
   const bad = /^[-/.]|[/.]$|\.\.|\/\/|\/\.|@\{|\.lock(\/|$)|[\s~^:?*[\\\u0000-\u001f\u007f]/;
@@ -43,11 +45,18 @@ const git = async (...args: string[]) => {
   }
 };
 
+async function addUpstream(folder: string, upstream: Target | null): Promise<void> {
+  if (!upstream) return;
+  const known = (await git("-C", folder, "remote")).split(/\s+/).includes("upstream");
+  await git("-C", folder, "remote", known ? "set-url" : "add", "upstream", upstream.repo);
+  await git("-C", folder, "fetch", "upstream");
+}
+
 /**
  * Clones the repository to ~/src/<repo>. The agent makes its own branches there. Agents that share a home
  * folder each get their own clone, because two agents in one clone would overwrite each other.
  */
-export async function clone(target: Target, seat: string, home = homedir()) {
+export async function clone(target: Code, seat: string, home = homedir()) {
   const name = target.repo.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).at(-1)!;
   for (const folder of [join(home, "src", name), join(home, "src", `${name}-${seat}`)]) {
     const mark = join(folder, ".git", "agent-comms.json");
@@ -55,11 +64,13 @@ export async function clone(target: Target, seat: string, home = homedir()) {
       const owner = existsSync(mark) ? (JSON.parse(readFileSync(mark, "utf8")) as { seat: string; repo: string }) : null;
       if (owner?.seat !== seat || owner.repo !== target.repo) continue;
       await git("-C", folder, "fetch", "origin");
+      await addUpstream(folder, target.upstream);
       return { folder, already_there: true };
     }
     mkdirSync(dirname(folder), { recursive: true });
     await git("clone", ...(target.branch ? ["--branch", target.branch] : []), "--", target.repo, folder);
     writeFileSync(mark, JSON.stringify({ seat, repo: target.repo }));
+    await addUpstream(folder, target.upstream);
     return { folder, already_there: false };
   }
   throw new Error(`~/src/${name} and ~/src/${name}-${seat} already hold something else. Clone ${target.repo} yourself, somewhere else.`);

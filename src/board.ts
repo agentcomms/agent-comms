@@ -4,7 +4,7 @@ import { BoardError } from "./error.ts";
 import { cleanPath, EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, within } from "./files.ts";
 import { overlaps } from "./paths.ts";
 import { branchName, parseTarget } from "./repo.ts";
-import type { Target } from "./repo.ts";
+import type { Code } from "./repo.ts";
 import { DEFAULTS } from "./roles.ts";
 import type { Kind } from "./roles.ts";
 
@@ -43,6 +43,8 @@ type TaskRow = {
   reviewer: string | null;
   target_repo: string | null;
   target_branch: string | null;
+  upstream_repo: string | null;
+  upstream_branch: string | null;
   created_by: string;
   title: string;
   body: string;
@@ -106,6 +108,11 @@ function list(value: unknown, field: string): string[] {
 
 const where = (task: { branch: string | null; commit_id: string | null }) =>
   `${task.branch ? ` Branch ${task.branch}.` : ""}${task.commit_id ? ` Commit ${task.commit_id}.` : ""}`;
+
+const goesInto = (code: Code | null) => {
+  if (code?.upstream) return ` The branch is in ${code.repo}. The pull request goes to ${code.upstream.repo}, ${code.upstream.branch ?? "main branch"}.`;
+  return code?.branch ? ` It goes into ${code.branch}.` : "";
+};
 
 export class Board {
   readonly db: DatabaseSync;
@@ -703,6 +710,7 @@ export class Board {
       reviewer: task.reviewer,
       target: this.target(task),
       own_target: task.target_repo !== null,
+      own_upstream: task.upstream_repo !== null,
       branch: task.branch,
       status: task.status,
       assignee: task.assignee,
@@ -725,14 +733,18 @@ export class Board {
   }
 
   /** Where the finished code goes: the task's own repository, or that of its goal. A branch is optional. */
-  private target(task: TaskRow): Target | null {
-    if (task.target_repo) return { repo: task.target_repo, branch: task.target_branch };
-    return task.goal_id ? this.target(this.task(task.goal_id)) : null;
+  private target(task: TaskRow): Code | null {
+    const goal = task.goal_id ? this.target(this.task(task.goal_id)) : null;
+    const own = task.target_repo ? { repo: task.target_repo, branch: task.target_branch } : null;
+    const upstream = task.upstream_repo ? { repo: task.upstream_repo, branch: task.upstream_branch } : null;
+    // The goal's upstream belongs to the goal's repository, so a task with another repository does not take it.
+    if (own) return { ...own, upstream };
+    return goal && { ...goal, upstream: upstream ?? goal.upstream };
   }
-  private targetFields(value: unknown): { target_repo: string | null; target_branch: string | null } {
-    const link = optional(value, "target");
+  private linkFields(value: unknown, field: "target" | "upstream"): Record<string, string | null> {
+    const link = optional(value, field);
     const target = link ? parseTarget(link) : null;
-    return { target_repo: target?.repo ?? null, target_branch: target?.branch ?? null };
+    return { [`${field}_repo`]: target?.repo ?? null, [`${field}_branch`]: target?.branch ?? null };
   }
   private lines(value: unknown, field: string): string[] {
     return list(value, field).map((line) => text(line, field, 300));
@@ -749,7 +761,7 @@ export class Board {
     actor: Actor,
     input: {
       kind?: unknown; goal?: unknown; title?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
-      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown;
+      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown;
     },
   ) {
     this.lead(actor);
@@ -774,7 +786,7 @@ export class Board {
         kind === "goal" ? null : this.goalFor(input.goal),
         optional(input.checks, "checks") ?? "",
       )!;
-      if (input.target) this.set(id, "open", this.targetFields(input.target));
+      this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream") });
       this.log(actor.name, "task.created", { id: taskRef(id) });
       if (kind === "task") for (const step of this.lines(input.steps, "steps")) this.addStepTo(actor, id, step);
       for (const path of list(input.attach, "attach")) this.attachTo(id, path);
@@ -787,7 +799,7 @@ export class Board {
   /** Changes what a task says. Moving it on is `update`. */
   editTask(
     actor: Actor,
-    input: { id?: unknown; title?: unknown; body?: unknown; checks?: unknown; goal?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown },
+    input: { id?: unknown; title?: unknown; body?: unknown; checks?: unknown; goal?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown },
   ) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -800,7 +812,7 @@ export class Board {
       if (input.title !== undefined) next.title = text(input.title, "title", 200);
       if (input.body !== undefined) next.body = text(input.body, "body");
       if (input.checks !== undefined) next.checks = optional(input.checks, "checks") ?? "";
-      if (input.target !== undefined) Object.assign(next, this.targetFields(input.target));
+      for (const field of ["target", "upstream"] as const) if (input[field] !== undefined) Object.assign(next, this.linkFields(input[field], field));
       if (task.kind === "task") {
         if (input.goal !== undefined) next.goal_id = this.goalFor(input.goal);
         if (input.paths !== undefined) {
@@ -988,9 +1000,8 @@ export class Board {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? "approved" : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          const into = this.target(task);
           const authors = good ? this.prFor(task.owner!) : [];
-          const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${into?.branch ? ` It goes into ${into.branch}.` : ""}` : "";
+          const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}${pr}`, [task.owner, ...coordinators(), ...authors]);
           break;
         }
