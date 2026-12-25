@@ -1105,7 +1105,8 @@ function githubGuide() {
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "PR author, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
       row("td", "PR author, fork and original in one organization", "Fine-grained, both repositories. **Contents** and **Pull requests: Read and write**"),
-      row("td", "PR author, original belongs to someone else", "Classic. A fine-grained key does not work there")))),
+      row("td", "PR author, original belongs to someone else", "Classic. A fine-grained key does not work there"),
+      row("td", "PR author, creates new repositories", "Classic with **repo** ticked. Or fine-grained with **All repositories**, and **Administration**, **Contents** and **Pull requests: Read and write**")))),
     part("Make a fine-grained key", steps(
       "On GitHub, click your picture, then **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**.",
       "Click **Generate new token**. Give it a name and an end date.",
