@@ -28,7 +28,7 @@ export type Seat = {
   thread_id: string | null;
   cwd: string | null;
   machine: string | null;
-  /** The VM it lives in. Without one it runs on this PC. */
+  /** The VM it lives in. Without one, no agent runs for it. */
   vm: string | null;
   last_seen: number | null;
   last_wake: number | null;
@@ -530,7 +530,7 @@ export class Board {
       this.log(actor.name, "vm.deleted", { vm: name });
     });
   }
-  /** Moves a member into a VM, or back to this PC. The agent it had is locked out: a new one starts there. */
+  /** Moves a member into a VM, or out of it. The agent it had is locked out: a new one starts there. */
   setVm(actor: Actor, input: { seat?: unknown; vm?: unknown }) {
     this.leader(actor);
     const seat = this.seat(String(input.seat));
@@ -542,7 +542,7 @@ export class Board {
     if (name === seat.vm) return { seat: seat.name, vm: name };
     this.change(() => {
       this.run("UPDATE seats SET vm = ? WHERE name = ?", name, seat.name);
-      this.log(actor.name, "seat.moved", { seat: seat.name, to: name ?? "this PC" });
+      this.log(actor.name, "seat.moved", { seat: seat.name, to: name });
     });
     return { ...this.openSeat(actor, { name: seat.name }), vm: name };
   }

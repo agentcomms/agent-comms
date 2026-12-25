@@ -10,7 +10,6 @@ import type { Actor } from "../src/board.ts";
 import { openDatabase, UPGRADES } from "../src/db.ts";
 import { overlaps } from "../src/paths.ts";
 import { clone, parseTarget } from "../src/repo.ts";
-import type { ThreadState } from "../src/runner-t3.ts";
 import { applyKeys } from "../src/vm-keys.ts";
 import { wakeRound } from "../src/waker.ts";
 
@@ -169,106 +168,112 @@ test("only the leader edits instructions", () => {
   assert.equal(board.briefing(a.name).your_instructions, "You like tests");
 });
 
-function runner(states: Record<string, ThreadState> = {}) {
+/** The same team, with everyone in a VM that runs. */
+function housed() {
+  const team = setup();
+  ["lead", "dev-a", "dev-b"].forEach((seat, i) => {
+    const vm = `agent-${i + 1}`;
+    team.board.addVm(LEADER, { name: vm, address: `10.87.0.${11 + i}` });
+    const { code } = team.board.setVm(LEADER, { seat, vm }) as { code: string };
+    team.board.noteVm(vm, "ready");
+    team.board.login(team.board.join({ code, thread: "vibe" }, vm).token, vm);
+  });
+  return team;
+}
+function runner(states: Record<string, "idle" | "busy"> = {}) {
   const sent: string[] = [];
   return {
     sent,
     states,
-    state: async (thread: string) => states[thread] ?? "idle",
-    send: async (thread: string, message: string) => void sent.push(`${thread.slice(7)}: ${message}`),
+    state: async (seat: string) => states[seat] ?? "idle",
+    send: async (seat: string, message: string) => void sent.push(`${seat}: ${message}`),
   };
 }
 const options = { browseMinutes: 30, cli: "C:/board/cli.ts" };
 
 test("only idle agents with something to do are woken", async () => {
-  const { board, a, pass } = setup();
-  const t3 = runner({ "thread:lead": "busy" });
+  const { board, a, pass } = housed();
+  const runs = runner({ lead: "busy" });
   board.post(a, { to: "dev-b", text: "hi" });
   board.post(a, { to: "lead", text: "hi" });
-  await wakeRound(board, t3, options);
-  assert.deepEqual(t3.sent, [], "everyone spoke a moment ago");
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, [], "everyone spoke a moment ago");
   pass(1);
-  await wakeRound(board, t3, options);
-  assert.equal(t3.sent.length, 1);
-  assert.match(t3.sent[0]!, /^dev-b: .*You are dev-b.*1 new board item.*cli\.ts" inbox/);
-  await wakeRound(board, t3, options);
-  assert.equal(t3.sent.length, 1, "no second wake while it reacts");
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
+  assert.match(runs.sent[0]!, /^dev-b: .*You are dev-b.*1 new board item.*Run: board inbox/);
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1, "no second wake while it reacts");
 });
 
 test("an off duty agent is left alone, and wakes when back on duty", async () => {
-  const { board, a, pass } = setup();
-  const t3 = runner({ "thread:lead": "busy" });
+  const { board, a, pass } = housed();
+  const runs = runner({ lead: "busy" });
   board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
   board.post(a, { to: "dev-b", text: "hi" });
   pass(5);
-  await wakeRound(board, t3, options);
-  assert.deepEqual(t3.sent, []);
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, []);
   board.setDuty(LEADER, { seat: "dev-b", duty: "on" });
-  await wakeRound(board, t3, options);
-  assert.equal(t3.sent.length, 1);
-  const notices = texts(board.inbox({ name: "dev-b", role: "dev" }).messages).filter((t) => t.startsWith("You are o"));
-  assert.equal(notices.length, 1);
-  assert.match(notices[0]!, /on duty/);
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
+  assert.match(runs.sent[0]!, /^dev-b: /);
 });
 
 test("an agent that never answers is reported once, not woken for ever", async () => {
-  const { board, a, pass } = setup();
-  const t3 = runner({ "thread:lead": "busy" });
+  const { board, a, pass } = housed();
+  const runs = runner({ lead: "busy" });
   board.post(a, { to: "dev-b", text: "hi" });
   for (let i = 0; i < 8; i++) {
     pass(2);
-    await wakeRound(board, t3, options);
+    await wakeRound(board, runs, options);
   }
-  assert.equal(t3.sent.length, 2);
+  assert.equal(runs.sent.length, 2);
   assert.match(board.seat("dev-b").alert!, /does not react/);
   assert.equal(board.history("#alerts").length, 1);
   assert.equal(board.waiting("leader"), 1);
 });
 
 test("a claimed task is continued, but not without progress for ever", async () => {
-  const { board, lead, a, pass } = setup();
-  const t3 = runner({ "thread:lead": "busy" });
+  const { board, lead, a, pass } = housed();
+  const runs = runner({ lead: "busy" });
   board.createTask(lead, { title: "Long", body: "x", assignee: "dev-a" });
   board.update(a, { id: "T-1", action: "claim" });
   board.inbox(a);
   const { code } = board.openSeat(LEADER, { name: "dev-a" });
-  const { token } = board.join({ code, thread: "thread:dev-a" });
-  board.inbox(board.login(token));
+  const { token } = board.join({ code, thread: "vibe" }, "agent-2");
+  board.inbox(board.login(token, "agent-2"));
   for (let i = 0; i < 8; i++) {
     pass(2);
-    await wakeRound(board, t3, options);
-    board.login(token);
+    await wakeRound(board, runs, options);
+    board.login(token, "agent-2");
   }
-  assert.equal(t3.sent.length, 4);
-  assert.match(t3.sent[0]!, /still hold T-1/);
+  assert.equal(runs.sent.length, 4);
+  assert.match(runs.sent[0]!, /still hold T-1/);
   assert.equal(board.history("#alerts").length > 0, true);
 });
 
-test("an agent waiting for an approval is never sent text", async () => {
-  const { board, a, pass } = setup();
-  const t3 = runner({ "thread:lead": "busy", "thread:dev-b": "waiting" });
-  board.post(a, { to: "dev-b", text: "hi" });
-  pass(2);
-  await wakeRound(board, t3, options);
-  assert.deepEqual(t3.sent, []);
-  assert.match(board.seat("dev-b").alert!, /approval/);
-  t3.states["thread:dev-b"] = "idle";
-  pass(2);
-  await wakeRound(board, t3, options);
-  assert.equal(t3.sent.length, 1);
-});
-
 test("the open chat wakes an agent only when it is new and it has no work", async () => {
-  const { board, a, pass } = setup();
-  const t3 = runner({ "thread:lead": "busy", "thread:dev-a": "busy" });
+  const { board, a, pass } = housed();
+  const runs = runner({ lead: "busy", "dev-a": "busy" });
   pass(40);
-  await wakeRound(board, t3, options);
-  assert.deepEqual(t3.sent, []);
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, []);
   board.post(a, { to: "general", text: "anyone know SQLite?" });
   pass(1);
-  await wakeRound(board, t3, options);
-  assert.equal(t3.sent.length, 1);
-  assert.match(t3.sent[0]!, /open chat/);
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
+  assert.match(runs.sent[0]!, /open chat/);
+});
+
+test("a member without a VM is not woken", async () => {
+  const { board, a, pass } = setup();
+  const runs = runner();
+  board.post(a, { to: "dev-b", text: "hi" });
+  pass(5);
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, []);
+  assert.equal(board.seat("dev-b").alert, null);
 });
 
 test("a link names the repository, and tasks take it from their goal", () => {
@@ -601,8 +606,8 @@ test("an agent in a VM is woken there, and only while the VM answers", async () 
   const { code } = board.setVm(LEADER, { seat: a.name, vm: "agent-1" }) as { code: string };
   board.join({ code, thread: "t" }, "agent-1");
   board.post(LEADER, { to: "dev-a", text: "hi" });
-  const sent: [string, string | null][] = [];
-  const runner = { state: async (): Promise<ThreadState> => "idle", send: async (_: string, words: string, vm: string | null) => { if (words.includes("You are dev-a")) sent.push([words, vm]); } };
+  const sent: string[] = [];
+  const runner = { state: async () => "idle" as const, send: async (_: string, words: string) => void sent.push(words) };
   const round = () => wakeRound(board, runner, { browseMinutes: 0, cli: "C:/cli.ts" });
   pass(1);
   await round();
@@ -613,8 +618,8 @@ test("an agent in a VM is woken there, and only while the VM answers", async () 
   board.noteVm("agent-1", "ready");
   pass(2);
   await round();
-  assert.equal(sent[0]![1], "agent-1");
-  assert.match(sent[0]![0], /Run: board inbox/);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /Run: board inbox/);
 });
 
 test("an agent in a VM without a task gets no note about its duty", () => {

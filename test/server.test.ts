@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import type { Agents } from "../src/agents.ts";
 import { Board, LEADER } from "../src/board.ts";
 import { openDatabase } from "../src/db.ts";
 import { unseal } from "../src/secret.ts";
@@ -14,7 +15,7 @@ import { startServer } from "../src/server.ts";
 
 const home = mkdtempSync(join(tmpdir(), "agent-comms-"));
 const source = join(import.meta.dirname, "..", "src");
-const env = { ...process.env, AGENT_COMMS_HOME: home, AGENT_COMMS_PORT: "0", T3CODE_CLI_PATH: "" };
+const env = { ...process.env, AGENT_COMMS_HOME: home, AGENT_COMMS_PORT: "0" };
 let server: ChildProcess;
 let url = "";
 let key = "";
@@ -40,7 +41,7 @@ after(async () => {
 const work = mkdtempSync(join(tmpdir(), "agent-comms-work-"));
 function cli(thread: string, ...args: string[]): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [join(source, "cli.ts"), ...args], { cwd: work, env: { ...env, T3CODE_THREAD_ID: thread } });
+    const child = spawn(process.execPath, [join(source, "cli.ts"), ...args], { cwd: work, env: { ...env, AGENT_COMMS_THREAD: thread } });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => (out += d));
@@ -183,6 +184,38 @@ test("the door for a VM leads only to the agents' part, as that VM", async () =>
     const headers = { authorization: `Bearer ${token}` };
     assert.equal((await post(door, "/agent/me", {}, headers)).status, 200);
     assert.equal((await post(`http://127.0.0.1:${running.port}`, "/agent/me", {}, headers)).status, 400);
+  } finally {
+    await running.close();
+  }
+});
+
+test("a member moves into a new VM, or a free one, and starts there", async () => {
+  const board = new Board(openDatabase(":memory:"));
+  for (const name of ["dev-a", "dev-b", "dev-c"]) board.openSeat(LEADER, { name });
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  const started: string[] = [];
+  const agents = {
+    drop() {}, onOutput() {}, onChange() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string, text: string) => void started.push(`${seat} ${/join [0-9A-F]{10}/.test(text)}`),
+    mustHaveKey(seat: string) { if (seat === "dev-c") throw new Error("no key"); },
+  } as unknown as Agents;
+  let made = 0;
+  const machines = {
+    installed: () => true, outdated: () => false, jobs: () => [], onChange() {},
+    async act() { made++; const name = `agent-${made}`; board.addVm(LEADER, { name, address: `10.87.0.${10 + made}` }); return { vm: name }; },
+  };
+  const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });
+  const post = (action: string, body: object) => fetch(`http://127.0.0.1:${running.port}/leader/${action}`, { method: "POST", body: JSON.stringify(body), headers: { cookie: "board=k" } });
+  try {
+    assert.equal((await post("vm", { action: "add", seat: "dev-a" })).status, 200);
+    assert.equal(board.seat("dev-a").vm, "agent-1");
+    assert.equal(board.seat("dev-a").duty, "on");
+    assert.equal((await post("vm", { action: "add", seat: "dev-a" })).status, 400);
+    assert.equal((await post("vm", { action: "add", seat: "dev-c" })).ok, false);
+    assert.equal(made, 1, "no VM is made for someone who cannot move in");
+    await post("vm", { action: "add" });
+    assert.equal(board.memberIn("agent-2"), null);
+    assert.equal((await post("seat_vm", { seat: "dev-b", vm: "agent-2" })).status, 200);
+    assert.deepEqual(started, ["dev-a true", "dev-b true"]);
   } finally {
     await running.close();
   }

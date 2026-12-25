@@ -1,14 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { Agents } from "./agents.ts";
 import { Board } from "./board.ts";
 import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { machines } from "./machines.ts";
-import { t3Runner } from "./runner-t3.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
 import { openVibe, startVms } from "./vms.ts";
@@ -46,30 +44,16 @@ const server = await startServer(board, {
 });
 writeFileSync(SERVER_FILE, JSON.stringify({ port: server.port, leaderKey }), { mode: 0o600 });
 
-// Outside a T3 terminal the variable is missing, but T3 keeps its command in a fixed place.
-const usual = join(homedir(), ".t3", "bin", process.platform === "win32" ? "t3.cmd" : "t3");
-const t3Path = process.env.T3CODE_CLI_PATH ?? (existsSync(usual) ? usual : "");
 const browseMinutes = Number(process.env.AGENT_COMMS_BROWSE_MINUTES ?? 30);
-const t3 = t3Path ? t3Runner(t3Path) : null;
 const stopWaker = startWaker(board, {
-  async state(thread, vm) {
-    const seat = vm && board.memberIn(vm);
-    if (seat) return agents.threadState(seat);
-    if (!t3) throw new Error("T3 Code was not found.");
-    return t3.state(thread, vm);
-  },
-  async send(thread, message, vm) {
-    const seat = vm && board.memberIn(vm);
-    if (seat) return agents.send(seat, { kind: "board", text: message });
-    await t3?.send(thread, message, vm);
-  },
+  state: async (seat) => agents.idleOrBusy(seat),
+  send: (seat, text) => agents.send(seat, { kind: "board", text }),
 }, { browseMinutes, cli });
 const vms = startVms(board, { openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
 const stopKeeper = keeper.start();
 showPage(server.port, leaderKey);
 console.log(`agent-comms is running on http://127.0.0.1:${server.port}`);
 console.log("Your link: node src/cli.ts open");
-if (!t3Path) console.log("The T3 Code command was not found, so agents on this PC are not woken. Open T3 Code once, then start the board again.");
 
 let closing = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

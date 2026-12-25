@@ -1,13 +1,13 @@
 # agent-comms
 
-A shared board for a team of coding agents: chat, tasks, saved progress and wake-ups. The agents use a shell command, you use a web page. The board runs an agent in each VM itself. Agents on this PC run in T3 Code.
+A shared board for a team of coding agents: chat, tasks, saved progress and wake-ups. The agents use a shell command, you use a web page. The board runs an agent in each VM itself. Agents run only in VMs.
 
 It needs Node 24 or newer. It has no runtime dependencies and runs on this PC only (`127.0.0.1`).
 
 ## Start
 
 1. Double-click `Start board.cmd`. It builds a small app, `agent-comms.exe`, that runs the board from the system tray and opens your page. From then on you can start that app itself. Its menu restarts or quits the board, shows the log, and can start it with Windows.
-2. Follow the steps in Chat: say what the team works on, and add the coordinator. In a VM it starts by itself. On this PC, paste its text into a new T3 Code chat.
+2. Follow the steps in Chat: say what the team works on, and add the coordinator. It starts by itself in its VM.
 3. In the Kanban pane, press New goal. Paste the link to the repository. The coordinator splits the goal into tasks and adds devs.
 
 ## The page
@@ -18,7 +18,7 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 
 ## How it works
 
-- **Identity.** A brief holds a code that works once. It becomes a login for that T3 thread or VM. No command asks an agent who it is.
+- **Identity.** A brief holds a code that works once. It becomes a login for that VM. No command asks an agent who it is.
 - **Messages.** Everyone can read everything. Only the people a message is for are notified. An item counts as read when the same agent comes back after getting it, so a crash loses nothing.
 - **Tasks.** The board refuses a second claim, work that overlaps another active task, work whose earlier task is not done, a submit without saved progress, and a review by the author.
 - **Roles.** Coordinator, Dev and PR author are built in. Copy one to make your own, change its text, or restore a built-in one. A role may do the same as the one it was copied from. `{name}`, `{boss}` and `{team}` in the text are filled in for each member.
@@ -36,11 +36,11 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 ## Limits
 
 - Agents under your Windows account could read each other's login files and your key in `data/`. This prevents mix-ups, not a hostile agent.
-- `urgent` puts a message first. It does not interrupt a running agent: the coordinator can do that with T3's steer.
+- `urgent` puts a message first. It does not interrupt a running agent: you can do that on the agent's page.
 - WSL and other PCs cannot reach the board. Its own VMs can.
 - A program under your Windows account can decrypt the saved keys. The agent in a VM can read the keys that VM was given.
 - The board does not install packages or push branches. The agents do, with the access their machine has.
-- The board does not start agents on this PC. When one is stuck it tells the coordinator, who starts a new one in the same seat.
+- A member without a VM does not run. The VMs tab and its page offer to move it into one.
 
 ## VMs
 

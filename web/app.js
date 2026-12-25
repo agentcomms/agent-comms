@@ -17,7 +17,7 @@ const board = { filter: "all", who: "", edit: false };
 /** The open page of Setup, and its file. */
 const team = { page: "project", file: null };
 /** The VM whose settings are open, "+" for a new one, with what is ticked there. */
-const machine = { open: null, ticks: new Set(), usual: false, last: null };
+const machine = { open: null, ticks: new Set(), usual: false, last: null, seat: null };
 /** The agent whose conversation is open: its live output, and what happened with it. */
 const live = { seat: null, rev: 0, rows: new Map(), agent: null, events: [] };
 const files = { path: null, version: null, open: null };
@@ -657,14 +657,14 @@ const SETUP_FILES = {
 const STATUSES = {
   "Needs you": ["\u{1F6A8}", "Something is wrong, or it waits for an answer from you. Its page says what."],
   "VM problem": ["\u{1F6E0}\uFE0F", "Its VM does not start or does not answer. The board keeps trying, and you or the coordinator can move it to a new one."],
+  "No VM": ["\u{1F4E6}", "Has no VM to run in. Open it to choose one."],
   Working: ["\u{1F9E0}", "Busy right now. The picture follows what it does: \u{1F9E0} thinking, \u{1F527} running a command or changing files, \u270F\uFE0F writing an answer."],
-  Active: ["\u26A1", "Used the board in the last two minutes. Only for agents in T3 Code, where the board cannot see more."],
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
   Sleeping: ["\u{1F4A4}", "Has nothing to do, or waits for a review. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
-  "Not started": ["\u{1F195}", "Added to the team, but no agent has joined as this member yet."],
+  "Not started": ["\u{1F195}", "Has a VM, but was not started yet. Open it and press Start."],
 };
 const DOING = { Thinking: "\u{1F9E0}", Writing: "\u270F\uFE0F" };
 /** What a member does right now: one of the statuses, and one line. */
@@ -673,19 +673,18 @@ function condition(seat) {
   const task = state.tasks.find((t) => t.id === `T-${seat.task}`);
   const on = task ? ` on ${task.id}` : "";
   const say = (word, more = "", picture = STATUSES[word][0]) => ({ word, more, picture });
-  if (vm?.problem) return say("VM problem", vm.problem);
+  if (!vm) return movesSoon(seat) ? say("Starting", "Its new VM is being made.") : say("No VM", "It needs a VM to run in.");
+  if (vm.problem) return say("VM problem", vm.problem);
   if (seat.alert) return say("Needs you", seat.alert);
-  if (vm && vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vmTitle(vm.name)} is starting.`);
+  if (vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vmTitle(vm.name)} is starting.`);
   if (seat.agent?.state === "starting") return say("Starting");
   if (seat.agent?.state === "busy") {
     const doing = seat.agent.doing || "Thinking";
     return say("Working", `${doing}${on}`, DOING[doing] ?? "\u{1F527}");
   }
-  if (seat.vm ? !seat.started : !seat.last_seen) return say("Not started", seat.vm ? "Open it and press Start." : "Waiting for an agent to join.");
+  if (!seat.started) return say("Not started", "Open it and press Start.");
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
-  // The board does not see inside T3 Code, only when the agent last used the board.
-  if (!seat.vm && Date.now() - seat.last_seen < 120_000) return say("Active", `Used the board just now${on}`);
   if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
   return say("Sleeping", handed ? `Waits for the review of ${handed.id}.` : "Nothing to do. The board wakes it when something comes up.");
@@ -695,7 +694,7 @@ const membersWho = (word) => state.seats.filter((seat) => condition(seat).word =
 function overview() {
   return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
     .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", word === "Working"),
-      `${seats.length} ${word === "VM problem" ? "with a VM problem" : word.toLowerCase()}`));
+      `${seats.length} ${word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word.toLowerCase()}`));
 }
 function historyWindow() {
   const node = dialog("",
@@ -703,7 +702,7 @@ function historyWindow() {
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))), timeline(state.events));
 }
 function statusGuide() {
-  const everyone = (duty) => act(async () => { for (const s of state.seats) await call("duty", { seat: s.name, duty }); await refresh(); node.close(); });
+  const everyone = (duty) => act(async () => { for (const s of state.seats.filter((s) => s.vm)) await call("duty", { seat: s.name, duty }); await refresh(); node.close(); });
   const node = dialog("",
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "What everyone does" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
@@ -744,7 +743,6 @@ const agentPanel = (name, panel) => act(async () => {
   await openPlace(directPlace(name))();
 });
 const ready = () => state.seats.some((s) => s.role === "coordinator" && s.last_seen);
-const addSeat = (name, role) => act(async () => { showBrief(await call("seat", { name, role })); await refresh(); });
 
 /** Members in the order of the team tree, with how deep each one is. */
 function tree() {
@@ -800,9 +798,9 @@ function whoHas(id) {
 function keyRow(seat) {
   const got = (kind) => {
     const use = useOf("seat", seat.name, kind);
-    return el("td", { textContent: !seat.vm ? "-" : use ? keyName(use.key) : inherited("seat", seat.name, kind) });
+    return el("td", { textContent: use ? keyName(use.key) : inherited("seat", seat.name, kind) });
   };
-  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "settings") })), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "this PC" }), got("github"), got("mistral"));
+  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "settings") })), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }), got("github"), got("mistral"));
 }
 function keysPage() {
   const table = (kind) => el("section", { className: "panel" },
@@ -820,7 +818,7 @@ function keysPage() {
   return [heading("Keys", "Paste a key once, then choose who gets it", el("button", { textContent: "How to make a GitHub key", onclick: githubGuide })),
     el("div", { className: "body stack", "data-scroll": "setup" }, table("github"), table("mistral"),
       el("section", { className: "panel" }, el("h2", { textContent: "Who gets what" }),
-        el("p", { className: "muted", textContent: "A key for everyone goes to every member in a VM. A role or a member can have a different one. Members on this PC get none: they use the logins saved here." }),
+        el("p", { className: "muted", textContent: "A key for everyone goes to every member. A role or a member can have a different one." }),
         el("table", {}, el("thead", {}, el("tr", {}, ...["Member", "Runs in", "GitHub", "Mistral"].map((t) => el("th", { textContent: t })))),
           el("tbody", {}, ...state.seats.map(keyRow)))),
       el("p", { className: "muted", textContent: "An agent can read the key that works in its own VM, so give each key only the access that member needs." }))];
@@ -829,6 +827,23 @@ const VM_STEPS = ["Make the VM", "Start Ubuntu", "Install programs", "Connect to
 /** The name the leader gave a VM, or its first one. */
 const vmTitle = (name) => state.vms.find((vm) => vm.name === name)?.label || name;
 const vmTitles = () => Object.fromEntries(state.vms.map((vm) => [vm.name, vmTitle(vm.name)]));
+/** VMs that a member can move into, and members that need one. */
+const freeVms = () => state.vms.filter((vm) => !vm.seat && !vm.problem && jobOn(vm)?.action !== "delete");
+const movesSoon = (seat) => state.vm_jobs.some((job) => job.seat === seat.name && !job.error);
+const homeless = () => state.seats.filter((seat) => !seat.vm && !movesSoon(seat));
+/** A new agent starts there at once. */
+async function moveIn(seat, vm) {
+  try { await call("seat_vm", { seat: seat.name, vm }); } finally { await refresh(); }
+  await agentPanel(seat.name, "")();
+}
+/** On the page of a member without a VM: what is missing, and the ways to fix it. */
+function needsVm(seat) {
+  if (seat.vm || movesSoon(seat)) return null;
+  const free = freeVms();
+  return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} has no VM, so it cannot run. ${free.length ? "Move it into a free one, or make a new one." : "No VM is free. Make a new one for it."}` }),
+    el("div", { className: "row" }, ...free.map((vm, i) => el("button", { className: i ? "" : "main", textContent: `Move into VM ${vmTitle(vm.name)}`, onclick: act(() => moveIn(seat, vm.name)) })),
+      el("button", { className: free.length ? "" : "main", textContent: "New VM", onclick: openDesign("+", seat.name) })));
+}
 const jobOn = (vm) => state.vm_jobs.find((job) => job.name === vm.name && !job.error);
 /** VMs that are being made or set up, or that have a problem, on the tab. */
 function vmBadge() {
@@ -856,6 +871,9 @@ function vmCard(vm) {
   const installing = vm.note.startsWith("Installing");
   const [word, look] = vm.problem ? ["Problem", "bad"] : job?.action === "stop" ? ["Shutting down", "wait"] : job?.action === "change" ? ["Changing", "wait"] : job?.action === "delete" ? ["Deleting", "wait"] : vm.fresh ? ["Setting up", "wait"]
     : vm.state === "ready" ? ["Running", "good"] : job || installing || seat?.duty === "on" ? ["Starting", "wait"] : ["Off", ""];
+  // Offered first: whoever is on the team already and has no place to run.
+  const free = !seat && !vm.problem && !vm.fresh;
+  const movers = free ? homeless() : [];
   return el("section", { className: `panel vm ${vm.problem ? "bad-edge" : ""}` },
     el("div", { className: "row spread nowrap" }, el("h2", { textContent: vmTitle(vm.name), title: vm.label ? `${vm.name} in Hyper-V` : "" }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
     ...(vm.fresh ? vmSteps(installing ? 2 : 1, installing ? vm.note.slice(11) : "", vm.since, !!vm.problem) : []),
@@ -865,9 +883,10 @@ function vmCard(vm) {
     failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
     vm.problem || (word === "Starting" && installing) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
     seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }), el("span", { className: "muted", textContent: condition(seat).word }))
-      : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : "No agent lives here yet." }),
+      : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent lives here yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
     state.vm_helper && !job ? el("div", { className: "row" },
-      !seat && !vm.problem && !vm.fresh ? el("button", { className: "main", textContent: "Add an agent here", onclick: () => addMember(!state.seats.length, vm.name) }) : null,
+      ...movers.map((s, i) => el("button", { className: i ? "" : "main", textContent: `Move ${s.name} in`, onclick: act(() => moveIn(s, vm.name)) })),
+      free ? el("button", { className: movers.length ? "" : "main", textContent: movers.length ? "Add a new agent" : "Add an agent here", onclick: () => addMember(!state.seats.length, vm.name) }) : null,
       el("button", { textContent: "Settings", onclick: openDesign(vm.name) }),
       missing && !vm.problem ? el("button", { textContent: "Install again", onclick: run("change") }) : null,
       failed ? el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: failed.id }); await refresh(); }) }) : null,
@@ -876,7 +895,7 @@ function vmCard(vm) {
       vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if (confirm(`Shut down ${vmTitle(vm.name)}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop")(); }) })
         : word === "Off" ? el("button", { textContent: "Start", onclick: run("start") }) : null,
       el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: act(async () => {
-        if (!confirm(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team, but has no VM then.` : ""}`)) return;
+        if (!confirm(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team. Afterwards you can move it into another VM.` : ""}`)) return;
         call("vm", { action: "delete", name: vm.name }).catch((error) => say(error.message)).finally(update);
       }) })) : null);
 }
@@ -884,13 +903,15 @@ function vmCard(vm) {
 const jobCard = (job) => el("section", { className: `panel vm ${job.error ? "bad-edge" : ""}` },
   el("div", { className: "row spread nowrap" }, el("h2", { textContent: job.name ?? "New VM" }), el("span", { className: `status ${job.error ? "bad" : "wait"}` }, job.error ? null : el("span", { className: "spinner" }), job.error ? "Not made" : "Setting up")),
   ...vmSteps(0, "", job.since, !!job.error),
+  job.seat && !job.error ? el("p", { className: "muted", textContent: `${job.seat} moves in when it is ready.` }) : null,
   job.error ? el("p", { textContent: job.error }) : null,
   job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: openDesign("+") }),
     el("button", { textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: job.id }); await refresh(); }) })) : null);
 const sizeOf = (d) => `${d.processors} processor${d.processors === 1 ? "" : "s"}, ${d.dynamic ? "up to " : ""}${d.memory} GB memory, ${d.disk} GB disk`;
 const programTitle = (id) => state.vm_design.packs.find((p) => p.id === id)?.title ?? id;
 /** Opens the settings of a VM in the VMs tab. "+" is a new one. */
-const openDesign = (name) => go("vms", () => {
+const openDesign = (name, seat) => go("vms", () => {
+  machine.seat = seat ?? null;
   const now = name === "+" ? machine.last ?? state.vm_design.usual : state.vms.find((vm) => vm.name === name);
   Object.assign(machine, { open: name, ticks: new Set(now.programs.filter((id) => state.vm_design.packs.some((p) => p.id === id))), usual: false });
 });
@@ -914,6 +935,9 @@ function designPage() {
     node.disabled = state.vm_helper_old;
     return node;
   };
+  // Whoever has no VM is chosen already, because a new VM is most likely for them.
+  const waiting = vm ? [] : homeless().map((s) => s.name);
+  const lives = waiting.length ? select("d-seat", [...waiting, ""], { "": "Nobody yet" }, waiting.includes(machine.seat) ? machine.seat : waiting[0]) : null;
   const tick = (checked, change, words) => el("label", { className: "choice" }, el("input", { type: "checkbox", checked, onchange: (event) => change(event.target.checked) }), words);
   const kind = select("d-dynamic", ["yes", "no"], { yes: "Dynamic", no: "Fixed" }, now.dynamic ? "yes" : "no");
   kind.disabled = state.vm_helper_old;
@@ -923,12 +947,13 @@ function designPage() {
       processors: Number($("d-processors").value), memory: Number($("d-memory").value), dynamic: $("d-dynamic").value === "yes", disk: Number($("d-disk").value),
       programs: [...machine.ticks, ...$("d-own").value.split(/[\s,]+/).filter(Boolean)], usual: machine.usual,
     };
+    const mover = vm ? undefined : $("d-seat")?.value || undefined;
     const resized = vm && ["processors", "memory", "dynamic", "disk"].some((key) => input[key] !== vm[key]);
     if (resized && vm.state === "ready" && seat?.agent?.state === "busy" && !confirm(`${seat.name} is working right now. Restart ${vmTitle(vm.name)} anyway? It goes on afterwards.`)) return;
     if (!vm) machine.last = input;
     if (vm && $("d-label").value.trim() !== vmTitle(vm.name)) await call("vm", { action: "rename", name: vm.name, label: $("d-label").value });
     // Not awaited: the card shows how it goes, also what goes wrong.
-    call("vm", { action: vm ? "change" : "add", name: vm ? vm.name : $("d-name").value.trim(), ...input })
+    call("vm", { action: vm ? "change" : "add", name: vm ? vm.name : $("d-name").value.trim(), seat: mover, ...input })
       .then(() => { if (!vm) machine.last = null; }, (error) => say(error.message)).finally(update);
     machine.open = null;
     await refresh();
@@ -937,6 +962,7 @@ function designPage() {
     el("form", { className: "body stack design", "data-scroll": "design", onsubmit: save },
       helperNotice(),
       vm ? label("Name", field("input", "d-label", vmTitle(vm.name), { required: true, maxLength: 40 }), "You can change it at any time. Nothing restarts") : label("Name", field("input", "d-name", "", { maxLength: 15, pattern: "[a-z][a-z0-9\\-]*", placeholder: "Leave empty for the next agent-1, agent-2, ...", title: "Small letters, digits and hyphens" })),
+      lives ? label("Who lives in it", lives, "It moves in and starts by itself when the VM is ready.") : null,
       el("div", { className: "sizes" },
         label("Processors", sizes("processors", [1, 2, 4, 6, 8, 12, 16, 24, 32], "threads"), `How many of the ${limits.processors} threads of this PC it may use. When both are busy, this PC goes first.`),
         label("Memory", sizes("memory", [2, 4, 6, 8, 12, 16, 24, 32, 48, 64], "GB"), `The most it may use. This PC has ${limits.free} of ${limits.total} GB free now.`),
@@ -1022,7 +1048,7 @@ const moveButton = (seat, vm) => el("button", { textContent: "Move to a new VM",
 function agentPage(seat) {
   const agent = live.agent ?? { state: "off", waiting: 0, options: [], used: 0, size: 0 };
   const full = agent.size ? Math.round((agent.used / agent.size) * 100) : 0;
-  const started = seat.vm ? seat.started : !!seat.last_seen;
+  const { started } = seat;
   // An agent that cannot listen now finds the message on the board as soon as it can.
   const listens = seat.vm && started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
   const deliver = (text) => (listens && !chat.replyTo ? call("agent_say", { seat: seat.name, text }) : call("post", { to: chat.replyTo ?? seat.name, text }));
@@ -1043,19 +1069,19 @@ function agentPage(seat) {
       el("div", { className: "row" }, toggle("activity", "pulse", "Activity"), toggle("settings", "sliders", "Settings"))),
     el("div", { className: `talk ${chat.panel ? "with-panel" : ""}` },
       el("div", { className: "main-part" },
+        needsVm(seat),
         vmProblem(seat),
         seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
         talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
-          : empty(started ? "Nothing yet" : "Not started yet", started ? "" : seat.vm ? "It joins the board by itself, and you see here what it does." : "Copy its text into a new T3 Code chat. It then joins the board.",
-            started ? null : startButton(seat)),
+          : empty(started ? "Nothing yet" : "Not started yet", started ? "" : "Once it runs, it joins the board by itself, and you see here what it does.",
+            started || !seat.vm ? null : startButton(seat)),
         // What it does right now, where the next words will appear.
         now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
       chat.panel === "activity" ? activityPanel(seat) : chat.panel === "settings" ? settingsPanel(seat) : null)];
 }
-const startButton = (seat) => (seat.vm ? el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") })
-  : el("button", { className: "main", textContent: "Get its text", onclick: addSeat(seat.name) }));
+const startButton = (seat) => el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") });
 const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),
   el("button", { className: "tool", title: "Close", "aria-label": `Close ${title}`, onclick: act(async () => { chat.panel = ""; await refresh(); }) }, icon("close")));
 /** What an agent does now, its tasks, and what happened with it. */
@@ -1079,32 +1105,29 @@ function settingsPanel(seat) {
     await refresh();
   });
   role.onchange = boss.onchange = place;
-  const started = seat.vm ? seat.started : !!seat.last_seen;
+  const { started } = seat;
   return el("aside", { className: "beside", "aria-label": "Settings", "data-scroll": "settings" }, panelHead("Settings"),
-    el("div", { className: "row" },
+    seat.vm ? el("div", { className: "row" },
       !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
-      started && seat.vm ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
-      started ? el("button", { textContent: "New agent", title: "Ends this conversation. A new agent goes on from the last save", onclick: seat.vm ? agentRun(seat, "agent_start") : act(async () => {
-        if (confirm(`Lock out the current ${seat.name} and give its place to a new agent?`)) showBrief(await call("seat", { name: seat.name }));
-      }) }) : null),
-    el("p", { className: "muted", textContent: `${seat.vm ? `Runs in the VM ${vmTitle(seat.vm)}` : seat.machine ? `Runs on ${seat.machine}` : "Runs on this PC"}. ${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : "Not joined yet."}` }),
+      started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
+      started ? el("button", { textContent: "New agent", title: "Ends this conversation. A new agent goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null) : null,
+    el("p", { className: "muted", textContent: `${seat.vm ? `Runs in the VM ${vmTitle(seat.vm)}` : "Has no VM"}. ${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : "Not joined yet."}` }),
     label("Role", role), label("Reports to", boss), placeForm(seat),
     el("h3", { textContent: `Extra instructions only for ${seat.name}` }),
     instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })));
 }
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function placeForm(seat) {
-  const free = state.vms.filter((vm) => (!vm.seat && !vm.problem) || vm.seat === seat.name).map((vm) => vm.name);
-  const place = select(`m-vm-${seat.name}`, ["", ...free], { "": "This PC", ...vmTitles() }, seat.vm ?? "");
+  const free = freeVms();
+  const names = [seat.vm ?? "", ...free.map((vm) => vm.name)];
+  const place = select(`m-vm-${seat.name}`, names, { "": "No VM yet", ...vmTitles() }, seat.vm ?? "");
   return el("form", { className: "stack", onsubmit: act(async () => {
-    if (place.value === (seat.vm ?? "")) return;
-    if (seat.last_seen && !confirm(`Move ${seat.name} to ${place.value || "this PC"}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
+    if (!place.value || place.value === seat.vm) return;
+    if (seat.vm && seat.last_seen && !confirm(`Move ${seat.name} to ${vmTitle(place.value)}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
     place.dataset.original = place.value;
-    const moved = await call("seat_vm", { seat: seat.name, vm: place.value });
-    await refresh();
-    if (moved.brief) showBrief(moved);
-  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, el("button", { textContent: "Move" })), free.length ? "" : "No VM is free."),
-  ...(seat.vm ? [keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")] : []));
+    await moveIn(seat, place.value);
+  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, free.length ? el("button", { textContent: "Move" }) : null), free.length ? "" : "No other VM is free."),
+  keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral"));
 }
 function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
@@ -1124,22 +1147,16 @@ function addMember(first = false, vm = "") {
   const role = roleField("s-role", first ? 1 : 2);
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
-  const free = state.vms.filter((vm) => !vm.seat && !vm.problem).map((vm) => vm.name);
-  const place = select("s-vm", [...free, ""], { "": "This PC, through T3 Code", ...vmTitles() }, vm || free[0] || "");
-  let opened;
+  const free = freeVms().map((vm) => vm.name);
+  const place = select("s-vm", [...free, ""], { "": "No VM yet", ...vmTitles() }, vm || free[0] || "");
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
-    opened = await call("seat", { name: name.value.trim(), role: role.value, reports_to: boss.value });
-    if (!place.value) return;
-    const { seat } = opened;
-    opened = null;
-    await call("seat_vm", { seat, vm: place.value });
+    const { seat } = await call("seat", { name: name.value.trim(), role: role.value, reports_to: boss.value });
     await openPlace(directPlace(seat))();
-    await call("agent_start", { seat });
+    if (place.value) await call("seat_vm", { seat, vm: place.value });
   },
     el("p", { className: "muted", textContent: "A coordinator can add devs to its own team too. Just ask it." }),
     label("Name", name), label("Role", role, "Make your own with New role."), label("Reports to", boss),
-    label("Runs in", place, free.length ? "In a VM the agent starts by itself." : "No VM is free. You can add one under VMs."))
-    .addEventListener("close", () => { if (opened) showBrief(opened); });
+    label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one for it next."));
 }
 function newRole(from = state.roles[0].id) {
   const name = el("input", { required: true, maxLength: 40, placeholder: "Team coord" });
@@ -1207,7 +1224,6 @@ function instructions(id, hint, value, save) {
 }
 function setup() {
   const coordinator = state.seats.find((s) => s.role === "coordinator");
-  const byItself = coordinator ? coordinator.vm : state.vms.some((vm) => !vm.seat && !vm.problem);
   return el("ol", { className: "steps" },
     el("li", { className: state.theme ? "ok" : "" },
       el("h2", { textContent: "Say what the team is working on" }),
@@ -1216,22 +1232,12 @@ function setup() {
         el("div", {}, el("button", { className: state.theme ? "" : "main", textContent: "Save" })))),
     el("li", {},
       el("h2", { textContent: "Add the coordinator" }),
-      el("p", { className: "muted", textContent: coordinator?.vm ? "It runs in its own VM. Open it to see what it does." : coordinator ? "Its text is ready to paste. If you lost it, get a new one: the old code then stops working." : "It splits up the work and directs the other agents. You talk to it." }),
-      el("div", {}, el("button", { className: coordinator || !state.theme ? "" : "main", textContent: coordinator?.vm ? "Open coordinator" : coordinator ? "Get a new text" : "Add coordinator", onclick: coordinator?.vm ? openPlace(directPlace(coordinator.name)) : coordinator ? addSeat(coordinator.name, "coordinator") : () => addMember(true) }))),
+      el("p", { className: "muted", textContent: coordinator?.vm ? "It runs in its own VM. Open it to see what it does." : coordinator ? "It needs a VM to run in. Open it to choose one." : "It splits up the work and directs the other agents. You talk to it." }),
+      el("div", {}, el("button", { className: coordinator || !state.theme ? "" : "main", textContent: coordinator ? "Open coordinator" : "Add coordinator", onclick: coordinator ? openPlace(directPlace(coordinator.name)) : () => addMember(true) }))),
     el("li", {},
-      el("h2", { textContent: byItself ? "Wait until it has joined" : "Paste the text into a new T3 Code chat" }),
+      el("h2", { textContent: "Wait until it has joined" }),
       el("p", { className: "muted", textContent: "This page changes by itself when the coordinator has joined." })));
 }
-function showBrief(opened) {
-  const node = dialog("",
-    el("div", {}, el("h1", { textContent: `Text for ${opened.seat}` }),
-      el("p", { className: "muted", textContent: "Copy it, paste it into a new T3 Code chat, and send it. The code in it works once." })),
-    el("div", { className: "row" },
-      el("button", { className: "main", textContent: "Copy", onclick: act(async (event) => { await navigator.clipboard.writeText(opened.brief); event.target.textContent = "Copied"; }) }),
-      el("button", { textContent: "Close", onclick: () => node.close() })),
-    el("pre", { className: "box", textContent: opened.brief }));
-}
-
 /** Text with **bold** parts. */
 const bold = (text) => text.split("**").map((part, index) => (index % 2 ? el("strong", { textContent: part }) : part));
 function githubGuide() {
@@ -1242,7 +1248,7 @@ function githubGuide() {
   const node = dialog("guide-dialog",
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Give agents access to GitHub" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
-    words("Agents that run on this PC under your Windows account use the GitHub login saved here, so they need no key. An agent in a VM needs one."),
+    words("An agent does not use your own GitHub login. It needs a key to clone, push and open pull requests."),
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "PR author, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
@@ -1411,7 +1417,7 @@ const HAPPENED = {
   "seat.created": (d) => `added ${d.seat}`,
   "seat.replaced": (d) => `gave the place of ${d.seat} to a new agent`,
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
-  "seat.moved": (d) => `moved ${d.seat} to ${d.to}`,
+  "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
   "seat.duty": (d) => `put ${d.seat} ${d.duty} duty`,
   "project.created": (d) => `made the project ${d.name}`,
   "project.changed": (d) => `changed the project ${d.name}`,
@@ -1457,7 +1463,7 @@ document.addEventListener("contextmenu", (event) => {
     choice("Settings", agentPanel(seat.name, "settings")),
     choice("Activity", agentPanel(seat.name, "activity")),
     seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
-    choice(seat.duty === "on" ? "Stop" : "Start", dutyRun(seat)));
+    seat.vm ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null);
   document.body.append(menu);
   menu.showPopover();
   // The menu key of the keyboard gives no useful place, so then it opens at the name.

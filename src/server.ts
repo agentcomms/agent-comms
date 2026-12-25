@@ -73,7 +73,7 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
         return { seat: opened.seat, replaced: opened.replaced, started: true, brief: `The board starts ${opened.seat} itself, in its VM ${vm}. You do not need to do anything.` };
       }
       if (actor.role !== "leader" && board.seat(actor.name).vm) {
-        return { seat: opened.seat, replaced: opened.replaced, brief: `${opened.seat} exists now, but no agent runs in it yet. Ask the leader to give it a VM and press Start.` };
+        return { seat: opened.seat, replaced: opened.replaced, brief: `${opened.seat} exists now, but no agent runs in it yet. Ask the leader to give it a VM. It then starts by itself.` };
       }
       return { ...opened, brief: words };
     },
@@ -106,6 +106,19 @@ export async function startServer(board: Board, options: ServerOptions) {
     if (!agents) throw new BoardError("This board cannot run agents.");
     return agents;
   };
+  /** Moves a member. In its new VM a new agent starts at once. */
+  const settle = (actor: Actor, input: Input) => {
+    const moved = board.setVm(actor, input);
+    const { seat, vm } = moved;
+    if (!("code" in moved)) return { seat, vm };
+    agents?.drop(seat);
+    if (vm && agents) {
+      agents.mustHaveKey(seat);
+      if (board.seat(seat).duty === "off") board.setDuty(actor, { seat, duty: "on" });
+      agents.start(seat, brief(options.cli, seat, moved.code, vm));
+    }
+    return { seat, vm };
+  };
   const agent: typeof common = {
     ...common,
     me: (actor) => board.briefing(actor.name),
@@ -121,10 +134,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     role_delete: (actor, input) => board.deleteRole(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
     seat_vm(actor, input) {
-      const moved = board.setVm(actor, input);
-      if (!("code" in moved)) return moved;
-      agents?.drop(moved.seat);
-      return moved.vm ? { seat: moved.seat, vm: moved.vm } : { ...moved, brief: brief(options.cli, moved.seat, moved.code) };
+      return settle(actor, input);
     },
     agent_start(actor, input) {
       const { name: seat, duty } = board.seat(String(input.seat));
@@ -153,7 +163,13 @@ export async function startServer(board: Board, options: ServerOptions) {
       // Otherwise the board would start it again at once.
       const member = (input.action === "stop" || input.action === "delete") && board.memberIn(String(input.name));
       if (member && board.seat(member).duty === "on") board.setDuty(actor, { seat: member, duty: "off" });
+      // Who moves into the new VM. The page may be closed by the time it is ready.
+      const mover = input.action === "add" && input.seat ? board.seat(String(input.seat)) : null;
+      if (mover?.vm) throw new BoardError(`${mover.name} already has a VM.`);
+      if (mover) agents?.mustHaveKey(mover.name);
       const done = await options.machines.act(input);
+      const made = (done as { vm?: string } | undefined)?.vm;
+      if (mover && made && !board.seat(mover.name).vm) settle(actor, { seat: mover.name, vm: made });
       if (member && input.action === "delete") agents?.drop(member);
       return done;
     },

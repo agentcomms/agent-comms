@@ -62,7 +62,7 @@ async function ask(request: object): Promise<Record<string, string>> {
 }
 
 /** Something that is being done to a VM, so the page can show it from the first moment. A failed "add" or "change" stays until it is dismissed. */
-export type Job = { id: number; action: string; name: string | null; since: number; error: string | null };
+export type Job = { id: number; action: string; name: string | null; since: number; error: string | null; /** Who moves into a new one. */ seat: string | null };
 
 /** Adds, changes, starts, stops and deletes VMs through the helper that vm/install-helper.ps1 installs. */
 export function machines(board: Board): Machines {
@@ -94,7 +94,7 @@ export function machines(board: Board): Machines {
       // Programs are installed from inside, while the VM runs.
       if (action === "change" && !hardware) return board.setDesign(LEADER, old!.name, next);
       // One at a time, so two new VMs never get the same number.
-      const job: Job = { id: ++count, action: String(action), name: action === "add" ? (name ? String(name) : null) : String(name), since: board.now(), error: null };
+      const job: Job = { id: ++count, action: String(action), name: action === "add" ? (name ? String(name) : null) : String(name), since: board.now(), error: null, seat: action === "add" && input.seat ? String(input.seat) : null };
       if (action === "add" || action === "change") jobs = jobs.filter((other) => !other.error || other.action !== action || (action === "change" && other.name !== name));
       jobs = [...jobs, job];
       tell();

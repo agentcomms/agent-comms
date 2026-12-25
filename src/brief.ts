@@ -1,7 +1,7 @@
 /** The board's command, as the agent types it. Each VM has a short one. */
 export const command = (cli: string, vm: string | null) => (vm ? "board" : `node "${cli}"`);
 
-/** The text that starts an agent in a seat. The coordinator passes it to delegate_task as it is. */
+/** The text that starts an agent in a seat. */
 export function brief(cli: string, seat: string, code: string, vm: string | null = null): string {
   const run = command(cli, vm);
   return `You are ${seat}, a member of an agent team that works through a shared board.

@@ -2,7 +2,6 @@ import type { ChildProcess } from "node:child_process";
 import { Acp } from "./acp.ts";
 import { BoardError } from "./board.ts";
 import type { Board, OutputKind } from "./board.ts";
-import type { ThreadState } from "./runner-t3.ts";
 
 type Json = Record<string, unknown>;
 type Option = { id: string; name: string; value: string; values: { value: string; name: string }[] };
@@ -362,7 +361,7 @@ export class Agents {
   }
 
   /** For the wake-ups. An agent whose process is not running can be woken: that starts it. */
-  threadState(seat: string): ThreadState {
+  idleOrBusy(seat: string): "idle" | "busy" {
     const { state } = this.of(seat);
     return state === "busy" || state === "starting" ? "busy" : "idle";
   }

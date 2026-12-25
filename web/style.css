@@ -145,6 +145,8 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; align-content: start; }
 .body .body { overflow: visible; min-height: auto; padding: 0; }
 .notice { margin: 10px 16px 0; padding: 8px 12px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); }
+.notice.ask { background: var(--raised); color: var(--text); }
+.notice.ask .row { margin-top: 8px; }
 #status { z-index: 9; position: fixed; bottom: 20px; left: 50%; translate: -50% 0; max-width: 90vw; padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
 #status:empty { display: none; }
 
