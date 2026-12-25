@@ -51,6 +51,7 @@ type TaskRow = {
   blocked_as: string;
   summary: string;
   link_standing: string;
+  scale: string;
   closed_as: string;
   closed_by: string | null;
   closed_why: string;
@@ -124,6 +125,17 @@ const STANDS: Record<Standing, string> = { open: "is still open", failing: "fail
 /** How long an agent may write on a task. People read it. */
 const BRIEF = { reason: 240, summary: 400, comment: 500, evidence: 1500 };
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
+/** How much work a goal deserves, as the leader chose it, and how many developers the coordinator may take on for it. */
+const SCALES: Record<string, { developers: number; words: string }> = {
+  quick: { developers: 1, words: "Quick: a first version soon. Only what the leader named, in one to three big tasks. At most 1 developer." },
+  normal: { developers: 3, words: "Normal: everything the leader named, finished and pleasant to use. At most 3 developers." },
+  thorough: { developers: 5, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. At most 5 developers." },
+};
+function scale(value: unknown): string {
+  const wanted = String(value || "normal");
+  if (!Object.hasOwn(SCALES, wanted)) throw new BoardError(`Choose how much work the goal deserves: ${Object.keys(SCALES).join(", ")}.`);
+  return wanted;
+}
 const RESERVED = new Set(["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const taskRef = (id: number) => `T-${id}`;
@@ -584,6 +596,20 @@ export class Board {
       this.log(actor.name, known ? "seat.replaced" : "seat.created", { seat: name });
       return { seat: name, code, replaced: !!known };
     });
+  }
+
+  /** Lets the coordinator take on a member that the board then gives a VM. The leader's size of the open goals says how many. */
+  hire(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown; instructions?: unknown }): string {
+    this.lead(actor);
+    const name = String(input.name ?? "").replace(/^@/, "").toLowerCase();
+    const others = this.seats().filter((s) => s.name !== name && s.duty === "on");
+    const kind = this.seats().find((s) => s.name === name)?.role ?? this.role(input.role ?? "dev").kind;
+    const goals = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'");
+    if (!goals.length) throw new BoardError("There is no open goal, so there is nothing to take somebody on for.");
+    const most = kind === "dev" ? Math.max(...goals.map((g) => SCALES[g.scale || "normal"]!.developers)) : 1;
+    const same = others.filter((s) => s.role === kind).map((s) => s.name);
+    if (same.length >= most) throw new BoardError(`You have ${same.join(", ")}, and the size that the leader chose allows no more. Give the work to them.`);
+    return this.openSeat(actor, { ...input, name }).seat;
   }
 
   /** `from` is the VM whose connection the call came through, or null for this PC. */
@@ -1070,7 +1096,7 @@ export class Board {
   private aims(): string[] {
     const first = (about: string) => { const start = about.trim().split(/\n\s*\n/)[0]!; return start.length > 600 ? `${start.slice(0, 600)}...` : start; };
     return [...this.projects().filter((p) => !p.closed && p.about.trim()).map((p) => `${p.name}: ${first(p.about)}`),
-      ...this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id").map((t) => `Goal ${taskRef(t.id)}: ${t.title}`)];
+      ...this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id").map((t) => `Goal ${taskRef(t.id)}: ${t.title}${t.scale ? `\n${SCALES[t.scale]!.words}` : ""}`)];
   }
   /** The developers of a coordinator that have nothing to do, and get none of the tasks that wait for anybody. */
   private standingStill(name: string): string[] {
@@ -1592,6 +1618,7 @@ export class Board {
       title: task.title,
       summary: task.summary,
       body: task.body,
+      ...(task.scale ? { scale: task.scale, size: SCALES[task.scale]!.words } : {}),
       checks: task.checks,
       steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
       attached: this.attached(id),
@@ -1684,7 +1711,7 @@ export class Board {
     actor: Actor,
     input: {
       kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
-      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown;
+      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown; scale?: unknown;
     },
   ) {
     this.lead(actor);
@@ -1718,7 +1745,7 @@ export class Board {
         projectId,
         about,
       )!;
-      this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream") });
+      this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream"), scale: kind === "goal" ? scale(input.scale) : "" });
       this.log(actor.name, "task.created", { id: taskRef(id) });
       if (kind === "task") for (const step of this.lines(input.steps, "steps")) this.addStepTo(actor, id, step);
       for (const path of list(input.attach, "attach")) this.attachTo(id, path);
@@ -1731,7 +1758,7 @@ export class Board {
   /** Changes what a task says. Moving it on is `update`. */
   editTask(
     actor: Actor,
-    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown },
+    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown; scale?: unknown },
   ) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -1747,6 +1774,7 @@ export class Board {
       if (input.checks !== undefined) next.checks = optional(input.checks, "checks") ?? "";
       for (const field of ["target", "upstream"] as const) if (input[field] !== undefined) Object.assign(next, this.linkFields(input[field], field));
       if (input.project !== undefined) next.project_id = this.projectFor(input.project);
+      if (input.scale !== undefined && task.kind === "goal") next.scale = scale(input.scale);
       if (task.kind === "task") {
         if (input.goal !== undefined) next.goal_id = this.goalFor(input.goal);
         if (input.paths !== undefined) {
@@ -1761,7 +1789,7 @@ export class Board {
           next.depends_on = JSON.stringify(depends);
         }
       }
-      const names: Partial<Record<keyof TaskRow, string>> = { title: "The title", summary: "In short", body: "The details", checks: "Done when", paths: "The files it changes", depends_on: "The tasks before it", goal_id: "Its goal", project_id: "Its project", target_repo: "The repository", target_branch: "The branch", upstream_repo: "Where pull requests go", upstream_branch: "The branch for pull requests" };
+      const names: Partial<Record<keyof TaskRow, string>> = { title: "The title", scale: "Its size", summary: "In short", body: "The details", checks: "Done when", paths: "The files it changes", depends_on: "The tasks before it", goal_id: "Its goal", project_id: "Its project", target_repo: "The repository", target_branch: "The branch", upstream_repo: "Where pull requests go", upstream_branch: "The branch for pull requests" };
       const plain = (field: keyof TaskRow, value: unknown) => (value === null || value === "" ? "nothing" : field === "goal_id" ? taskRef(Number(value)) : field === "project_id" ? `P-${String(value)}`
         : field === "depends_on" ? (JSON.parse(String(value)) as number[]).map(taskRef).join(", ") || "nothing" : field === "paths" ? (JSON.parse(String(value)) as string[]).join(", ") || "nothing" : String(value));
       const changes = (Object.keys(next) as (keyof TaskRow)[]).filter((field) => next[field] !== task[field]).map((field) => (field === "body" || field === "checks" || field === "summary"

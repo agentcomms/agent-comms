@@ -61,7 +61,9 @@ Coordinator:
   close T-3 --as already-done --note "where you saw it"    nobody has to work on it; or --as not-possible, or --as not-needed
   reopen T-3                a task that was closed that way
   assign T-3 --to dev-a     reclaim T-3
-  seat NAME [--role ROLE] [--under NAME] [--instructions "..."]    create a seat, or give it to a new agent
+  seat NAME [--role dev|pr] [--programs browser,ffmpeg] [--instructions "..."]    take on a member. The board makes its VM and starts it.
+                            Programs: browser (to try web pages), docker, postgres, go, java, rust, dotnet, python:3.13 or any Ubuntu package.
+                            For a member that is there already: a new agent takes its place
   roles                     list the roles; the leader makes them
   check NAME                whether a member is alive, and what it does; the board reminds you to look again
   restart NAME              restart the program of a member that hangs; its conversation goes on
@@ -92,6 +94,7 @@ const options = {
   to: { type: "string" },
   role: { type: "string" },
   under: { type: "string" },
+  programs: { type: "string" },
   as: { type: "string" },
   instructions: { type: "string" },
   branch: { type: "string" },
@@ -304,7 +307,7 @@ async function run(): Promise<unknown> {
       return { ...result, notice };
     }
     case "seat": {
-      const answer = await act("seat", { name: first, role: flags.role, reports_to: flags.under, instructions: words(flags.instructions) });
+      const answer = await act("seat", { name: first, role: flags.role, reports_to: flags.under, instructions: words(flags.instructions), programs: flags.programs?.split(",").map((p) => p.trim()).filter(Boolean) });
       return answer.result.brief;
     }
     case "new-vm":

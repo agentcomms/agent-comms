@@ -1247,3 +1247,18 @@ test("the PR author merges what was approved, but not in somebody else's reposit
   assert.match(approve(), /merge it, unless the project says otherwise, and run: done/);
   assert.doesNotMatch(approve("https://github.com/them/game"), /merge it/);
 });
+
+test("the size of a goal says how many developers the coordinator may take on", () => {
+  const board = new Board(openDatabase(":memory:"));
+  const lead = board.login(board.join({ code: board.openSeat(LEADER, { name: "lead", role: "coordinator" }).code, thread: "t" }).token);
+  assert.throws(() => board.hire(lead, { name: "dev-a" }), /no open goal/);
+  assert.throws(() => board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", scale: "huge" }), /quick, normal, thorough/);
+  const goal = board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", scale: "quick" });
+  assert.match(goal.size!, /At most 1 developer/);
+  assert.equal(board.hire(lead, { name: "dev-a" }), "dev-a");
+  assert.equal(board.hire(lead, { name: "dev-a" }), "dev-a", "it can be tried again");
+  assert.throws(() => board.hire(lead, { name: "dev-b" }), /You have dev-a/);
+  assert.equal(board.hire(lead, { name: "pr", role: "pr" }), "pr");
+  board.editTask(LEADER, { id: goal.id, scale: "normal" });
+  assert.equal(board.hire(lead, { name: "dev-b" }), "dev-b");
+});

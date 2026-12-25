@@ -226,3 +226,32 @@ test("a member moves into a new VM, or a free one, and starts there", async () =
     await running.close();
   }
 });
+
+test("a coordinator in a VM takes on a member, and the board makes its VM and starts it", async () => {
+  const board = new Board(openDatabase(":memory:"));
+  board.openSeat(LEADER, { name: "lead", role: "coordinator" });
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  const { code } = board.setVm(LEADER, { seat: "lead", vm: "agent-1" }) as { code: string };
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x" });
+  const started: string[] = [];
+  const agents = { drop() {}, onOutput() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string) => void started.push(seat), mustHaveKey() {} } as unknown as Agents;
+  const asked: object[] = [];
+  const machines = {
+    installed: () => true, outdated: () => false, jobs: () => [], onChange() {},
+    async act(input: object) { asked.push(input); board.addVm(LEADER, { name: "agent-2", address: "10.87.0.12" }); return { vm: "agent-2" }; },
+  };
+  const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });
+  try {
+    const door = `http://127.0.0.1:${await running.openPort("agent-1")}/agent`;
+    const { token } = await (await fetch(`${door}/join`, { method: "POST", body: JSON.stringify({ code }) })).json();
+    const seat = (body: object) => fetch(`${door}/seat`, { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${token}` } });
+    assert.equal((await seat({ name: "dev-a", programs: ["no such; thing"] })).status, 400);
+    assert.match(await (await seat({ name: "dev-a", role: "dev", programs: ["browser"] })).text(), /dev-a is on the team/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(asked, [{ action: "add", seat: "dev-a", programs: ["browser"] }]);
+    assert.equal(board.seat("dev-a").vm, "agent-2");
+    assert.deepEqual(started, ["dev-a"]);
+  } finally {
+    await running.close();
+  }
+});

@@ -910,6 +910,7 @@ function editTask(kind, old) {
   const upstream = el("input", { value: old?.own_upstream ? `${old.target.upstream.repo}${old.target.upstream.branch ? `#${old.target.upstream.branch}` : ""}` : "", placeholder: "https://github.com/original/game" });
   const steps = el("textarea", { rows: 3, placeholder: "add wheels" });
   const paths = el("textarea", { rows: 2, value: old?.paths.join("\n") ?? "", placeholder: "src/cars" });
+  const size = select("n-size", ["quick", "normal", "thorough"], { quick: "Quick: a first version soon, 1 developer", normal: "Normal: all of it, up to 3 developers", thorough: "Thorough: with detail and polish, up to 5 developers" }, old?.scale || "normal");
   const openGoals = goals().filter((g) => !closed(g) || g.id === old?.goal);
   const under = select("n-goal", ["", ...openGoals.map((g) => g.id)], { "": "None", ...Object.fromEntries(openGoals.map((g) => [g.id, g.title])) },
     old ? old.goal ?? "" : taskOf(board.filter)?.kind === "goal" ? board.filter : openGoals.find((g) => !projectHere() || g.project?.id === projectHere())?.id ?? "");
@@ -924,6 +925,7 @@ function editTask(kind, old) {
   const upload = el("input", { type: "file", multiple: true });
   form(old ? `Change ${old.id}` : goal ? "New goal" : "New task", old ? "Save" : goal ? "Set goal" : "Create task", async () => {
     const input = { kind, title: title.value, summary: about.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
+    if (goal) input.scale = size.value;
     if (goal || !under.value) input.project = project.value;
     if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: after.value() });
     if (old) return void await call("task_edit", { id: old.id, ...input });
@@ -935,6 +937,7 @@ function editTask(kind, old) {
     label("Title", title),
     old?.summary || (old && old.created_by !== "leader") ? label("In short", about, "What it is about, in plain words") : null,
     label("What to do", body),
+    goal ? label("Size", size, "How much work it deserves. The coordinator takes on the developers it needs, each in its own VM.") : null,
     label("Done when", checks, "How anyone can check it. Optional."),
     goal ? null : label("Part of goal", under),
     state.projects.length ? label("Project", project) : null,

@@ -316,6 +316,10 @@ ALTER TABLE needs ADD COLUMN standing TEXT NOT NULL DEFAULT '';
 -- How the pull request of the task itself stood last.
 ALTER TABLE tasks ADD COLUMN link_standing TEXT NOT NULL DEFAULT '';
 `,
+  `
+-- How much work a goal deserves: quick, normal or thorough. Empty for tasks, and for goals from before this.
+ALTER TABLE tasks ADD COLUMN scale TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

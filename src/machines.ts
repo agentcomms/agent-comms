@@ -101,7 +101,8 @@ export function machines(board: Board): Machines {
       const mine = last.then(async () => {
         if (action === "add") {
           const number = freeNumber(board.vms().map((vm) => vm.address));
-          const vm = board.nameForVm(name);
+          // Named after its number, so two boards on this PC never want the same name.
+          const vm = board.nameForVm(name || `agent-${number}`);
           job.name = vm;
           tell();
           const { address, hostKey } = await ask({ action, name: vm, number, sshKey: await sshKey(), processors: next.processors, memory: next.memory, dynamic: next.dynamic, disk: next.disk });

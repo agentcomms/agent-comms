@@ -10,7 +10,7 @@ import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
 import { githubPicture, gravatarPicture } from "./picture.ts";
 import { seal } from "./secret.ts";
-import { limits, packs, PYTHONS } from "./vm-design.ts";
+import { design, limits, packs, PYTHONS } from "./vm-design.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
 
 type Input = Record<string, unknown>;
@@ -42,7 +42,7 @@ function same(a: string, b: string): boolean {
 }
 
 /** Actions open to agents and to the leader. The board checks the role on each. */
-function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<string, (actor: Actor, input: Input) => unknown> {
+function shared(board: Board, { cli, agents, keeper, machines }: ServerOptions, settle: (actor: Actor, input: Input) => unknown): Record<string, (actor: Actor, input: Input) => unknown> {
   return {
     post: (actor, input) => board.post(actor, input),
     read: (actor, input) => board.read(actor, input),
@@ -89,6 +89,17 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
       return { seat, restarting: true };
     },
     seat(actor, input) {
+      const known = board.seats().find((s) => s.name === String(input.name ?? "").replace(/^@/, "").toLowerCase());
+      if (actor.role === "coordinator" && board.seat(actor.name).vm && !known?.vm && agents && machines?.installed()) {
+        const { programs } = design({ programs: input.programs }, board.usualDesign());
+        const seat = board.hire(actor, input);
+        agents.mustHaveKey(seat);
+        // Not awaited: it takes minutes, and the coordinator plans on meanwhile.
+        machines.act({ action: "add", seat, programs }).then(
+          (made) => { if (!board.seat(seat).vm) settle(LEADER, { seat, vm: (made as { vm: string }).vm }); },
+        ).catch((error: Error) => board.raise(seat, `it could not get a VM (${error.message.slice(0, 200)})`, `Try again with: seat ${seat} - or go on without it.`));
+        return { seat, started: true, brief: `${seat} is on the team. The board makes its VM now, and ${seat} starts to work in a few minutes. Give it tasks already.` };
+      }
       const opened = board.openSeat(actor, input);
       const { vm } = board.seat(opened.seat);
       const words = brief(cli, opened.seat, opened.code, vm);
@@ -126,7 +137,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     const { state, since, doing } = agents!.of(seat);
     return { state, since, doing };
   };
-  const common = shared(board, options);
+  const common = shared(board, options, (actor, input) => settle(actor, input));
   const running = () => {
     if (!agents) throw new BoardError("This board cannot run agents.");
     return agents;
