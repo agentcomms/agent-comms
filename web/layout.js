@@ -143,8 +143,8 @@ export function workspace(root, { known, start, pane, changed, key }) {
     return box;
   }
   function draw() {
-    // An element that moves in the page loses its scroll position.
-    const scrolled = [...root.querySelectorAll("[data-scroll]")].map((node) => [node, node.scrollTop, node.scrollLeft]);
+    // An element that moves in the page loses its scroll position. What is folded away has none, and takes the browser long to measure.
+    const scrolled = [...root.querySelectorAll("[data-scroll]")].filter((node) => !node.closest("details:not([open])")).map((node) => [node, node.scrollTop, node.scrollLeft]);
     const view = narrow.matches ? shown()[0] : tree;
     if (view) docked.replaceChildren(build(view));
     else {
