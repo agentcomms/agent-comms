@@ -1,6 +1,6 @@
 // Edits Markdown the way it looks, or as raw text. The text field always holds the Markdown.
 import { dialog, el, field, icon } from "./dom.js";
-import { parse, write } from "./markdown.js";
+import { parse, table, write } from "./markdown.js";
 
 const BLOCK = /^(P|DIV|H[1-6]|UL|OL|LI|PRE|BLOCKQUOTE|HR)$/;
 const isBlock = (node) => BLOCK.test(node.nodeName);
@@ -48,6 +48,41 @@ function show(block) {
       return list;
     }
   }
+}
+
+// ---- Markdown to read, as in the chat ----
+
+/** Shows Markdown that nobody edits here. `link` turns plain text into text with links. */
+export function formatted(text, link = (part) => [part]) {
+  const read = (nodes, inLink = false) => nodes.flatMap((node) => {
+    const plain = inLink ? (part) => [part] : link;
+    if (typeof node === "string") return plain(node);
+    if (node.t === "br") return [el("br")];
+    // The number of a task or message is a link, also when it is written as code.
+    if (node.t === "code") return !inLink && /^[TM]-\d+$/.test(node.v) ? link(node.v) : [el("code", { textContent: node.v })];
+    if (node.t === "raw") return plain(node.v.replace(/^<(https?:.*)>$/, "$1"));
+    if (node.t !== "a") return [el(TAGS[node.t], {}, ...read(node.c, inLink))];
+    if (!/^https?:/i.test(node.href)) return [...read(node.c, true), ` (${node.href})`];
+    return [el("a", { href: node.href, title: node.href, target: "_blank", rel: "noopener noreferrer" }, ...read(node.c, true))];
+  });
+  const draw = (block) => {
+    if (block.type === "hr") return el("hr");
+    if (block.type === "p") return el("p", {}, ...read(block.c));
+    if (block.type === "h") return el(`h${Math.min(block.level + 2, 6)}`, {}, ...read(block.c));
+    if (block.type === "code") return el("pre", {}, el("code", { textContent: block.text }));
+    if (block.type === "quote") return el("blockquote", {}, ...block.c.map(draw));
+    if (block.type === "list") {
+      const list = el(block.ordered ? "ol" : "ul", {}, ...block.items.map(({ check, c: [first, ...rest] }) => el("li", {}, check === null ? null : `${check ? "\u2611" : "\u2610"} `,
+        ...(first?.type === "p" ? read(first.c) : first ? [draw(first)] : []), ...rest.map(draw))));
+      if (block.ordered) list.start = block.start;
+      return list;
+    }
+    const found = table(block.text);
+    if (!found) return el("p", {}, ...link(block.text));
+    const row = (tag, cells) => el("tr", {}, ...cells.map((cell, i) => { const node = el(tag, {}, ...read(cell)); node.style.textAlign = found.align[i]; return node; }));
+    return el("div", { className: "wide" }, el("table", {}, el("thead", {}, row("th", found.head)), el("tbody", {}, ...found.rows.map((cells) => row("td", cells)))));
+  };
+  return el("div", { className: "prose formatted" }, ...parse(text).map(draw));
 }
 
 // ---- page to Markdown ----

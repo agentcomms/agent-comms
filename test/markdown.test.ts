@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { inline, parse, tidy, write, writeInline } from "../web/markdown.js";
+import { inline, parse, table, tidy, write, writeInline } from "../web/markdown.js";
 
 type Block = { from?: number; to?: number; c?: unknown; items?: { c: Block[] }[] };
 const plain = (blocks: Block[]): unknown => blocks.map(({ from, to, ...b }) => ({
@@ -44,4 +44,11 @@ test("typed signs stay text", () => {
 test("spaces move out of bold", () => {
   assert.equal(writeInline([{ t: "strong", c: ["bold "] }, "word"]), "**bold** word");
   assert.deepEqual(tidy([{ t: "em", c: [" "] }, { t: "strong", c: [] }]), [" "]);
+});
+
+test("a table is read into cells, and other text is not", () => {
+  const found = table("| Draft | N |\n|---|--:|\n| `T-1` | a \\| b |\n| **x** |");
+  assert.deepEqual(found, { align: ["", "right"], head: [["Draft"], ["N"]], rows: [[[{ t: "code", v: "T-1" }], ["a | b"]], [[{ t: "strong", c: ["x"] }], []]] });
+  assert.equal(table("a | b\nc | d"), null);
+  assert.equal(table("<div>"), null);
 });

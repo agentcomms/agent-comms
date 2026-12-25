@@ -1,7 +1,7 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, say, select, time } from "./dom.js";
-import { describe } from "./commands.js";
-import { markdown } from "./editor.js";
+import { describe, spoken } from "./commands.js";
+import { formatted, markdown } from "./editor.js";
 import { workspace } from "./layout.js";
 
 let state = null;
@@ -248,7 +248,7 @@ const showMessage = (id) => act(async () => {
   const node = [...document.querySelectorAll("[data-message]")].find((n) => n.dataset.message === id && n.offsetParent);
   if (!node) {
     const box = dialog("", el("div", { className: "row spread nowrap" }, el("h1", { textContent: `${you(found.from)}, ${time(found.at)}` }),
-      el("button", { className: "tool", "aria-label": "Close", onclick: () => box.close() }, icon("close"))), el("p", { className: "prose" }, ...rich(found.text)));
+      el("button", { className: "tool", "aria-label": "Close", onclick: () => box.close() }, icon("close"))), formatted(found.text, links));
     return;
   }
   node.scrollIntoView({ block: "center" });
@@ -412,7 +412,7 @@ function message(m, first) {
     el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
       m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
       m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
-      ...rich(m.text)),
+      formatted(m.text, links)),
     m.from === "board" ? null : el("button", { className: "plain reply", textContent: "Reply", "aria-label": `Reply to ${m.id}`, onclick: () => { chat.replyTo = m.id; render(); $("message").focus(); } }));
 }
 
@@ -686,7 +686,7 @@ function taskParts(t) {
   const at = order.indexOf(column(t));
   const save = t.last_checkpoint;
   const part = (title, ...body) => el("section", {}, el("h2", { textContent: title }), ...body);
-  const text = (value) => el("div", { className: "prose" }, ...rich(value));
+  const text = (value) => formatted(value, links);
   const canStep = ["open", "claimed", "blocked"].includes(t.status);
   const free = attachable().filter(([path]) => !t.attached.includes(path));
   const people = state.seats.map((s) => s.name);
@@ -1169,10 +1169,10 @@ function outputRow(row) {
       command ? el("pre", { className: "box", textContent: command }) : null,
       el("pre", { className: "box", textContent: row.text || "No output" }));
   }
-  if (row.kind === "thought") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", { className: "muted", textContent: "Thinking" }), el("p", { className: "prose muted", textContent: row.text }));
+  if (row.kind === "thought") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", { className: "muted", textContent: "Thinking" }), formatted(row.text, links));
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
-  return el("div", { className: `out ${row.kind}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, el("div", { className: "prose" }, ...rich(row.text)));
+  return el("div", { className: `out ${row.kind} ${row.between ? "between" : ""}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
 const modelPicks = (seat, id = "a") => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
@@ -1216,13 +1216,13 @@ function agentPage(seat) {
   const deliver = (text) => (listens && !chat.replyTo ? call("agent_say", { seat: seat.name, text }) : call("post", { to: chat.replyTo ?? seat.name, text }));
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken().map((row) => [row.at, () => outputRow(row)]),
-    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
+    ...spoken([...live.rows.values()]).map((row) => [row.at, () => outputRow(row)]),
+    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), formatted(m.text, links)) : message(m, true))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
-    talk.push(el("div", { className: "out you unread" }, el("span", { className: "muted", textContent: "You, not read yet" }), el("div", { className: "prose" }, ...rich(text)),
+    talk.push(el("div", { className: "out you unread" }, el("span", { className: "muted", textContent: "You, not read yet" }), formatted(text, links),
       el("div", { className: "row" },
         agent.state === "busy" ? el("button", { className: "main", textContent: "Send now", title: "Interrupts what it does, so it reads this at once and then goes on", onclick: act(async () => { await call("agent_send_now", { seat: seat.name, id }); await refresh(); }) }) : null,
         el("button", { textContent: "Edit", title: "Puts it back in the message box", onclick: act(async () => {
@@ -1261,16 +1261,6 @@ function agentPage(seat) {
 const startButton = (seat) => el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") });
 const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),
   el("button", { className: "tool", title: "Close", "aria-label": `Close ${title}`, onclick: act(async () => { chat.panel = ""; await refresh(); }) }, icon("close")));
-/** What an agent says and thinks. All it thought between two messages is one line to open. */
-function spoken() {
-  const rows = [];
-  for (const row of [...live.rows.values()].filter((row) => row.kind !== "tool").sort((a, b) => a.id - b.id)) {
-    const before = rows.at(-1);
-    if (row.kind === "thought" && before?.kind === "thought") rows[rows.length - 1] = { ...before, text: `${before.text}\n\n${row.text}` };
-    else rows.push(row);
-  }
-  return rows;
-}
 /** What it runs has a panel of its own, because there is so much of it. */
 function commandsPanel(seat) {
   const rows = [...live.rows.values()].filter((row) => row.kind === "tool").sort((a, b) => a.id - b.id).slice(-400);

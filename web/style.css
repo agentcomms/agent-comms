@@ -256,6 +256,21 @@ legend { font-weight: 500; padding: 0 4px; }
 .output { display: flex; flex-direction: column; gap: 8px; padding-block: 12px; }
 .output > * { flex: none; }
 .out .prose { max-width: 90ch; }
+.out.between { color: var(--muted); }
+.formatted > * + * { margin-top: 10px; }
+.formatted h3 { font-size: 17px; } .formatted h4 { font-size: 15.5px; } .formatted h5, .formatted h6 { font-size: 14px; }
+.formatted h3, .formatted h4, .formatted h5, .formatted h6 { font-weight: 650; }
+.formatted > * + h3, .formatted > * + h4 { margin-top: 18px; }
+.formatted ul, .formatted ol { padding-left: 24px; }
+.formatted li + li, .formatted li > ul, .formatted li > ol { margin-top: 3px; }
+.formatted li > p, .formatted li > pre { margin-top: 6px; }
+.formatted pre { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--side); }
+.formatted blockquote { margin-inline: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.formatted hr { border: 0; border-top: 1px solid var(--line); }
+.formatted .wide { max-width: 100%; overflow-x: auto; }
+.formatted table { width: auto; }
+.formatted th, .formatted td { padding: 7px 12px; border: 1px solid var(--line); overflow-wrap: normal; }
+.formatted th { background: var(--hover); color: var(--text); }
 .out.you { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 12px; background: var(--hover); }
 .out.unread { border: 1px dashed var(--line); background: none; }
 .out.unread .row { margin-top: 8px; }

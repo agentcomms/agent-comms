@@ -71,6 +71,15 @@ export function parse(text, top = true) {
   }
   return out;
 }
+/** The cells of a table that was kept as it is written, or null when the text is no table. */
+export function table(text) {
+  const lines = text.split("\n");
+  if (lines.length < 2 || !isTable(lines, 0)) return null;
+  const cells = (line) => line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((cell) => cell.trim().replaceAll("\\|", "|"));
+  const align = cells(lines[1]).map((c) => (/^:.*:$/.test(c) ? "center" : c.endsWith(":") ? "right" : ""));
+  const [head, , ...rows] = lines.map((line) => align.map((_, i) => inline(cells(line)[i] ?? "")));
+  return { align, head, rows };
+}
 function readList(lines, start) {
   const first = ITEM.exec(lines[start]);
   const ordered = /\d/.test(first[2]);

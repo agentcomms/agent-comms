@@ -58,3 +58,22 @@ export function describe(title) {
   const lower = (text) => text[0].toLowerCase() + text.slice(1);
   return { words: !first ? "Ran a script" : rest.length ? `${first}, ${rest.length > 1 ? `and ${rest.length} more things` : `then ${lower(rest[0])}`}` : first, command };
 }
+/** What an agent says and thinks, without what it runs. All it thought between two messages is one row. */
+export function spoken(all) {
+  const rows = [];
+  let said = null;
+  const sorted = [...all].sort((a, b) => a.id - b.id);
+  sorted.forEach((row, i) => {
+    if (row.kind === "tool") return;
+    const before = rows.at(-1);
+    if (row.kind === "thought" && before?.kind === "thought") return void (rows[rows.length - 1] = { ...before, text: `${before.text}\n\n${row.text}` });
+    if (row.kind === "you" || row.kind === "board") said = null;
+    if (row.kind !== "agent") return void rows.push(row);
+    // Models sometimes say the same again after each command.
+    if (said === row.text.trim()) return;
+    said = row.text.trim();
+    // It went on working after this, so it was an update and not its answer.
+    rows.push({ ...row, between: ["tool", "thought", "agent", "plan"].includes(sorted[i + 1]?.kind) });
+  });
+  return rows;
+}

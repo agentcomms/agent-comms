@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-ignore the page's scripts have no types
-import { describe } from "../web/commands.js";
+import { describe, spoken } from "../web/commands.js";
 
 test("commands are told in plain words", () => {
   const cases: [string, string][] = [
@@ -23,4 +23,12 @@ test("commands are told in plain words", () => {
   ];
   for (const [title, words] of cases) assert.equal(describe(title).words, words, title);
   assert.equal(describe("bash: sleep 3").command, "sleep 3");
+});
+
+test("what an agent said is shown once, and updates are told from the answer", () => {
+  const rows = ([["you", "Go"], ["thought", "a"], ["tool", ""], ["thought", "b"], ["agent", "On it"], ["tool", ""], ["agent", "On it"], ["tool", ""], ["agent", "Done"], ["you", "Again"], ["agent", "Done"]] as const)
+    .map(([kind, text], id) => ({ id, kind, text }));
+  assert.deepEqual(spoken(rows.reverse()).map((r: { kind: string; text: string; between?: boolean }) => [r.kind, r.text, !!r.between]), [
+    ["you", "Go", false], ["thought", "a\n\nb", false], ["agent", "On it", true], ["agent", "Done", false], ["you", "Again", false], ["agent", "Done", false],
+  ]);
 });
