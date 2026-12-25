@@ -18,7 +18,7 @@ const HELP = `Agents:
   search "words"
   post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
   claim T-3
-  clone T-3                 get the repository of this task, in ~/src/<repo>
+  clone T-3                 get the repository of this task, in the folder of its project
   push T-3                  send the branch you are on to the repository of this task; you may always do that
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
@@ -264,7 +264,7 @@ async function run(): Promise<unknown> {
       const { result, notice } = await act("read", { id: first });
       const target = result.task?.target;
       if (!target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
-      const place = await clone(target, (await act("me")).result.seat);
+      const place = await clone(target, (await act("me")).result.seat, undefined, result.task.project?.files);
       const into = target.upstream ?? target;
       const next = target.upstream
         ? "This is a fork. Start your branches from the upstream remote, so they hold its latest work, and push them to origin."

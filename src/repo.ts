@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -123,15 +123,22 @@ export async function push(target: Code, folder: string, wanted?: string) {
 }
 
 /**
- * Clones the repository to ~/src/<repo>. The agent makes its own branches there. Agents that share a home
+ * Clones the repository into the folder of its project, ~/src/projects/<project>/<repo>, or to ~/src/<repo> without one. The agent makes its own branches there. Agents that share a home
  * folder each get their own clone, because two agents in one clone would overwrite each other.
  */
-export async function clone(target: Code, seat: string, home = homedir()) {
+export async function clone(target: Code, seat: string, home = homedir(), project: string | null = null) {
   const note = await freshFork(target);
   const light = await huge(target.repo);
   const name = target.repo.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).at(-1)!;
-  for (const folder of [join(home, "src", name), join(home, "src", `${name}-${seat}`)]) {
+  const base = join(home, "src", ...(project ? project.split("/") : []));
+  for (const folder of [join(base, name), join(base, `${name}-${seat}`)]) {
     const mark = join(folder, ".git", "agent-comms.json");
+    // It stood outside the folder of its project before.
+    const before = join(home, "src", folder.slice(base.length + 1));
+    if (project && !existsSync(folder) && existsSync(join(before, ".git", "agent-comms.json"))) {
+      mkdirSync(base, { recursive: true });
+      renameSync(before, folder);
+    }
     if (existsSync(folder)) {
       const owner = existsSync(mark) ? (JSON.parse(readFileSync(mark, "utf8")) as { seat: string; repo: string }) : null;
       if (owner?.seat !== seat || owner.repo !== target.repo) continue;
@@ -146,5 +153,5 @@ export async function clone(target: Code, seat: string, home = homedir()) {
     await addUpstream(folder, target.upstream, light);
     return { folder, already_there: false, ...(about ? { about } : {}), ...(note ? { note } : {}) };
   }
-  throw new Error(`~/src/${name} and ~/src/${name}-${seat} already hold something else. Clone ${target.repo} yourself, somewhere else.`);
+  throw new Error(`${join(base, name)} and ${join(base, `${name}-${seat}`)} already hold something else. Clone ${target.repo} yourself, somewhere else.`);
 }

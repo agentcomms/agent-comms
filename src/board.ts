@@ -134,6 +134,8 @@ const REMIND = 5 * 60_000;
 const QUIET = 2 * 60_000;
 const JUST_SAVED = 15 * 60_000;
 const MAX_MEMORY = 12_000;
+/** With more text about projects than this, AGENTS.md only names the file of each. */
+const MAX_GUIDE = 8_000;
 const memoryFile = (name: string) => `agents/${name}/memory.md`;
 const historyFolder = (name: string) => `agents/${name}/history`;
 /** From here on an agent is asked to tidy its memory, well before a part of it is left out. */
@@ -416,7 +418,7 @@ export class Board {
   private tellChange(actor: Actor, names: string[]): void {
     for (const name of names) {
       if (!this.seat(name).last_seen) continue;
-      this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, "Your instructions or your place in the team changed. Run: me - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.", [name]);
+      this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, `Your instructions or your place in the team changed. ${this.seat(name).vm ? "Read ~/src/AGENTS.md again" : "Run: me"} - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.`, [name]);
     }
   }
   /** After an update of the board: whoever has a built-in role with a new text is told to read it. */
@@ -1149,6 +1151,34 @@ export class Board {
       });
     }
   }
+  /**
+   * The files that the board writes in the work folder of a member's VM, ~/src. Its agent has the text of AGENTS.md in front of it
+   * all the time, also after it sums up a long conversation. What it only read once is gone by then. So nothing that changes often belongs here.
+   */
+  guide(name: string): Record<string, string> {
+    const seat = this.seat(name);
+    const { boss, members } = this.around(seat);
+    const open = this.projects().filter((p) => !p.closed);
+    const texts = open.map((p) => ({ ...p, file: `${p.files}/project.md`, text: `# ${p.name}\n\n${p.about.trim() || "The leader has not written yet what this project is about."}\n${p.repo ? `\nRepository: ${p.repo}\n` : ""}${p.upstream ? `Pull requests go to: ${p.upstream}\n` : ""}` }));
+    const all = texts.reduce((sum, p) => sum + p.text.length, 0) <= MAX_GUIDE;
+    const down = (text: string) => text.trim().replace(/^#+(?= )/gm, (marks) => "#".repeat(Math.min(marks.length + 2, 6)));
+    const main = [
+      `# You are ${name}\n\nRole: ${seat.role_name}. You report to ${boss}. Your team: ${members}.\n\nThe board writes this file and keeps it up to date. Do not change it.`,
+      `## Overall instructions\n\n${down(this.fileText(RULES_FILE).replace(/^# .*\n/, ""))}`,
+      `## Your role\n\n${down([this.roleText(name), seat.instructions].filter((part) => part.trim()).join("\n\n"))}`,
+      ...(texts.length ? [`## Projects\n\nThis is what the leader wants. If something is not part of it, do not do it.\n\n${texts.map((p) => `### ${p.name}\n\n${all ? down(p.text.slice(p.text.indexOf("\n"))) : `Read ${p.file} first.`}`).join("\n\n")}`] : []),
+      `## Your files\n\nYou work in ~/src.\n\n${[
+        "- AGENTS.md: this file",
+        ...texts.map((p) => `- ${p.file}: what ${p.name} is about, and its rules`),
+        ...texts.filter((p) => p.repo).map((p) => `- ${p.files}/REPOSITORY: the code. \`board clone T-3\` puts it there`),
+        `- .board/${memoryFile(name)}: your memory. Read it when you start`,
+        `- .board/${historyFolder(name)}: what you did before`,
+        ...texts.map((p) => `- .board/${p.files}: files the team shares about ${p.name}`),
+        "\n`board pull` brings the files in .board up to date. `board help` lists all commands.",
+      ].join("\n")}`,
+    ].join("\n\n");
+    return { "AGENTS.md": `${main}\n`, ...Object.fromEntries(texts.map((p) => [p.file, p.text])) };
+  }
   /** What an agent needs to start, or to take over from another agent. */
   briefing(name: string) {
     const seat = this.seat(name);
@@ -1161,11 +1191,12 @@ export class Board {
       your_team: fill.members,
       duty: seat.duty,
       theme: this.setting("theme"),
-      projects: this.projects().filter((p) => !p.closed).map((p) => ({ id: p.id, name: p.name, about: p.about })),
-      rules_for_everyone: this.fileText(RULES_FILE),
       packages: this.fileText(PACKAGES_FILE),
-      role_instructions: this.roleText(name),
-      your_instructions: seat.instructions,
+      // In a VM all of this is in AGENTS.md.
+      projects: seat.vm ? undefined : this.projects().filter((p) => !p.closed).map((p) => ({ id: p.id, name: p.name, about: p.about })),
+      rules_for_everyone: seat.vm ? undefined : this.fileText(RULES_FILE),
+      role_instructions: seat.vm ? undefined : this.roleText(name),
+      your_instructions: seat.vm ? "They are in ~/src/AGENTS.md. Follow them." : seat.instructions,
       your_memory: this.memoryOf(name),
       github: this.githubNote(name),
       your_history: this.fileRows().filter((f) => within(f.path, historyFolder(name))).map((f) => f.path),

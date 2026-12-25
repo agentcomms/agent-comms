@@ -7,7 +7,7 @@ export function brief(cli: string, seat: string, code: string, vm: string | null
   return `You are ${seat}, a member of an agent team that works through a shared board.
 
 Join first, once, in the shell: ${run} join ${code}
-The answer holds your instructions, your memory, your team and your task. Follow them.
+The answer holds your memory, your team and your task. ${vm ? "Your instructions are in ~/src/AGENTS.md: follow them." : "It also holds your instructions: follow them."}
 
 - ${run} inbox - new messages. ${run} post TO "text" - TO is a member, general, help, a task (T-3), a message (M-5) or leader (the human)
 - ${run} tasks and ${run} read T-3 - the work. ${run} claim T-3 before you start

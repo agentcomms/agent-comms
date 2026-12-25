@@ -315,6 +315,9 @@ test("each agent gets its own clone, and keeps its branches in it", async () => 
   assert.match(git("-C", first.folder, "branch", "--remotes"), /upstream\/main/);
   assert.equal((await clone(target, "dev-b", home)).folder, join(home, "src", "game-dev-b"));
   await assert.rejects(clone({ ...target, repo: join(home, "none") }, "dev-a", home), /git failed/);
+  const moved = await clone(target, "dev-a", home, "projects/shop");
+  assert.deepEqual([moved.folder, moved.already_there], [join(home, "src", "projects", "shop", "game"), true]);
+  assert.equal(git("-C", moved.folder, "branch", "--show-current"), "wheels", "it moved with all its work");
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -491,7 +494,7 @@ test("a role can be copied, changed, restored and deleted", () => {
   assert.match(texts(board.inbox(a).messages).at(-1)!, /Run: me/);
   assert.equal(board.briefing("dev-a").role_instructions, "Short.");
   board.editRole(LEADER, { id: "dev", restore: true });
-  assert.match(board.briefing("dev-a").role_instructions, /You are dev-a, a developer\. You report to lead/);
+  assert.match(board.briefing("dev-a").role_instructions!, /You are dev-a, a developer\. You report to lead/);
   assert.equal(board.roles()[1]!.changed, false);
 });
 
@@ -571,7 +574,8 @@ test("keys land in the VM's own files and leave them again", () => {
   try {
     mkdirSync(join(home, ".vibe"));
     writeFileSync(join(home, ".vibe", ".env"), "OTHER=1\nMISTRAL_API_KEY=old\n");
-    applyKeys({ member: "dev-a", github: "g", mistral: "m" }, home);
+    applyKeys({ member: "dev-a", github: "g", mistral: "m", files: { "AGENTS.md": "Hello", "projects/shop/project.md": "Cars" } }, home);
+    assert.deepEqual([read("src", "AGENTS.md"), read("src", "projects", "shop", "project.md")], ["Hello", "Cars"]);
     assert.equal(read(".agent-comms", "github"), "g");
     assert.equal(read(".vibe", ".env"), "OTHER=1\nMISTRAL_API_KEY=m\n");
     assert.match(read(".agent-comms", "gitconfig"), /name = dev-a[^]*proactiveAuth/);
@@ -1195,7 +1199,17 @@ test("everybody has the text of the project, and hears when it changes", () => {
   const { board, pass } = housed();
   const lead = { name: "lead", role: "coordinator" as const };
   board.saveProject(LEADER, { name: "Shop", about: "Goal: sell cars.\n\nRules: be kind." });
-  assert.equal(board.briefing("dev-a").projects[0]!.about, "Goal: sell cars.\n\nRules: be kind.");
+  const { "AGENTS.md": main, ...others } = board.guide("dev-a");
+  assert.match(main!, /^# You are dev-a[^]*\n## Overall instructions[^]*\n## Your role[^]*\n## Projects[^]*### Shop\n\nGoal: sell cars\.\n\nRules: be kind\.[^]*projects\/shop\/project\.md[^]*agents\/dev-a\/memory\.md/);
+  assert.match(others["projects/shop/project.md"]!, /^# Shop\n\nGoal: sell cars/);
+  assert.equal(board.briefing("dev-a").role_instructions, undefined, "it has them in front of it already");
+  const calm = board.guide("dev-a")["AGENTS.md"];
+  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
+  assert.equal(board.guide("dev-a")["AGENTS.md"], calm, "a new text starts the agent again, so it changes only with its instructions");
+  board.setDuty(LEADER, { seat: "dev-b", duty: "on" });
+  board.saveProject(LEADER, { name: "Big", about: "word ".repeat(2000) });
+  assert.match(board.guide("dev-a")["AGENTS.md"]!, /Read projects\/shop\/project\.md first/);
+  board.saveProject(LEADER, { id: "P-2", closed: true });
   board.inbox(lead);
   pass(1);
   board.askForWork();

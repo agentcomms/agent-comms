@@ -127,10 +127,11 @@ async function boardAnswers(vm: Vm): Promise<boolean> {
 async function deliver(board: Board, vm: Vm, sent: string): Promise<string> {
   const member = board.memberIn(vm.name);
   const sealed = member ? board.sealedKeys(member) : { github: null, mistral: null };
-  const wanted = digest(JSON.stringify([member, sealed]));
+  const files = member ? board.guide(member) : {};
+  const wanted = digest(JSON.stringify([member, sealed, files]));
   if (wanted === sent) return sent;
   const open = (value: string | null) => (value ? unseal(value) : null);
-  const delivery: Delivery = { member, github: await open(sealed.github), mistral: await open(sealed.mistral) };
+  const delivery: Delivery = { member, github: await open(sealed.github), mistral: await open(sealed.mistral), files };
   await inVm(vm, "node /opt/agent-comms/src/vm-keys.ts", JSON.stringify(delivery));
   return wanted;
 }

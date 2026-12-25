@@ -111,6 +111,11 @@ addEventListener("pointerup", letGo, true);
 addEventListener("pointermove", (event) => { if (held && !event.buttons) letGo(); }, true);
 // What is folded away has no place to keep, and the browser takes long to measure it.
 const scrollers = (root) => [...root.querySelectorAll("[data-scroll]")].filter((node) => !node.closest("details:not([open])"));
+/** Where each part was scrolled to. The browser forgets that when another tab takes the place of this one. */
+const spots = new WeakMap();
+const spotOf = (s) => ({ top: s.scrollTop, left: s.scrollLeft, end: s.scrollHeight - s.scrollTop - s.clientHeight < 60 });
+addEventListener("scroll", ({ target }) => { if (target.dataset?.scroll && target.isConnected && target.clientHeight) spots.set(target, spotOf(target)); }, true);
+const lastSpot = (s) => (s.scrollTop || s.scrollLeft ? spotOf(s) : spots.get(s) ?? spotOf(s));
 /** Parts that are drawn once and used again. They stand in a new drawing as an empty mark, because putting the part itself there would take it off the page. */
 const marks = new WeakMap();
 const reused = new WeakSet();
@@ -148,7 +153,7 @@ function become(old, now) {
   if (old.nodeType !== 1) return false;
   if (old.namespaceURI !== "http://www.w3.org/1999/xhtml") return old.isEqualNode(now);
   if (together(old) || together(now)) return inUse(old) && old.isEqualNode(now) && ticks(old) === ticks(now);
-  for (const { name } of [...old.attributes]) if (!now.hasAttribute(name) && !(name === "open" && old.nodeName === "DETAILS")) old.removeAttribute(name);
+  for (const { name } of [...old.attributes]) if (!now.hasAttribute(name) && !(name === "open" && old.nodeName === "DETAILS") && name !== "data-shown") old.removeAttribute(name);
   // The clock keeps moving pictures in step. A new time would make them jump.
   for (const { name, value } of now.attributes) if (old.getAttribute(name) !== value && !(name === "open" && old.nodeName === "DETAILS") && !(name === "style" && value.includes("--clock") && old.style.getPropertyValue("--clock"))) old.setAttribute(name, value);
   for (const name of HANDLERS) if (old[name] !== now[name]) old[name] = now[name];
@@ -191,9 +196,7 @@ export function redraw(root, subject, build) {
   const folds = new Map([...root.querySelectorAll("details[id]")].map((d) => [d.id, d.open]));
   const active = root.contains(document.activeElement) ? document.activeElement : null;
   const cursor = active && [active.selectionStart, active.selectionEnd];
-  const scrolls = new Map(scrollers(root).map((s) => [s.dataset.scroll, {
-    top: s.scrollTop, left: s.scrollLeft, end: s.scrollHeight - s.scrollTop - s.clientHeight < 60,
-  }]));
+  const scrolls = new Map(scrollers(root).map((s) => [s.dataset.scroll, lastSpot(s)]));
   const drawn = build().flat().filter(present).map((node) => (typeof node === "object" ? node : document.createTextNode(node)));
   const editors = new Set(root.querySelectorAll(".md"));
   if (same) patch(root, drawn);
@@ -215,6 +218,8 @@ export function redraw(root, subject, build) {
     const follow = s.matches(".messages, .follow") && (!same || !was || was.end);
     if (follow) s.scrollTop = s.scrollHeight;
     else if (was && (same || s.classList.contains("list"))) Object.assign(s, { scrollTop: was.top, scrollLeft: was.left });
+    if (s.clientHeight) { spots.set(s, spotOf(s)); s.dataset.shown = ""; }
+    else if (same && was) spots.set(s, was);
   }
 }
 

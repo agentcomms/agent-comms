@@ -161,7 +161,7 @@ export function workspace(root, { known, start, pane, changed, key }) {
     for (const [node, top, left] of scrolled) Object.assign(node, { scrollTop: top, scrollLeft: left });
     // A conversation that was not visible before opens at its end.
     const seen = new Set(scrolled.map(([node]) => node));
-    for (const node of root.querySelectorAll(".messages")) if (!seen.has(node)) node.scrollTop = node.scrollHeight;
+    for (const node of root.querySelectorAll(".messages")) if (!seen.has(node) && !node.dataset.shown) node.scrollTop = node.scrollHeight;
     changed();
   }
   /** Puts the windows in their places. A window that a smaller page pushed aside goes back when there is room. */
