@@ -14,9 +14,9 @@ export function el(tag, props = {}, ...children) {
 }
 const ICONS = {
   bell: "M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0",
-  grow: "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7",
-  shrink: "M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7",
-  window: "M14 4h6v6M20 4 11 13M18 14v6H4V6h6",
+  window: "M8 4h12v11H8zM16 15v5H4V9h4",
+  dock: "M4 5h16v14H4zM13 5v14",
+  out: "M14 4h6v6M20 4 11 13M18 14v6H4V6h6",
   close: "M6 6l12 12M18 6 6 18",
   vm: "M3 5h18v11H3zM8 20h8M12 16v4",
   plus: "M12 5v14M5 12h14",

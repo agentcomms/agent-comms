@@ -42,26 +42,70 @@ export function zone(box, x, y) {
   return near[1] < 0.3 ? near[0] : "middle";
 }
 
-/** Shows panes in `root`. `pane(view)` gives the element of a view, always the same one. */
+/** The smallest window. */
+const LEAST = { w: 320, h: 220 };
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+/** A window's box, made to fit inside the area. */
+export function fit({ x, y, w, h }, area) {
+  const [wide, high] = [clamp(w, Math.min(LEAST.w, area.w), area.w), clamp(h, Math.min(LEAST.h, area.h), area.h)];
+  return { x: clamp(x, 0, area.w - wide), y: clamp(y, 0, area.h - high), w: wide, h: high };
+}
+/** The box after its sides (such as "n" or "se") were dragged. The other sides stay where they are. */
+export function resized({ x, y, w, h }, sides, dx, dy, area) {
+  let [left, top, right, bottom] = [x, y, x + w, y + h];
+  if (sides.includes("w")) left = clamp(left + dx, 0, Math.max(0, right - LEAST.w));
+  if (sides.includes("e")) right = clamp(right + dx, Math.min(area.w, left + LEAST.w), area.w);
+  if (sides.includes("n")) top = clamp(top + dy, 0, Math.max(0, bottom - LEAST.h));
+  if (sides.includes("s")) bottom = clamp(bottom + dy, Math.min(area.h, top + LEAST.h), area.h);
+  return { x: left, y: top, w: right - left, h: bottom - top };
+}
+/** What can be used of a stored arrangement, or null. A view is docked or in a window, never both. */
+export function restored(stored, known) {
+  const tree = stored?.tree && usable(stored.tree, known) ? stored.tree : null;
+  const isBox = (box) => !!box && [box.x, box.y, box.w, box.h].every(Number.isFinite);
+  const taken = new Set(tree ? viewsIn(tree) : []);
+  const floats = (Array.isArray(stored?.floats) ? stored.floats : []).filter((f) => {
+    if (!isBox(f) || !known.includes(f.view) || taken.has(f.view)) return false;
+    return !!taken.add(f.view);
+  });
+  const boxes = Object.fromEntries(Object.entries(stored?.boxes ?? {}).filter(([view, box]) => known.includes(view) && isBox(box)));
+  return tree || floats.length ? { tree, floats, boxes } : null;
+}
+
+/**
+ * Shows views in `root`: docked side by side, or in windows that float over them.
+ * `pane(view)` gives the element of a view, always the same one.
+ */
 export function workspace(root, { known, start, pane, changed, key }) {
   const narrow = matchMedia("(max-width: 760px)");
+  /** The docked views, or null when every open view floats. */
   let tree = start;
-  // One view at a time, until the leader picks an arrangement of several.
-  let alone = key ? localStorage.getItem(`${key}-alone`) ?? known[0] : null;
-  if (!known.includes(alone)) alone = null;
+  /** The windows, the one in front last. */
+  let floats = [];
+  /** Where each view last floated. */
+  let boxes = {};
   let last = null;
-  try {
-    const stored = key && JSON.parse(localStorage.getItem(key));
-    if (stored && usable(stored, known)) tree = stored;
-  } catch { /* A broken stored layout is replaced by the default one. */ }
+  /** The view that the page showed before the present one. */
+  let before = null;
+  if (key) {
+    const read = (name) => { try { return JSON.parse(localStorage.getItem(name)); } catch { return null; } };
+    // The page kept its panes under other names before it had windows.
+    const old = localStorage.getItem(`${key}-alone`);
+    const kept = restored(read(`${key}-windows`), known) ?? restored({ tree: old || (old === "" ? read(key) : null) }, known);
+    if (kept) ({ tree, floats, boxes } = kept);
+  }
 
-  const single = () => alone ?? (narrow.matches ? last ?? viewsIn(tree)[0] : null);
-  const shown = () => (single() ? [single()] : viewsIn(tree));
-  const save = () => {
-    if (!key) return;
-    localStorage.setItem(key, JSON.stringify(tree));
-    localStorage.setItem(`${key}-alone`, alone ?? "");
-  };
+  const docked = document.createElement("div");
+  docked.className = "docked";
+  root.append(docked);
+  const frames = new Map();
+
+  const inTree = () => (tree ? viewsIn(tree) : []);
+  const floating = (view) => floats.find((f) => f.view === view);
+  const open = () => [...inTree(), ...floats.map((f) => f.view)];
+  const shown = () => (narrow.matches ? [open().includes(last) ? last : open()[0]] : open());
+  const area = () => ({ w: root.clientWidth, h: root.clientHeight });
+  const save = () => { if (key) localStorage.setItem(`${key}-windows`, JSON.stringify({ tree, floats, boxes })); };
 
   function build(node) {
     if (typeof node === "string") return pane(node);
@@ -101,102 +145,232 @@ export function workspace(root, { known, start, pane, changed, key }) {
   function draw() {
     // An element that moves in the page loses its scroll position.
     const scrolled = [...root.querySelectorAll("[data-scroll]")].map((node) => [node, node.scrollTop, node.scrollLeft]);
-    root.replaceChildren(build(single() ?? tree));
-    root.firstChild.style.flex = "1 1 0";
-    root.classList.toggle("single", !!single());
+    const view = narrow.matches ? shown()[0] : tree;
+    if (view) docked.replaceChildren(build(view));
+    else {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Every open view is in a window. Drag one to a side to dock it here.";
+      docked.replaceChildren(hint);
+    }
+    docked.firstChild.style.flex = "1 1 0";
+    docked.classList.toggle("single", typeof view === "string");
+    for (const [name, node] of frames) if (narrow.matches || !floating(name)) { node.remove(); frames.delete(name); }
+    if (!narrow.matches) for (const f of floats) if (!frames.has(f.view)) root.append(frame(f.view));
+    put();
     for (const [node, top, left] of scrolled) Object.assign(node, { scrollTop: top, scrollLeft: left });
     // A conversation that was not visible before opens at its end.
-    const known = new Set(scrolled.map(([node]) => node));
-    for (const node of root.querySelectorAll(".messages")) if (!known.has(node)) node.scrollTop = node.scrollHeight;
+    const seen = new Set(scrolled.map(([node]) => node));
+    for (const node of root.querySelectorAll(".messages")) if (!seen.has(node)) node.scrollTop = node.scrollHeight;
     changed();
   }
+  /** Puts the windows in their places. A window that a smaller page pushed aside goes back when there is room. */
+  function put() {
+    const all = area();
+    floats.forEach((f, i) => {
+      const node = frames.get(f.view);
+      if (!node) return;
+      const box = f.full ? { x: 0, y: 0, ...all } : fit(f, all);
+      Object.assign(node.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px`, zIndex: String(i + 1) });
+      node.classList.toggle("front", i === floats.length - 1);
+    });
+  }
+  function frame(view) {
+    const node = document.createElement("div");
+    node.className = "float";
+    node.append(pane(view));
+    for (const sides of ["n", "s", "w", "e", "nw", "ne", "sw", "se"]) {
+      const grip = document.createElement("div");
+      grip.className = `grip ${sides}`;
+      grip.addEventListener("pointerdown", (down) => {
+        const f = floating(view);
+        if (down.button !== 0 || f.full) return;
+        const from = fit(f, area());
+        front(view);
+        follow(down, {
+          move: (event) => { Object.assign(f, resized(from, sides, event.clientX - down.clientX, event.clientY - down.clientY, area())); put(); },
+          done: save,
+          undo: () => { Object.assign(f, from); put(); },
+        });
+      });
+      node.append(grip);
+    }
+    frames.set(view, node);
+    return node;
+  }
+  function front(view) {
+    const f = floating(view);
+    if (!f || floats.at(-1) === f) return;
+    floats = [...floats.filter((other) => other !== f), f];
+    put();
+    save();
+  }
   function set(next) {
+    if (typeof tree === "string" && tree !== next) before = tree;
     tree = next;
     save();
     draw();
   }
+  /** Takes a view out of the page, and shows another one when it was the only one docked. */
+  function undock(view) {
+    if (tree === view) return [before, ...known].find((other) => other && other !== view && !floating(other)) ?? null;
+    return tree && without(tree, view);
+  }
+  function float(view) {
+    if (narrow.matches) return reveal(view);
+    if (floating(view)) return attention(view);
+    const all = area();
+    const size = { w: Math.min(820, all.w * 0.62), h: Math.min(680, all.h * 0.76) };
+    const step = 30 * floats.length;
+    const box = boxes[view] ?? { x: (all.w - size.w) / 2 + step, y: (all.h - size.h) / 2 + step, ...size };
+    const next = undock(view);
+    floats.push({ view, ...fit(box, all) });
+    last = view;
+    set(next);
+  }
+  /** Closes the window of a view. The next one opens in the same place. */
+  function drop(view) {
+    const f = floating(view);
+    if (!f) return;
+    boxes[view] = { x: f.x, y: f.y, w: f.w, h: f.h };
+    floats = floats.filter((other) => other !== f);
+  }
+  function dock(view, edge = "right") {
+    drop(view);
+    last = view;
+    set(tree ? place(tree, view, null, edge) : view);
+  }
+  function fill(view) {
+    const f = floating(view);
+    f.full = !f.full;
+    front(view);
+    put();
+    save();
+  }
+  /** Shows which pane is meant when it was already on the page. */
+  function attention(view) {
+    front(view);
+    if (narrow.matches || shown().length < 2) return;
+    pane(view).animate([{ outline: "2px solid var(--accent)", outlineOffset: "-2px" }, { outline: "2px solid transparent", outlineOffset: "-2px" }], 700);
+  }
+  /** Makes a view visible: in its window, in place of the one docked view, or beside several. */
+  function reveal(view) {
+    const [was] = shown();
+    last = view;
+    if (open().includes(view)) return narrow.matches && was !== view ? draw() : attention(view);
+    set(tree && typeof tree !== "string" ? place(tree, view, null, "right") : view);
+  }
 
+  /** Follows the pointer until it is released. Escape takes the change back. */
+  function follow(down, { move, done, undo }) {
+    down.preventDefault();
+    root.classList.add("dragging");
+    const end = (event) => {
+      for (const [name, work] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) removeEventListener(name, work);
+      removeEventListener("keydown", stop);
+      root.classList.remove("dragging");
+      mark.remove();
+      if (event?.type === "pointerup") done(event); else undo();
+    };
+    const stop = (event) => { if (event.key === "Escape") end(); };
+    for (const [name, work] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) addEventListener(name, work);
+    addEventListener("keydown", stop);
+  }
   const mark = document.createElement("div");
   mark.className = "drop";
-  /** Lets a pane be dragged by its title bar to an edge or the middle of another pane. */
+  const show = (goal) => {
+    if (!goal) return mark.remove();
+    Object.assign(mark.style, Object.fromEntries(Object.entries(goal.box).map(([side, value]) => [side, `${value}px`])));
+    if (!mark.isConnected) document.body.append(mark);
+  };
+  /** Lets a view be dragged by its title bar: a window anywhere or to a side, a docked pane to another one. */
   function draggable(bar, view) {
     bar.addEventListener("pointerdown", (down) => {
-      if (down.button !== 0 || down.target.closest("button") || single()) return;
-      down.preventDefault();
+      if (down.button !== 0 || down.target.closest("button") || narrow.matches) return;
+      const f = floating(view);
+      if (!f && typeof tree === "string") return;
       let goal = null;
       let moving = false;
-      const move = (event) => {
-        if (!moving && Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < 6) return;
-        if (!moving) {
-          moving = true;
-          document.body.append(mark);
-          root.classList.add("dragging");
-        }
-        goal = find(event.clientX, event.clientY, view);
-        mark.hidden = !goal;
-        if (goal) Object.assign(mark.style, Object.fromEntries(Object.entries(goal.box).map(([side, value]) => [side, `${value}px`])));
-      };
-      const end = (event) => {
-        for (const [name, work] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) removeEventListener(name, work);
-        removeEventListener("keydown", stop);
-        mark.remove();
-        root.classList.remove("dragging");
-        if (event?.type !== "pointerup" || !moving || !goal) return;
-        set(goal.edge === "middle" ? swap(tree, view, goal.target) : place(tree, view, goal.target, goal.edge));
-      };
-      const stop = (event) => { if (event.key === "Escape") end(); };
-      for (const [name, work] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) addEventListener(name, work);
-      addEventListener("keydown", stop);
+      const began = (event) => (moving ||= Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) >= 6);
+      if (!f) {
+        return follow(down, {
+          move: (event) => { if (began(event)) show(goal = find(event.clientX, event.clientY, view)); },
+          done: () => { if (goal) set(goal.edge === "middle" ? swap(tree, view, goal.target) : place(tree, view, goal.target, goal.edge)); },
+          undo: () => {},
+        });
+      }
+      const old = { ...f };
+      const from = fit(f, area());
+      // A window that fills the page gets its size back, under the pointer.
+      if (f.full) {
+        const all = root.getBoundingClientRect();
+        Object.assign(from, { x: down.clientX - all.left - from.w / 2, y: 0 });
+      }
+      follow(down, {
+        move: (event) => {
+          if (!began(event)) return;
+          Object.assign(f, fit({ ...from, x: from.x + event.clientX - down.clientX, y: from.y + event.clientY - down.clientY }, area()), { full: false });
+          put();
+          show(goal = rim(event.clientX, event.clientY, 0));
+        },
+        done: () => {
+          if (!goal) return save();
+          // The window opens where it was before it was dragged to the side.
+          Object.assign(f, old);
+          dock(view, goal.edge);
+        },
+        undo: () => { Object.assign(f, { full: false }, old); put(); },
+      });
     });
-    bar.addEventListener("dblclick", (event) => { if (!event.target.closest("button")) toggleAlone(view); });
+    bar.addEventListener("dblclick", (event) => {
+      if (event.target.closest("button") || narrow.matches) return;
+      if (floating(view)) fill(view); else if (typeof tree !== "string") float(view);
+    });
+  }
+  const half = (box, edge) => ({
+    left: edge === "right" ? box.left + box.width / 2 : box.left,
+    top: edge === "bottom" ? box.top + box.height / 2 : box.top,
+    width: edge === "left" || edge === "right" ? box.width / 2 : box.width,
+    height: edge === "top" || edge === "bottom" ? box.height / 2 : box.height,
+  });
+  /** The side of the page that the pointer is at. At the top it is less easy: windows are held by their top. */
+  function rim(x, y, top = 14) {
+    const all = root.getBoundingClientRect();
+    const side = x - all.left < 14 ? "left" : all.right - x < 14 ? "right" : y - all.top < top ? "top" : all.bottom - y < 14 ? "bottom" : null;
+    return side && { target: null, edge: side, box: half(all, side) };
   }
   function find(x, y, view) {
-    const all = root.getBoundingClientRect();
-    const half = (box, edge) => ({
-      left: edge === "right" ? box.left + box.width / 2 : box.left,
-      top: edge === "bottom" ? box.top + box.height / 2 : box.top,
-      width: edge === "left" || edge === "right" ? box.width / 2 : box.width,
-      height: edge === "top" || edge === "bottom" ? box.height / 2 : box.height,
-    });
-    const rim = 14;
-    const side = x - all.left < rim ? "left" : all.right - x < rim ? "right" : y - all.top < rim ? "top" : all.bottom - y < rim ? "bottom" : null;
-    if (side) return { target: null, edge: side, box: half(all, side) };
-    const over = document.elementFromPoint(x, y)?.closest?.(".pane");
-    if (!over || !root.contains(over) || over.dataset.view === view) return null;
+    const side = rim(x, y);
+    if (side) return side;
+    const over = document.elementsFromPoint(x, y).map((node) => node.closest(".pane")).find((node) => node && docked.contains(node));
+    if (!over || over.dataset.view === view) return null;
     const box = over.getBoundingClientRect();
     const edge = zone(box, x, y);
     return { target: over.dataset.view, edge, box: half(box, edge) };
   }
-  function toggleAlone(view) {
-    alone = alone ? null : view;
-    save();
-    draw();
-  }
   narrow.addEventListener("change", draw);
+  new ResizeObserver(put).observe(root);
 
   return {
     draw,
     draggable,
-    toggleAlone,
     shown,
-    isAlone: () => !!alone,
-    used: (view) => { last = view; },
-    arrange: (next) => { alone = null; set(next); },
-    /** Makes a view visible without disturbing the others. */
-    reveal(view) {
-      last = view;
-      if (shown().includes(view)) return;
-      if (single()) { if (alone) alone = view; save(); return draw(); }
-      set(place(tree, view, null, "right"));
+    reveal,
+    float,
+    dock,
+    isFloating: (view) => !!floating(view),
+    used: (view) => { last = view; front(view); },
+    /** Docks the views of an arrangement, or only the last used one, and closes the rest. */
+    arrange(next) {
+      const one = open().includes(last) ? last : open()[0];
+      for (const { view } of [...floats]) drop(view);
+      set(next ?? one);
     },
     hide(view) {
-      if (alone) {
-        if (alone === view) alone = known.find((other) => other !== view);
-        save();
-        return draw();
-      }
-      const rest = without(tree, view);
-      if (rest) set(rest); else draw();
+      const next = inTree().includes(view) ? undock(view) : tree;
+      drop(view);
+      // The page is never empty.
+      set(next ?? (floats.length ? null : view));
     },
   };
 }
