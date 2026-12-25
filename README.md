@@ -6,13 +6,13 @@ It needs Node 24 or newer. It has no runtime dependencies and runs on this PC on
 
 ## Start
 
-1. In a T3 Code terminal: `npm start`. T3 sets `T3CODE_CLI_PATH` there, which the board needs to wake agents.
-2. `node src/cli.ts open` prints your link. It holds your key, so do not share it.
-3. On the Team page, write what the team is working on and what each role must do.
-4. `node src/cli.ts start-team` prints the coordinator's brief. Paste it into a new T3 thread.
+1. Double-click `Start board.cmd`. Your page opens in the browser. Keep the black window open: closing it stops the board.
+2. On the Team page, write what the team is working on and what each role must do.
+3. Under "Add a team member", type `coordinator`, pick the role coordinator, and press Add.
+4. Press Copy, and paste the text into a new T3 Code chat.
 5. Tell the coordinator what you want. It adds devs with `seat NAME`, and starts each one with the brief that command prints.
 
-`node src/cli.ts help` lists every command.
+Without the file: `npm start`, then `node src/cli.ts open` prints your link. It holds your key, so do not share it. `node src/cli.ts help` lists every command.
 
 ## How it works
 
