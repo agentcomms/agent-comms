@@ -55,6 +55,7 @@ Coordinator:
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
   report complete "..."     pass the work back to the leader: all of it is finished
   report blocked "..."      or nobody can go on with anything: what stops it, and what you need
+  report waiting "..."      or the next tasks depend on one that is running: which one
   done T-3 --note "..."     close a task you created
   close T-3 --as already-done --note "where you saw it"    nobody has to work on it; or --as not-possible, or --as not-needed
   reopen T-3                a task that was closed that way
