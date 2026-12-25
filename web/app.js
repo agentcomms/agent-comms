@@ -225,17 +225,18 @@ function messageName(id) {
   return m ? `${m.from === "leader" ? "your" : `${m.from}'s`} message of ${new Date(m.at).toLocaleTimeString([], { timeStyle: "short" })}` : id;
 }
 /** Text with `code`, **bold**, links, and tasks and messages as buttons. */
-function rich(text) {
+function rich(text, link = links) {
   return text.split(/`([TM]-\d+)`/).map((part, i) => (i % 2 ? part : part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/))).flat().flatMap((part) => {
     if (/^`[^`]+`$/.test(part)) return el("code", { textContent: part.slice(1, -1) });
-    if (/^\*\*[^*]+\*\*$/.test(part)) return el("strong", {}, ...links(part.slice(2, -2)));
-    return links(part);
+    if (/^\*\*[^*]+\*\*$/.test(part)) return el("strong", {}, ...link(part.slice(2, -2)));
+    return link(part);
   });
 }
 function links(text) {
   return text.split(/\b([TM]-\d+)\b|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part) => {
     if (/^https:/.test(part)) return web(part, part);
-    if (!/^[TM]-\d+$/.test(part)) return part;
+    // Such as an example in an instruction.
+    if (!/^[TM]-\d+$/.test(part) || (part.startsWith("T") && !taskOf(part))) return part;
     return el("button", {
       className: "link",
       textContent: part.startsWith("T") ? part : messageName(part),
@@ -1243,7 +1244,7 @@ function agentSettings(seat) {
         keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")),
       el("section", { className: "stack" },
         el("div", { className: "row spread" }, el("h2", { textContent: "What its role tells it" }), el("button", { textContent: `Edit role ${seat.role_name}`, onclick: crewPage(`role ${seat.role_id}`) })),
-        el("div", { className: "panel prose" }, ...rich(seat.role_text))),
+        el("div", { className: "panel prose" }, el("div", {}, ...rich(seat.role_text, (part) => [part])))),
       el("section", { className: "stack" }, el("h2", { textContent: `Extra instructions only for ${seat.name}` }),
         instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text }))),
       el("section", { className: "stack" }, el("h2", { textContent: "Delete this agent" }),
