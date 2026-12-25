@@ -62,7 +62,7 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 
 ## Example
 
-A second board, apart from your own: its own port (47700), database, logins and VMs. A coordinator, two developers and a PR author build a small web app on it, in a GitHub repository of yours: a branch and a pull request for each task. You merge.
+A second board, apart from your own: its own port (47700), database, logins and VMs. A coordinator, two developers and a PR author build a small web app on it, in a GitHub repository of yours: a branch and a pull request for each task. The PR author merges what was approved, so the team goes on without you.
 
 1. `npm run example` starts the board. Set `AGENT_COMMS_HOME` to keep its data somewhere else than `data/example`.
 2. Make a private repository with a first commit, and a fine-grained GitHub token for that repository only: read and write for Contents and Pull requests.
