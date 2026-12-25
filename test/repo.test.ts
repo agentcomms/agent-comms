@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { push, pushed } from "../src/repo.ts";
+import { push, pushed, startOf } from "../src/repo.ts";
 
 test("a branch that was not pushed, or not to its newest commit, is not handed in", async () => {
   const root = mkdtempSync(join(tmpdir(), "board-repo-"));
@@ -28,6 +28,31 @@ test("a branch that was not pushed, or not to its newest commit, is not handed i
     git("-C", work, "switch", "-q", "-C", "wheels");
     assert.equal((await push(target, work)).commit, second);
     assert.equal(await pushed(remote, "wheels"), second);
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("a light copy knows where its work started, so a push sends only what is new", async () => {
+  const root = mkdtempSync(join(tmpdir(), "board-light-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const commit = (folder: string, words: string) => { git("-C", folder, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", words); return git("-C", folder, "rev-parse", "HEAD"); };
+    const [remote, work] = [join(root, "remote.git"), join(root, "work")];
+    git("init", "-q", "--bare", "-b", "main", remote);
+    git("--git-dir", remote, "config", "uploadpack.allowFilter", "true");
+    git("init", "-q", "-b", "main", work);
+    commit(work, "one");
+    const start = commit(work, "two");
+    git("-C", work, "push", "-q", remote, "main");
+    for (const [name, options, expected] of [["full", [], null], ["shallow", ["--depth", "1"], start], ["partial", ["--filter=blob:none"], start]] as const) {
+      const copy = join(root, name);
+      git("clone", "-q", ...options, `file://${remote.replaceAll("\\", "/").replace(/^(?=\w:)/, "/")}`, copy);
+      git("-C", copy, "switch", "-q", "-c", "wheels");
+      commit(copy, "new");
+      commit(copy, "newer");
+      assert.equal(await startOf(copy), expected, name);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }

@@ -94,6 +94,17 @@ async function addUpstream(folder: string, upstream: Target | null, light = fals
   await git("-C", folder, "fetch", ...(light ? [...LIGHT, "--no-tags", "upstream", upstream.branch ?? "HEAD"] : ["upstream"]));
 }
 
+/**
+ * Where the work in a light copy started, or null for a full one. Git sends only new work when it knows a commit that GitHub has.
+ * Once the main branch there has moved on, a light copy knows none, and downloads every file it lacks to send it back, until
+ * GitHub refuses. A branch that is first made at this commit tells it.
+ */
+export async function startOf(folder: string): Promise<string | null> {
+  if ((await git("-C", folder, "rev-parse", "--is-shallow-repository")) === "true") return (await git("-C", folder, "rev-list", "--max-parents=0", "HEAD")).split("\n")[0]!;
+  if (!(await git("-C", folder, "config", "--get-regexp", "^remote\\..*\\.promisor$").catch(() => ""))) return null;
+  return /^-(\w+)$/m.exec(await git("-C", folder, "rev-list", "--boundary", "HEAD", "--not", "--remotes"))?.[1] ?? null;
+}
+
 /** Pushes the branch that is checked out to the repository of a task, and makes sure that it is there. */
 export async function push(target: Code, folder: string, wanted?: string) {
   const branch = wanted ? branchName(wanted) : await git("-C", folder, "branch", "--show-current");
@@ -103,11 +114,9 @@ export async function push(target: Code, folder: string, wanted?: string) {
   if (await git("-C", folder, "status", "--porcelain", "--untracked-files=no")) throw new Error("There are changes that you did not commit. Commit them first, or put them back.");
   const note = await freshFork(target);
   const name = onGitHub(target.repo);
-  if (name && (await git("-C", folder, "rev-parse", "--is-shallow-repository")) === "true" && !(await git("ls-remote", "--", target.repo, `refs/heads/${branch}`))) {
-    // A light copy does not know what GitHub already has. A branch at the commit it started from tells it, so that only the new work is sent.
-    const start = (await git("-C", folder, "rev-list", "--max-parents=0", "HEAD")).split("\n")[0]!;
+  const start = name ? await startOf(folder) : null;
+  if (start && !(await git("ls-remote", "--", target.repo, `refs/heads/${branch}`)))
     await gh("api", `repos/${name}/git/refs`, "-f", `ref=refs/heads/${branch}`, "-f", `sha=${start}`).catch(() => {});
-  }
   await git("-C", folder, "push", "--", target.repo, `HEAD:refs/heads/${branch}`);
   const commit = await pushed(target.repo, branch, await git("-C", folder, "rev-parse", "HEAD"));
   return { branch, commit, repo: target.repo, ...(note ? { note } : {}) };
