@@ -140,6 +140,24 @@ INSERT INTO file_versions VALUES
 One per line: name, version, and how to install it.
 ' AS BLOB), 'board', unixepoch() * 1000);
 `,
+  `
+-- The kind decides what a role may do. No text means the built-in one.
+CREATE TABLE roles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  kind TEXT NOT NULL CHECK (kind IN ('coordinator', 'dev', 'pr')),
+  builtin INTEGER NOT NULL DEFAULT 0,
+  text TEXT
+) STRICT;
+INSERT INTO roles (id, name, kind, builtin, text) VALUES
+  (1, 'Coordinator', 'coordinator', 1, (SELECT nullif(value, '') FROM settings WHERE key = 'role:coordinator')),
+  (2, 'Dev', 'dev', 1, (SELECT nullif(value, '') FROM settings WHERE key = 'role:dev')),
+  (3, 'PR author', 'pr', 1, (SELECT nullif(value, '') FROM settings WHERE key = 'role:pr'));
+DELETE FROM settings WHERE key LIKE 'role:%';
+ALTER TABLE seats ADD COLUMN role_id INTEGER REFERENCES roles (id);
+ALTER TABLE seats ADD COLUMN reports_to TEXT REFERENCES seats (name);
+UPDATE seats SET role_id = (SELECT id FROM roles WHERE builtin = 1 AND kind = seats.role);
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

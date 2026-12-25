@@ -39,6 +39,7 @@ function shared(board: Board, cli: string): Record<string, (actor: Actor, input:
     task_log: (_, input) => board.taskLog(input),
     step: (actor, input) => board.addStep(actor, input),
     tick: (actor, input) => board.tick(actor, input),
+    roles: () => board.roles(),
     files: () => board.files(),
     file_read: (_, input) => board.readFile(input),
     file_save: (actor, input) => board.saveFile(actor, input),
@@ -66,6 +67,10 @@ export async function startServer(board: Board, options: ServerOptions) {
   const leader: typeof common = {
     ...common,
     instructions: (actor, input) => board.setInstructions(actor, input),
+    role_copy: (actor, input) => board.copyRole(actor, input),
+    role_edit: (actor, input) => board.editRole(actor, input),
+    role_delete: (actor, input) => board.deleteRole(actor, input),
+    seat_place: (actor, input) => board.placeSeat(actor, input),
     history: (_, input) => board.history(String(input.place)),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
@@ -75,7 +80,8 @@ export async function startServer(board: Board, options: ServerOptions) {
       places: board.places(),
       files: board.files(),
       notifications: board.notifications(),
-      pages: Object.fromEntries(["theme", "role:coordinator", "role:dev", "role:pr"].map((key) => [key, board.setting(key)])),
+      theme: board.setting("theme"),
+      roles: board.roles(),
       events: board.events(100),
     }),
   };

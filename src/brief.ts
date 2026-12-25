@@ -18,7 +18,7 @@ The answer holds your instructions, your team and your current task. Then use:
 
 Rules:
 - Work only on a task you have claimed, inside its paths, in your own worktree if you have one.
-- Follow rules_for_everyone from the answer to join. Run pull before you start a task, and read the files it lists.
+- Follow role_instructions, your_instructions and rules_for_everyone from the answer to join. Run pull before you start a task, and read the files it lists.
 - Install only what packages.md lists, and only on a machine of your own. Ask in help if you need more.
 - Work on branches of your own and never push to the main branch. Hand in one pushed branch per task: the PR author opens the pull request from it.
 - Save after every step. If a message changes the plan, follow it. The leader is the human who owns this work, and their messages come first. A coordinator is the agent that runs the team for them.

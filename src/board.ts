@@ -5,16 +5,22 @@ import { cleanPath, EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, within } from
 import { overlaps } from "./paths.ts";
 import { branchName, parseTarget } from "./repo.ts";
 import type { Target } from "./repo.ts";
+import { DEFAULTS } from "./roles.ts";
+import type { Kind } from "./roles.ts";
 
 export { BoardError };
 
-export type Role = "coordinator" | "dev" | "pr";
+export type Role = Kind;
 export type Actor = { name: string; role: Role | "leader" };
 export const LEADER: Actor = { name: "leader", role: "leader" };
 
 export type Seat = {
   name: string;
+  /** What it may do. */
   role: Role;
+  role_id: number;
+  role_name: string;
+  reports_to: string | null;
   instructions: string;
   duty: "on" | "off";
   thread_id: string | null;
@@ -53,6 +59,7 @@ type TaskRow = {
   link: string | null;
   updated_at: number;
 };
+type RoleRow = { id: number; name: string; kind: Kind; builtin: number; text: string | null };
 type StepRow = { id: number; task_id: number; title: string; created_by: string; done_by: string | null; done_at: number | null };
 type FileRow = { id: number; path: string; version: number; saved_by: string; saved_at: number; size: number };
 type MessageRow = {
@@ -157,8 +164,9 @@ export class Board {
   }
   seat(name: string): Seat {
     const seat = this.get<Seat>(
-      `SELECT name, role, instructions, duty, thread_id, cwd, machine, last_seen, last_wake, next_check,
-         silent_wakes, work_wakes, alert FROM seats WHERE name = ?`,
+      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.instructions, s.duty, s.thread_id, s.cwd, s.machine,
+         s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
+         FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?`,
       name,
     );
     if (!seat) throw new BoardError(`There is no seat named "${name}".`);
@@ -171,10 +179,162 @@ export class Board {
     return this.get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key)?.value ?? "";
   }
 
+  // ---- who reports to whom ----
+
+  /** The coordinators that report to nobody but the leader. */
+  private top(): string[] {
+    return this.all<{ name: string }>("SELECT name FROM seats WHERE role = 'coordinator' AND reports_to IS NULL ORDER BY name").map((s) => s.name);
+  }
+  private under(boss: string): string[] {
+    return this.all<{ name: string }>("SELECT name FROM seats WHERE reports_to = ? ORDER BY name", boss).map((s) => s.name);
+  }
+  /** Everyone below a coordinator, at any depth. */
+  private teamOf(boss: string): Set<string> {
+    const found = new Set<string>();
+    const walk = (name: string) => {
+      for (const member of this.under(name)) if (!found.has(member)) { found.add(member); walk(member); }
+    };
+    walk(boss);
+    return found;
+  }
+  /** Who a member answers to. Without a set boss, that is every top coordinator. */
+  private bosses(name: string): string[] {
+    const boss = this.seat(name).reports_to;
+    return boss ? [boss] : this.top().filter((n) => n !== name);
+  }
+  /** A top coordinator directs everyone but other top coordinators. One with a boss directs its own team. */
+  private directs(actor: Actor, name: string): boolean {
+    if (actor.role === "leader") return true;
+    if (actor.role !== "coordinator") return false;
+    if (this.seat(actor.name).reports_to) return this.teamOf(actor.name).has(name);
+    return name !== actor.name && !this.top().includes(name);
+  }
+  private mustDirect(actor: Actor, name: string): void {
+    this.lead(actor);
+    if (!this.directs(actor, name)) throw new BoardError(`${name} is not in your team. Ask ${this.bosses(actor.name).join(" or ") || "the leader"}.`);
+  }
+  /** A coordinator with a boss manages the tasks of its own team. */
+  private mustLeadTask(actor: Actor, task: TaskRow): void {
+    this.lead(actor);
+    if (actor.role === "leader" || !this.seat(actor.name).reports_to) return;
+    const team = this.teamOf(actor.name).add(actor.name);
+    const who = task.owner ?? task.assignee;
+    if (!team.has(task.created_by) && !(who && team.has(who))) throw new BoardError(`${taskRef(task.id)} belongs to another team.`);
+  }
+  /** The coordinators to tell about a task: the boss of who works on it, and who made it. */
+  private leadersOf(task: TaskRow, worker?: string): string[] {
+    const who = task.owner ?? task.assignee ?? worker;
+    const found = new Set(who ? this.bosses(who) : this.top());
+    if (this.names("coordinator").includes(task.created_by)) found.add(task.created_by);
+    return [...found];
+  }
+  /** The PR authors of the nearest team that has one. */
+  private prFor(name: string): string[] {
+    for (let boss = this.seat(name).reports_to; boss; boss = this.seat(boss).reports_to) {
+      const near = this.under(boss).filter((n) => this.seat(n).role === "pr");
+      if (near.length) return near;
+    }
+    const general = this.names("pr").filter((n) => !this.seat(n).reports_to || this.top().includes(this.seat(n).reports_to!));
+    return general.length ? general : this.names("pr");
+  }
+
+  // ---- roles ----
+
+  roles() {
+    return this.all<RoleRow>("SELECT * FROM roles ORDER BY builtin DESC, id").map((r) => ({
+      id: r.id, name: r.name, kind: r.kind, builtin: r.builtin === 1, changed: r.builtin === 1 && r.text !== null, text: r.text ?? DEFAULTS[r.kind],
+    }));
+  }
+  /** Finds a role by its number or name. dev, pr and coordinator mean the built-in ones. */
+  private role(value: unknown) {
+    const wanted = String(value ?? "").trim().toLowerCase();
+    const roles = this.roles();
+    const role = roles.find((r) => String(r.id) === wanted || r.name.toLowerCase() === wanted) ?? roles.find((r) => r.builtin && r.kind === wanted);
+    if (!role) throw new BoardError(`There is no role "${wanted}". Roles: ${roles.map((r) => r.name).join(", ")}.`);
+    return role;
+  }
+  private roleName(value: unknown, own?: number): string {
+    const name = text(value, "name", 40);
+    if (/^\d+$/.test(name) || this.roles().some((r) => r.id !== own && (r.name.toLowerCase() === name.toLowerCase() || r.kind === name.toLowerCase()))) {
+      throw new BoardError("Another role has this name. Pick a different one.");
+    }
+    return name;
+  }
+  /** A new role starts as a copy, and may do what the role it was copied from may do. */
+  copyRole(actor: Actor, input: { name?: unknown; from?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const from = this.role(input.from);
+      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text) VALUES (?, ?, ?) RETURNING id", this.roleName(input.name), from.kind, from.text)!;
+      this.log(actor.name, "role.created", { role: id, from: from.name });
+      return this.role(id);
+    });
+  }
+  /** Changes a role's name or text, or gives a built-in role its original text back. */
+  editRole(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; restore?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const role = this.role(input.id);
+      if (input.restore === true && !role.builtin) throw new BoardError("Only a built-in role has an original text.");
+      if (input.name !== undefined && !role.builtin) this.run("UPDATE roles SET name = ? WHERE id = ?", this.roleName(input.name, role.id), role.id);
+      if (input.restore === true) this.run("UPDATE roles SET text = NULL WHERE id = ?", role.id);
+      else if (input.text !== undefined) {
+        const words = text(input.text, "text");
+        this.run("UPDATE roles SET text = ? WHERE id = ?", role.builtin && words === DEFAULTS[role.kind] ? null : words, role.id);
+      }
+      const now = this.role(role.id);
+      if (now.text !== role.text) this.tellChange(actor, this.seats().filter((s) => s.role_id === role.id).map((s) => s.name));
+      this.log(actor.name, "role.changed", { role: now.name });
+      return now;
+    });
+  }
+  deleteRole(actor: Actor, input: { id?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const role = this.role(input.id);
+      if (role.builtin) throw new BoardError("A built-in role stays. You can change its text.");
+      const users = this.seats().filter((s) => s.role_id === role.id).map((s) => s.name);
+      if (users.length) throw new BoardError(`${users.join(", ")} still has this role. Give them another one first.`);
+      this.run("DELETE FROM roles WHERE id = ?", role.id);
+      this.log(actor.name, "role.deleted", { role: role.name });
+      return { deleted: role.name };
+    });
+  }
+  /** Agents that already joined are told to read their instructions again. */
+  private tellChange(actor: Actor, names: string[]): void {
+    for (const name of names) {
+      if (!this.seat(name).last_seen) continue;
+      this.store(actor, `dm:${[actor.name, name].sort().join("+")}`, "Your instructions or your place in the team changed. Run: me - and follow them from now on.", [name]);
+    }
+  }
+  private bossFor(value: unknown, member?: string): string | null {
+    if (value === undefined || value === null || value === "" || value === "leader") return null;
+    const boss = this.seat(String(value).replace(/^@/, "").toLowerCase());
+    if (boss.role !== "coordinator") throw new BoardError(`${boss.name} is not a coordinator, so nobody can report to it.`);
+    if (member && (boss.name === member || this.teamOf(member).has(boss.name))) throw new BoardError(`${boss.name} is in the team of ${member}.`);
+    return boss.name;
+  }
+  /** Gives a member another role or another boss. */
+  placeSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const seat = this.seat(String(input.name));
+      const role = input.role === undefined ? this.role(seat.role_id) : this.role(input.role);
+      if (role.kind !== "coordinator" && this.under(seat.name).length) throw new BoardError(`${this.under(seat.name).join(", ")} still reports to ${seat.name}.`);
+      const boss = input.reports_to === undefined ? seat.reports_to : this.bossFor(input.reports_to, seat.name);
+      this.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ? WHERE name = ?", role.kind, role.id, boss, seat.name);
+      if (role.id !== seat.role_id || boss !== seat.reports_to) {
+        this.tellChange(actor, [...new Set([seat.name, seat.reports_to, boss])].filter((n) => n !== null));
+        this.log(actor.name, "seat.placed", { seat: seat.name, role: role.name, reports_to: boss ?? "leader" });
+      }
+      return this.seat(seat.name);
+    });
+  }
+
   // ---- seats and login ----
 
   /** Creates a seat, or gives an existing one a new code. A new code locks out the old agent. */
-  openSeat(actor: Actor, input: { name?: unknown; role?: unknown; instructions?: unknown }) {
+  openSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown; instructions?: unknown }) {
     this.lead(actor);
     const name = String(input.name ?? "").replace(/^@/, "").toLowerCase();
     if (!NAME.test(name) || RESERVED.has(name)) throw new BoardError("Use a short name such as dev-a: letters, digits and hyphens.");
@@ -182,7 +342,7 @@ export class Board {
       const code = randomBytes(5).toString("hex").toUpperCase();
       const known = this.get<{ role: Role }>("SELECT role FROM seats WHERE name = ?", name);
       if (known) {
-        if (known.role === "coordinator") this.leader(actor);
+        this.mustDirect(actor, name);
         this.run(
           `UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, cwd = NULL, machine = NULL, last_seen = NULL,
              last_wake = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0, alert = NULL WHERE name = ?`,
@@ -192,14 +352,17 @@ export class Board {
         // Items the old agent was handed but may not have acted on go to the new one.
         this.run("UPDATE inbox SET delivered_at = NULL WHERE recipient = ? AND read_at IS NULL", name);
       } else {
-        const role = String(input.role ?? "dev");
-        if (role !== "coordinator" && role !== "dev" && role !== "pr") throw new BoardError("`role` is coordinator, dev or pr.");
-        if (role === "coordinator") this.leader(actor);
+        const role = this.role(input.role ?? "dev");
+        if (role.kind === "coordinator") this.leader(actor);
+        const boss = this.bossFor(input.reports_to ?? (actor.role === "coordinator" ? actor.name : null));
+        if (actor.role === "coordinator" && boss !== actor.name) this.mustDirect(actor, boss ?? "leader");
         if (this.isChannel(name)) throw new BoardError("A channel has this name. Pick another one.");
         this.run(
-          "INSERT INTO seats (name, role, instructions, code_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO seats (name, role, role_id, reports_to, instructions, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
           name,
-          role,
+          role.kind,
+          role.id,
+          boss,
           optional(input.instructions, "instructions") ?? "",
           hash(code),
           this.now(),
@@ -241,6 +404,7 @@ export class Board {
   setDuty(actor: Actor, input: { seat?: unknown; duty?: unknown }) {
     this.lead(actor);
     const seat = this.seat(String(input.seat ?? "").replace(/^@/, ""));
+    this.mustDirect(actor, seat.name);
     const duty = input.duty;
     if (duty !== "on" && duty !== "off") throw new BoardError("`duty` is on or off.");
     return this.change(() => {
@@ -268,10 +432,12 @@ export class Board {
     const value = String(input.text ?? "").slice(0, 20_000);
     return this.change(() => {
       if (input.seat) {
-        this.run("UPDATE seats SET instructions = ? WHERE name = ?", value, this.seat(String(input.seat)).name);
+        const seat = this.seat(String(input.seat));
+        this.run("UPDATE seats SET instructions = ? WHERE name = ?", value, seat.name);
+        if (value !== seat.instructions) this.tellChange(actor, [seat.name]);
       } else {
         const key = String(input.key);
-        if (!["theme", "role:coordinator", "role:dev", "role:pr"].includes(key)) throw new BoardError("Unknown page.");
+        if (key !== "theme") throw new BoardError("Unknown page.");
         this.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value);
       }
       this.log(actor.name, "instructions.changed", { page: input.seat ?? input.key });
@@ -283,16 +449,21 @@ export class Board {
   briefing(name: string) {
     const seat = this.seat(name);
     const task = this.current(name);
+    const boss = seat.reports_to ?? (seat.role === "coordinator" ? "" : this.top().join(" and "));
+    const own = this.seats().filter((s) => (s.reports_to ?? (this.top().length === 1 ? this.top()[0] : null)) === name && s.name !== name).map((s) => s.name);
+    const fill: Record<string, string> = { name, boss: boss || "the leader", team: own.join(", ") || "nobody yet" };
     return {
       seat: name,
-      role: seat.role,
+      role: seat.role_name,
+      reports_to: fill.boss,
+      your_team: own,
       duty: seat.duty,
       theme: this.setting("theme"),
       rules_for_everyone: this.fileText(RULES_FILE),
       packages: this.fileText(PACKAGES_FILE),
-      role_instructions: this.setting(`role:${seat.role}`),
+      role_instructions: this.role(seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key]!),
       your_instructions: seat.instructions,
-      team: this.seats().map((s) => `${s.name} (${s.role}, ${s.duty} duty)`),
+      team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
       current_task: task ? this.showTask(task.id) : null,
       takeover: task?.saved_at
         ? "This task was already started. Compare the last checkpoint with the real files before you continue, and do not redo finished steps."
@@ -314,7 +485,7 @@ export class Board {
     const told = new Set(to);
     for (const [, name] of body.matchAll(/(?:^|[^\w@])@([a-z][a-z0-9-]*)/g)) if (known.has(name!)) told.add(name!);
     // Whatever the leader says, the coordinator hears it too.
-    if (actor.role === "leader") for (const coordinator of this.names("coordinator")) told.add(coordinator);
+    if (actor.name === "leader") for (const coordinator of this.top()) told.add(coordinator);
     told.delete(actor.name);
     const { id } = this.get<{ id: number }>(
       `INSERT INTO messages (place, sender, text, reply_to, urgent, client_key, created_at)
@@ -344,7 +515,8 @@ export class Board {
       const extra = { urgent, key };
       if (to === "all") {
         this.lead(actor);
-        return this.store(actor, "#general", body, this.seats().map((s) => s.name), extra);
+        const everyone = this.seats().map((s) => s.name).filter((n) => n === actor.name || this.directs(actor, n));
+        return this.store(actor, "#general", body, everyone, extra);
       }
       // A shell reads "#general" as a comment, so the plain name works too.
       if (to.startsWith("#") || this.isChannel(to)) {
@@ -361,7 +533,7 @@ export class Board {
       }
       if (/^T-\d+$/i.test(to)) {
         const task = this.task(ref(to, "T"));
-        const told = [task.owner ?? task.assignee, ...this.names("coordinator")].filter((n) => n !== null);
+        const told = [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)].filter((n) => n !== null);
         return this.store(actor, `task:${task.id}`, body, told, extra);
       }
       const name = to.replace(/^@/, "");
@@ -622,6 +794,7 @@ export class Board {
     return this.change(() => {
       const task = this.task(id);
       if (task.kind === "goal") this.leader(actor);
+      else this.mustLeadTask(actor, task);
       if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${taskRef(id)} is ${task.status}.`);
       const next: Record<string, SQLInputValue> = {};
       if (input.title !== undefined) next.title = text(input.title, "title", 200);
@@ -671,7 +844,7 @@ export class Board {
   private stepsOf(actor: Actor, id: number): TaskRow {
     const task = this.task(id);
     if (task.kind === "goal") throw new BoardError("A goal has tasks, not steps.");
-    if (task.owner !== actor.name) this.lead(actor);
+    if (task.owner !== actor.name) this.mustLeadTask(actor, task);
     if (["submitted", "approved", "done", "cancelled"].includes(task.status)) throw new BoardError(`${taskRef(id)} is ${task.status}.`);
     return task;
   }
@@ -717,6 +890,7 @@ export class Board {
 
   private giveTo(actor: Actor, id: number, who: string): void {
     const seat = this.seat(who.replace(/^@/, ""));
+    if (seat.name !== actor.name) this.mustDirect(actor, seat.name);
     this.run("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", seat.name, this.now(), id);
     this.log(actor.name, "task.assigned", { id: taskRef(id), to: seat.name });
     this.tell(actor, id, `${taskRef(id)} is assigned to @${seat.name}: ${this.task(id).title}`, [seat.name]);
@@ -757,10 +931,10 @@ export class Board {
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
-    const coordinators = () => this.names("coordinator");
     return this.change(() => {
       const task = this.task(id);
       const name = taskRef(id);
+      const coordinators = () => this.leadersOf(task, actor.role === "leader" ? undefined : actor.name);
       if (task.kind === "goal") {
         this.moveGoal(actor, task, input.action, note);
         this.log(actor.name, `task.${String(input.action)}`, { id: name, ...(note ? { note } : {}) });
@@ -768,7 +942,7 @@ export class Board {
       }
       switch (input.action) {
         case "assign":
-          this.lead(actor);
+          this.mustLeadTask(actor, task);
           if (task.status !== "open") throw new BoardError(`${name} is ${task.status}. Reclaim it first.`);
           this.giveTo(actor, id, String(input.to ?? ""));
           break;
@@ -815,8 +989,9 @@ export class Board {
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? "approved" : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
           const into = this.target(task);
-          const pr = good && this.names("pr").length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${into?.branch ? ` It goes into ${into.branch}.` : ""}` : "";
-          this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}${pr}`, [task.owner, ...coordinators(), ...(good ? this.names("pr") : [])]);
+          const authors = good ? this.prFor(task.owner!) : [];
+          const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${into?.branch ? ` It goes into ${into.branch}.` : ""}` : "";
+          this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}${pr}`, [task.owner, ...coordinators(), ...authors]);
           break;
         }
         case "pr": {
@@ -830,6 +1005,7 @@ export class Board {
         case "done": {
           if (actor.role === "dev") throw new BoardError("The PR author, the coordinator or the leader closes tasks. Tick off your own steps with: tick S-3");
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
+          if (actor.role === "coordinator") this.mustLeadTask(actor, task);
           if (task.status !== "approved" && actor.role !== "leader") {
             if (actor.role === "pr" || task.created_by !== actor.name || task.owner === actor.name) {
               throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
@@ -842,13 +1018,13 @@ export class Board {
           break;
         }
         case "reclaim":
-          this.lead(actor);
+          this.mustLeadTask(actor, task);
           if (!task.owner || ["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
           this.set(id, "open", { owner: null, assignee: null });
           this.tell(actor, id, `${name} was taken back from @${task.owner}. Stop work on it. ${note ?? ""}`, [task.owner]);
           break;
         case "cancel":
-          this.lead(actor);
+          this.mustLeadTask(actor, task);
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
           this.set(id, "cancelled");
           this.tell(actor, id, `${name} is cancelled. ${note ?? ""}`, [task.owner ?? task.assignee]);
@@ -873,6 +1049,7 @@ export class Board {
     switch (action) {
       case "submit":
         this.lead(actor);
+        if (actor.role === "coordinator" && this.seat(actor.name).reports_to) throw new BoardError(`Tell ${this.seat(actor.name).reports_to}: they report on goals to the leader.`);
         finished();
         if (!note) throw new BoardError("Say what was reached and how you checked it: --note \"...\".");
         this.set(goal.id, "submitted", { evidence: note });
@@ -918,7 +1095,7 @@ export class Board {
         ...(input.branch ? { branch: branchName(String(input.branch)) } : {}),
       });
       this.run("UPDATE seats SET work_wakes = 0 WHERE name = ?", actor.name);
-      if (blocker && task.status !== "blocked") this.tell(actor, id, `${taskRef(id)} is blocked: ${blocker}`, this.names("coordinator"));
+      if (blocker && task.status !== "blocked") this.tell(actor, id, `${taskRef(id)} is blocked: ${blocker}`, this.leadersOf(task));
       this.log(actor.name, "task.saved", { id: taskRef(id), done, next, ...(blocker ? { blocker } : {}) });
       return { saved: taskRef(id), messages: this.take(actor.name) };
     });
@@ -1051,7 +1228,7 @@ export class Board {
     const id = ref(input.id, "T");
     return this.change(() => {
       const task = this.task(id);
-      if (task.owner !== actor.name) this.lead(actor);
+      if (task.owner !== actor.name) this.mustLeadTask(actor, task);
       const path = input.remove === true ? cleanPath(input.path) : this.attachTo(id, input.path);
       if (input.remove === true) this.run("DELETE FROM attachments WHERE task_id = ? AND path = ?", id, path);
       this.log(actor.name, input.remove === true ? "task.detached" : "task.attached", { id: taskRef(id), path });
@@ -1080,7 +1257,7 @@ export class Board {
     this.change(() => {
       this.run("UPDATE seats SET alert = ? WHERE name = ?", alert, name);
       this.log("board", "alert", { seat: name, alert });
-      const to = ["leader", ...this.names("coordinator").filter((n) => n !== name)];
+      const to = ["leader", ...this.bosses(name)];
       this.store({ name: "board", role: "leader" }, "#alerts", `${name}: ${alert}. ${advice}`, to);
     });
   }
@@ -1096,7 +1273,7 @@ export class Board {
         this.run("UPDATE tasks SET quiet_alert = 1 WHERE id = ?", task.id);
         this.store({ name: "board", role: "leader" }, "#alerts", `${taskRef(task.id)} (${task.owner}) has no saved progress for 45 minutes.`, [
           "leader",
-          ...this.names("coordinator"),
+          ...this.leadersOf(task),
         ]);
       });
     }

@@ -84,6 +84,7 @@ test("a code works once and a new code locks out the old agent", () => {
   assert.throws(() => board.login(""), /not joined/);
   assert.throws(() => board.openSeat(a, { name: "dev-d" }), /Only the coordinator/);
   assert.throws(() => board.openSeat(lead, { name: "boss", role: "coordinator" }), /Only the leader/);
+  assert.throws(() => board.openSeat(lead, { name: "x", role: "boss" }), /Roles: Coordinator, Dev, PR author/);
   assert.throws(() => board.openSeat(lead, { name: "leader" }), /short name/);
 });
 
@@ -428,13 +429,67 @@ test("a database from before goals and files is upgraded and keeps its data", ()
   const old = new DatabaseSync(file);
   old.exec(UPGRADES[0]!);
   old.exec(`PRAGMA user_version = 1;
-    INSERT INTO tasks (title, body, created_by, created_at, updated_at) VALUES ('Old', 'x', 'leader', 1, 1)`);
+    INSERT INTO tasks (title, body, created_by, created_at, updated_at) VALUES ('Old', 'x', 'leader', 1, 1);
+    INSERT INTO seats (name, role, created_at) VALUES ('pr-1', 'pr', 1);
+    INSERT INTO settings VALUES ('role:pr', 'Be kind.')`);
   old.close();
   for (let round = 0; round < 2; round++) {
     const db = openDatabase(file);
     const board = new Board(db);
     assert.deepEqual([board.showTask(1).title, board.showTask(1).kind, board.files().length], ["Old", "task", 2]);
+    assert.deepEqual([board.seat("pr-1").role_name, board.briefing("pr-1").role_instructions], ["PR author", "Be kind."]);
     db.close();
   }
   rmSync(folder, { recursive: true, force: true });
+});
+
+test("a role can be copied, changed, restored and deleted", () => {
+  const { board, lead, a } = setup();
+  assert.throws(() => board.copyRole(lead, { name: "x", from: "dev" }), /Only the leader/);
+  const mine = board.copyRole(LEADER, { name: "Team coord", from: "coordinator" });
+  assert.deepEqual([mine.kind, mine.builtin, mine.text], ["coordinator", false, board.roles()[0]!.text]);
+  for (const name of ["team COORD", "Dev", "pr", "7"]) assert.throws(() => board.copyRole(LEADER, { name, from: "dev" }), /Another role/);
+  board.editRole(LEADER, { id: mine.id, name: "Squad lead", text: "You are {name} and report to {boss}. Team: {team}." });
+  assert.throws(() => board.editRole(LEADER, { id: mine.id, restore: true }), /built-in/);
+  board.openSeat(LEADER, { name: "red", role: "squad lead", reports_to: "lead" });
+  board.openSeat(LEADER, { name: "red-1", reports_to: "red" });
+  assert.equal(board.briefing("red").role_instructions, "You are red and report to lead. Team: red-1.");
+  assert.throws(() => board.deleteRole(LEADER, { id: mine.id }), /red still has/);
+  assert.throws(() => board.deleteRole(LEADER, { id: "dev" }), /built-in/);
+  board.inbox(a);
+  board.editRole(LEADER, { id: "dev", text: "Short." });
+  assert.equal(board.roles()[1]!.changed, true);
+  assert.match(texts(board.inbox(a).messages).at(-1)!, /Run: me/);
+  assert.equal(board.briefing("dev-a").role_instructions, "Short.");
+  board.editRole(LEADER, { id: "dev", restore: true });
+  assert.match(board.briefing("dev-a").role_instructions, /You are dev-a, a developer\. You report to lead/);
+  assert.equal(board.roles()[1]!.changed, false);
+});
+
+test("a team coordinator directs its own team only, and hears only about it", () => {
+  const { board, enter, lead, a } = setup();
+  const red = enter("red", "coordinator");
+  board.placeSeat(LEADER, { name: "red", reports_to: "lead" });
+  const { code } = board.openSeat(red, { name: "red-1" });
+  const dev = board.login(board.join({ code }).token);
+  assert.equal(board.seat("red-1").reports_to, "red");
+  assert.throws(() => board.setDuty(red, { seat: "dev-a", duty: "off" }), /not in your team/);
+  assert.throws(() => board.openSeat(red, { name: "dev-a" }), /not in your team/);
+  assert.throws(() => board.openSeat(red, { name: "new", reports_to: "lead" }), /not in your team/);
+  assert.throws(() => board.placeSeat(LEADER, { name: "lead", reports_to: "red" }), /in the team of lead/);
+  assert.throws(() => board.placeSeat(LEADER, { name: "red", role: "dev" }), /still reports to red/);
+  assert.throws(() => board.placeSeat(LEADER, { name: "red-1", reports_to: "dev-a" }), /not a coordinator/);
+  board.createTask(lead, { title: "Other", body: "x", assignee: "dev-a" });
+  board.createTask(red, { title: "Ours", body: "x", assignee: "red-1" });
+  assert.throws(() => board.createTask(red, { title: "x", body: "x", assignee: "dev-a" }), /not in your team/);
+  assert.throws(() => board.update(red, { id: "T-1", action: "cancel" }), /another team/);
+  for (const who of [lead, red]) while (board.inbox(who).messages.length);
+  board.update(dev, { id: "T-2", action: "claim" });
+  assert.deepEqual([board.waiting("red"), board.waiting("lead")], [1, 0]);
+  board.update(a, { id: "T-1", action: "claim" });
+  assert.deepEqual([board.waiting("red"), board.waiting("lead")], [1, 1]);
+  board.raise("red-1", "it is stuck", "Look.");
+  assert.deepEqual([board.waiting("red"), board.waiting("lead")], [2, 1]);
+  assert.equal(board.setDuty(lead, { seat: "red-1", duty: "off" }).duty, "off");
+  assert.equal(board.openSeat(lead, { name: "red" }).replaced, true);
 });

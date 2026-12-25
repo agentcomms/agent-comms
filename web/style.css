@@ -194,6 +194,8 @@ legend { font-weight: 500; padding: 0 4px; }
 .editor { display: flex; flex-direction: column; gap: 10px; }
 .editor textarea { flex: 1; min-height: 120px; resize: none; font: 13px/1.55 "Cascadia Mono", Consolas, monospace; }
 .picture { max-width: 100%; justify-self: start; border-radius: 8px; }
+.editor textarea.words { font: inherit; }
+.deep-1 { padding-left: 24px; } .deep-2 { padding-left: 40px; } .deep-3 { padding-left: 56px; } .deep-4 { padding-left: 72px; }
 .tall { min-height: 200px; }
 
 /* Team */

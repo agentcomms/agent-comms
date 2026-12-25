@@ -138,7 +138,6 @@ const openAlert = (n) => act(async () => {
 
 // ---- shared pieces ----
 
-const ROLES = { coordinator: "Coordinator", dev: "Dev", pr: "PR author" };
 const placeName = (id) =>
   id.startsWith("task:") ? `T-${id.slice(5)}` : id.startsWith("dm:") ? id.slice(3).split("+").filter((name) => name !== "leader").join(" and ") : id;
 const directPlace = (name) => `dm:${["leader", name].sort().join("+")}`;
@@ -522,11 +521,11 @@ function taskParts(t) {
 
 // ---- team ----
 
-const PAGES = {
-  theme: ["What the team is working on", "Project", "The project, the goal, and files to read first"],
-  "role:coordinator": ["How the coordinator works", "Coordinator", "For example: ask me before you start more than two devs"],
-  "role:dev": ["How every dev works", "Devs", "For example: run the tests before you hand in work"],
-  "role:pr": ["How the PR author works", "PR author", "For example: one pull request per task"],
+const PROJECT = ["What the team is working on", "The project, the goal, and files to read first"];
+const MAY = {
+  coordinator: "Can direct a team: add members, give out tasks and close them",
+  dev: "Can take tasks and hand in work",
+  pr: "Can take tasks, open pull requests and close merged tasks",
 };
 const RULES = "everyone/AGENTS.md";
 const PACKAGES = "everyone/packages.md";
@@ -540,35 +539,101 @@ const teamPage = (page) => go("team", () => { team.page = page; });
 const ready = () => state.seats.some((s) => s.role === "coordinator" && s.last_seen);
 const addSeat = (name, role) => act(async () => { showBrief(await call("seat", { name, role })); await refresh(); });
 
+/** Members in the order of the team tree, with how deep each one is. */
+function tree() {
+  const top = state.seats.filter((s) => s.role === "coordinator" && !s.reports_to);
+  // With one coordinator on top, whoever has no boss belongs to it.
+  const boss = (s) => s.reports_to ?? (top.length === 1 && s !== top[0] ? top[0].name : null);
+  const below = (name, depth) => state.seats.filter((s) => boss(s) === name).flatMap((s) => [{ seat: s, depth, boss: boss(s) }, ...below(s.name, depth + 1)]);
+  return below(null, 0);
+}
 function teamSide() {
   return list("team",
-    [maker("Add member", addMember, ready())],
-    group("", [item("Everyone", team.page === "all", teamPage("all"), { after: count(state.seats.filter((s) => s.alert).length, true) })]),
-    group("Members", state.seats.map((s) => item(s.name, team.page === s.name, teamPage(s.name), { before: dot(s) }))),
-    group("Instructions", [
-      ...Object.entries(PAGES).map(([key, [, short]]) => item(short, team.page === key, teamPage(key))),
-      item("Rules for everyone", false, openFile(RULES)),
-      item("Packages to install", false, openFile(PACKAGES))]));
+    [maker("Add member", addMember, ready()), maker("New role", () => newRole())],
+    group("Members", [item("Everyone", team.page === "all", teamPage("all"), { after: count(state.seats.filter((s) => s.alert).length, true) }),
+      ...tree().map(({ seat, depth }) => {
+        const node = item(seat.name, team.page === seat.name, teamPage(seat.name), { before: dot(seat) });
+        node.classList.add(`deep-${Math.min(depth, 4)}`);
+        return node;
+      })]),
+    group("Roles", state.roles.map((r) => item(r.name, team.page === `role ${r.id}`, teamPage(`role ${r.id}`), { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))),
+    group("For everyone", [item("Project", team.page === "project", teamPage("project")), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]));
 }
+const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
+const bossField = (id, seat) => {
+  const options = coordinators().filter((n) => n !== seat?.name);
+  return select(id, ["", ...options], { "": "You, the leader" }, seat ? seat.reports_to ?? "" : options[0] ?? "");
+};
+const roleField = (id, chosen) => select(id, state.roles.map((r) => String(r.id)), Object.fromEntries(state.roles.map((r) => [r.id, r.name])), String(chosen));
 function addMember() {
   const name = el("input", { required: true, maxLength: 31, placeholder: "dev-a" });
-  const role = select("s-role", ["dev", "pr", "coordinator"], ROLES);
+  const role = roleField("s-role", 2);
+  const boss = bossField("s-boss");
   let opened;
-  form("Add a team member", "Add", async () => { opened = await call("seat", { name: name.value.trim(), role: role.value }); }, el("p", { className: "muted", textContent: "The coordinator can do this too. Just ask it." }), label("Name", name), label("Role", role))
+  form("Add a team member", "Add", async () => { opened = await call("seat", { name: name.value.trim(), role: role.value, reports_to: boss.value }); },
+    el("p", { className: "muted", textContent: "A coordinator can add devs to its own team too. Just ask it." }),
+    label("Name", name), label("Role", role, "Make your own with New role."), label("Reports to", boss))
     .addEventListener("close", () => { if (opened) showBrief(opened); });
 }
+function newRole(from = state.roles[0].id) {
+  const name = el("input", { required: true, maxLength: 40, placeholder: "Team coord" });
+  const source = roleField("r-from", from);
+  const may = el("p", { className: "muted" });
+  const explain = () => { may.textContent = `${MAY[state.roles.find((r) => String(r.id) === source.value).kind]}.`; };
+  source.onchange = explain;
+  explain();
+  form("New role", "Create role", async () => {
+    const role = await call("role_copy", { name: name.value, from: source.value });
+    await teamPage(`role ${role.id}`)();
+  }, label("Name", name), label("Copy from", source, "You can change the text next. The role may do the same as the one you copy."), may);
+}
+function rolePage(role) {
+  const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
+  const save = act(async () => {
+    await call("role_edit", { id: role.id, text: $("r-text").value, ...(role.builtin ? {} : { name: $("r-name").value }) });
+    for (const id of ["r-text", "r-name"]) if ($(id)) $(id).dataset.original = $(id).value;
+    say("Saved. Members with this role are told.");
+    await refresh();
+  });
+  return [heading(role.name, `${MAY[role.kind]}. ${users.length ? `Used by ${users.join(", ")}` : "Nobody has this role yet"}.`),
+    el("form", { className: "body editor", onsubmit: save },
+      role.builtin ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
+      field("textarea", "r-text", role.text, { "aria-label": "Instructions", required: true, className: "words" }),
+      el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member." }),
+      el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
+        el("button", { type: "button", textContent: "Copy to a new role", onclick: () => newRole(role.id) }),
+        role.changed ? el("button", { type: "button", textContent: "Restore default", onclick: act(async () => {
+          if (!confirm(`Replace your text for ${role.name} with the built-in one?`)) return;
+          await call("role_edit", { id: role.id, restore: true });
+          clear("r-text");
+          await refresh();
+        }) }) : null,
+        role.builtin ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
+          if (!confirm(`Delete the role ${role.name}?`)) return;
+          await call("role_delete", { id: role.id });
+          team.page = "all";
+          await refresh();
+        }) })))];
+}
 function teamMain() {
-  const page = PAGES[team.page];
-  if (page) return [heading(page[0], "Only you can change this. Agents get it when they join."), instructions(team.page, page[2], state.pages[team.page], (text) => call("instructions", { key: team.page, text }))];
+  if (team.page === "project") return [heading(PROJECT[0], "Agents get this when they join."), instructions("project", PROJECT[1], state.theme, (text) => call("instructions", { key: "theme", text }))];
+  const role = state.roles.find((r) => team.page === `role ${r.id}`);
+  if (role) return rolePage(role);
   const seat = state.seats.find((s) => s.name === team.page);
-  if (seat) return [heading(seat.name, ROLES[seat.role]), el("div", { className: "body stack", "data-scroll": "team" }, seatCard(seat),
-    el("h2", { textContent: `Instructions only for ${seat.name}` }), instructions(`i-${seat.name}`, "What this member is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })))];
+  if (seat) return [heading(seat.name, seat.role_name), el("div", { className: "body stack", "data-scroll": "team" }, seatCard(seat),
+    el("form", { className: "panel", onsubmit: act(async () => {
+      await call("seat_place", { name: seat.name, role: $("m-role").value, reports_to: $("m-boss").value });
+      for (const id of ["m-role", "m-boss"]) $(id).dataset.original = $(id).value;
+      say("Saved.");
+      await refresh();
+    }) }, label("Role", roleField("m-role", seat.role_id)), label("Reports to", bossField("m-boss", seat)), el("div", {}, el("button", { textContent: "Save" }))),
+    el("h2", { textContent: `Extra instructions only for ${seat.name}` }), instructions(`i-${seat.name}`, "What this member is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })))];
   if (!ready()) return [heading("Set up your team", "Three steps, then the coordinator takes over"), el("div", { className: "body", "data-scroll": "team" }, setup())];
   const everyone = (duty) => act(async () => { for (const s of state.seats) await call("duty", { seat: s.name, duty }); });
   return [
     heading("Everyone", `${state.seats.filter((s) => s.duty === "on" && s.last_seen).length} of ${state.seats.length} on duty`,
       el("button", { textContent: "Start all", onclick: everyone("on") }), el("button", { textContent: "Stop all", onclick: everyone("off") })),
-    el("div", { className: "body", "data-scroll": "team" }, el("div", { className: "seats" }, ...state.seats.map(seatCard)))];
+    el("div", { className: "body", "data-scroll": "team" }, el("div", { className: "seats" }, ...tree().map(({ seat: s, boss }) => seatCard(s, boss))))];
 }
 function instructions(id, hint, value, save) {
   return el("form", { className: "body stack", onsubmit: act(async () => {
@@ -578,9 +643,9 @@ function instructions(id, hint, value, save) {
     await refresh();
   }) }, field("textarea", `p-${id}`, value, { "aria-label": hint, placeholder: hint, className: "tall" }), el("div", {}, el("button", { className: "main", textContent: "Save" })));
 }
-function seatCard(seat) {
+function seatCard(seat, boss = seat.reports_to) {
   return el("section", { className: `panel ${seat.alert ? "bad-edge" : ""}` },
-    el("div", { className: "row nowrap" }, avatar(seat.name), el("div", {}, el("h2", { textContent: seat.name }), el("p", { className: "muted", textContent: ROLES[seat.role] }))),
+    el("div", { className: "row nowrap" }, avatar(seat.name), el("div", {}, el("h2", { textContent: seat.name }), el("p", { className: "muted", textContent: `${seat.role_name}${boss ? `, reports to ${boss}` : ""}` }))),
     el("div", {},
       el("p", { className: `condition ${seat.alert ? "bad" : ""}` }, dot(seat), el("span", {}, ...rich(condition(seat)))),
       el("p", { className: "muted", textContent: seat.last_seen ? `Last seen ${time(seat.last_seen)}${seat.unread ? `, ${seat.unread} unread` : ""}` : "Start an agent with its text" }),
@@ -595,15 +660,15 @@ function seatCard(seat) {
 function setup() {
   const coordinator = state.seats.find((s) => s.role === "coordinator");
   return el("ol", { className: "steps" },
-    el("li", { className: state.pages.theme ? "ok" : "" },
+    el("li", { className: state.theme ? "ok" : "" },
       el("h2", { textContent: "Say what the team is working on" }),
       el("form", { className: "stack", onsubmit: act(async () => { await call("instructions", { key: "theme", text: $("p-setup").value }); $("p-setup").dataset.original = $("p-setup").value; say("Saved."); await refresh(); }) },
-        field("textarea", "p-setup", state.pages.theme, { "aria-label": PAGES.theme[0], placeholder: PAGES.theme[2] }),
-        el("div", {}, el("button", { className: state.pages.theme ? "" : "main", textContent: "Save" })))),
+        field("textarea", "p-setup", state.theme, { "aria-label": PROJECT[0], placeholder: PROJECT[1] }),
+        el("div", {}, el("button", { className: state.theme ? "" : "main", textContent: "Save" })))),
     el("li", {},
       el("h2", { textContent: "Add the coordinator" }),
       el("p", { className: "muted", textContent: coordinator ? "Its text is ready to paste. If you lost it, get a new one: the old code then stops working." : "It splits up the work and directs the other agents. You talk to it." }),
-      el("div", {}, el("button", { className: coordinator || !state.pages.theme ? "" : "main", textContent: coordinator ? "Get a new text" : "Add coordinator", onclick: addSeat(coordinator?.name ?? "coordinator", "coordinator") }))),
+      el("div", {}, el("button", { className: coordinator || !state.theme ? "" : "main", textContent: coordinator ? "Get a new text" : "Add coordinator", onclick: addSeat(coordinator?.name ?? "coordinator", "coordinator") }))),
     el("li", {},
       el("h2", { textContent: "Paste the text into a new T3 Code chat" }),
       el("p", { className: "muted", textContent: "This page changes by itself when the coordinator has joined." })));

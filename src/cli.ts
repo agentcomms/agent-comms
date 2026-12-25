@@ -39,7 +39,8 @@ Coordinator:
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
   done T-3 --note "..."     close a task you created
   assign T-3 --to dev-a     reclaim T-3     cancel T-3
-  seat NAME [--role dev|pr] [--instructions "..."]    create a seat, or give it to a new agent
+  seat NAME [--role ROLE] [--under NAME] [--instructions "..."]    create a seat, or give it to a new agent
+  roles                     list the roles; the leader makes them
   duty NAME on|off          post all "text" [--urgent]     channel NAME ["topic"]
 Leader:
   open                      print the link to the web page
@@ -59,6 +60,7 @@ const options = {
   body: { type: "string" },
   to: { type: "string" },
   role: { type: "string" },
+  under: { type: "string" },
   instructions: { type: "string" },
   branch: { type: "string" },
   goal: { type: "string" },
@@ -215,8 +217,9 @@ async function run(): Promise<unknown> {
       return act("step", { id: first, title: second });
     case "tick":
       return act("tick", { id: first, done: !flags.undo });
+    case "roles":
     case "files":
-      return act("files");
+      return act(command);
     case "attach":
       return act("attach", { id: first, path: second, remove: flags.undo });
     case "pull": {
@@ -231,7 +234,7 @@ async function run(): Promise<unknown> {
       return { ...result, notice };
     }
     case "seat": {
-      const answer = await act("seat", { name: first, role: flags.role, instructions: words(flags.instructions) });
+      const answer = await act("seat", { name: first, role: flags.role, reports_to: flags.under, instructions: words(flags.instructions) });
       return answer.result.brief;
     }
     case "duty":
