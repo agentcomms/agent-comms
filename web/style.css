@@ -448,3 +448,15 @@ dialog > * + * { margin-top: 14px; }
   .overview { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
   .overview > * { flex: none; }
 }
+/* A long file name must not make the task wider than its window. */
+.task-body > *, .task-body section, .task-body .row, .task-body label { min-width: 0; }
+.task-body select { flex: 1 1 0; min-width: 0; width: 100%; }
+.task-body .row > button { flex: none; }
+.task-body .row > button.cut { flex: 0 1 auto; }
+.task-body input[type="file"] { min-width: 0; max-width: 100%; }
+/* Between a phone and a wide window the bar gives up what matters least first. */
+@media (min-width: 761px) and (max-width: 1060px) {
+  .brand span, #overview { display: none; }
+  .views { flex: 0 1 auto; min-width: 0; scrollbar-width: none; }
+}
+@media (min-width: 761px) and (max-width: 920px) { .views .tab .tool, #arrange { display: none; } }
