@@ -1138,7 +1138,7 @@ test("the coordinator is woken when its developers have nothing to do, and less 
   assert.equal(asked(), null, "asked a moment ago");
   pass(5);
   assert.match(asked()!, /no assigned work/, "it neither gave work nor reported");
-  const report = (as: string) => board.report(lead, { as, note: "Nothing goes on." });
+  const report = (as: string, looked?: string) => board.report(lead, { as, note: "Nothing goes on.", looked });
   assert.throws(() => report("complete"), /Not everything is finished: T-1/);
   assert.throws(() => report("blocked"), /T-1 can start/);
   assert.throws(() => board.report({ name: "dev-a", role: "dev" }, { as: "blocked", note: "x" }), /Only the coordinator/);
@@ -1147,11 +1147,12 @@ test("the coordinator is woken when its developers have nothing to do, and less 
   pass(1);
   assert.match(asked()!, /^dev-a and dev-b have no assigned work/, "something changed, so it is asked soon again");
   assert.throws(() => report("waiting"), /sees nothing to wait for/);
-  report("blocked");
-  assert.match(texts(board.inbox(LEADER).messages).join(), /Everything is blocked: Nothing goes on/);
-  pass(300);
+  assert.throws(() => report("blocked"), /dev-a and dev-b have nothing to do.*--looked/);
+  report("blocked", "The whole shop. It is all built.");
+  assert.match(texts(board.inbox(LEADER).messages).join(), /Everything is blocked: Nothing goes on\.\n\nLooked for other work: The whole shop/);
+  pass(55);
   assert.equal(asked(), null, "it said that there is none");
-  pass(100);
+  pass(10);
   assert.match(asked()!, /You reported that there is no more to do now/, "it looks again now and then");
   const add = (title: string) => board.createTask(lead, { title, body: "Do it.", summary: "It helps." });
   for (const title of ["Doors", "Seats", "Lamps"]) add(title);

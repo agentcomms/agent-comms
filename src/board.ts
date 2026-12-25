@@ -139,8 +139,8 @@ const historyFolder = (name: string) => `agents/${name}/history`;
 /** From here on an agent is asked to tidy its memory, well before a part of it is left out. */
 const TIDY = { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
 const QUIET_MS = 45 * 60_000;
-/** How long too few tasks may be lined up before the coordinator is asked for more: the first time, again while a developer stands still, and after it said that there are none now. Something that opens up wakes it before that. */
-const IDLE = { first: 20_000, again: 5 * 60_000, reported: 6 * 60 * 60_000 };
+/** How long too few tasks may be lined up before the coordinator is asked for more: the first time, again while a developer stands still, and after it said that there are none now, with developers standing still or not. Something that opens up wakes it before that. */
+const IDLE = { first: 20_000, again: 5 * 60_000, free: 60 * 60_000, reported: 6 * 60 * 60_000 };
 
 function text(value: unknown, field: string, max = 20_000): string {
   if (typeof value !== "string" || value.trim() === "") throw new BoardError(`\`${field}\` is required.`);
@@ -1030,11 +1030,13 @@ export class Board {
     return { path, version };
   }
   /** The coordinator passes the work back to the leader. Only when all of it is complete, or when there is nothing left that anybody could do. */
-  report(actor: Actor, input: { as?: unknown; note?: unknown }) {
+  report(actor: Actor, input: { as?: unknown; note?: unknown; looked?: unknown }) {
     if (actor.role !== "coordinator" || this.seat(actor.name).reports_to) throw new BoardError("Only the coordinator at the top reports to the leader. Tell yours.");
     if (!["complete", "blocked", "waiting"].includes(String(input.as))) throw new BoardError("Say which: report complete \"what was reached\", report blocked \"what stops everything, and what you need\", or report waiting \"what must happen before there is new work\".");
     const why = text(input.note, "note");
     brief(actor, why, BRIEF.comment);
+    const looked = optional(input.looked, "looked");
+    if (looked) brief(actor, looked, BRIEF.comment);
     const tasks = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id");
     const list = (which: TaskRow[]) => which.map((t) => taskRef(t.id)).join(", ");
     if (input.as === "complete") {
@@ -1049,13 +1051,23 @@ export class Board {
       if (input.as === "blocked" && going.length) throw new BoardError(`Not everything is blocked: ${list(going)} goes on.`);
       const ready = tasks.filter((t) => t.status === "open" && !this.obstacles(t).length);
       if (input.as === "blocked" && ready.length) throw new BoardError(`Not everything is blocked: ${list(ready)} can start.`);
+      const free = this.standingStill(actor.name);
+      // Waiting for one thing is no reason for others to do nothing.
+      if (free.length && !looked) {
+        throw new BoardError(`${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do. That some tasks wait does not stop other work. Read the project again, look for new work in all of it, and create those tasks. Only if you find none that can start now: report ${input.as} "..." --looked "where you looked, what you found, and why none of it can start".`);
+      }
     }
     return this.change(() => {
-      this.log(actor.name, "work.reported", { seat: actor.name, as: input.as, note: why });
+      this.log(actor.name, "work.reported", { seat: actor.name, as: input.as, note: why, ...(looked ? { looked } : {}) });
       // This is only for the board, which then leaves the coordinator alone until something changes.
       if (input.as === "waiting") return { waiting: true };
-      return this.store(actor, `dm:${["leader", actor.name].sort().join("+")}`, `${input.as === "complete" ? "The work is complete" : "Everything is blocked"}: ${why}`, ["leader"]);
+      return this.store(actor, `dm:${["leader", actor.name].sort().join("+")}`, `${input.as === "complete" ? "The work is complete" : "Everything is blocked"}: ${why}${looked ? `\n\nLooked for other work: ${looked}` : ""}`, ["leader"]);
     });
+  }
+  /** The developers of a coordinator that have nothing to do, and get none of the tasks that wait for anybody. */
+  private standingStill(name: string): string[] {
+    const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL").filter((t) => !this.obstacles(t).length);
+    return this.seats().filter((s) => s.role === "dev" && s.vm && s.thread_id && s.duty !== "off" && !s.alert && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.ready(s.name)).map((s) => s.name).slice(open.length);
   }
   /** When something last changed that can make new work possible. */
   private lastChange(): number {
@@ -1064,7 +1076,9 @@ export class Board {
   }
   /** Why a coordinator sleeps long, or null when it does not. It ends as soon as something opens up. */
   resting(name: string): string | null {
-    return this.get<{ note: string }>("SELECT json_extract(detail, '$.note') note FROM events WHERE kind = 'work.reported' AND at >= ? AND actor = ? ORDER BY seq DESC LIMIT 1", this.lastChange(), name)?.note ?? null;
+    const report = this.get<{ note: string; looked: string | null }>("SELECT json_extract(detail, '$.note') note, json_extract(detail, '$.looked') looked FROM events WHERE kind = 'work.reported' AND at >= ? AND actor = ? ORDER BY seq DESC LIMIT 1", this.lastChange(), name);
+    // A report from when everybody had work does not hold once somebody has none.
+    return report && (report.looked || !this.standingStill(name).length) ? report.note : null;
   }
   /** Wakes the coordinator when fewer tasks are lined up than it has developers. While one of them stands still, it asks until there is work or a report that there is none. */
   askForWork(): void {
@@ -1078,14 +1092,13 @@ export class Board {
       const team = seats.filter((s) => s.role === "dev" && this.bosses(s.name).includes(name)).map((s) => s.name);
       const lined = ready.filter((t) => !t.assignee || team.includes(t.assignee));
       if (!team.length || lined.length >= team.length) continue;
-      // Who stands still, and gets none of the tasks that wait for anybody.
-      const free = team.filter((dev) => !this.current(dev) && !this.ready(dev)).slice(lined.filter((t) => !t.assignee).length);
+      const free = this.standingStill(name);
       const changed = this.lastChange();
       const asked = this.get<{ n: number; at: number | null }>("SELECT count(*) n, max(at) at FROM events WHERE kind = 'work.wanted' AND at > ? AND json_extract(detail, '$.seat') = ? AND json_extract(detail, '$.free') >= ?", changed, name, free.length)!;
       const reported = this.resting(name);
       // Nobody stands still yet, so once is enough.
       if (asked.n && !reported && !free.length) continue;
-      if (this.now() - Math.max(changed, asked.at ?? 0) < (reported ? IDLE.reported : asked.n ? IDLE.again : IDLE.first)) continue;
+      if (this.now() - Math.max(changed, asked.at ?? 0) < (reported ? (free.length ? IDLE.free : IDLE.reported) : asked.n ? IDLE.again : IDLE.first)) continue;
       const list = (which: TaskRow[]) => which.map((t) => taskRef(t.id)).join(", ");
       const [over, blocked] = [tasks.filter((t) => t.status === "approved" && !t.branch && !t.commit_id && !t.link), tasks.filter((t) => t.blocked_by === name)];
       this.change(() => {
@@ -1095,7 +1108,8 @@ export class Board {
           `Line up at least ${team.length} tasks that bring the goal or project closer and can start now. Leave out --to: the board gives each one to the next developer who is free. Only new work counts. Reviewing what others made, or what is already checked, does not.`,
           over.length ? `${list(over)} is approved and has no code, so finish it with done.` : "",
           blocked.length ? `You blocked ${list(blocked)}. Decide yourself what you can. If somebody else is already doing the same work, let the task wait for theirs instead of asking: unblock it, then need T-3 --link URL --until rejected.` : "",
-          reported ? "You reported that there is no more to do now. If that is still so, end your turn."
+          free.length ? "Tasks that wait, such as for a merge, are no reason to stop: look for other work in all of the project." : "",
+          reported ? "You reported that there is no more to do now. Look again. If that is still so, end your turn."
             : 'Is there no more to do now? Then say which: report complete "what was reached", report blocked "what stops everything, and what you need", or report waiting "what must happen before there is new work". Then the board lets you sleep until something opens up.',
         ].filter(Boolean).join("\n\n"), [name]);
       });

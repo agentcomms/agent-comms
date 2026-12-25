@@ -56,6 +56,7 @@ Coordinator:
   report complete "..."     pass the work back to the leader: all of it is finished
   report blocked "..."      or nobody can go on with anything: what stops it, and what you need
   report waiting "..."      or there is new work only after something: what. The board wakes you when it happens
+                            While a developer has nothing to do, blocked and waiting need --looked "where you looked for other work, and why none can start"
   done T-3 --note "..."     close a task you created
   close T-3 --as already-done --note "where you saw it"    nobody has to work on it; or --as not-possible, or --as not-needed
   reopen T-3                a task that was closed that way
@@ -83,6 +84,7 @@ const options = {
   blocker: { type: "string" },
   commit: { type: "string" },
   note: { type: "string" },
+  looked: { type: "string" },
   link: { type: "string" },
   until: { type: "string" },
   body: { type: "string" },
@@ -204,7 +206,7 @@ async function run(): Promise<unknown> {
     case "save":
       return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
     case "report":
-      return act("report", { as: first, note: words(second) });
+      return act("report", { as: first, note: words(second), looked: words(flags.looked) });
     case "note":
       return act("note", { text: words(first) });
     case "submit": {
