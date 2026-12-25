@@ -149,6 +149,11 @@ function brief(actor: Actor, words: string | null, max: number): void {
   if (!words || words.length <= max || actor.role === "leader") return;
   throw new BoardError(`Too long for a task: ${words.length} characters, and ${max} is the most. Start with the answer. Say only what is new, in plain words. Put details in a shared file with put, and name it.`);
 }
+/** A longer message from an agent that the leader reads needs paragraphs. */
+function paragraphs(actor: Actor, words: string): void {
+  if (actor.role === "leader" || !words.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).some((part) => part.length > 350)) return;
+  throw new BoardError("Hard to read: one paragraph is over 350 characters. Put an empty line between two thoughts, and use a list for three or more things. Send it from a file or with - to keep the lines.");
+}
 /** What was added to and removed from a text, by sentence. */
 function difference(before: string, after: string): string {
   const parts = (value: string) => value.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
@@ -1120,17 +1125,20 @@ export class Board {
         const parent = this.message(ref(to, "M"));
         this.mustWrite(actor, parent.place);
         if (parent.place.startsWith("task:")) brief(actor, body, BRIEF.comment);
+        if (/^task:|\bleader\b/.test(parent.place)) paragraphs(actor, body);
         const pair = parent.place.startsWith("dm:") ? parent.place.slice(3).split("+") : [];
         return this.store(actor, parent.place, body, [parent.sender, ...pair], { ...extra, reply_to: parent.id });
       }
       if (/^T-\d+$/i.test(to)) {
         brief(actor, body, BRIEF.comment);
+        paragraphs(actor, body);
         const task = this.task(ref(to, "T"));
         const told = [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)].filter((n) => n !== null);
         return this.store(actor, `task:${task.id}`, body, told, extra);
       }
       const name = to.replace(/^@/, "");
       if (name !== "leader") this.seat(name);
+      else paragraphs(actor, body);
       if (name === actor.name) throw new BoardError("You cannot message yourself.");
       return this.store(actor, `dm:${[actor.name, name].sort().join("+")}`, body, [name], extra);
     });

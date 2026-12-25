@@ -1076,3 +1076,16 @@ test("the page can show how a message starts instead of its number", () => {
   const [one, ...rest] = board.glimpses({ ids: [id, "M-999"] });
   assert.deepEqual([one!.id, one!.from, one!.text.length, rest.length], [id, "dev-a", 400, 0]);
 });
+
+test("agents use paragraphs in what the leader reads", () => {
+  const { board, lead, a } = setup();
+  board.createTask(lead, { title: "Car", summary: "s", body: "x", assignee: "dev-a" });
+  const long = "word ".repeat(60).trim();
+  for (const to of ["T-1", "leader"]) {
+    assert.throws(() => board.post(a, { to, text: `${long} ${long}` }), /Hard to read/);
+    const { id } = board.post(a, { to, text: `${long}\n\n${long}` });
+    assert.throws(() => board.post(a, { to: id, text: `${long} ${long}` }), /Hard to read/);
+  }
+  board.post(a, { to: "lead", text: `${long} ${long}` });
+  board.post(LEADER, { to: "T-1", text: `${long} ${long}` });
+});
