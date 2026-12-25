@@ -96,7 +96,7 @@ test("the team hears when the pull request of a task itself is merged", () => {
   const run = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-1", action, ...more });
   run(dev, "claim");
   board.save(dev, { id: "T-1", done: "x", next: "y" });
-  run(dev, "submit", { note: "ok" });
+  run(dev, "submit", { note: "ok", branch: "t-1" });
   run(lead, "approve", { note: "ok" });
   run(lead, "pr", { link: LINK });
   assert.deepEqual(board.watched().map((w) => w.link), [LINK]);
@@ -118,4 +118,18 @@ test("work that still waits for something is not approved, so nobody opens its p
   assert.throws(() => run(lead, "approve", { note: "ok" }), /T-1 still waits: The leader agrees/);
   board.meetNeed(lead, { id: board.showTask(1).needs[0]!.id, note: "In the chat" });
   run(lead, "approve", { note: "ok" });
+});
+
+test("approving work without code finishes it, and nobody is told to open a pull request", () => {
+  const { board, lead, dev } = setup();
+  const run = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-1", action, ...more });
+  run(dev, "claim");
+  board.save(dev, { id: "T-1", done: "x", next: "y" });
+  run(dev, "submit", { note: "The report is shared.", no_code: true });
+  board.inbox(dev);
+  run(lead, "approve", { note: "Read it." });
+  assert.equal(board.showTask(1).status, "done");
+  const { text } = board.inbox(dev).messages.at(-1)!;
+  assert.match(text, /approved and done, with no code/);
+  assert.doesNotMatch(text, /open the pull request/);
 });

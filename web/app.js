@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, say, select, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, reuse, say, select, time } from "./dom.js";
 import { describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
@@ -407,13 +407,15 @@ function glimpse(id) {
   }
   return glimpses.get(id);
 }
+/** Tasks and messages by their number. A number inside a file name or a branch is no such name. */
+const NAMES = /(?<![\w.-]|(?<![TM]-\d+)\/)[TM]-\d+(?![\w-]|\/(?![TM]-\d)|\.\w)/g;
 /** What a message is called in a text: who wrote it and how it starts. */
 function messageName(id) {
   const m = glimpse(id);
-  return m ? `${you(m.from)}: "${short(m.text.replace(/[`*#]/g, ""), 45)}"` : id;
+  return m ? `${you(m.from)}: "${short(m.text.replace(/[`*#]/g, "").replace(NAMES, (ref) => (taskOf(ref) ? taskName(ref) : ref)), 45)}"` : id;
 }
 /** The same names where nothing can be clicked, such as on a card. */
-const named = (text) => text.replace(/\b[TM]-\d+\b/g, (id) => (id[0] === "M" ? messageName(id) : taskOf(id) ? short(taskOf(id).title, 60) : id));
+const named = (text) => text.replace(NAMES, (id) => (id[0] === "M" ? messageName(id) : taskOf(id) ? short(taskOf(id).title, 60) : id));
 /** What a task is called in a text. Inside its own window it needs no name. */
 const taskName = (id, first) => (openTask?.id === id && drawingTask ? `${first ? "This" : "this"} task` : short(taskOf(id).title, 60));
 /** Text with `code`, **bold**, links, and tasks and messages as buttons. */
@@ -426,8 +428,8 @@ function rich(text, link = links) {
 }
 function links(text) {
   // "T-3 is assigned to dev: its name" would say the name twice, now that the name stands there.
-  for (const [ref] of text.matchAll(/\bT-\d+\b/g)) if (taskOf(ref)) text = text.replace(`: ${taskOf(ref).title}`, "");
-  return text.split(/\b([TM]-\d+)\b|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part, i, all) => {
+  for (const [ref] of text.matchAll(NAMES)) if (taskOf(ref)) text = text.replace(`: ${taskOf(ref).title}`, "");
+  return text.split(/(?<![\w.-]|(?<![TM]-\d+)\/)([TM]-\d+)(?![\w-]|\/(?![TM]-\d)|\.\w)|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part, i, all) => {
     // Older messages hold links that were cut off. Those lead nowhere.
     if (/^https:/.test(part)) return (all[i + 1] ?? "").startsWith("...") ? part : web(part, part);
     // Such as an example in an instruction.
@@ -436,6 +438,8 @@ function links(text) {
       const repo = repoHere();
       return repo ? numbered(part).map((piece) => (piece.number ? web(`https://github.com/${repo}/issues/${piece.number}`, piece.words) : piece)) : part;
     }
+    // A link to where you are already leads nowhere.
+    if (openTask?.id === part && drawingTask) return taskName(part, /(^|[.!?]\s+|\n)$/.test(all[i - 1] ?? ""));
     return el("button", {
       className: "link",
       textContent: part.startsWith("T") ? taskName(part, /(^|[.!?]\s+|\n)$/.test(all[i - 1] ?? "")) : messageName(part),
@@ -491,7 +495,8 @@ document.addEventListener("pointerover", (event) => {
   else if (peek.node) peek.timer = setTimeout(hidePeek, 300);
 });
 document.addEventListener("click", (event) => { if (!peek.node?.contains(event.target)) hidePeek(); }, true);
-document.addEventListener("scroll", (event) => { if (!peek.node?.contains(event.target)) hidePeek(); }, true);
+// A chat also scrolls by itself while an agent writes, and that must not take the details away.
+document.addEventListener("wheel", (event) => { if (!peek.node?.contains(event.target)) hidePeek(); }, { capture: true, passive: true });
 
 // ---- chat ----
 
@@ -656,13 +661,10 @@ function keepDrawn() {
 function kept(key, source, draw) {
   const madeOf = JSON.stringify(source);
   const last = drawnParts.nodes.get(key);
-  if (last?.madeOf === madeOf) {
-    last.node.classList.remove("found");
-    return last.node;
-  }
+  if (last?.madeOf === madeOf) return reuse(last.node);
   const node = draw();
   drawnParts.nodes.set(key, { madeOf, node });
-  return node;
+  return reuse(node);
 }
 /** One bubble with the picture of who says it. */
 function said(name, { id, rows, first = true, kind = "" }, ...content) {
@@ -1636,7 +1638,7 @@ function agentPage(seat) {
   keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => (busy || row.kind === "thinking" ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
+    ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
     ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
     // Its thinking and its answer share one bubble, which grows while it writes.

@@ -111,6 +111,75 @@ addEventListener("pointerup", letGo, true);
 addEventListener("pointermove", (event) => { if (held && !event.buttons) letGo(); }, true);
 // What is folded away has no place to keep, and the browser takes long to measure it.
 const scrollers = (root) => [...root.querySelectorAll("[data-scroll]")].filter((node) => !node.closest("details:not([open])"));
+/** Parts that are drawn once and used again. They stand in a new drawing as an empty mark, because putting the part itself there would take it off the page. */
+const marks = new WeakMap();
+const reused = new WeakSet();
+export function reuse(node) {
+  const mark = el("i");
+  mark.className = "reused";
+  marks.set(mark, node);
+  reused.add(node);
+  return mark;
+}
+/** A drawn part with its reused parts in place of their marks. */
+function whole(node) {
+  const part = marks.get(node);
+  if (part) {
+    if (!part.isConnected) part.classList.remove("found");
+    return part.isConnected ? part : whole(part);
+  }
+  if (node.nodeType === 1) for (const mark of node.querySelectorAll("i.reused")) if (marks.has(mark)) mark.replaceWith(whole(mark));
+  return node;
+}
+const HANDLERS = ["onclick", "onchange", "oninput", "onsubmit", "onkeydown", "onpointerdown", "ontoggle", "ondblclick", "ondragstart", "ondragover", "ondragleave", "ondrop", "onpaste", "onerror", "onload"];
+const FIELD = "input, select, textarea, .md";
+/** Fields and what stands beside them use each other, so they are only ever replaced together. */
+const together = (node) => node.matches(`form, label, ${FIELD}`) || [...node.children].some((child) => child.matches(`label, .pick, ${FIELD}`));
+const inUse = (node) => node.contains(document.activeElement) || node.matches(":hover");
+const ticks = (node) => [...node.querySelectorAll("input")].map((one) => one.checked).join();
+const nameOf = (node) => (node.nodeType !== 1 ? "" : node.id || node.dataset.message || node.dataset.rows?.split(" ")[0] || node.dataset.member || node.dataset.task || "");
+/** Makes the old node the same as the new one. Says no when the new one must take its place. */
+function become(old, now) {
+  if (old.nodeType === 3) {
+    // Adding to a text keeps what is selected in it.
+    if (old.data !== now.data) { if (now.data.startsWith(old.data)) old.appendData(now.data.slice(old.data.length)); else old.data = now.data; }
+    return true;
+  }
+  if (old.nodeType !== 1) return false;
+  if (old.namespaceURI !== "http://www.w3.org/1999/xhtml") return old.isEqualNode(now);
+  if (together(old) || together(now)) return inUse(old) && old.isEqualNode(now) && ticks(old) === ticks(now);
+  for (const { name } of [...old.attributes]) if (!now.hasAttribute(name) && !(name === "open" && old.nodeName === "DETAILS")) old.removeAttribute(name);
+  // The clock keeps moving pictures in step. A new time would make them jump.
+  for (const { name, value } of now.attributes) if (old.getAttribute(name) !== value && !(name === "open" && old.nodeName === "DETAILS") && !(name === "style" && value.includes("--clock") && old.style.getPropertyValue("--clock"))) old.setAttribute(name, value);
+  for (const name of HANDLERS) if (old[name] !== now[name]) old[name] = now[name];
+  patch(old, [...now.childNodes]);
+  return true;
+}
+/** Changes only what is different in what `root` holds, so what is selected, pointed at or clicked stays. */
+function patch(root, drawn) {
+  const free = new Map();
+  const seen = new Map();
+  const kind = (node, count) => {
+    const name = `${node.nodeName} ${nameOf(node)}`;
+    const n = count.get(name) ?? 0;
+    count.set(name, n + 1);
+    return `${name} ${n}`;
+  };
+  for (const node of root.childNodes) if (!reused.has(node)) free.set(kind(node, seen), node);
+  const count = new Map();
+  const goal = drawn.map((node) => {
+    if (marks.has(node)) return whole(node);
+    const old = free.get(kind(node, count));
+    return old && become(old, node) ? old : whole(node);
+  });
+  const stays = new Set(goal);
+  for (const node of [...root.childNodes]) if (!stays.has(node)) node.remove();
+  let at = root.firstChild;
+  for (const node of goal) {
+    if (node === at) at = at.nextSibling;
+    else root.insertBefore(node, at);
+  }
+}
 export function redraw(root, subject, build) {
   const same = root.dataset.subject === subject;
   // Nothing moves under someone who is typing in the editor.
@@ -125,7 +194,10 @@ export function redraw(root, subject, build) {
   const scrolls = new Map(scrollers(root).map((s) => [s.dataset.scroll, {
     top: s.scrollTop, left: s.scrollLeft, end: s.scrollHeight - s.scrollTop - s.clientHeight < 60,
   }]));
-  root.replaceChildren(...build().flat().filter(present));
+  const drawn = build().flat().filter(present).map((node) => (typeof node === "object" ? node : document.createTextNode(node)));
+  const editors = new Set(root.querySelectorAll(".md"));
+  if (same) patch(root, drawn);
+  else root.replaceChildren(...drawn.map(whole));
   root.dataset.subject = subject;
   for (const [id, node] of boxesIn(root)) if (heights.has(id)) node.style.height = heights.get(id);
   for (const f of fieldsIn(root)) {
@@ -133,8 +205,8 @@ export function redraw(root, subject, build) {
     if (before && before.value !== before.dataset.original) f.value = before.value;
   }
   for (const d of root.querySelectorAll("details[id]")) if (folds.has(d.id)) d.open = folds.get(d.id);
-  for (const editor of root.querySelectorAll(".md")) editor.fill();
-  if (active?.id && $(active.id)) {
+  for (const editor of root.querySelectorAll(".md")) if (!same || !editors.has(editor)) editor.fill();
+  if (active?.id && !active.isConnected && $(active.id)) {
     $(active.id).focus({ preventScroll: true });
     if (typeof cursor[0] === "number") $(active.id).setSelectionRange?.(...cursor);
   }
