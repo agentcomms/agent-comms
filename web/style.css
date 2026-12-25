@@ -204,6 +204,16 @@ legend { font-weight: 500; padding: 0 4px; }
 .deep-1 { padding-left: 24px; } .deep-2 { padding-left: 40px; } .deep-3 { padding-left: 56px; } .deep-4 { padding-left: 72px; }
 .tall { min-height: 200px; }
 
+/* An agent's output */
+.output { display: flex; flex-direction: column; gap: 8px; padding-block: 12px; }
+.output > * { flex: none; }
+.out .prose { max-width: 90ch; }
+.out.you { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 12px; background: var(--hover); }
+.out.plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.tool-row summary { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-weight: 400; font-size: 13.5px; list-style: none; }
+.tool-row .box { margin-top: 4px; }
+.out-note { text-align: center; }
+
 /* Team */
 .condition { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: baseline; }
 .seats { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 
 export type ThreadState = "idle" | "busy" | "waiting" | "missing";
-/** What the board needs from whatever runs the agents. T3 Code is the only one so far. */
+/** What the board needs from whatever runs the agents: T3 Code on this PC, the board itself in a VM. */
 export type Runner = {
   /** `vm` is the VM the thread runs in, or null for this PC. */
   state(thread: string, vm: string | null): Promise<ThreadState>;
@@ -10,8 +10,7 @@ export type Runner = {
 
 const THREAD_ID = /^[\w:%.-]{1,600}$/;
 
-/** Runs T3 Code's command line on this PC. */
-export function t3(cli: string, args: string[], input = ""): Promise<string> {
+function t3(cli: string, args: string[], input = ""): Promise<string> {
   return new Promise((resolve, reject) => {
     // Windows starts a .cmd file only through its shell. Every argument is a fixed
     // word or a checked thread id; message text goes through stdin.
@@ -41,16 +40,14 @@ export function t3(cli: string, args: string[], input = ""): Promise<string> {
   });
 }
 
-export type InVm = (vm: string, args: string[], input: string) => Promise<string>;
-export function t3Runner(cli: string, inVm: InVm): Runner {
-  const run = (vm: string | null, args: string[], input = "") => (vm ? inVm(vm, args, input) : t3(cli, args, input));
+export function t3Runner(cli: string): Runner {
   const checked = (thread: string) => {
     if (!THREAD_ID.test(thread)) throw new Error("This is not a T3 Code thread id.");
     return thread;
   };
   return {
-    async state(id, vm) {
-      const { thread } = JSON.parse(await run(vm, ["thread", "show", "--json", checked(id)])) as {
+    async state(id) {
+      const { thread } = JSON.parse(await t3(cli, ["thread", "show", "--json", checked(id)])) as {
         thread?: { activeRunId: string | null; pendingRequestCount: number; archived: boolean };
       };
       if (!thread || thread.archived) return "missing";
@@ -58,8 +55,8 @@ export function t3Runner(cli: string, inVm: InVm): Runner {
       if (thread.pendingRequestCount > 0) return "waiting";
       return thread.activeRunId ? "busy" : "idle";
     },
-    async send(id, message, vm) {
-      await run(vm, ["thread", "send", "--json", checked(id), "-"], message);
+    async send(id, message) {
+      await t3(cli, ["thread", "send", "--json", checked(id), "-"], message);
     },
   };
 }

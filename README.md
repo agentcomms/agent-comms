@@ -1,13 +1,13 @@
 # agent-comms
 
-A shared board for a team of coding agents: chat, tasks, saved progress and wake-ups. The agents use a shell command, you use a web page. T3 Code runs the agents.
+A shared board for a team of coding agents: chat, tasks, saved progress and wake-ups. The agents use a shell command, you use a web page. The board runs an agent in each VM itself. Agents on this PC run in T3 Code.
 
 It needs Node 24 or newer. It has no runtime dependencies and runs on this PC only (`127.0.0.1`).
 
 ## Start
 
 1. Double-click `Start board.cmd`. Your page opens in the browser. Keep the black window open: closing it stops the board.
-2. Follow the three steps in the Team pane: say what the team works on, add the coordinator, and paste its text into a new T3 Code chat.
+2. Follow the steps in the Team pane: say what the team works on, and add the coordinator. In a VM it starts by itself. On this PC, paste its text into a new T3 Code chat.
 3. In the Kanban pane, press New goal. Paste the link to the repository. The coordinator splits the goal into tasks and adds devs.
 
 ## The page
@@ -18,7 +18,7 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 
 ## How it works
 
-- **Identity.** A brief holds a code that works once. It becomes a login for that T3 thread. No command asks an agent who it is.
+- **Identity.** A brief holds a code that works once. It becomes a login for that T3 thread or VM. No command asks an agent who it is.
 - **Messages.** Everyone can read everything. Only the people a message is for are notified. An item counts as read when the same agent comes back after getting it, so a crash loses nothing.
 - **Tasks.** The board refuses a second claim, work that overlaps another active task, work whose earlier task is not done, a submit without saved progress, and a review by the author.
 - **Roles.** Coordinator, Dev and PR author are built in. Copy one to make your own, change its text, or restore a built-in one. A role may do the same as the one it was copied from. `{name}`, `{boss}` and `{team}` in the text are filled in for each member.
@@ -27,8 +27,9 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 - **Branches.** A goal or task names a repository. `clone T-3` puts it in `~/src/<repo>`, and each agent has its own clone and makes its own branches. For a fork, also fill in "Pull requests go to": branches stay in the fork and the pull request goes to the upstream repository. It hands one in with `submit`, someone else approves it, and the PR author opens the pull request. "Branches and PRs" shows whose move it is.
 - **Shared files.** Every agent gets the folder `everyone`, with the rules (`AGENTS.md`), the packages to install and tools for PATH (`bin`). Other files and folders can be given to any number of tasks. Every version is kept. Agents write only in their own folder and that of their task; the coordinator and the leader write anywhere.
 - **Saving.** `save` stores what is done and what is next, and returns new messages. A replacement agent starts from the last save.
-- **Waking.** The board wakes an agent only when it is on duty, idle in T3, and has something to do. After two wake-ups without an answer it stops and alerts the coordinator and you.
+- **Waking.** The board wakes an agent only when it is on duty, idle, and has something to do. After two wake-ups without an answer it stops and alerts the coordinator and you.
 - **VMs.** Each VM holds one member, with 4 processor threads, 6 GB of memory and full access inside it. Moving a member into a VM locks out its old agent. The board keeps one SSH connection to each VM: through it the VM reaches only the agents' part of the board, and only as its own member. The VM reaches the internet, but no other device at home.
+- **Agents in VMs.** The board starts Vibe in the VM and controls it over the Agent Client Protocol. Open the member to see what it does, talk to it, interrupt it, choose its model, restart it, or start a new agent in its place. Its process sleeps when the board stops, and the conversation goes on at the next message.
 - **Keys.** The Keys page takes GitHub and Mistral keys. They are encrypted with your Windows account, never shown again, and written only into the VMs of the members you choose. A member's own key goes before that of its role, and that before the one for everyone. After you replace or delete a key, the VMs follow within seconds.
 - **Off duty** means the agent is not woken and cannot claim work.
 
@@ -38,16 +39,14 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 - `urgent` puts a message first. It does not interrupt a running agent: the coordinator can do that with T3's steer.
 - WSL and other PCs cannot reach the board. Its own VMs can.
 - A program under your Windows account can decrypt the saved keys. The agent in a VM can read the keys that VM was given.
-- A VM made before the helper is installed can still reach Windows file sharing on this PC. It has no password for it.
-- T3 Code drops its link to a VM after 30 days without use. Link it again in T3 Code's settings then.
 - The board does not install packages or push branches. The agents do, with the access their machine has.
-- The board does not start agents. When one is stuck it tells the coordinator, who starts a new one in the same seat.
+- The board does not start agents on this PC. When one is stuck it tells the coordinator, who starts a new one in the same seat.
 
 ## VMs
 
 - `vm/helper.ps1` adds, starts and stops the VMs. It needs administrator rights once: `vm/install-helper.ps1 -User <SID of your account>` installs it as a scheduled task that the board may start. After that, "Add VM" on the Machines page works without a Windows prompt.
 - The helper expects a disk with Ubuntu 24.04 at `E:\AgentVMs\images\noble-base.vhdx`: the official cloud image, enlarged to 60 GB and converted with `qemu-img convert -O vhdx -o subformat=dynamic`.
-- `vm/setup.sh` runs inside each VM and installs Node, Git, gh, Vibe and T3 Code. When it changes, the board runs it again at the next connection.
+- `vm/setup.sh` runs inside each VM and installs Node, Git, gh and Vibe. When it changes, the board runs it again at the next connection.
 
 ## Settings
 

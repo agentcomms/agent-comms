@@ -1,0 +1,336 @@
+import type { ChildProcess } from "node:child_process";
+import { Acp } from "./acp.ts";
+import { BoardError } from "./board.ts";
+import type { Board, OutputKind } from "./board.ts";
+import type { ThreadState } from "./runner-t3.ts";
+
+type Json = Record<string, unknown>;
+type Option = { id: string; name: string; value: string; values: { value: string; name: string }[] };
+export type AgentStatus = {
+  state: "off" | "starting" | "idle" | "busy";
+  since: number;
+  waiting: number;
+  options: Option[];
+  /** How full the agent's memory of this conversation is. */
+  used: number;
+  size: number;
+};
+type Live = {
+  vm: string;
+  child: ChildProcess;
+  acp: Acp;
+  session: string;
+  ready: Promise<void>;
+  /** History that Vibe repeats while a session opens is already on the board. */
+  opening: boolean;
+  /** Its key changed while it worked, so it starts again after this turn. */
+  stale: boolean;
+  closed: boolean;
+  /** Closed on purpose, so the end of its turn is not a failure. */
+  stopped: boolean;
+};
+type Said = { kind: "you" | "board"; text: string };
+
+const WORK = "/home/agent/src";
+const OFF: AgentStatus = { state: "off", since: 0, waiting: 0, options: [], used: 0, size: 0 };
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[...]` : text);
+/** Vibe reports a command's result as JSON. People want what it printed. */
+function printed(text: string): string {
+  if (!text.startsWith("{")) return text;
+  try {
+    const { stdout, stderr } = JSON.parse(text) as { stdout?: unknown; stderr?: unknown };
+    return typeof stdout === "string" ? [stdout, stderr].filter(Boolean).join("\n").trim() || "No output" : text;
+  } catch {
+    return text;
+  }
+}
+const words = (content: unknown): string => {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map(words).filter(Boolean).join("\n");
+  if (!content || typeof content !== "object") return "";
+  const c = content as Json;
+  if (c.type === "diff") return `${c.path}\n${c.newText ?? ""}`;
+  return typeof c.text === "string" ? c.text : words(c.content);
+};
+
+/** Runs one Vibe agent in each VM, without any other program between it and the board. */
+export class Agents {
+  private readonly board: Board;
+  private readonly open: (vm: string) => ChildProcess;
+  private readonly keys: (vm: string) => Promise<void>;
+  private readonly live = new Map<string, Live>();
+  private readonly status = new Map<string, AgentStatus>();
+  private readonly text = new Map<string, { kind: OutputKind; key: string | null; text: string; timer: NodeJS.Timeout }>();
+  private readonly queue = new Map<string, Said[]>();
+  private readonly listeners = new Set<(seat: string) => void>();
+
+  /** `open` starts Vibe in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
+  constructor(board: Board, open: (vm: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}) {
+    this.board = board;
+    this.open = open;
+    this.keys = keys;
+  }
+
+  onOutput(listener: (seat: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  private tell(seat: string): void {
+    for (const listener of this.listeners) listener(seat);
+  }
+  of(seat: string): AgentStatus {
+    return { ...(this.status.get(seat) ?? OFF), waiting: this.queue.get(seat)?.length ?? 0 };
+  }
+  private set(seat: string, change: Partial<AgentStatus>): void {
+    const old = this.status.get(seat) ?? OFF;
+    this.status.set(seat, { ...old, ...change, since: change.state && change.state !== old.state ? this.board.now() : old.since });
+    this.tell(seat);
+  }
+  /** Vibe sends text a few letters at a time. They are saved together, a few times per second. */
+  private stream(seat: string, kind: OutputKind, key: string | null, text: string): void {
+    const now = this.text.get(seat);
+    if (now && (now.kind !== kind || now.key !== key)) this.flushText(seat);
+    const held = this.text.get(seat);
+    if (held) held.text += text;
+    else this.text.set(seat, { kind, key, text, timer: setTimeout(() => this.flushText(seat), 250) });
+  }
+  private flushText(seat: string): void {
+    const held = this.text.get(seat);
+    if (!held) return;
+    clearTimeout(held.timer);
+    this.text.delete(seat);
+    this.board.addOutput(seat, { kind: held.kind, key: held.key, text: held.text, append: true });
+    this.tell(seat);
+  }
+  private write(seat: string, kind: OutputKind, key: string | null, text: string, more: { title?: string; status?: string } = {}): void {
+    this.flushText(seat);
+    this.board.addOutput(seat, { kind, key, text, ...more });
+    this.tell(seat);
+  }
+
+  /** What a message from Vibe adds to the page. */
+  private update(seat: string, update: Json): void {
+    const key = String(update.messageId ?? update.toolCallId ?? "") || null;
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+        return this.stream(seat, "agent", key, words(update.content));
+      case "agent_thought_chunk":
+        return this.stream(seat, "thought", key && `thought-${key}`, words(update.content));
+      case "tool_call":
+      case "tool_call_update": {
+        const input = update.rawInput === undefined || update.rawInput === null ? "" : typeof update.rawInput === "string" ? update.rawInput : JSON.stringify(update.rawInput);
+        const result = words(update.content) || (update.rawOutput ? words(update.rawOutput) || JSON.stringify(update.rawOutput) : "");
+        return this.write(seat, "tool", key, cut(result ? printed(result) : input, 6000), {
+          title: update.title ? cut(String(update.title), 300) : undefined, status: update.status ? String(update.status) : undefined,
+        });
+      }
+      case "plan":
+        return this.write(seat, "plan", `plan-${this.live.get(seat)?.session}`, ((update.entries ?? []) as { content: string; status: string }[]).map((e) => `${e.status === "completed" ? "[x]" : e.status === "in_progress" ? "[>]" : "[ ]"} ${e.content}`).join("\n"));
+      case "usage_update":
+        return this.set(seat, { used: Number(update.used) || 0, size: Number(update.size) || 0 });
+      case "config_option_update":
+        return this.options(seat, update.configOptions);
+    }
+  }
+  private options(seat: string, found: unknown): void {
+    if (!Array.isArray(found)) return;
+    this.set(seat, {
+      options: (found as { id: string; name: string; currentValue: string; options: { value: string; name: string }[] }[])
+        // The mode stays on full access: a VM agent never waits for an approval.
+        .filter((o) => (o.id === "model" || o.id === "thinking") && Array.isArray(o.options))
+        .map((o) => ({ id: o.id, name: o.name, value: o.currentValue, values: o.options.map(({ value, name }) => ({ value, name })) })),
+    });
+  }
+
+  /** Says why an agent cannot run now, or gives its VM. */
+  mustReach(seat: string): string {
+    const { vm } = this.board.seat(seat);
+    if (!vm) throw new BoardError(`${seat} has no VM.`);
+    if (this.board.vms().find((v) => v.name === vm)?.state !== "ready") throw new BoardError(`${vm} is not connected yet. Look at Machines.`);
+    if (!this.board.sealedKeys(seat).mistral) throw new BoardError(`${seat} has no Mistral key. Choose one on the Keys page.`);
+    return vm;
+  }
+  private async connect(seat: string): Promise<Live> {
+    const vm = this.mustReach(seat);
+    if (!this.live.has(seat)) await this.keys(vm);
+    // Another message may have started it during that wait.
+    const live = this.live.get(seat) ?? this.launch(seat, vm);
+    await live.ready;
+    return live;
+  }
+  private launch(seat: string, vm: string): Live {
+    const child = this.open(vm);
+    let err = "";
+    child.stderr?.on("data", (data) => (err = `${err}${data}`.slice(-600)));
+    const live: Live = { vm, child, session: "", opening: true, stale: false, closed: false, stopped: false, ready: Promise.resolve(),
+      acp: new Acp(child.stdout!, child.stdin!, (update) => {
+        if (!live.closed && (!live.opening || update.sessionUpdate === "usage_update")) this.update(seat, update);
+      }) };
+    const gone = (why: string) => {
+      live.acp.fail(new Error(why));
+      if (live.closed) return;
+      live.closed = true;
+      if (this.live.get(seat) === live) this.live.delete(seat);
+      this.set(seat, { state: "off" });
+    };
+    child.on("error", (error) => gone(error.message));
+    child.on("close", () => gone(err.trim().split("\n").at(-1) || "The connection to the agent closed."));
+    this.live.set(seat, live);
+    this.set(seat, { state: "starting" });
+    live.ready = this.prepare(seat, live).catch((error) => {
+      this.close(seat);
+      throw error;
+    });
+    // Whoever sends the message hears about a failure. This keeps it from counting as unhandled.
+    live.ready.catch(() => {});
+    return live;
+  }
+  private async prepare(seat: string, live: Live): Promise<void> {
+    const { acp } = live;
+    await acp.request("initialize", {
+      protocolVersion: 1, clientInfo: { name: "agent-comms", version: "0.1.0" },
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    }, 60);
+    const { session, choices } = this.board.agentOf(seat);
+    let opened: Json | undefined;
+    if (session) {
+      live.session = session;
+      opened = await acp.request("session/resume", { sessionId: session, cwd: WORK, mcpServers: [] }, 90).catch((error) => {
+        this.write(seat, "note", null, `The earlier conversation could not be opened (${error.message}). A new one starts, from the last save on the board.`);
+        return undefined;
+      });
+    }
+    if (!opened) {
+      opened = await acp.request("session/new", { cwd: WORK, mcpServers: [] }, 90);
+      live.session = String(opened.sessionId);
+      this.board.setSession(seat, live.session);
+    }
+    this.options(seat, opened.configOptions);
+    await acp.request("session/set_config_option", { sessionId: live.session, configId: "mode", value: "auto-approve" }, 30);
+    // The model goes first, because it decides which thinking levels there are.
+    for (const id of ["model", "thinking"]) {
+      const option = this.of(seat).options.find((o) => o.id === id);
+      const wanted = choices[id];
+      if (option && wanted && wanted !== option.value && option.values.some((v) => v.value === wanted)) await this.choose(seat, live, id, wanted);
+    }
+    live.opening = false;
+    if (!live.closed) this.set(seat, { state: "idle" });
+  }
+  private async choose(seat: string, live: Live, id: string, value: string): Promise<void> {
+    const answer = await live.acp.request("session/set_config_option", { sessionId: live.session, configId: id, value }, 30);
+    this.options(seat, answer.configOptions);
+  }
+
+  /** Gives the agent a message. It returns once the agent has it, not when the work is done. */
+  async send(seat: string, said: Said): Promise<void> {
+    this.mustReach(seat);
+    this.queue.set(seat, [...(this.queue.get(seat) ?? []), said]);
+    this.tell(seat);
+    const live = await this.connect(seat).catch((error) => {
+      // The sender hears that it failed, so it must not arrive later as a surprise.
+      this.queue.set(seat, (this.queue.get(seat) ?? []).filter((one) => one !== said));
+      throw error;
+    });
+    this.pump(seat, live);
+  }
+  private pump(seat: string, live: Live): void {
+    if (live.closed || this.of(seat).state !== "idle") return;
+    const said = this.queue.get(seat)?.shift();
+    if (!said) return;
+    this.write(seat, said.kind, null, said.text);
+    this.set(seat, { state: "busy" });
+    live.acp.request("session/prompt", { sessionId: live.session, prompt: [{ type: "text", text: said.text }] }).then(
+      ({ stopReason }) => {
+        if (stopReason === "cancelled") this.write(seat, "note", null, "Interrupted.");
+        else if (stopReason && stopReason !== "end_turn") this.write(seat, "note", null, `The agent stopped: ${String(stopReason).replaceAll("_", " ")}.`);
+      },
+      (error: Error) => {
+        if (live.stopped) return;
+        this.write(seat, "note", null, `The turn failed: ${error.message}`);
+        // A lost connection passes by itself, and then the board wakes the agent again.
+        if (!live.closed) this.board.raise(seat, `its last turn failed (${error.message.slice(0, 150)})`, "Open the member on the Team page.");
+      },
+    ).finally(() => {
+      if (live.stopped) return;
+      this.flushText(seat);
+      this.board.closeOutput(seat);
+      if (live.closed) return this.tell(seat);
+      if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member on the Team page, and start a new agent or tell it what to do.");
+      this.set(seat, { state: "idle" });
+      if (live.stale) this.close(seat);
+      if (this.queue.get(seat)?.length) {
+        if (live.stale) void this.flush(seat);
+        else this.pump(seat, live);
+      }
+    });
+  }
+  private async flush(seat: string): Promise<void> {
+    try {
+      this.pump(seat, await this.connect(seat));
+    } catch (error) {
+      this.write(seat, "note", null, (error as Error).message);
+    }
+  }
+
+  /** Opens a new conversation for a member. What it knows comes from the board: its task and last save. */
+  start(seat: string, brief: string): void {
+    this.drop(seat);
+    this.write(seat, "note", null, "A new agent starts.");
+    this.send(seat, { kind: "board", text: brief }).catch((error: Error) => {
+      this.write(seat, "note", null, `It could not start: ${error.message}`);
+      this.board.raise(seat, `it could not start (${error.message.slice(0, 150)})`, "Open the member on the Team page.");
+    });
+  }
+  interrupt(seat: string): void {
+    const live = this.live.get(seat);
+    if (!live || this.of(seat).state !== "busy") throw new BoardError(`${seat} is not working right now.`);
+    live.acp.notify("session/cancel", { sessionId: live.session });
+  }
+  /** Ends the process and opens the same conversation again, for an agent that hangs. */
+  async restart(seat: string): Promise<void> {
+    this.close(seat);
+    this.write(seat, "note", null, "Restarted. The conversation goes on.");
+    this.pump(seat, await this.connect(seat));
+  }
+  async configure(seat: string, id: string, value: string): Promise<void> {
+    const option = this.of(seat).options.find((o) => o.id === id);
+    if (!option?.values.some((v) => v.value === value)) throw new BoardError("The agent does not have this choice. Start it first.");
+    const live = await this.connect(seat);
+    await this.choose(seat, live, id, value);
+    this.board.setChoice(seat, id, value);
+  }
+  /** Ends the process. The conversation stays in the VM. */
+  close(seat: string): void {
+    const live = this.live.get(seat);
+    if (!live) return;
+    live.closed = live.stopped = true;
+    this.live.delete(seat);
+    this.flushText(seat);
+    live.child.kill();
+    live.acp.fail(new Error("Stopped."));
+    this.board.closeOutput(seat);
+    this.set(seat, { state: "off" });
+  }
+  /** Forgets the agent, when its place goes to a new one or to another machine. */
+  drop(seat: string): void {
+    this.close(seat);
+    this.queue.delete(seat);
+  }
+  /** Vibe reads its key when it starts, so a new key needs a new process. */
+  keysChanged(vm: string): void {
+    for (const [seat, live] of this.live) {
+      if (live.vm !== vm) continue;
+      if (this.of(seat).state === "busy" || live.opening) live.stale = true;
+      else this.close(seat);
+    }
+  }
+  closeAll(): void {
+    for (const seat of [...this.live.keys()]) this.close(seat);
+  }
+
+  /** For the wake-ups. An agent whose process is not running can be woken: that starts it. */
+  threadState(seat: string): ThreadState {
+    const { state } = this.of(seat);
+    return state === "busy" || state === "starting" ? "busy" : "idle";
+  }
+}

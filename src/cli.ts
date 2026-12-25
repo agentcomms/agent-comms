@@ -119,9 +119,9 @@ async function call(path: string, input: object, headers: Record<string, string>
   }
 }
 
-/** One login per T3 thread. Without T3, one per folder. */
+/** One login per T3 thread, and one per VM. Without T3, one per folder. */
 function loginFile(): string {
-  const owner = process.env.T3CODE_THREAD_ID ?? `folder:${process.cwd()}`;
+  const owner = process.env.AGENT_COMMS_THREAD ?? process.env.T3CODE_THREAD_ID ?? `folder:${process.cwd()}`;
   return join(HOME, "logins", `${createHash("sha256").update(owner).digest("hex")}.json`);
 }
 function token(): string {
@@ -151,7 +151,7 @@ async function run(): Promise<unknown> {
     case "join": {
       const { token: login, ...briefing } = await call("agent/join", {
         code: first,
-        thread: process.env.T3CODE_THREAD_ID,
+        thread: process.env.AGENT_COMMS_THREAD ?? process.env.T3CODE_THREAD_ID,
         cwd: process.cwd(),
         machine: `${hostname()} (${process.platform === "win32" ? "Windows" : process.platform})`,
       });

@@ -4,13 +4,14 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { BoardError, keyValue, LEADER } from "./board.ts";
 import type { Actor, Board } from "./board.ts";
+import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import { seal } from "./secret.ts";
 
 type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
 export type Machines = { installed(): boolean; act(input: Input): Promise<unknown> };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents };
 
 const PAGES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html"],
@@ -30,7 +31,7 @@ function same(a: string, b: string): boolean {
 }
 
 /** Actions open to agents and to the leader. The board checks the role on each. */
-function shared(board: Board, cli: string): Record<string, (actor: Actor, input: Input) => unknown> {
+function shared(board: Board, { cli, agents }: ServerOptions): Record<string, (actor: Actor, input: Input) => unknown> {
   return {
     post: (actor, input) => board.post(actor, input),
     read: (_, input) => board.read(input),
@@ -53,7 +54,17 @@ function shared(board: Board, cli: string): Record<string, (actor: Actor, input:
     duty: (actor, input) => board.setDuty(actor, input),
     seat(actor, input) {
       const opened = board.openSeat(actor, input);
-      return { ...opened, brief: brief(cli, opened.seat, opened.code, board.seat(opened.seat).vm) };
+      const { vm } = board.seat(opened.seat);
+      const words = brief(cli, opened.seat, opened.code, vm);
+      // In a VM the board starts the agent itself, so there is nothing to pass on.
+      if (vm && agents) {
+        agents.start(opened.seat, words);
+        return { seat: opened.seat, replaced: opened.replaced, started: true, brief: `The board starts ${opened.seat} itself, in its VM ${vm}. You do not need to do anything.` };
+      }
+      if (actor.role !== "leader" && board.seat(actor.name).vm) {
+        return { seat: opened.seat, replaced: opened.replaced, brief: `${opened.seat} exists now, but no agent runs in it yet. Ask the leader to give it a VM and press Start.` };
+      }
+      return { ...opened, brief: words };
     },
   };
 }
@@ -73,7 +84,12 @@ async function readInput(req: http.IncomingMessage, action: string): Promise<Inp
 }
 
 export async function startServer(board: Board, options: ServerOptions) {
-  const common = shared(board, options.cli);
+  const { agents } = options;
+  const common = shared(board, options);
+  const running = () => {
+    if (!agents) throw new BoardError("This board cannot run agents.");
+    return agents;
+  };
   const agent: typeof common = {
     ...common,
     me: (actor) => board.briefing(actor.name),
@@ -90,8 +106,27 @@ export async function startServer(board: Board, options: ServerOptions) {
     seat_place: (actor, input) => board.placeSeat(actor, input),
     seat_vm(actor, input) {
       const moved = board.setVm(actor, input);
-      return "code" in moved ? { ...moved, brief: brief(options.cli, moved.seat, moved.code, moved.vm) } : moved;
+      if (!("code" in moved)) return moved;
+      agents?.drop(moved.seat);
+      return moved.vm ? { seat: moved.seat, vm: moved.vm } : { ...moved, brief: brief(options.cli, moved.seat, moved.code) };
     },
+    agent_start(actor, input) {
+      const seat = board.seat(String(input.seat)).name;
+      running().mustReach(seat);
+      const { code } = board.openSeat(actor, { name: seat });
+      running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm));
+    },
+    async agent_say(_, input) {
+      const words = String(input.text ?? "").trim();
+      if (!words) throw new BoardError("Write a message first.");
+      const seat = board.seat(String(input.seat));
+      if (!seat.thread_id && !board.agentOf(seat.name).session) throw new BoardError(`Start ${seat.name} first.`);
+      await running().send(seat.name, { kind: "you", text: words });
+    },
+    agent_interrupt: (_, input) => running().interrupt(board.seat(String(input.seat)).name),
+    agent_restart: (_, input) => running().restart(board.seat(String(input.seat)).name),
+    agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
+    agent_output: (_, input) => ({ rows: board.output(input), agent: agents?.of(board.seat(String(input.seat)).name) ?? null }),
     vm: (_, input) => {
       if (!options.machines) throw new BoardError("This board cannot manage VMs.");
       return options.machines.act(input);
@@ -102,7 +137,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     history: (_, input) => board.history(String(input.place)),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
-      seats: board.seats().map((seat) => ({ ...seat, unread: board.unread(seat.name), task: board.current(seat.name)?.id ?? null })),
+      seats: board.seats().map((seat) => ({ ...seat, unread: board.unread(seat.name), agent: seat.vm && agents ? agents.of(seat.name).state : null, started: !!board.agentOf(seat.name).session, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),
       places: board.places(),
@@ -120,6 +155,9 @@ export async function startServer(board: Board, options: ServerOptions) {
   const streams = new Set<http.ServerResponse>();
   const stopListening = board.onChange(() => {
     for (const stream of streams) stream.write("data: changed\n\n");
+  });
+  const stopOutput = agents?.onOutput((seat) => {
+    for (const stream of streams) stream.write(`event: agent\ndata: ${seat}\n\n`);
   });
   const heartbeat = setInterval(() => {
     for (const stream of streams) stream.write(": still here\n\n");
@@ -232,6 +270,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     },
     async close() {
       stopListening();
+      stopOutput?.();
       clearInterval(heartbeat);
       for (const stream of streams) stream.end();
       await Promise.all([server, ...doors.values()].map((one) => {

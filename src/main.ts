@@ -3,13 +3,14 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { Agents } from "./agents.ts";
 import { Board } from "./board.ts";
 import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { machines } from "./machines.ts";
-import { t3, t3Runner } from "./runner-t3.ts";
+import { t3Runner } from "./runner-t3.ts";
 import { startServer } from "./server.ts";
-import { startVms, t3InVm } from "./vms.ts";
+import { openVibe, startVms } from "./vms.ts";
 import { startWaker } from "./waker.ts";
 
 /** With --open, for the double-click file: show the page in the browser. */
@@ -24,6 +25,7 @@ const known = existsSync(SERVER_FILE) ? (JSON.parse(readFileSync(SERVER_FILE, "u
 const leaderKey = known.leaderKey ?? randomBytes(24).toString("base64url");
 const db = openDatabase(join(HOME, "board.sqlite"));
 const board = new Board(db);
+const agents = new Agents(board, (name) => openVibe(board.vms().find((vm) => vm.name === name)!), (name) => vms.deliver(name));
 
 // The port also keeps a second copy from starting on the same database.
 const server = await startServer(board, {
@@ -31,6 +33,7 @@ const server = await startServer(board, {
   leaderKey,
   cli,
   machines: machines(board),
+  agents,
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
   console.log("The board is already running, so this copy closes.");
@@ -43,16 +46,25 @@ writeFileSync(SERVER_FILE, JSON.stringify({ port: server.port, leaderKey }), { m
 const usual = join(homedir(), ".t3", "bin", process.platform === "win32" ? "t3.cmd" : "t3");
 const t3Path = process.env.T3CODE_CLI_PATH ?? (existsSync(usual) ? usual : "");
 const browseMinutes = Number(process.env.AGENT_COMMS_BROWSE_MINUTES ?? 30);
-const inVm = (name: string, args: string[], input: string) => {
-  const vm = board.vms().find((v) => v.name === name);
-  return vm ? t3InVm(vm, args, input) : Promise.reject(new Error(`There is no VM ${name}.`));
-};
-const stopWaker = t3Path ? startWaker(board, t3Runner(t3Path, inVm), { browseMinutes, cli }) : () => {};
-const stopVms = startVms(board, { openPort: server.openPort, link: t3Path ? (lines) => t3(t3Path, ["environment", "link", "--from", "-", "--access", "full-access"], lines) : undefined });
+const t3 = t3Path ? t3Runner(t3Path) : null;
+const stopWaker = startWaker(board, {
+  async state(thread, vm) {
+    const seat = vm && board.memberIn(vm);
+    if (seat) return agents.threadState(seat);
+    if (!t3) throw new Error("T3 Code was not found.");
+    return t3.state(thread, vm);
+  },
+  async send(thread, message, vm) {
+    const seat = vm && board.memberIn(vm);
+    if (seat) return agents.send(seat, { kind: "board", text: message });
+    await t3?.send(thread, message, vm);
+  },
+}, { browseMinutes, cli });
+const vms = startVms(board, { openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
 showPage(server.port, leaderKey);
 console.log(`agent-comms is running on http://127.0.0.1:${server.port}`);
 console.log("Your link: node src/cli.ts open");
-if (!t3Path) console.log("The T3 Code command was not found, so agents are not woken. Open T3 Code once, then start the board again.");
+if (!t3Path) console.log("The T3 Code command was not found, so agents on this PC are not woken. Open T3 Code once, then start the board again.");
 
 let closing = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -60,7 +72,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     if (closing) return;
     closing = true;
     stopWaker();
-    stopVms();
+    vms.stop();
+    agents.closeAll();
     await server.close();
     db.close();
     process.exit(0);

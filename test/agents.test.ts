@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Agents } from "../src/agents.ts";
+import { Board, LEADER } from "../src/board.ts";
+import { openDatabase } from "../src/db.ts";
+
+function setup() {
+  const board = new Board(openDatabase(":memory:"));
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  board.openSeat(LEADER, { name: "dev-a" });
+  const { code } = board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" }) as { code: string };
+  const { id } = board.saveKey(LEADER, { name: "m", kind: "mistral", sealed: "x" });
+  let started = 0;
+  const agents = new Agents(board, () => (started++, spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })));
+  const ready = () => {
+    board.noteVm("agent-1", "ready");
+    board.useKey(LEADER, { scope: "everyone", kind: "mistral", key: id });
+    board.join({ code, thread: "vibe" }, "agent-1");
+  };
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 200; i++) {
+      if (check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.fail(`Waited too long. ${JSON.stringify(board.output({ seat: "dev-a" }))}`);
+  };
+  const said = () => board.output({ seat: "dev-a" }).filter((r) => r.kind === "agent").map((r) => r.text);
+  const idle = () => until(() => agents.of("dev-a").state === "idle" && agents.of("dev-a").waiting === 0);
+  return { board, agents, ready, until, said, idle, started: () => started };
+}
+const you = (text: string) => ({ kind: "you" as const, text });
+
+test("an agent needs a VM that answers and a key", async () => {
+  const { board, agents, ready } = setup();
+  await assert.rejects(agents.send("dev-a", you("hi")), /not connected yet/);
+  board.noteVm("agent-1", "ready");
+  await assert.rejects(agents.send("dev-a", you("hi")), /no Mistral key/);
+  ready();
+  board.openSeat(LEADER, { name: "dev-b" });
+  await assert.rejects(agents.send("dev-b", you("hi")), /no VM/);
+});
+
+test("an agent runs with full access, its words are joined, and a printed key is hidden", async () => {
+  const { agents, ready, said, idle } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.deepEqual(said(), ["mode auto-approve, model large, ghp_[hidden]"]);
+    await agents.send("dev-a", you("ask"));
+    await idle();
+    assert.equal(said().at(-1), "picked yes");
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("messages wait for the turn to end, and a turn can be interrupted", async () => {
+  const { board, agents, ready, said, idle, until } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hang"));
+    await until(() => board.output({ seat: "dev-a" }).some((r) => r.kind === "tool"));
+    assert.equal(agents.threadState("dev-a"), "busy");
+    await agents.send("dev-a", you("next"));
+    assert.equal(agents.of("dev-a").waiting, 1);
+    agents.interrupt("dev-a");
+    await idle();
+    assert.equal(said().length, 1);
+    const rows = board.output({ seat: "dev-a" });
+    assert.equal(rows.find((r) => r.kind === "tool")!.status, "stopped");
+    assert.ok(rows.some((r) => r.text === "Interrupted."));
+    assert.throws(() => agents.interrupt("dev-a"), /not working/);
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("a chosen model stays after a restart, in the same conversation", async () => {
+  const { board, agents, ready, said, idle, started } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    const { session } = board.agentOf("dev-a");
+    await agents.configure("dev-a", "model", "small");
+    await assert.rejects(agents.configure("dev-a", "model", "other"), /does not have/);
+    await agents.restart("dev-a");
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.equal(started(), 2);
+    assert.equal(board.agentOf("dev-a").session, session);
+    assert.match(said().at(-1)!, /model small/);
+    assert.ok(!said().includes("old history"));
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("a new key and a lost process both lead to a fresh process at the next message", async () => {
+  const { board, agents, ready, idle, until, started } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    agents.keysChanged("agent-1");
+    assert.equal(agents.of("dev-a").state, "off");
+    await agents.send("dev-a", you("die"));
+    await until(() => agents.of("dev-a").state === "off");
+    await until(() => board.output({ seat: "dev-a" }).some((r) => /turn failed/.test(r.text)));
+    assert.equal(board.seat("dev-a").alert, null);
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.equal(started(), 3);
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("only what changed is sent to the page", async () => {
+  const { board } = setup();
+  board.addOutput("dev-a", { kind: "agent", key: "a", text: "one" });
+  board.addOutput("dev-a", { kind: "tool", key: "b", text: "ls", title: "List", status: "in_progress" });
+  const { rev } = board.output({ seat: "dev-a" }).at(-1)!;
+  board.addOutput("dev-a", { kind: "agent", key: "a", text: " two", append: true });
+  board.addOutput("dev-a", { kind: "tool", key: "b", text: "", status: "completed" });
+  const rows = board.output({ seat: "dev-a", after: rev });
+  assert.deepEqual(rows.map((r) => [r.text, r.title, r.status]), [["one two", "", ""], ["ls", "List", "completed"]]);
+});

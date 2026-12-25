@@ -192,6 +192,25 @@ CREATE TABLE key_uses (
   PRIMARY KEY (scope, target, kind)
 ) STRICT, WITHOUT ROWID;
 `,
+  `
+-- The conversation of an agent that the board runs itself, and the model the leader chose for it.
+ALTER TABLE seats ADD COLUMN session_id TEXT;
+ALTER TABLE seats ADD COLUMN choices TEXT NOT NULL DEFAULT '{}';
+-- What such an agent says and does, for the leader only. rev grows with every change to a row.
+CREATE TABLE output (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  seat TEXT NOT NULL REFERENCES seats (name),
+  rev INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  key TEXT,
+  title TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  UNIQUE (seat, key)
+) STRICT;
+CREATE INDEX output_rev ON output (seat, rev);
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

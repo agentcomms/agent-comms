@@ -64,6 +64,8 @@ type TaskRow = {
   updated_at: number;
 };
 export type Vm = { name: string; address: string; state: "offline" | "ready"; note: string; since: number };
+export type OutputKind = "you" | "board" | "agent" | "thought" | "tool" | "plan" | "note";
+export type OutputRow = { id: number; rev: number; at: number; kind: OutputKind; title: string; status: string; text: string };
 export type KeyKind = "github" | "mistral";
 const KEY_KINDS: KeyKind[] = ["github", "mistral"];
 type KeyRow = { id: number; name: string; kind: KeyKind; sealed: string; changed_at: number };
@@ -368,7 +370,7 @@ export class Board {
       if (known) {
         this.mustDirect(actor, name);
         this.run(
-          `UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, cwd = NULL, machine = NULL, last_seen = NULL,
+          `UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, session_id = NULL, cwd = NULL, machine = NULL, last_seen = NULL,
              last_wake = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0, alert = NULL WHERE name = ?`,
           hash(code),
           name,
@@ -476,6 +478,42 @@ export class Board {
       this.run("UPDATE vms SET state = ?, note = ?, since = ? WHERE name = ?", state, note, vm.state === state ? vm.since : this.now(), name);
       if (vm.state !== state) this.log("board", `vm.${state}`, { vm: name });
     });
+  }
+
+  // ---- agents that the board runs itself ----
+
+  agentOf(name: string): { session: string | null; choices: Record<string, string> } {
+    const { session_id, choices } = this.get<{ session_id: string | null; choices: string }>("SELECT session_id, choices FROM seats WHERE name = ?", name)!;
+    return { session: session_id, choices: JSON.parse(choices) };
+  }
+  setSession(name: string, session: string): void {
+    this.run("UPDATE seats SET session_id = ? WHERE name = ?", session, name);
+  }
+  setChoice(name: string, id: string, value: string): void {
+    this.run("UPDATE seats SET choices = json_set(choices, '$.' || ?, ?) WHERE name = ?", id, value, name);
+  }
+  /** Adds a piece of an agent's output, or changes the piece with the same key. */
+  addOutput(seat: string, piece: { kind: OutputKind; key: string | null; text: string; title?: string; status?: string; append?: boolean }): void {
+    // An agent may print the key it was given. It must not stay in the database.
+    const text = piece.text.replace(/\b(github_pat_|gh[a-z]_)\w{16,}/g, "$1[hidden]");
+    const { rev } = this.get<{ rev: number }>("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", seat)!;
+    this.run(
+      `INSERT INTO output (seat, rev, at, kind, key, title, status, text) VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ''), coalesce(?7, ''), ?8)
+         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, title = coalesce(?6, title), status = coalesce(?7, status),
+           text = CASE WHEN ?9 THEN text || ?8 WHEN ?8 = '' THEN text ELSE ?8 END`,
+      seat, rev, this.now(), piece.kind, piece.key, piece.title ?? null, piece.status ?? null, text, piece.append ? 1 : 0,
+    );
+    if (rev % 200 === 0) this.run("DELETE FROM output WHERE seat = ?1 AND id < (SELECT id FROM output WHERE seat = ?1 ORDER BY id DESC LIMIT 1 OFFSET 2000)", seat);
+  }
+  /** A tool that was still running when the turn ended will not report back. */
+  closeOutput(seat: string): void {
+    const { rev } = this.get<{ rev: number }>("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", seat)!;
+    this.run("UPDATE output SET status = 'stopped', rev = ? WHERE seat = ? AND kind = 'tool' AND status IN ('pending', 'in_progress')", rev, seat);
+  }
+  /** The newest output, or what changed after `after`. */
+  output(input: { seat?: unknown; after?: unknown }): OutputRow[] {
+    const { name } = this.seat(String(input.seat));
+    return this.all<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? ORDER BY id DESC LIMIT 400", name, Number(input.after) || 0).reverse();
   }
 
   // ---- keys ----

@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
-import { BoardError } from "./error.ts";
 import { HOME } from "./home.ts";
 import { unseal } from "./secret.ts";
 import type { Delivery } from "./vm-keys.ts";
@@ -14,9 +13,6 @@ const SSH = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\W
 /** The files of the command line. The rest of the board stays on this PC. */
 const TOOL = ["cli.ts", "error.ts", "files.ts", "home.ts", "repo.ts", "sync.ts", "vm-keys.ts"];
 const SETUP = join(import.meta.dirname, "..", "vm", "setup.sh");
-
-/** T3 Code in the VM with address 10.87.0.11 is reachable on this PC at port 3801. */
-export const t3Port = (vm: Vm) => 3790 + Number(vm.address.split(".")[3]);
 
 const login = (vm: Vm) => [
   "-i", join(KEYS, "id_ed25519"),
@@ -49,7 +45,6 @@ export function inVm(vm: Vm, command: string, input = "", seconds = 30): Promise
 }
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
-const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** Installs or updates the software in the VM, when this copy of the board has a newer list of it. */
 async function setUp(vm: Vm): Promise<void> {
@@ -63,10 +58,10 @@ async function setUp(vm: Vm): Promise<void> {
 }
 
 type Link = { stop(): void; closed: Promise<string> };
-/** The only two ways between this PC and the VM: T3 Code there, and the agents' part of the board here. */
+/** The only way from the VM to this PC: the agents' part of the board. */
 function connect(vm: Vm, boardPort: number): Link {
   const child: ChildProcess = spawn(SSH, ["-F", "none", "-N", "-o", "ExitOnForwardFailure=yes",
-    "-L", `127.0.0.1:${t3Port(vm)}:127.0.0.1:3773`, "-R", `127.0.0.1:47600:127.0.0.1:${boardPort}`, ...login(vm), target(vm)], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    "-R", `127.0.0.1:47600:127.0.0.1:${boardPort}`, ...login(vm), target(vm)], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   child.stderr!.on("data", (data) => (err = `${err}${data}`.slice(-400)));
   return {
@@ -102,25 +97,21 @@ async function deliver(board: Board, vm: Vm, sent: string): Promise<string> {
 
 export type VmOptions = {
   openPort: (vm: string) => Promise<number>;
-  /** Makes the VM known to T3 Code on this PC. Each line is an address and a pairing code. */
-  link?: (lines: string) => Promise<string>;
+  /** Called after the keys in a VM changed. */
+  keysChanged?: (vm: string) => void;
 };
 
-/** Once per VM. The code works for five minutes and is never stored. */
-async function linkT3(vm: Vm, link: NonNullable<VmOptions["link"]>): Promise<void> {
-  if ((await inVm(vm, "cat ~/.agent-comms/linked 2>/dev/null || true")).trim()) return;
-  const made = JSON.parse(await t3InVm(vm, ["auth", "pairing", "create", "--ttl", "5m", "--label", "agent-comms", "--json"], "")) as Record<string, unknown>;
-  const code = made.credential ?? made.token ?? made.pairingCode;
-  if (typeof code !== "string") throw new Error("T3 Code in the VM gave no pairing code.");
-  await link(`http://127.0.0.1:${t3Port(vm)} ${code}\n`);
-  await inVm(vm, "date > ~/.agent-comms/linked");
-}
+/** Starts Vibe in a VM. The board talks to it over this process's input and output. */
+export const openVibe = (vm: Vm): ChildProcess =>
+  spawn(SSH, ["-F", "none", "-T", ...login(vm), target(vm), 'mkdir -p ~/src && cd ~/src && PATH="$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
 
 /** Keeps every VM connected, set up, and in step with the keys on the Keys page. */
-export function startVms(board: Board, options: VmOptions): () => void {
+export function startVms(board: Board, options: VmOptions): { stop(): void; deliver(vm: string): Promise<void> } {
   const stopping = new AbortController();
   const known = new Set<string>();
   const { signal } = stopping;
+  /** Brings the keys of one connected VM up to date. */
+  const push = new Map<string, () => Promise<void>>();
 
   async function look(vm: Vm) {
     const port = await options.openPort(vm.name);
@@ -134,20 +125,27 @@ export function startVms(board: Board, options: VmOptions): () => void {
         let over = "";
         void link.closed.then((why) => (over = why));
         let sent = "";
-        let problem = "";
+        let last: Promise<void> = Promise.resolve();
+        // One at a time, so an older set of keys never lands after a newer one.
+        const keys = () => (last = last.catch(() => {}).then(async () => {
+          const now = await deliver(board, vm, sent);
+          if (sent && now !== sent) options.keysChanged?.(vm.name);
+          sent = now;
+        }));
+        push.set(vm.name, keys);
         for (let first = true; !signal.aborted; first = false) {
           await wait(first ? 1500 : 3000, signal);
           if (signal.aborted) break;
           if (over) throw new Error(over);
-          sent = await deliver(board, vm, sent);
+          await keys();
           if (first && !(await boardAnswers(vm))) throw new Error("The VM cannot reach the board.");
-          if (first && options.link) await linkT3(vm, options.link).catch((error) => { problem = `Not linked to T3 Code: ${(error as Error).message.slice(0, 200)}`; });
-          board.noteVm(vm.name, "ready", problem);
+          board.noteVm(vm.name, "ready");
         }
       } catch (error) {
         if (!signal.aborted) board.noteVm(vm.name, "offline", (error as Error).message.split("\n").at(-1)!.slice(0, 300));
       } finally {
         link?.stop();
+        push.delete(vm.name);
       }
       await wait(10_000, signal);
     }
@@ -164,29 +162,11 @@ export function startVms(board: Board, options: VmOptions): () => void {
   };
   watch();
   const timer = setInterval(watch, 5000);
-  return () => {
-    clearInterval(timer);
-    stopping.abort();
+  return {
+    stop() {
+      clearInterval(timer);
+      stopping.abort();
+    },
+    deliver: async (vm) => push.get(vm)?.(),
   };
 }
-
-/** A link that adds the VM to the leader's own T3 Code window. It works once, for ten minutes. */
-export async function pairLink(vm: Vm): Promise<string> {
-  const base = `http://127.0.0.1:${t3Port(vm)}`;
-  const made = JSON.parse(await t3InVm(vm, ["auth", "pairing", "create", "--ttl", "10m", "--label", "leader", "--base-url", base, "--json"], "")) as { credential: string };
-  return `${base}/pair#token=${made.credential}`;
-}
-
-/** Hands the VM to the T3 Code app on this PC, which adds it to its environments. */
-export async function showInT3(vm: Vm): Promise<void> {
-  if (process.platform !== "win32") throw new BoardError("This works only when the board runs on Windows.");
-  const link = `t3code://pair?${new URLSearchParams({ pairingUrl: await pairLink(vm) })}`;
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn("rundll32", ["url.dll,FileProtocolHandler", link], { stdio: "ignore" });
-    child.on("error", reject);
-    child.on("close", () => resolve());
-  });
-}
-
-/** Runs T3 Code's command line inside a VM. */
-export const t3InVm = (vm: Vm, args: string[], input: string) => inVm(vm, `~/.local/bin/t3 ${args.map(quote).join(" ")}`, input);
