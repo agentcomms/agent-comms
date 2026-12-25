@@ -1235,8 +1235,7 @@ function agentSettings(seat) {
         el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
         !seat.vm ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
         seat.vm && started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
-        seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null,
-        el("button", { className: "plain", textContent: "Delete", onclick: deleteAgent(seat) }))),
+        seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null)),
     el("div", { className: "body stack agent", "data-scroll": "agent" },
       needsVm(seat), vmProblem(seat),
       el("section", { className: "sizes" }, nameForm(seat), label("Role", role), label("Reports to", boss), placeForm(seat),
@@ -1246,7 +1245,10 @@ function agentSettings(seat) {
         el("div", { className: "row spread" }, el("h2", { textContent: "What its role tells it" }), el("button", { textContent: `Edit role ${seat.role_name}`, onclick: crewPage(`role ${seat.role_id}`) })),
         el("div", { className: "panel prose" }, ...rich(seat.role_text))),
       el("section", { className: "stack" }, el("h2", { textContent: `Extra instructions only for ${seat.name}` }),
-        instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text }))))];
+        instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text }))),
+      el("section", { className: "stack" }, el("h2", { textContent: "Delete this agent" }),
+        el("p", { className: "muted", textContent: "Its messages, shared files and VM stay. The record of its work in its chat is deleted for good." }),
+        el("div", {}, el("button", { textContent: `Delete ${seat.name}`, onclick: deleteAgent(seat) }))))];
 }
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function nameForm(seat) {
