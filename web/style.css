@@ -191,6 +191,7 @@ legend { font-weight: 500; padding: 0 4px; }
 .pad { padding-top: 10px; }
 
 .guide { display: grid; gap: 6px; padding-left: 22px; }
+.notice.flat { margin-inline: 0; }
 .guide-dialog > section { margin-top: 24px; }
 .guide-dialog a { justify-self: start; }
 

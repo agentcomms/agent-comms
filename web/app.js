@@ -705,6 +705,7 @@ function githubGuide() {
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Give agents access to GitHub" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
     words("Agents that run on this PC under your Windows account use the GitHub login saved here, so they need no key. An agent on another machine or in a VM needs one."),
+    el("p", { className: "notice flat", textContent: "You do not need a key yet. The board cannot store keys or give them to agents until agents can run in their own VMs." }),
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "PR author, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
