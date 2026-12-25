@@ -610,7 +610,7 @@ function keyRow(seat) {
 function keysPage() {
   const table = (kind) => el("section", { className: "panel" },
     el("div", { className: "row spread" }, el("h2", { textContent: `${KINDS[kind]} keys` }), el("button", { className: keysOf(kind).length ? "" : "main", textContent: "Add key", onclick: () => keyForm(kind) })),
-    el("p", { className: "muted", textContent: kind === "github" ? "Lets a member clone, push and open pull requests." : "Lets the agent use Mistral. Give it a spending limit in the Mistral console." }),
+    el("p", { className: "muted", textContent: kind === "github" ? "Lets a member clone, push and open pull requests." : "Lets the agent use Mistral. To use your Mistral plan, make the key at chat.mistral.ai under Code, Extensions, Vibe CLI." }),
     ...keysOf(kind).map((k) => el("div", { className: "row spread key" },
       el("div", {}, el("strong", { textContent: k.name }), el("p", { className: "muted", textContent: `${whoHas(k.id).length ? `For ${whoHas(k.id).join(", ")}` : "Nobody has it yet"}. Saved ${time(k.changed_at)}` })),
       el("div", { className: "row" }, el("button", { textContent: "Replace", onclick: () => keyForm(kind, k) }),
