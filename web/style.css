@@ -190,6 +190,10 @@ fieldset { display: grid; gap: 10px; border: 1px solid var(--line); border-radiu
 legend { font-weight: 500; padding: 0 4px; }
 .pad { padding-top: 10px; }
 
+.guide { display: grid; gap: 6px; padding-left: 22px; }
+.guide-dialog > section { margin-top: 24px; }
+.guide-dialog a { justify-self: start; }
+
 /* Files */
 .editor { display: flex; flex-direction: column; gap: 10px; }
 .editor textarea { flex: 1; min-height: 120px; resize: none; font: 13px/1.55 "Cascadia Mono", Consolas, monospace; }

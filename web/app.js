@@ -420,6 +420,7 @@ function editTask(kind, old) {
     goal ? null : label("Part of goal", under),
     label("Repository", target, goal ? "Paste its link. Each agent clones it and makes its own branches. To send pull requests to another branch than the main one, paste the link to that branch." : "Leave it empty to use that of the goal."),
     label("Pull requests go to", upstream, "Only if the repository above is a fork: paste the link to the original."),
+    el("div", {}, el("button", { type: "button", className: "link", textContent: "How to give agents access to GitHub", onclick: githubGuide })),
     old || goal ? null : label("Who does it", who),
     old || goal ? null : label("Steps, one per line", steps, "The agent can add more, and ticks them off."),
     old ? null : el("fieldset", {}, el("legend", { textContent: "Files to give" }), given.node.childElementCount ? given.node : null, label("Add new files from this PC", upload)),
@@ -566,7 +567,8 @@ function teamSide() {
         return node;
       })]),
     group("Roles", state.roles.map((r) => item(r.name, team.page === `role ${r.id}`, teamPage(`role ${r.id}`), { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))),
-    group("For everyone", [item("Project", team.page === "project", teamPage("project")), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]));
+    group("For everyone", [item("Project", team.page === "project", teamPage("project")), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]),
+    group("Help", [item("GitHub access", false, githubGuide)]));
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
@@ -690,6 +692,46 @@ function showBrief(opened) {
       el("button", { className: "main", textContent: "Copy", onclick: act(async (event) => { await navigator.clipboard.writeText(opened.brief); event.target.textContent = "Copied"; }) }),
       el("button", { textContent: "Close", onclick: () => node.close() })),
     el("pre", { className: "box", textContent: opened.brief }));
+}
+
+/** Text with **bold** parts. */
+const bold = (text) => text.split("**").map((part, index) => (index % 2 ? el("strong", { textContent: part }) : part));
+function githubGuide() {
+  const steps = (...lines) => el("ol", { className: "guide" }, ...lines.map((line) => el("li", {}, ...bold(line))));
+  const words = (text) => el("p", {}, ...bold(text));
+  const part = (title, ...body) => el("section", { className: "stack" }, el("h2", { textContent: title }), ...body);
+  const row = (tag, ...cells) => el("tr", {}, ...cells.map((cell) => el(tag, {}, ...bold(cell))));
+  const node = dialog("guide-dialog",
+    el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Give agents access to GitHub" }),
+      el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
+    words("Agents that run on this PC under your Windows account use the GitHub login saved here, so they need no key. An agent on another machine or in a VM needs one."),
+    part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
+      row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
+      row("td", "PR author, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
+      row("td", "PR author, fork and original in one organization", "Fine-grained, both repositories. **Contents** and **Pull requests: Read and write**"),
+      row("td", "PR author, original belongs to someone else", "Classic. A fine-grained key does not work there")))),
+    part("Make a fine-grained key", steps(
+      "On GitHub, click your picture, then **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**.",
+      "Click **Generate new token**. Give it a name and an end date.",
+      "Under **Repository access**, choose **Only select repositories** and pick the repository. With \"Public repositories\" the key cannot write.",
+      "Under **Permissions**, click **Add permissions** and tick **Contents**. For the PR author, also tick **Pull requests**.",
+      "On each of those lines, change **Access: Read-only** to **Read and write**.",
+      "Click **Generate token** and copy it. GitHub shows it only once."),
+      web("https://github.com/settings/personal-access-tokens/new", "Open this page on GitHub")),
+    part("Make a classic key", steps(
+      "Go to **Settings**, **Developer settings**, **Personal access tokens**, **Tokens (classic)**.",
+      "Click **Generate new token (classic)**. Give it a name and an end date.",
+      "Tick **public_repo** if both repositories are public. Tick **repo** if one of them is private.",
+      "Tick **workflow** too if pull requests will change files in .github/workflows.",
+      "Click **Generate token** and copy it."),
+      web("https://github.com/settings/tokens/new", "Open this page on GitHub")),
+    part("Keep it safe", el("ul", { className: "guide" }, ...[
+      "**Never paste a key into the chat, a task or a shared file.** Every agent can read those.",
+      "A classic key is not limited to one repository. It can change everything your account can write to, or everything public with only public_repo.",
+      "A separate GitHub account for the agents is safer. It can own the fork, it cannot touch your other repositories, and pull requests show its name.",
+      "A key that can write can also push to the main branch. Only a branch protection rule on GitHub blocks that.",
+      "Opening a pull request does not include merging it. That needs write access to the original repository.",
+    ].map((line) => el("li", {}, ...bold(line))))));
 }
 
 // ---- files ----
