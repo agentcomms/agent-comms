@@ -92,11 +92,27 @@ const fieldsIn = (root) => [...root.querySelectorAll("input[id]:not([type=file])
 export const edited = (root) => fieldsIn(root).some((f) => f.value !== f.dataset.original);
 
 /** Redraws a part of the page, but keeps what is typed, unfolded, focused and scrolled in it. */
+/** Text boxes keep the height someone gave them, also after they were drawn again. */
+const heights = new Map();
+const boxesIn = (root) => [...root.querySelectorAll("textarea[id], .md")].map((node) => [node.querySelector("textarea")?.id ?? node.id, node]).filter(([, node]) => node.matches(".md") || !node.closest(".md"));
+// A redraw would take the box away from under the mouse that is dragging its corner.
+let held = null;
+const letGo = () => {
+  const { stale } = held ?? {};
+  held = null;
+  if (stale) document.dispatchEvent(new Event("stale"));
+};
+addEventListener("pointerdown", (event) => { const node = event.target.closest?.("textarea, .md"); held = node ? { node, stale: false } : null; }, true);
+addEventListener("pointerup", letGo, true);
+// Browsers do not always tell that a corner was let go.
+addEventListener("pointermove", (event) => { if (held && !event.buttons) letGo(); }, true);
 export function redraw(root, subject, build) {
   const same = root.dataset.subject === subject;
   // Nothing moves under someone who is typing in the editor.
   const writing = same && root.querySelector(".rich:focus, .rich[data-busy]");
   if (writing) return void (writing.dataset.stale = "1");
+  if (same && held && root.contains(held.node)) return void (held.stale = true);
+  for (const [id, node] of boxesIn(root)) if (node.style.height) heights.set(id, node.style.height);
   const old = new Map(fieldsIn(root).map((f) => [f.id, f]));
   const folds = new Map([...root.querySelectorAll("details[id]")].map((d) => [d.id, d.open]));
   const active = root.contains(document.activeElement) ? document.activeElement : null;
@@ -106,6 +122,7 @@ export function redraw(root, subject, build) {
   }]));
   root.replaceChildren(...build().flat().filter(present));
   root.dataset.subject = subject;
+  for (const [id, node] of boxesIn(root)) if (heights.has(id)) node.style.height = heights.get(id);
   for (const f of fieldsIn(root)) {
     const before = old.get(f.id);
     if (before && before.value !== before.dataset.original) f.value = before.value;

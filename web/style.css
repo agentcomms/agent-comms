@@ -174,7 +174,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .text.for-you { border-left: 3px solid var(--accent); padding-left: 9px; }
 .write { margin: 0 12px 12px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
 .write:focus-within { border-color: var(--accent); }
-.write textarea { border: 0; background: none; outline: none; min-height: 44px; resize: none; padding: 4px 8px; }
+.write textarea { border: 0; background: none; outline: none; min-height: 44px; max-height: 40vh; resize: none; field-sizing: content; padding: 4px 8px; }
 .write .row { justify-content: space-between; padding: 0 4px 0 8px; }
 .empty { flex: 1; padding: 16px; display: grid; place-content: center; justify-items: center; gap: 6px; text-align: center; color: var(--muted); }
 .empty h2 { color: var(--text); font-size: 16px; }
@@ -233,7 +233,7 @@ legend { font-weight: 500; padding: 0 4px; }
 
 /* Files */
 .editor { display: flex; flex-direction: column; gap: 10px; }
-.editor textarea { flex: 1; min-height: 120px; resize: none; font: 13px/1.55 "Cascadia Mono", Consolas, monospace; }
+.editor textarea { flex: 1; min-height: 120px; font: 13px/1.55 "Cascadia Mono", Consolas, monospace; }
 .picture { max-width: 100%; justify-self: start; border-radius: 8px; }
 .editor textarea.words { font: inherit; }
 .deep-1 { padding-left: 24px; } .deep-2 { padding-left: 40px; } .deep-3 { padding-left: 56px; } .deep-4 { padding-left: 72px; }
@@ -364,7 +364,10 @@ dialog > * + * { margin-top: 14px; }
 .programs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 16px; }
 
 /* Markdown, formatted or raw */
-.md { flex: 1; display: flex; flex-direction: column; min-height: 160px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.md { flex: 1; display: flex; flex-direction: column; min-height: 160px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; resize: vertical; }
+.md textarea { resize: none; }
+/* A height that someone gave a text box goes before filling the page. */
+.body.editor > .md[style*="height"], .body.editor > textarea[style*="height"] { flex: none; }
 .md:focus-within { border-color: var(--accent); }
 .md-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 6px; border-bottom: 1px solid var(--line); background: var(--side); }
 .md-bar .tools { flex-wrap: wrap; }
@@ -375,7 +378,7 @@ dialog > * + * { margin-top: 14px; }
 .switch { flex: none; display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .switch button { padding: 3px 10px; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 13px; }
 .switch button[aria-pressed="true"] { background: var(--hover); color: var(--text); }
-.editor .md textarea { border: 0; border-radius: 0; outline: none; padding: 14px 18px; }
+.editor .md textarea { resize: none; border: 0; border-radius: 0; outline: none; padding: 14px 18px; }
 .rich { flex: 1; min-height: 120px; overflow: auto; padding: 14px 20px 30px; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .rich > * { max-width: 80ch; }
 .rich > * + * { margin-top: 12px; }
