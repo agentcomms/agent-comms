@@ -638,7 +638,7 @@ function machinesPage() {
   return [heading("Machines", "Each VM holds one member, who has full access inside it",
       state.vm_helper ? el("button", { className: "main", textContent: "Add VM", onclick: act(async (event) => {
         await run("add")(event);
-        if (!$("status").textContent) say("The VM is made. In a few minutes it is ready, and T3 Code asks you to add it.");
+        if (!$("status").textContent) say("The VM is made. It sets itself up now, which takes a few minutes.");
       }) }) : null),
     el("div", { className: "body stack", "data-scroll": "team" },
       state.vms.length ? null : el("p", { textContent: "There are no VMs yet. All members run on this PC." }),
