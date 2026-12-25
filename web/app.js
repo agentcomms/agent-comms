@@ -889,7 +889,7 @@ function vmCard(vm) {
     failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
     vm.problem || (word === "Starting" && installing) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
     seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }), el("span", { className: "muted", textContent: condition(seat).word }))
-      : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent lives here yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
+      : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
     state.vm_helper && !job ? el("div", { className: "row" },
       movers.length ? el("button", { className: "main", textContent: "Add existing agent", onclick: () => addExisting(movers, vm) }) : null,
       free ? el("button", { className: movers.length ? "" : "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length, vm.name) }) : null,
@@ -909,7 +909,7 @@ function vmCard(vm) {
 const jobCard = (job) => el("section", { className: `panel vm ${job.error ? "bad-edge" : ""}` },
   el("div", { className: "row spread nowrap" }, el("h2", { textContent: job.name ?? "New VM" }), el("span", { className: `status ${job.error ? "bad" : "wait"}` }, job.error ? null : el("span", { className: "spinner" }), job.error ? "Not made" : "Setting up")),
   ...vmSteps(0, "", job.since, !!job.error),
-  job.seat && !job.error ? el("p", { className: "muted", textContent: `${job.seat} moves in when it is ready.` }) : null,
+  job.seat && !job.error ? el("p", { className: "muted", textContent: `${job.seat} starts in it when it is ready.` }) : null,
   job.error ? el("p", { textContent: job.error }) : null,
   job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: openDesign("+") }),
     el("button", { textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: job.id }); await refresh(); }) })) : null);
@@ -941,9 +941,9 @@ function designPage() {
     node.disabled = state.vm_helper_old;
     return node;
   };
-  // Whoever has no VM is chosen already, because a new VM is most likely for them.
+  // Chosen already only when the leader came from the page of that agent.
   const waiting = vm ? [] : homeless().map((s) => s.name);
-  const lives = waiting.length ? select("d-seat", [...waiting, ""], { "": "Nobody yet" }, waiting.includes(machine.seat) ? machine.seat : waiting[0]) : null;
+  const agent = waiting.length ? select("d-seat", ["", ...waiting], { "": "None, add one later" }, waiting.includes(machine.seat) ? machine.seat : "") : null;
   const tick = (checked, change, words) => el("label", { className: "choice" }, el("input", { type: "checkbox", checked, onchange: (event) => change(event.target.checked) }), words);
   const kind = select("d-dynamic", ["yes", "no"], { yes: "Dynamic", no: "Fixed" }, now.dynamic ? "yes" : "no");
   kind.disabled = state.vm_helper_old;
@@ -964,11 +964,11 @@ function designPage() {
     machine.open = null;
     await refresh();
   });
-  return [heading(vm ? `Settings of ${vmTitle(vm.name)}` : "New VM", vm ? (seat ? `${seat.name} lives here` : "No agent lives here yet") : "One agent can live in it, with full access inside it", el("button", { textContent: "Back", onclick: closeDesign })),
+  return [heading(vm ? `Settings of ${vmTitle(vm.name)}` : "New VM", vm ? (seat ? `Used by ${seat.name}` : "No agent yet") : "For one agent, with full access inside it", el("button", { textContent: "Back", onclick: closeDesign })),
     el("form", { className: "body stack design", "data-scroll": "design", onsubmit: save },
       helperNotice(),
       vm ? label("Name", field("input", "d-label", vmTitle(vm.name), { required: true, maxLength: 40 }), "You can change it at any time. Nothing restarts") : label("Name", field("input", "d-name", "", { maxLength: 15, pattern: "[a-z][a-z0-9\\-]*", placeholder: "Leave empty for the next agent-1, agent-2, ...", title: "Small letters, digits and hyphens" })),
-      lives ? label("Who lives in it", lives, "It moves in and starts by itself when the VM is ready.") : null,
+      agent ? label("Agent", agent, "An agent from your team that has no VM yet. It starts by itself when the VM is ready.") : null,
       el("div", { className: "sizes" },
         label("Processors", sizes("processors", [1, 2, 4, 6, 8, 12, 16, 24, 32], "threads"), `How many of the ${limits.processors} threads of this PC it may use. When both are busy, this PC goes first.`),
         label("Memory", sizes("memory", [2, 4, 6, 8, 12, 16, 24, 32, 48, 64], "GB"), `The most it may use. This PC has ${limits.free} of ${limits.total} GB free now.`),

@@ -590,7 +590,7 @@ test("a member of a VM is only itself there", async () => {
   assert.throws(() => board.setVm(lead, { seat: "dev-a", vm: "agent-1" }), /Only the leader/);
   const moved = board.setVm(LEADER, { seat: a.name, vm: "agent-1" }) as { code: string };
   assert.equal(board.seat("dev-a").thread_id, null);
-  assert.throws(() => board.setVm(LEADER, { seat: "dev-b", vm: "agent-1" }), /dev-a already lives/);
+  assert.throws(() => board.setVm(LEADER, { seat: "dev-b", vm: "agent-1" }), /already used by dev-a/);
   assert.throws(() => board.join({ code: moved.code }), /belongs in the VM/);
   const { token } = board.join({ code: moved.code, thread: "t" }, "agent-1");
   assert.throws(() => board.login(token), /belongs in the VM/);

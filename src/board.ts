@@ -538,7 +538,7 @@ export class Board {
     if (name && !this.vms().some((vm) => vm.name === name)) throw new BoardError(`There is no VM named "${name}".`);
     if (name && name !== seat.vm && this.vms().some((vm) => vm.name === name && vm.problem)) throw new BoardError(`${name} has a problem. Choose another VM.`);
     const other = name && this.memberIn(name);
-    if (other && other !== seat.name) throw new BoardError(`${other} already lives in ${name}. Each VM holds one member.`);
+    if (other && other !== seat.name) throw new BoardError(`${name} is already used by ${other}. Each VM holds one member.`);
     if (name === seat.vm) return { seat: seat.name, vm: name };
     this.change(() => {
       this.run("UPDATE seats SET vm = ? WHERE name = ?", name, seat.name);
