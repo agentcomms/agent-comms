@@ -3,6 +3,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { BoardError } from "./error.ts";
 import { cleanPath, EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, within } from "./files.ts";
 import { overlaps } from "./paths.ts";
+import { checkPicture } from "./picture.ts";
 import { branchName, parseTarget } from "./repo.ts";
 import type { Code } from "./repo.ts";
 import { DEFAULTS } from "./roles.ts";
@@ -413,6 +414,7 @@ export class Board {
       this.run("DELETE FROM key_uses WHERE scope = 'seat' AND target = ?", name);
       this.run("DELETE FROM inbox WHERE recipient = ?", name);
       this.run("DELETE FROM output WHERE seat = ?", name);
+      this.run("DELETE FROM pictures WHERE name = ?", name);
       this.run("DELETE FROM seats WHERE name = ?", name);
       for (const task of held) this.tell(BOARD, task.id, `${taskRef(task.id)} is free again, because ${name} left the team.`, coordinators);
       this.log(actor.name, "seat.deleted", { seat: name });
@@ -422,6 +424,20 @@ export class Board {
 
   // ---- seats and login ----
 
+  pictures(): Record<string, string> {
+    return Object.fromEntries(this.all<{ name: string; picture: string }>("SELECT * FROM pictures").map((p) => [p.name, p.picture]));
+  }
+  /** Gives an agent or the leader a picture. An empty one means the face drawn from the name. */
+  setPicture(actor: Actor, input: { name?: unknown; picture?: unknown }) {
+    this.leader(actor);
+    const name = input.name === LEADER.name ? LEADER.name : this.seat(String(input.name)).name;
+    const picture = checkPicture(input.picture);
+    return this.change(() => {
+      if (picture) this.run("INSERT INTO pictures VALUES (?, ?) ON CONFLICT DO UPDATE SET picture = excluded.picture", name, picture);
+      else this.run("DELETE FROM pictures WHERE name = ?", name);
+      return { saved: true };
+    });
+  }
   /** Creates a seat, or gives an existing one a new code. A new code locks out the old agent. */
   /** Checks a new name for a member, before anything changes. */
   newName(actor: Actor, input: { name?: unknown; to?: unknown }): { name: string; to: string } {
@@ -441,7 +457,10 @@ export class Board {
     return this.change(() => {
       this.run("PRAGMA defer_foreign_keys = ON");
       this.run("UPDATE seats SET name = ? WHERE name = ?", to, name);
+      // It keeps its face, which comes from its first name.
+      this.run("INSERT OR IGNORE INTO pictures VALUES (?, ?)", name, `face:${name}`);
       const places: [string, string[]][] = [
+        ["pictures", ["name"]],
         ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by", "blocked_by"]], ["steps", ["created_by", "done_by"]],
         ["checkpoints", ["seat"]], ["events", ["actor"]], ["file_versions", ["saved_by"]], ["project_texts", ["saved_by"]], ["output", ["seat"]],
       ];

@@ -2,6 +2,7 @@
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, say, select, time } from "./dom.js";
 import { describe, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
+import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
 
 let state = null;
@@ -265,12 +266,43 @@ const unreadIn = (id) => state.places.find((p) => p.place === id)?.unread ?? 0;
 const taskOf = (id) => state.tasks.find((t) => t.id === id);
 const you = (name) => (name === "leader" ? "You" : name);
 
-function avatar(name) {
-  const special = { leader: "me", board: "board" }[name];
-  const number = [...name].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 9973, 7) % 6;
-  const parts = name.split("-");
-  const letters = name === "leader" ? "You" : (parts.length > 1 ? parts[0][0] + parts.at(-1)[0] : name.slice(0, 2)).toUpperCase();
-  return el("span", { className: `avatar ${special ?? `a${number}`}`, textContent: letters, "aria-hidden": "true" });
+/** The picture someone chose, or else the face that belongs to the name. */
+const drawn = (picture, name) => (picture?.startsWith("data:") ? el("img", { src: picture, alt: "" }) : (name === "leader" ? person : face)(picture ? picture.slice(5) : name));
+const avatar = (name) => (name === "board" ? el("span", { className: "avatar board", "aria-hidden": "true" }, icon("bell"))
+  : el("span", { className: "avatar", title: you(name), "aria-hidden": "true" }, drawn(state.pictures[name], name)));
+/** Makes any picture a small square one. */
+async function smallPicture(file) {
+  const image = await createImageBitmap(file).catch(() => { throw new Error("This file is not a picture that the browser can read."); });
+  const side = Math.min(image.width, image.height);
+  const canvas = el("canvas", { width: 160, height: 160 });
+  canvas.getContext("2d").drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 160, 160);
+  return canvas.toDataURL("image/webp", 0.88);
+}
+const offered = new Map();
+/** Choose a picture for an agent or for yourself. It saves at once. */
+function pictureForm(name) {
+  const now = state.pictures[name] ?? "";
+  const use = (action, input) => act(async () => { await call(action, input()); say("Saved."); await refresh(); });
+  const round = offered.get(name) ?? 0;
+  const faces = ["", ...Array.from({ length: 11 }, (_, n) => `face:${name}-${round * 11 + n + 1}`)];
+  if (now.startsWith("face:") && !faces.includes(now)) faces.splice(1, 1, now);
+  const file = el("input", { type: "file", accept: "image/*", hidden: true, onchange: act(async () => {
+    if (file.files[0]) await use("picture", ((picture) => () => ({ name, picture }))(await smallPicture(file.files[0])))();
+  }) });
+  const from = (id, title, hint, type, action, key) => {
+    const box = field("input", id, "", { type, placeholder: hint, spellcheck: false, autocomplete: "off" });
+    return el("form", { onsubmit: act(async () => { await call(action, { [key]: box.value }); clear(id); say("Saved."); await refresh(); }) },
+      label(title, el("span", { className: "row nowrap" }, box, el("button", { textContent: "Use" }))));
+  };
+  return el("div", { className: "stack pictures" },
+    el("div", { className: "row" }, el("span", { className: "avatar large" }, drawn(now, name)),
+      el("button", { type: "button", className: "with-icon", onclick: () => file.click() }, icon("folder"), "Use your own image"), file),
+    ...(name === "leader" ? [el("div", { className: "sizes" },
+      from("pic-github", "From GitHub", "Your GitHub name", "text", "picture_github", "account"),
+      from("pic-gravatar", "From Gravatar", "Your email address", "email", "picture_gravatar", "email")),
+    el("p", { className: "muted", textContent: "Gravatar is a service that links a picture to an email address. The board sends it a code made from your address, not the address itself." })] : []),
+    el("div", { className: "faces" }, ...faces.map((one) => el("button", { type: "button", className: "avatar", "aria-pressed": one === now, "aria-label": one ? "Use this face" : "Use the face of the name", onclick: use("picture", () => ({ name, picture: one })) }, drawn(one, name))),
+      el("button", { type: "button", textContent: "More", onclick: () => { offered.set(name, round + 1); render(); } })));
 }
 const mark = (picture, title = "", moving = false) => el("span", { className: `mark ${moving ? "moving" : ""}`, textContent: picture, title, "aria-hidden": "true" });
 const dot = (seat) => {
@@ -481,16 +513,16 @@ function underIt(name, at, text, id = null) {
     text && name !== "board" ? tool("reply", "Reply", () => { chat.cites = [{ id, name, text, whole: true }, ...chat.cites.filter((c) => !c.whole)]; render(); $("message").focus(); }) : null,
     el("span", { textContent: time(at), title: id ?? "" }));
 }
-function message(m, first) {
-  const mine = m.from === "leader";
-  return el("article", { className: `message ${first ? "first" : ""} ${mine ? "mine" : ""}`, "data-message": m.id },
-    first && !mine ? avatar(m.from) : null,
-    el("div", { className: "bubble", "data-from": m.from }, first ? saidBy(m.from) : null,
-      el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
-      m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
-      m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
-      formatted(m.text, links)), underIt(m.from, m.at, m.text, m.id)));
+/** One bubble with the picture of who says it. */
+function said(name, { id, first = true, kind = "" }, ...content) {
+  return el("article", { className: `message ${first ? "first" : ""} ${name === "leader" ? "mine" : ""} ${kind}`, ...(id ? { "data-message": id } : {}) },
+    first ? avatar(name) : null, el("div", { className: "bubble", "data-from": name }, first ? saidBy(name) : null, ...content));
 }
+const message = (m, first) => said(m.from, { id: m.id, first },
+  el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
+    m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
+    m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
+    formatted(m.text, links)), underIt(m.from, m.at, m.text, m.id));
 
 // ---- kanban ----
 
@@ -1257,7 +1289,7 @@ function outputRow(row) {
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
-  if (row.kind === "you") return el("div", { className: "out bubble you", "data-from": "leader" }, saidBy("leader"), formatted(row.text, links), underIt("leader", row.at, row.text));
+  if (row.kind === "you") return said("leader", {}, formatted(row.text, links), underIt("leader", row.at, row.text));
   return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
@@ -1303,8 +1335,7 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row, i, rows) => ({ ...row, last: i === rows.length - 1 })).map((row) => [row.at, () => outputRow(row), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
-    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out bubble you", "data-from": "leader", "data-message": m.id }, saidBy("leader"), formatted(m.text, links), underIt("leader", m.at, m.text, m.id))
-      : el("div", { className: "out bubble", "data-from": m.from, "data-message": m.id }, saidBy(m.from), formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))]),
+    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
     // Its thinking and its answer share one bubble, which grows while it writes.
     if (!own) all.push({ draw });
@@ -1313,13 +1344,13 @@ function agentPage(seat) {
     return all;
   }, []).map(({ at, draw, parts }) => {
     if (!parts) return draw();
-    const said = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
-    return el("div", { className: "out bubble", "data-from": seat.name }, saidBy(seat.name), ...parts.map((part) => part.draw()), underIt(seat.name, at, said));
+    const answer = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
+    return said(seat.name, {}, ...parts.map((part) => part.draw()), underIt(seat.name, at, answer));
   });
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
-    talk.push(el("div", { className: "out bubble you unread" }, el("span", { className: "muted", textContent: "You, not read yet" }), formatted(text, links),
+    talk.push(said("leader", { kind: "unread" }, el("p", { className: "muted", textContent: "Not read yet" }), formatted(text, links),
       el("div", { className: "row" },
         agent.state === "busy" ? el("button", { className: "main", textContent: "Send now", title: "Interrupts what it does, so it reads this at once and then goes on", onclick: act(async () => { await call("agent_send_now", { seat: seat.name, id }); await refresh(); }) }) : null,
         el("button", { textContent: "Edit", title: "Puts it back in the message box", onclick: act(async () => {
@@ -1408,6 +1439,7 @@ function agentSettings(seat) {
       el("section", { className: "sizes" }, nameForm(seat), label("Role", role), label("Reports to", boss), placeForm(seat),
         label("Model", picks.length ? el("span", { className: "row" }, ...picks) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
         keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")),
+      el("section", { className: "stack" }, el("h2", { textContent: "Picture" }), pictureForm(seat.name)),
       el("section", { className: "stack" },
         el("div", { className: "row spread" }, el("h2", { textContent: "What its role tells it" }), el("button", { textContent: `Edit role ${seat.role_name}`, onclick: crewPage(`role ${seat.role_id}`) })),
         el("div", { className: "panel prose" }, el("div", {}, ...rich(seat.role_text, (part) => [part])))),
@@ -1449,6 +1481,7 @@ function placeForm(seat) {
 function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
+    group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install")]),
     group("Access", [page("keys", "Keys")]));
 }
@@ -1538,6 +1571,7 @@ function rolePage(role) {
 }
 function setupMain() {
   if (team.page === "keys") return keysPage();
+  if (team.page === "you") return [heading("Your profile", "How you look on the board"), el("div", { className: "body stack agent", "data-scroll": "setup" }, el("section", { className: "stack" }, el("h2", { textContent: "Profile picture" }), pictureForm("leader")))];
   const shared = SETUP_FILES[team.page];
   if (shared) return [heading(shared[1], shared[2]), el("form", { className: "body editor", onsubmit: act(async () => {
     const node = $("p-shared");

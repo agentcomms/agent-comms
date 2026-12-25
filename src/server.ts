@@ -7,6 +7,7 @@ import type { Actor, Board } from "./board.ts";
 import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
+import { githubPicture, gravatarPicture } from "./picture.ts";
 import { seal } from "./secret.ts";
 import { limits, packs, PYTHONS } from "./vm-design.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
@@ -22,6 +23,7 @@ const PAGES: Record<string, [file: string, type: string]> = {
   "/commands.js": ["commands.js", "text/javascript"],
   "/dom.js": ["dom.js", "text/javascript"],
   "/editor.js": ["editor.js", "text/javascript"],
+  "/faces.js": ["faces.js", "text/javascript"],
   "/layout.js": ["layout.js", "text/javascript"],
   "/markdown.js": ["markdown.js", "text/javascript"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
@@ -156,6 +158,9 @@ export async function startServer(board: Board, options: ServerOptions) {
       else board.renameSeat(actor, { name, to });
       return { seat: to };
     },
+    picture: (actor, input) => board.setPicture(actor, input),
+    picture_github: async (actor, input) => board.setPicture(actor, { name: LEADER.name, picture: await githubPicture(input.account) }),
+    picture_gravatar: async (actor, input) => board.setPicture(actor, { name: LEADER.name, picture: await gravatarPicture(input.email) }),
     seat_delete(actor, input) {
       const gone = board.removeSeat(actor, input);
       agents?.drop(gone.deleted);
@@ -217,6 +222,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       files: board.files(),
       notifications: board.notifications(),
       theme: board.setting("theme"),
+      pictures: board.pictures(),
       roles: board.roles(),
       projects: board.projects(),
       project_versions: board.projectVersions(),
@@ -278,7 +284,7 @@ export async function startServer(board: Board, options: ServerOptions) {
         res.writeHead(200, {
           "content-type": `${page[1]}; charset=utf-8`,
           "cache-control": "no-store",
-          "content-security-policy": "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'",
+          "content-security-policy": "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'",
           "x-content-type-options": "nosniff",
         });
         return res.end(body);

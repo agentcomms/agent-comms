@@ -755,7 +755,11 @@ test("a renamed agent keeps its login, work, conversations and files", () => {
   assert.throws(() => board.renameSeat(lead, { name: "dev-a", to: "ann" }), /Only the leader/);
   assert.throws(() => board.renameSeat(LEADER, { name: "dev-a", to: "lead" }), /already/);
   for (const to of ["leader", "Two words", "general", ""]) assert.throws(() => board.renameSeat(LEADER, { name: "dev-a", to }));
+  assert.throws(() => board.setPicture(lead, { name: "dev-a", picture: "" }), /Only the leader/);
+  assert.throws(() => board.setPicture(LEADER, { name: "nobody", picture: "" }));
+  board.setPicture(LEADER, { name: "leader", picture: "face:x" });
   board.renameSeat(LEADER, { name: "dev-a", to: "Ann" });
+  assert.deepEqual(board.pictures(), { leader: "face:x", ann: "face:dev-a" });
   assert.throws(() => board.seat("dev-a"));
   const ann = { name: "ann", role: "dev" } as const;
   const me = board.briefing("ann");

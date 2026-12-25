@@ -167,13 +167,18 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .day { display: flex; align-items: center; gap: 12px; margin: 14px 0 6px; color: var(--muted); font-size: 12.5px; }
 .day::before, .day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .bubble { width: fit-content; min-width: 0; max-width: min(92%, 94ch); padding: 8px 14px 10px; border: 1px solid var(--line); border-radius: 4px 14px 14px; background: var(--raised); }
-.bubble.you, .mine .bubble { border-color: transparent; border-radius: 14px 4px 14px 14px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); }
+.mine .bubble { border-color: transparent; border-radius: 14px 4px 14px 14px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); }
 .bubble .who { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-bottom: 2px; }
 .bubble ::selection { background: #0b45c4; color: #fff; }
 .message { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 0 10px; padding: 2px 0; border-radius: 8px; }
 .message.first { margin-top: 10px; }
 .message .bubble { grid-column: 2; max-width: min(100%, 82ch); }
-.message.mine .bubble { justify-self: end; }
+.message.mine { grid-template-columns: minmax(0, 1fr) 36px; }
+.message.mine .bubble { grid-column: 1; grid-row: 1; justify-self: end; }
+.message.mine .avatar { grid-column: 2; grid-row: 1; }
+.output .message.first { margin-top: 0; }
+.bubble > .thinking + *, .bubble > .agent + *, .bubble > .plan + * { margin-top: 8px; }
+.bubble > .thinking + .under { margin-top: 6px; }
 .message .text { overflow-wrap: anywhere; }
 .under { display: flex; align-items: center; gap: 4px; margin: 6px 0 -4px -5px; color: var(--muted); font-size: 12.5px; user-select: none; }
 .under span { margin-left: 4px; }
@@ -193,9 +198,14 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .stopped .grow { flex: 1; min-width: 0; }
 .stopped p { margin: 2px 0 0; overflow-wrap: anywhere; }
 .avatar { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; font-size: 13px; font-weight: 700; color: #fff; }
-.a0 { background: #3f6fb0; } .a1 { background: #8a5aa8; } .a2 { background: #2f7f78; }
-.a3 { background: #b0533f; } .a4 { background: #5b7a34; } .a5 { background: #a3487a; }
-.avatar.me { background: var(--accent); color: var(--on-accent); }
+.avatar { overflow: hidden; padding: 0; }
+.avatar > svg, .avatar > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.avatar.board .icon { width: 55%; height: 55%; }
+.avatar.large { width: 84px; height: 84px; border-radius: 18px; }
+.faces { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.faces .avatar { width: 48px; height: 48px; border: 0; outline-offset: 2px; }
+.faces .avatar:hover { filter: brightness(1.15); }
+.faces .avatar[aria-pressed="true"] { outline: 3px solid var(--accent); }
 .avatar.board { background: var(--muted); color: var(--bg); }
 .text.for-you { border-left: 3px solid var(--accent); padding-left: 9px; }
 .write { margin: 0 12px 12px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
@@ -268,7 +278,7 @@ legend { font-weight: 500; padding: 0 4px; }
 /* An agent's output */
 .output { display: flex; flex-direction: column; gap: 8px; padding-block: 12px; }
 .output > * { flex: none; }
-.out .prose { max-width: 90ch; }
+.output .prose { max-width: 90ch; }
 .thinking, .thinking summary { color: var(--muted); }
 .thinking summary { display: flex; align-items: baseline; gap: 8px; padding: 3px 6px; margin-left: -6px; border-radius: 6px; font-weight: 400; list-style: none; }
 .thinking summary::-webkit-details-marker { display: none; }
@@ -295,10 +305,8 @@ legend { font-weight: 500; padding: 0 4px; }
 .formatted table { width: auto; }
 .formatted th, .formatted td { padding: 7px 12px; border: 1px solid var(--line); overflow-wrap: normal; }
 .formatted th { background: var(--hover); color: var(--text); }
-.out.you { align-self: flex-end; max-width: 85%; }
-.out > .thinking + *, .out > .agent + *, .out > .plan + * { margin-top: 8px; }
-.out.unread { border: 1px dashed var(--muted); background: none; }
-.out.unread .row { margin-top: 8px; }
+.unread .bubble { border: 1px dashed var(--muted); background: none; }
+.unread .row { margin-top: 8px; }
 .plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .tool-row summary { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-weight: 400; font-size: 13.5px; list-style: none; }
 .tool-row .box { margin-top: 4px; }

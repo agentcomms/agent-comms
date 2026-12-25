@@ -271,6 +271,10 @@ ALTER TABLE tasks ADD COLUMN blocked_by TEXT;
 ALTER TABLE tasks ADD COLUMN blocked_why TEXT NOT NULL DEFAULT '';
 UPDATE tasks SET blocked_by = owner, blocked_why = coalesce((SELECT blocker FROM checkpoints WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), '') WHERE status = 'blocked';
 `,
+  `
+-- The pictures of agents and of the leader. Who has none gets a face drawn from the name.
+CREATE TABLE pictures (name TEXT PRIMARY KEY, picture TEXT NOT NULL) STRICT;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
