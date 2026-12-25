@@ -1149,3 +1149,11 @@ test("the coordinator is woken when its developers have nothing to do, and less 
   pass(100);
   assert.equal(asked(), null, "nobody is there to work");
 });
+
+test("a long sleep of an agent is ended, and nothing else", async () => {
+  const { board } = housed();
+  const ended: string[] = [];
+  const runs = { ...runner({ "dev-a": "busy", "dev-b": "busy" }), doing: (seat: string) => (seat === "dev-a" ? "bash: sleep 280; tail push.log" : "bash: npm test"), endSleep: async (vm: string) => void ended.push(vm) };
+  await wakeRound(board, runs, options);
+  assert.deepEqual(ended, ["agent-2"]);
+});

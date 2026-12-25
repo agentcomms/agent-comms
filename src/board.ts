@@ -416,7 +416,7 @@ export class Board {
   private tellChange(actor: Actor, names: string[]): void {
     for (const name of names) {
       if (!this.seat(name).last_seen) continue;
-      this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, "Your instructions or your place in the team changed. Run: me - and follow them from now on.", [name]);
+      this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, "Your instructions or your place in the team changed. Run: me - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.", [name]);
     }
   }
   /** After an update of the board: whoever has a built-in role with a new text is told to read it. */

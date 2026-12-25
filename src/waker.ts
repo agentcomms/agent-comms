@@ -5,6 +5,10 @@ import { command } from "./brief.ts";
 export type Runner = {
   state(seat: string): Promise<"idle" | "busy">;
   send(seat: string, message: string): Promise<void>;
+  /** What it runs right now. */
+  doing?(seat: string): string;
+  /** Ends the sleep commands in its VM that run longer than a minute. What follows them goes on. */
+  endSleep?(vm: string): Promise<void>;
 };
 
 const SECOND = 1000;
@@ -41,6 +45,12 @@ function reason(board: Board, seat: Seat, options: WakerOptions): { words: strin
   return null;
 }
 
+/** An agent that waits with one long sleep would sleep on after the thing it waits for is there, and hears nobody meanwhile. */
+async function rouse(board: Board, runner: Runner, seat: Seat): Promise<void> {
+  if (!seat.vm || !/\bsleep\s+\d/.test(runner.doing?.(seat.name) ?? "")) return;
+  if (board.vms().find((v) => v.name === seat.vm)?.state === "ready") await runner.endSleep?.(seat.vm);
+}
+
 async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOptions): Promise<void> {
   const now = board.now();
   if (seat.duty === "off" || !seat.vm || !seat.thread_id || now < seat.next_check) return;
@@ -58,6 +68,8 @@ async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOpt
   const fresh = board.seat(seat.name);
   if (fresh.duty === "off" || fresh.thread_id !== seat.thread_id || fresh.last_seen !== seat.last_seen) return;
   if (state === "busy") {
+    // It may only be starting, so look again in the next round.
+    board.checkAgain(seat.name, now);
     if (now - (seat.last_seen ?? 0) > BUSY_TOO_LONG) board.raise(seat.name, LONG_BUSY, "Look with: check NAME. A long command is normal. The leader can open the member in Chat.");
     return;
   }
@@ -76,6 +88,7 @@ export async function wakeRound(board: Board, runner: Runner, options: WakerOpti
   board.askToTidy();
   for (const seat of board.seats()) {
     try {
+      await rouse(board, runner, seat);
       await visit(board, runner, seat, options);
     } catch (error) {
       board.log("board", "wake.failed", { seat: seat.name, error: (error as Error).message });
