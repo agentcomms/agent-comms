@@ -14,7 +14,7 @@ The answer holds your instructions, your team and your current task. Then use:
 - ${run} clone T-3 - clone the repository of a task to ~/src/<repo>; make your own branches there as you need them
 - ${run} save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."] - save progress after every step; it also returns your new messages
 - ${run} step T-3 "add wheels" - split your own task into small steps; ${run} tick S-4 - tick one off when it is really done
-- ${run} submit T-3 --branch NAME --commit ID --note "how you checked it" - when all steps are ticked off
+- ${run} submit T-3 --branch NAME --commit ID --note "how you checked it" - when all steps are ticked off and the branch is pushed
 - ${run} pull - copy the shared files for everyone and for your task into .board/; ${run} put FILE - share a file of yours; ${run} files - list them
 - ${run} post TO "text" - TO is a seat, general, help, a task (T-3), a message to answer (M-5) or leader (the human)
 - ${run} read ID - a message, a task, a channel (general) or a conversation (dev-a+dev-b); ${run} search "words"

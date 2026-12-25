@@ -1887,7 +1887,7 @@ export class Board {
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
   update(
     actor: Actor,
-    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown },
+    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown },
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
@@ -1962,6 +1962,10 @@ export class Board {
           if (!note) throw new BoardError("Say how you checked it: --note \"tests run and their result\".");
           const branch = input.branch ? branchName(String(input.branch)) : task.branch;
           if (input.commit && !branch) throw new BoardError("Say which branch holds the commit: --branch NAME.");
+          // Work that is only in the VM of its author cannot be checked, and nobody can open a pull request from it.
+          const repo = this.target(task)?.repo;
+          if (repo && actor.role === "dev" && !input.no_code && !(branch && input.pushed === true))
+            throw new BoardError(`The work must be on GitHub first. Push your branch to ${repo}, which you may always do, and hand in with --branch NAME. If this task changes no code, add --no-code.`);
           const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
           this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: note, reviewer: null, ...FREE });
@@ -1985,7 +1989,7 @@ export class Board {
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? "approved" : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
           const authors = good ? this.prFor(task.owner) : [];
-          const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL. If the branch is not on GitHub, ask ${task.owner ?? "the developer"} to push it.${where(task)}${goesInto(this.target(task))}` : "";
+          const pr = authors.length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}${pr}`, [task.owner, ...coordinators(), ...authors]);
           break;
         }

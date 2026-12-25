@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
-import { clone } from "./repo.ts";
+import { clone, pushed } from "./repo.ts";
 import { noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -23,7 +23,7 @@ const HELP = `Agents:
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
   tick S-4 [--undo]         tick a step off, or open it again
-  submit T-3 --note "how you checked it" [--branch NAME --commit ID]
+  submit T-3 --note "how you checked it" [--branch NAME --commit ID]    push the branch first; --no-code if there is none
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
@@ -73,6 +73,7 @@ const options = {
   "allow-overlap": { type: "boolean" },
   finished: { type: "boolean" },
   anyway: { type: "boolean" },
+  "no-code": { type: "boolean" },
   done: { type: "string" },
   next: { type: "string" },
   blocker: { type: "string" },
@@ -200,8 +201,14 @@ async function run(): Promise<unknown> {
       return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
     case "note":
       return act("note", { text: words(first) });
+    case "submit": {
+      const { task } = (await act("read", { id: first })).result;
+      const branch = flags.branch ?? task?.branch;
+      // The board cannot look into a private repository, but the agent that hands in can.
+      const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
+      return act("task_update", { id: first, action: "submit", note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"] });
+    }
     case "claim":
-    case "submit":
     case "release":
     case "block":
     case "unblock":

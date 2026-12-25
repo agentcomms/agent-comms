@@ -45,6 +45,16 @@ const git = async (...args: string[]) => {
   }
 };
 
+/** Makes sure that a branch is in the repository, at this commit. Gives the commit that stands there. */
+export async function pushed(repo: string, branch: string, commit?: string): Promise<string> {
+  const found = await git("ls-remote", "--", repo, `refs/heads/${branchName(branch)}`);
+  const there = found.split(/\s/)[0]!;
+  const how = `Run in your clone: git push ${repo} HEAD:refs/heads/${branch} - and then hand in again. You may always push your own branch there.`;
+  if (!there) throw new Error(`The branch ${branch} is not in ${repo}, so nobody else can reach your work. ${how}`);
+  if (commit && !there.startsWith(commit.toLowerCase())) throw new Error(`The branch ${branch} in ${repo} stands at ${there}, not at ${commit}. ${how}`);
+  return there;
+}
+
 async function addUpstream(folder: string, upstream: Target | null): Promise<void> {
   if (!upstream) return;
   const known = (await git("-C", folder, "remote")).split(/\s+/).includes("upstream");

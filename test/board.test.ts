@@ -330,7 +330,8 @@ test("work in a fork goes to the upstream repository", () => {
   assert.throws(() => board.editTask(lead, { id: "T-2", upstream: "ext::x" }), /./);
   board.update(a, { id: "T-2", action: "claim" });
   board.save(a, { id: "T-2", done: "x", next: "y", branch: "car" });
-  board.update(a, { id: "T-2", action: "submit", note: "ok" });
+  assert.throws(() => board.update(a, { id: "T-2", action: "submit", note: "ok" }), /must be on GitHub first/);
+  board.update(a, { id: "T-2", action: "submit", note: "ok", pushed: true });
   board.update(lead, { id: "T-2", action: "approve", note: "ok" });
   assert.match(board.inbox(pr).messages.at(-1)!.text, /goes to https:\/\/github\.com\/them\/game, dev/);
 });
