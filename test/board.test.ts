@@ -960,3 +960,41 @@ test("a task that nobody has to work on is closed with a reason, and can come ba
   assert.deepEqual([board.showTask(2).status, board.showTask(2).closed, board.showTask(2).owner], ["open", null, null]);
   assert.throws(() => board.update(lead, { id: "T-2", action: "reopen" }), /can be opened again/);
 });
+
+test("work that was closed as done or impossible is not made again by accident", () => {
+  const { board, lead, a } = setup();
+  board.createTask(lead, { title: "Prove R2.H1", body: "x", paths: ["proofs/a.lean"] });
+  board.createTask(lead, { title: "Paint the red car", body: "x" });
+  board.createTask(lead, { title: "Write the manual", body: "x" });
+  board.update(lead, { id: "T-1", action: "close", as: "already-done", note: "proofs/a.lean is on main" });
+  board.update(lead, { id: "T-2", action: "close", as: "not-possible", note: "100% no paint" });
+  board.update(lead, { id: "T-3", action: "cancel", note: "later" });
+  assert.throws(() => board.createTask(lead, { title: "Look into R2.H1 again", body: "x" }), /T-1 "Prove R2\.H1" was closed as already done: proofs\/a\.lean is on main.*--anyway/);
+  assert.throws(() => board.createTask(lead, { title: "Paint a red car", body: "x" }), /not possible/);
+  assert.throws(() => board.createTask(lead, { title: "Prove it", body: "x", paths: ["proofs/a.lean"] }), /T-1/);
+  board.createTask(lead, { title: "Paint the house", body: "x" });
+  board.createTask(lead, { title: "Write the manual", body: "x" });
+  board.createTask(lead, { title: "Clean up R2.H1", body: "x", anyway: true });
+  board.createTask(LEADER, { title: "Prove R2.H1", body: "x" });
+  assert.deepEqual(board.finished({}).map((t) => t.id).sort(), ["T-1", "T-2", "T-3"]);
+  assert.deepEqual(board.finished({ text: "r2.h1 MAIN" }).map((t) => [t.id, t.ended, t.why, t.by]), [["T-1", "already done", "proofs/a.lean is on main", "lead"]]);
+  assert.deepEqual(board.finished({ text: "100%" }).map((t) => t.id), ["T-2"]);
+  assert.deepEqual(board.finished({ text: "_" }), []);
+  board.update(lead, { id: "T-1", action: "reopen" });
+  assert.equal(board.finished({ text: "R2.H1" }).length, 0);
+  assert.equal(board.tasks({}).length, 5);
+  assert.ok(a);
+});
+
+test("the leader sees that agents said something new to each other", () => {
+  const { board, lead, a } = setup();
+  const unread = (place: string) => board.places().find((p) => p.place === place)?.unread;
+  board.post(a, { to: "lead", text: "Done with the car" });
+  const { id } = board.post(lead, { to: "dev-a", text: "Good" });
+  assert.equal(unread("dm:dev-a+lead"), 2);
+  assert.equal(board.notifications().filter((n) => n.unread).length, 0, "it is no alert");
+  board.markRead("dm:dev-a+lead");
+  assert.equal(unread("dm:dev-a+lead"), 0);
+  board.post(LEADER, { to: id, text: "Hello" });
+  assert.equal(unread("dm:dev-a+lead"), 0, "what the leader says is not new to the leader");
+});

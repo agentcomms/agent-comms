@@ -281,6 +281,12 @@ ALTER TABLE tasks ADD COLUMN closed_as TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN closed_by TEXT;
 ALTER TABLE tasks ADD COLUMN closed_why TEXT NOT NULL DEFAULT '';
 `,
+  `
+-- Whether the leader has opened the conversation since, also for what agents say to each other. What was there before counts as seen.
+ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+UPDATE messages SET seen = 1;
+CREATE INDEX messages_unseen ON messages (place) WHERE seen = 0;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

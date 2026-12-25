@@ -12,6 +12,7 @@ const HELP = `Agents:
   me                        your instructions, team and current task
   inbox                     new messages for you
   tasks [--all]             list tasks
+  tasks --finished ["words"]    what is finished or closed, and why; look here before you plan or start something
   projects                  list the projects, with their repository and what they are about
   read ID                   M-5, T-3, general, or dev-a+dev-b for their conversation
   search "words"
@@ -38,7 +39,7 @@ PR author:
   done T-3                  it is merged
 Coordinator:
   task "title" --body "..." [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
-       [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap]
+       [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
        [--repo LINK]       its repository, if not that of the goal or project
        [--upstream LINK]   where pull requests go, if the repository is a fork
   edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
@@ -63,6 +64,8 @@ const options = {
   all: { type: "boolean" },
   urgent: { type: "boolean" },
   "allow-overlap": { type: "boolean" },
+  finished: { type: "boolean" },
+  anyway: { type: "boolean" },
   done: { type: "string" },
   next: { type: "string" },
   blocker: { type: "string" },
@@ -177,7 +180,7 @@ async function run(): Promise<unknown> {
     case "inbox":
       return act(command);
     case "tasks":
-      return act("tasks", { all: flags.all });
+      return flags.finished ? act("finished", { text: [first, second].filter(Boolean).join(" ") }) : act("tasks", { all: flags.all });
     case "read":
       return act("read", { id: first });
     case "search":
@@ -217,6 +220,7 @@ async function run(): Promise<unknown> {
         depends_on: flags.after,
         assignee: flags.to,
         allow_overlap: flags["allow-overlap"],
+        anyway: flags.anyway,
       });
     case "edit":
       return act("task_edit", {

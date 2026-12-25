@@ -45,6 +45,7 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
     read: (actor, input) => board.read(actor, input),
     search: (actor, input) => board.search(actor, input),
     tasks: (_, input) => board.tasks(input),
+    finished: (_, input) => board.finished(input),
     task_create: (actor, input) => board.createTask(actor, input),
     task_update: (actor, input) => board.update(actor, input),
     task_edit: (actor, input) => board.editTask(actor, input),

@@ -1155,14 +1155,15 @@ export class Board {
 
   /** The web page shows messages without a hand-over, so the leader marks them read by place. */
   markRead(place: string | null): void {
-    this.change(() =>
+    this.change(() => {
+      this.run("UPDATE messages SET seen = 1 WHERE seen = 0 AND (?1 IS NULL OR place = ?1)", place);
       this.run(
         `UPDATE inbox SET delivered_at = ?1, read_at = ?1 WHERE recipient = 'leader' AND read_at IS NULL
            AND message_id IN (SELECT id FROM messages WHERE ?2 IS NULL OR place = ?2)`,
         this.now(),
         place,
-      ),
-    );
+      );
+    });
   }
 
   private isChannel(name: string): boolean {
@@ -1250,10 +1251,11 @@ export class Board {
          WHERE i.recipient = 'leader' ORDER BY i.read_at IS NULL DESC, m.id DESC LIMIT 40`,
     ).map((row) => ({ ...this.showMessage(row), text: row.text.slice(0, 300), place: row.place, unread: row.read_at === null }));
   }
+  /** Every conversation. `unread` counts what the leader was told and what others said there since the leader last opened it. */
   places() {
     return this.all<{ place: string; last: number; sender: string; at: number; unread: number }>(
-      `SELECT place, max(id) last, sender, created_at at, (SELECT count(*) FROM inbox i JOIN messages u ON u.id = i.message_id
-         WHERE i.recipient = 'leader' AND i.read_at IS NULL AND u.place = messages.place) unread
+      `SELECT place, max(id) last, sender, created_at at, (SELECT count(*) FROM messages u WHERE u.place = messages.place
+         AND ((u.seen = 0 AND u.sender NOT IN ('leader', 'board')) OR EXISTS (SELECT 1 FROM inbox i WHERE i.message_id = u.id AND i.recipient = 'leader' AND i.read_at IS NULL))) unread
        FROM messages GROUP BY place ORDER BY last DESC LIMIT 200`,
     );
   }
@@ -1396,6 +1398,7 @@ export class Board {
       steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
       attached: this.attached(id),
       created_by: task.created_by,
+      updated: new Date(task.updated_at).toISOString(),
       reviewer: task.reviewer,
       target: this.target(task),
       own_target: task.target_repo !== null,
@@ -1418,7 +1421,7 @@ export class Board {
   }
   tasks(input: { all?: unknown } = {}) {
     const rows = this.all<{ id: number }>(
-      `SELECT id FROM tasks ${input.all ? "" : "WHERE status NOT IN ('done', 'cancelled')"} ORDER BY id DESC LIMIT 200`,
+      `SELECT id FROM tasks WHERE status NOT IN ('done', 'cancelled') ${input.all ? "OR id IN (SELECT id FROM tasks WHERE status IN ('done', 'cancelled') ORDER BY updated_at DESC LIMIT 200)" : ""} ORDER BY id DESC`,
     );
     return rows.map((r) => this.showTask(r.id));
   }
@@ -1452,11 +1455,37 @@ export class Board {
     return goal.id;
   }
   /** The leader sets goals. Tasks belong to a goal, and steps are the small parts of a task. */
+  /** Tasks in the same project that were closed without work and sound like a new one. Nobody should look into them twice. */
+  private endedLike(title: string, paths: string[], project: number | null): string[] {
+    const words = (value: string) => new Set((value.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}._-]*[\p{L}\p{N}]/gu) ?? []).filter((word) => word.length > 2 && !/^(?:the|and|for|with|into|from|that|this)$/.test(word)));
+    const wanted = words(title);
+    return this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND closed_as IN ('already_done', 'not_possible') ORDER BY updated_at DESC").filter((task) => {
+      if ((task.goal_id ? this.task(task.goal_id).project_id : task.project_id) !== project) return false;
+      const known = words(task.title);
+      const both = [...wanted].filter((word) => known.has(word));
+      // A name such as R2.H1 says more than ordinary words do.
+      return both.some((word) => /\d/.test(word) && /\p{L}/u.test(word) && word.length > 3) || (both.length > 1 && both.length / Math.min(wanted.size, known.size) >= 0.6)
+        || (both.length > 0 && (JSON.parse(task.paths) as string[]).some((path) => /\.\w+$/.test(path) && paths.includes(path)));
+    }).slice(0, 3).map((task) => `${taskRef(task.id)} "${task.title}" was closed as ${ENDS[task.closed_as as keyof typeof ENDS]}: ${task.closed_why || "no reason given"}`.replace(/\.?\s*$/, "."));
+  }
+  /** Finished and closed goals and tasks, the newest first, in a few words each. All the words must be in one. */
+  finished(input: { text?: unknown }) {
+    const words = String(input.text ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 8);
+    const like = words.map((word) => `%${word.replace(/[\\%_]/g, "\\$&")}%`);
+    const found = this.all<TaskRow>(
+      `SELECT * FROM tasks WHERE status IN ('done', 'cancelled')
+         ${like.map((_, i) => `AND ('T-' || id || ' ' || title || ' ' || body || ' ' || paths || ' ' || closed_why || ' ' || coalesce(evidence, '')) LIKE ?${i + 1} ESCAPE '\\'`).join(" ")}
+         ORDER BY updated_at DESC, id DESC LIMIT 100`, ...like);
+    return found.map((task) => ({
+      id: taskRef(task.id), title: task.title, ended: task.closed_as ? ENDS[task.closed_as as keyof typeof ENDS] : task.status,
+      why: task.closed_why || (task.evidence ?? "").slice(0, 300), by: task.closed_by ?? task.owner, link: task.link, at: new Date(task.updated_at).toISOString(),
+    }));
+  }
   createTask(
     actor: Actor,
     input: {
       kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
-      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown;
+      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown;
     },
   ) {
     this.lead(actor);
@@ -1467,6 +1496,12 @@ export class Board {
     const paths = kind === "goal" ? [] : list(input.paths, "paths");
     return this.change(() => {
       const depends = kind === "goal" ? [] : [...new Set(list(input.depends_on, "depends_on").map((id) => this.task(ref(id, "T")).id))];
+      const goalId = kind === "goal" ? null : this.goalFor(input.goal);
+      const projectId = kind === "task" && input.goal ? null : this.projectFor(input.project);
+      if (kind === "task" && actor.role !== "leader" && input.anyway !== true) {
+        const before = this.endedLike(title, paths, goalId ? this.task(goalId).project_id : projectId);
+        if (before.length) throw new BoardError(`This looks like work that was closed before. ${before.join(" ")} Read that first. If yours is something else, or that changed, add --anyway.`);
+      }
       const { id } = this.get<{ id: number }>(
         `INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks, project_id)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11) RETURNING id`,
@@ -1478,9 +1513,9 @@ export class Board {
         actor.name,
         this.now(),
         kind,
-        kind === "goal" ? null : this.goalFor(input.goal),
+        goalId,
         optional(input.checks, "checks") ?? "",
-        kind === "task" && input.goal ? null : this.projectFor(input.project),
+        projectId,
       )!;
       this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream") });
       this.log(actor.name, "task.created", { id: taskRef(id) });

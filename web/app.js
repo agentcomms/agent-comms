@@ -418,8 +418,8 @@ function chatSide() {
   const about = others.filter((id) => id.startsWith("task:") && (id === chat.place || unreadIn(id) || !closed(taskOf(placeName(id)) ?? { status: "done" })));
   const within = (project) => about.filter((id) => (taskOf(placeName(id))?.project?.id ?? null) === project);
   const hint = "What the team says about each task. Tasks that are done leave this list";
-  const folded = [...state.projects.map((p) => [`about-${p.id}`, `${p.name} tasks`, hint, within(p.id)]), ["about-none", state.projects.length ? "Tasks without a project" : "Tasks", hint, within(null)],
-    ["others", "Between agents", "What agents say to each other", others.filter((id) => !id.startsWith("task:"))]];
+  const folded = [["others", "Between agents", "What agents say to each other", others.filter((id) => !id.startsWith("task:"))],
+    ...state.projects.map((p) => [`about-${p.id}`, `${p.name} tasks`, hint, within(p.id)]), ["about-none", state.projects.length ? "Tasks without a project" : "Tasks", hint, within(null)]];
   return list("chat", [],
     group("Agents", tree().map(({ seat: s, depth }) => {
       const unread = unreadIn(directPlace(s.name));
@@ -431,7 +431,7 @@ function chatSide() {
     }), ["Add an agent", () => addMember(!state.seats.length)]),
     group("Channels", [...state.channels.map((c) => talk(`#${c.name}`, `# ${c.name}`)),
       ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])], ["New channel", newChannel]),
-    ...folded.map(([id, title, hint, places]) => (places.length ? el("details", { id, className: "others", open: id !== "others" || places.includes(chat.place) },
+    ...folded.map(([id, title, hint, places]) => (places.length ? el("details", { id, className: `others ${places.some(unreadIn) ? "new" : ""}`, open: id !== "others" || places.includes(chat.place) },
       el("summary", { title: hint }, el("span", { className: "label", textContent: title }), count(places.reduce((sum, place) => sum + unreadIn(place), 0), true)),
       ...places.slice(0, 24).map(lastFrom)) : null)));
 }
@@ -631,9 +631,10 @@ function tasksSide() {
     [maker("New task", () => editTask("task"), true), maker("New goal", () => editTask("goal"))],
     group("", [
       item("All tasks", board.filter === "all", show("all"), { after: count(work.length) }),
-      item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) })]),
+      item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) }),
+      item("Finished", board.filter === "finished", show("finished"))]),
     group("Projects", state.projects.filter((p) => !p.closed).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()]),
-    group("Goals", goals().filter((g) => g.status !== "cancelled" && (!projectOf(board.filter) || g.project?.id === board.filter)).map((g) => {
+    group("Goals", goals().filter((g) => g.status !== "cancelled" && !old(g) && (!projectOf(board.filter) || g.project?.id === board.filter)).map((g) => {
       const parts = inGoal(g.id);
       return item(g.title, board.filter === g.id, show(g.id), {
         strong: g.status === "submitted",
@@ -650,6 +651,7 @@ function tasksMain() {
   if (board.edit) return projectPage(project);
   const person = state.seats.some((s) => s.name === board.who) ? board.who : "";
   if (filter === "flow") return flow();
+  if (filter === "finished") return finished();
   const all = state.tasks.filter((t) => t.kind === "task" && (!goal || t.goal === goal.id) && (!project || t.project?.id === project.id) && (!person || (t.owner ?? t.assignee) === person));
   const whose = select("t-who", ["", ...state.seats.map((s) => s.name)], { "": "Everyone's tasks" }, person);
   whose.setAttribute("aria-label", "Whose tasks");
@@ -660,8 +662,10 @@ function tasksMain() {
       : heading("All tasks", "", state.seats.length ? whose : null),
     all.length
       ? el("div", { className: "columns", "data-scroll": "columns" }, ...Object.entries(COLUMNS).map(([key, title]) => {
-        const items = all.filter((t) => column(t) === key);
-        return el("section", { className: `column ${key}` }, el("h2", {}, title, el("span", { className: "muted", textContent: items.length })), ...items.slice(0, 40).map(card));
+        const inIt = all.filter((t) => column(t) === key);
+        const items = key === "done" ? inIt.filter((t) => !old(t)).sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated)).slice(0, 20) : inIt;
+        return el("section", { className: `column ${key}` }, el("h2", {}, title, el("span", { className: "muted", textContent: inIt.length })), ...items.map(card),
+          inIt.length > items.length ? el("button", { className: "link", textContent: `${inIt.length - items.length} older in Finished`, onclick: show("finished") }) : null);
       }))
       : empty(person ? `No tasks of ${person} here` : "No tasks here yet", person ? "" : state.seats.length ? "Set a goal, and the coordinator splits it into tasks." : "Add your coordinator in Chat first. Then set a goal, and it splits it into tasks."),
   ];
@@ -700,6 +704,31 @@ function comparePage(t) {
 const changesLink = (t) => (comparePage(t) ? web(comparePage(t), "See the changes") : null);
 const intoText = (target) => (target.upstream ? targetText(target.upstream) : target.branch ?? "main branch");
 const targetText = (target) => `${target.repo.replace(/^https:\/\/|\.git$/g, "")}${target.branch ? `, branch ${target.branch}` : ""}`;
+
+/** Finished more than a week ago: it leaves the board, and stays under Finished. */
+const old = (t) => closed(t) && Date.now() - Date.parse(t.updated) > 7 * 24 * 3600_000;
+const past = { text: "", key: null, rows: null };
+/** Everything finished or closed, also what is no longer on the board. */
+function finished() {
+  // Looked up again when the words change, or when something is finished or opened again.
+  const key = JSON.stringify([past.text, state.tasks.filter(closed).map((t) => [t.id, t.updated])]);
+  if (past.key !== key) {
+    past.key = key;
+    call("finished", { text: past.text }).then((rows) => { if (past.key === key) { past.rows = rows; render(); } }, (error) => say(error.message));
+  }
+  const find = el("input", { id: "t-find", type: "search", value: past.text, placeholder: "Search", "aria-label": "Search finished tasks" });
+  find.oninput = () => { find.dataset.original = past.text = find.value; render(); };
+  return [heading("Finished", "Done or closed. The board shows them for a week, here they stay", find),
+    !past.rows ? empty("Loading", "") : past.rows.length ? el("div", { className: "body", "data-scroll": "finished" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["Task", "How it ended", "Who", "When"].map((h) => el("th", { textContent: h })))),
+      el("tbody", {}, ...past.rows.map((t) => el("tr", {},
+        el("td", {}, taskOf(t.id) ? el("button", { className: "link", textContent: t.id, onclick: () => showTask(t.id) }) : t.id, ` ${t.title}`),
+        el("td", {}, `${t.ended[0].toUpperCase()}${t.ended.slice(1)}`, t.why ? el("div", { className: "muted", textContent: t.why }) : null, t.link ? web(t.link, "Open pull request") : null),
+        el("td", { textContent: t.by ? you(t.by) : "" }),
+        el("td", { textContent: new Date(t.at).toLocaleDateString() }))))))
+      : empty(past.text ? "Nothing found" : "Nothing finished yet", ""),
+  ];
+}
 
 /** Every branch on its way in, and whose move it is. */
 function flow() {
@@ -1313,14 +1342,14 @@ function outputRow(row, seat = null) {
   if (row.kind === "tool") {
     const { words, command } = describe(row.title);
     // Only what is not simply finished gets a mark.
-    const mark = row.status === "completed" ? null : row.status === "failed" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
-      : row.status === "stopped" ? el("span", { className: "muted", textContent: "Stopped" }) : el("span", { className: "spinner", title: "Running", ariaLabel: "Running" });
+    const mark = row.status === "completed" ? null : row.status === "failed" && row.text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
+      : ["stopped", "failed"].includes(row.status) ? el("span", { className: "muted", textContent: "Stopped" }) : el("span", { className: "spinner", title: "Running", ariaLabel: "Running" });
     return el("details", { id: `o-${row.id}`, className: "tool-row ran" },
       el("summary", {}, el("span", { className: "muted", textContent: time(row.at) }),
         el("span", { className: "what" }, el("span", { className: "cut", textContent: words, title: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null),
         mark),
       command ? el("pre", { className: "box", textContent: command }) : null,
-      el("pre", { className: "box", textContent: row.text || "No output" }));
+      el("pre", { className: "box", textContent: row.text === "client interrupt" ? "It was stopped before it was done." : row.text || "No output" }));
   }
   if (row.kind === "thinking") {
     const thoughts = (text) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
