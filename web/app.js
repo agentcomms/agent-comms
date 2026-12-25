@@ -400,11 +400,48 @@ function links(text) {
     return el("button", {
       className: "link",
       textContent: part.startsWith("T") ? part : messageName(part),
-      title: part.startsWith("T") ? taskOf(part)?.title ?? "" : `Show message ${part}`,
+      ...(part.startsWith("T") ? { "data-task": part } : { title: `Show message ${part}` }),
       onclick: part.startsWith("T") ? act(() => showTask(part)) : showMessage(part),
     });
   });
 }
+
+/** The details of a task, beside its number while the pointer is on one of the two. */
+const peek = { node: null, timer: null };
+function hidePeek() {
+  clearTimeout(peek.timer);
+  peek.timer = null;
+  peek.node?.remove();
+  peek.node = null;
+}
+function showPeek(link) {
+  const t = taskOf(link.dataset.task);
+  hidePeek();
+  if (!t || !link.isConnected) return;
+  const who = t.owner ?? t.assignee;
+  const why = t.blocked ?? t.closed;
+  peek.node = el("div", { className: "peek", "data-task": t.id },
+    el("button", { className: "link", textContent: t.title, title: `Open ${t.id}`, onclick: () => { hidePeek(); showTask(t.id); } }),
+    el("p", { className: "muted", textContent: [t.id, statusName(t), who ?? "nobody yet", t.project?.name].filter(Boolean).join(", ") }),
+    why?.why ? el("p", { className: "cut-3" }, el("strong", { textContent: `${you(why.by)}: ` }), why.why) : null,
+    el("p", { className: "cut-3", textContent: short(t.body, 400) }));
+  // Outside an open dialog nothing can be clicked.
+  (link.closest("dialog") ?? document.body).append(peek.node);
+  const at = link.getBoundingClientRect();
+  const { offsetWidth: width, offsetHeight: height } = peek.node;
+  peek.node.style.left = `${Math.max(8, Math.min(at.left, innerWidth - width - 8))}px`;
+  peek.node.style.top = `${at.bottom + height + 12 < innerHeight ? at.bottom + 4 : Math.max(8, at.top - height - 4)}px`;
+}
+document.addEventListener("pointerover", (event) => {
+  const on = event.target.closest?.("[data-task]");
+  if (on && on === peek.node) return void clearTimeout(peek.timer);
+  clearTimeout(peek.timer);
+  // Time to move from the number to its details, and none for a pointer that only passes.
+  if (on) peek.timer = setTimeout(() => showPeek(on), 300);
+  else if (peek.node) peek.timer = setTimeout(hidePeek, 300);
+});
+document.addEventListener("click", (event) => { if (!peek.node?.contains(event.target)) hidePeek(); }, true);
+document.addEventListener("scroll", (event) => { if (!peek.node?.contains(event.target)) hidePeek(); }, true);
 
 // ---- chat ----
 
