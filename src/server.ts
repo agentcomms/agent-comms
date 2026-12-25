@@ -139,6 +139,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     agent_restart: (_, input) => running().restart(board.seat(String(input.seat)).name),
     agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
     agent_output: (_, input) => ({ rows: board.output(input), agent: agents?.of(board.seat(String(input.seat)).name) ?? null }),
+    agent_events: (_, input) => board.eventsOf(input),
     vm(actor, input) {
       if (!options.machines) throw new BoardError("This board cannot manage VMs.");
       if (input.action === "retry") return options.keeper?.retry(String(input.name));

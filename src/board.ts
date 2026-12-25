@@ -1533,4 +1533,11 @@ export class Board {
   events(limit = 100) {
     return this.all<{ seq: number; at: number; actor: string; kind: string; detail: string }>("SELECT * FROM events ORDER BY seq DESC LIMIT ?", limit);
   }
+  /** What one member did and what was done to it, newest first. Reading its inbox says nothing. */
+  eventsOf(input: { seat?: unknown }, limit = 80) {
+    const { name } = this.seat(String(input.seat));
+    return this.all<{ seq: number; at: number; actor: string; kind: string; detail: string }>(
+      `SELECT * FROM events WHERE (actor = ?1 OR json_extract(detail, '$.seat') = ?1 OR (kind = 'task.assigned' AND json_extract(detail, '$.to') = ?1))
+         AND kind != 'inbox' ORDER BY seq DESC LIMIT ?2`, name, limit);
+  }
 }

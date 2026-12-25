@@ -18,6 +18,16 @@ const ICONS = {
   shrink: "M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7",
   window: "M14 4h6v6M20 4 11 13M18 14v6H4V6h6",
   close: "M6 6l12 12M18 6 6 18",
+  plus: "M12 5v14M5 12h14",
+  send: "M12 19V5M6 11l6-6 6 6",
+  stop: "M6 6h12v12H6z",
+  chat: "M4 5h16v11H10l-5 4v-4H4z",
+  board: "M4 4h4.5v16H4zM15.5 4H20v10h-4.5zM9.7 4h4.6v12H9.7z",
+  folder: "M3 6h6l2 2h10v11H3z",
+  sliders: "M4 7h9M19 7h1M4 17h1M11 17h9M13 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0M5 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+  pulse: "M3 12h4l3-8 4 16 3-8h4",
+  gauge: "M4.5 18a9 9 0 1 1 15 0M12 14l4-5",
+  spark: "M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z",
 };
 export function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

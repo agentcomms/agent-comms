@@ -627,3 +627,16 @@ test("an agent in a VM without a task gets no note about its duty", () => {
   board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
   assert.equal(board.history("dm:dev-b+leader").at(-1)!.from, "board");
 });
+
+test("the activity of a member holds what it did and what was done to it", () => {
+  const { board, a } = setup();
+  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
+  board.post(a, { to: "general", text: "hi" });
+  board.inbox(a);
+  const { id } = board.createTask(LEADER, { title: "Wheels", body: "Round", assignee: "dev-a" }) as { id: string };
+  const kinds = board.eventsOf({ seat: "dev-a" }).map((e) => e.kind);
+  assert.equal(kinds.filter((k) => k === "message").length, 1);
+  assert.ok(!kinds.includes("inbox") && !kinds.includes("seat.duty"));
+  assert.equal(id.slice(0, 2), "T-");
+  assert.equal(board.eventsOf({ seat: "dev-b" })[0]!.kind, "seat.duty");
+});

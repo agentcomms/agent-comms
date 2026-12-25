@@ -236,7 +236,7 @@ legend { font-weight: 500; padding: 0 4px; }
 .steps > li::before { content: counter(step); grid-row: span 3; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--hover); font-weight: 700; font-size: 13px; }
 .steps > li.ok::before { content: "\2713"; background: var(--good); color: var(--bg); }
 .steps > li > * { grid-column: 2; }
-.log { display: grid; grid-template-columns: max-content max-content max-content minmax(0, 1fr); gap: 4px 18px; font-size: 13.5px; }
+.log { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 14px; align-content: start; font-size: 13.5px; }
 .log > * { overflow-wrap: anywhere; }
 
 dialog { width: min(720px, 94vw); max-height: 88dvh; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--text); box-shadow: 0 12px 48px rgb(0 0 0 / 35%); }
@@ -257,7 +257,7 @@ dialog > * + * { margin-top: 14px; }
   .item { width: auto; white-space: nowrap; }
   .item .label { max-width: 150px; }
   .list details { flex: none; }
-  .log { grid-template-columns: 1fr; }
+
 }
 @media (max-width: 760px) {
   #bar { flex-wrap: wrap; gap: 8px; }
@@ -268,3 +268,39 @@ dialog > * + * { margin-top: 14px; }
 .status { display: inline-flex; align-items: center; gap: 4px; padding: 1px 10px 1px 6px; border-radius: 20px; background: var(--hover); font-size: 13px; font-weight: 500; }
 .status.good { color: var(--good); }
 .doing { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 18px 0; color: var(--muted); font-size: 13px; }
+
+/* An agent: its conversation, and a panel beside it. */
+.talk { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.talk.with-panel { grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); }
+.beside { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; padding: 12px 14px 20px; border-left: 1px solid var(--line); background: var(--side); }
+.beside > * { flex: none; }
+.beside h3 { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.beside .body { flex: none; overflow: visible; padding: 0; }
+.with-icon { display: inline-flex; align-items: center; gap: 6px; }
+.with-icon .icon, .views .icon { width: 16px; height: 16px; }
+.with-icon[aria-pressed="true"] { background: var(--hover); border-color: var(--accent); }
+.views button { display: inline-flex; align-items: center; gap: 6px; }
+.round { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; }
+.picks { gap: 4px; min-width: 0; }
+.pick { display: inline-flex; align-items: center; gap: 2px; padding-left: 7px; border-radius: 8px; color: var(--muted); }
+.pick:hover, .pick:focus-within { background: var(--hover); color: var(--text); }
+.pick .icon { width: 15px; height: 15px; }
+.pick select { width: auto; max-width: 190px; padding: 4px 6px; border: 0; background: none; color: inherit; font-size: 13px; field-sizing: content; }
+.pick option { background: var(--raised); color: var(--text); }
+.adds { display: flex; align-items: center; justify-content: space-between; }
+#others { margin-top: 10px; }
+#others summary { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 13px; cursor: pointer; }
+dialog.setup-dialog { width: min(1040px, 95vw); height: min(760px, 88dvh); padding: 0; overflow: hidden; }
+dialog.setup-dialog[open] { display: flex; }
+.setup-dialog .close { position: absolute; top: 10px; right: 10px; margin: 0; }
+.setup-dialog .top { padding-right: 48px; }
+.setup-dialog .makers { padding: 14px 16px 0; }
+@container (max-width: 860px) {
+  .talk.with-panel { grid-template-columns: minmax(0, 1fr); }
+  .talk.with-panel > .main-part { display: none; }
+  .beside { border-left: 0; }
+}
+@container (max-width: 560px) {
+  .list .adds { display: flex; }
+  .list .adds span { display: none; }
+}

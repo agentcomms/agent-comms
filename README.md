@@ -7,12 +7,12 @@ It needs Node 24 or newer. It has no runtime dependencies and runs on this PC on
 ## Start
 
 1. Double-click `Start board.cmd`. It builds a small app, `agent-comms.exe`, that runs the board from the system tray and opens your page. From then on you can start that app itself. Its menu restarts or quits the board, shows the log, and can start it with Windows.
-2. Follow the steps in the Team pane: say what the team works on, and add the coordinator. In a VM it starts by itself. On this PC, paste its text into a new T3 Code chat.
+2. Follow the steps in Chat: say what the team works on, and add the coordinator. In a VM it starts by itself. On this PC, paste its text into a new T3 Code chat.
 3. In the Kanban pane, press New goal. Paste the link to the repository. The coordinator splits the goal into tasks and adds devs.
 
 ## The page
 
-Chat, Kanban, Team, Files and Activity are panes, each with its own list on the left. Drag a pane by its title to an edge of another pane, or to its middle to swap them. Drag the gap between panes to resize them. "Arrange" holds ready-made layouts, and every pane can open in its own window. The bell shows what needs you.
+Chat, Kanban and Files are panes, each with its own list on the left. Chat lists your agents. Open one to talk to it, choose its model and effort beside Send, and open its Activity or Settings beside the conversation. A right click on its name does the same. Setup holds the project, roles, rules, keys and machines. Drag a pane by its title to an edge of another pane, or to its middle to swap them. Drag the gap between panes to resize them. "Arrange" holds ready-made layouts, and every pane can open in its own window. The bell shows what needs you.
 
 Without the file: `npm start`, then `node src/cli.ts open` prints your link. It holds your key, so do not share it. `node src/cli.ts help` lists every command.
 

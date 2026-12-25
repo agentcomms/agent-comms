@@ -4,38 +4,38 @@ import { workspace } from "./layout.js";
 
 let state = null;
 const VIEWS = {
-  chat: { title: "Chat", side: chatSide, main: chatMain, subject: () => chat.place },
-  tasks: { title: "Kanban", side: tasksSide, main: tasksMain, subject: () => board.filter },
-  team: { title: "Team", side: teamSide, main: teamMain, subject: () => team.page },
-  files: { title: "Files", side: filesSide, main: filesMain, subject: () => `${files.path} ${files.version}` },
-  activity: { title: "Activity", side: activitySide, main: activityMain, subject: () => activity.who },
+  chat: { title: "Chat", icon: "chat", side: chatSide, main: chatMain, subject: () => `${chat.place} ${chat.panel}` },
+  tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => board.filter },
+  files: { title: "Files", icon: "folder", side: filesSide, main: filesMain, subject: () => `${files.path} ${files.version}` },
 };
-const chat = { place: "#general", history: [], replyTo: null };
-const board = { filter: "all" };
-const team = { page: "all" };
-/** The live output of the agent that is open on the Team page. */
-const live = { seat: null, rev: 0, rows: new Map(), agent: null };
+/** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
+const chat = { place: "#general", history: [], replyTo: null, panel: "" };
+const board = { filter: "all", who: "" };
+/** The Setup window. */
+const team = { page: "project", node: null };
+/** The agent whose conversation is open: its live output, and what happened with it. */
+const live = { seat: null, rev: 0, rows: new Map(), agent: null, events: [] };
 const files = { path: null, version: null, open: null };
-const activity = { who: "" };
 /** What is selected in each view. The browser keeps it, so the page opens where you left it. */
-const SELECTED = { chat: [chat, "place"], tasks: [board, "filter"], team: [team, "page"], files: [files, "path"], activity: [activity, "who"] };
-for (const [view, [holder, key]] of Object.entries(SELECTED)) holder[key] = localStorage.getItem(`selected-${view}`) ?? holder[key];
+const SELECTED = { chat: [[chat, "place"], [chat, "panel"]], tasks: [[board, "filter"], [board, "who"]], files: [[files, "path"]] };
+const selected = (view, key) => (["place", "filter", "path"].includes(key) ? `selected-${view}` : `selected-${view}-${key}`);
+for (const [view, all] of Object.entries(SELECTED)) for (const [holder, key] of all) holder[key] = localStorage.getItem(selected(view, key)) ?? holder[key];
+// The Kanban had one list of goals and people before.
+if (board.filter.startsWith("by ")) board.filter = "all";
 function remember() {
   // A view that is open in its own window is remembered by that window.
-  for (const view of space.shown()) {
-    const [holder, key] = SELECTED[view];
-    if (holder[key] === null) localStorage.removeItem(`selected-${view}`);
-    else localStorage.setItem(`selected-${view}`, holder[key]);
+  for (const view of space.shown()) for (const [holder, key] of SELECTED[view]) {
+    if (holder[key] === null) localStorage.removeItem(selected(view, key));
+    else localStorage.setItem(selected(view, key), holder[key]);
   }
 }
 
 const only = new URLSearchParams(location.search).get("only");
 const alone = Object.hasOwn(VIEWS, only ?? "") ? only : null;
 const LAYOUTS = {
-  "Kanban on top": { dir: "col", at: 0.5, a: "tasks", b: { dir: "row", at: 0.5, a: "chat", b: "team" } },
-  "Chat on the left": { dir: "row", at: 0.4, a: "chat", b: { dir: "col", at: 0.55, a: "tasks", b: "team" } },
-  "Four squares": { dir: "row", at: 0.5, a: { dir: "col", at: 0.5, a: "chat", b: "team" }, b: { dir: "col", at: 0.5, a: "tasks", b: "files" } },
-  "Two columns": { dir: "row", at: 0.45, a: "chat", b: "tasks" },
+  "Side by side": { dir: "row", at: 0.5, a: "chat", b: "tasks" },
+  "Kanban on top": { dir: "col", at: 0.45, a: "tasks", b: "chat" },
+  "With files": { dir: "row", at: 0.5, a: "chat", b: { dir: "col", at: 0.5, a: "tasks", b: "files" } },
 };
 
 // ---- panes ----
@@ -56,7 +56,7 @@ const panes = Object.fromEntries(Object.entries(VIEWS).map(([view, { title }]) =
 }));
 const space = workspace($("space"), {
   known: Object.keys(VIEWS),
-  start: alone ?? structuredClone(LAYOUTS["Kanban on top"]),
+  start: alone ?? structuredClone(LAYOUTS["Side by side"]),
   key: alone ? null : "layout",
   pane: (view) => panes[view].root,
   changed: () => { if (state) act(refresh)(); },
@@ -91,10 +91,15 @@ function render() {
     grow.setAttribute("aria-label", grow.title);
   }
   drawTask();
+  if (team.node) {
+    redraw(team.node.querySelector(".side"), "setup", setupSide);
+    redraw(team.node.querySelector(".main-part"), team.page, setupMain);
+  }
 }
 /** Shows a view with a change to what it displays. */
 const go = (view, change = () => {}) => act(async () => {
   await change();
+  team.node?.close();
   space.reveal(view);
   await refresh();
 });
@@ -105,18 +110,18 @@ function drawBar() {
   document.title = unread ? `(${unread}) agent-comms` : "agent-comms";
   redraw($("bar"), "bar", () => [
     el("div", { className: "brand" }, el("img", { src: "/icon.svg", alt: "" }), el("span", { textContent: "agent-comms" })),
-    alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).map(([view, { title }]) => el("button", {
-      id: `v-${view}`, "aria-pressed": shown.includes(view), title: shown.includes(view) ? `Close ${title}` : `Show ${title}`, textContent: title,
+    alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).map(([view, { title, icon: picture }]) => el("button", {
+      id: `v-${view}`, "aria-pressed": shown.includes(view), title: shown.includes(view) ? `Close ${title}` : `Show ${title}`,
       onclick: () => (shown.includes(view) ? (shown.length > 1 ? space.hide(view) : null) : space.reveal(view)),
-    }))),
-    state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does right now", onclick: teamPage("all") }, ...overview()) : null,
-    state.seats.length ? el("button", { id: "status-help", className: "help", title: "What do these mean?", "aria-label": "What do the statuses mean?", textContent: "?", onclick: statusGuide }) : null,
+    }, icon(picture), title))),
+    state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
         event.target.value = "";
         space.arrange(structuredClone(next));
       } }, el("option", { value: "", textContent: "Arrange" }), ...Object.keys(LAYOUTS).map((name) => el("option", { value: name, textContent: name }))),
+      el("button", { id: "setup", className: "with-icon", onclick: setupPage() }, icon("sliders"), "Setup"),
       el("button", { id: "bell", className: `bell ${unread ? "hot" : ""}`, popovertarget: "alerts", "aria-label": unread ? `${unread} new alerts` : "Alerts" },
         icon("bell"), unread ? el("span", { className: "count hot", textContent: unread }) : null)),
   ]);
@@ -180,7 +185,9 @@ const heading = (title, note, ...actions) => el("header", { className: "top" },
   el("div", { className: "row" }, ...actions));
 const item = (label, current, onclick, { before, after, strong, member } = {}) =>
   el("button", { className: `item ${strong ? "new" : ""}`, "aria-current": current, "data-member": member, title: label, onclick }, before, el("span", { className: "label", textContent: label }), after);
-const group = (title, items) => (items.length ? el("section", {}, title ? el("h3", { textContent: title }) : null, ...items) : null);
+/** `add` is what the + beside the title does. */
+const group = (title, items, add) => (items.length || add ? el("section", {}, title ? el("h3", { className: add ? "adds" : "" }, el("span", { textContent: title }),
+  add ? el("button", { className: "tool", title: add[0], "aria-label": add[0], onclick: () => add[1]() }, icon("plus")) : null) : null, ...items) : null);
 /** The list on the left of a view: its buttons first, then what it holds. */
 const list = (name, buttons, ...groups) => [el("div", { className: "makers" }, ...buttons), el("div", { className: "list", "data-scroll": name }, ...groups)];
 const maker = (label, onclick, main = false) => el("button", { className: main ? "main" : "", textContent: label, onclick });
@@ -212,19 +219,25 @@ const openPlace = (next) => go("chat", () => {
   chat.replyTo = null;
 });
 function chatSide() {
-  const talk = (id, label, before, member) => {
+  const talk = (id, label) => {
     const unread = unreadIn(id);
-    return item(label, chat.place === id, openPlace(id), { before, after: count(unread, true), strong: unread > 0, member });
+    return item(label, chat.place === id, openPlace(id), { after: count(unread, true), strong: unread > 0 });
   };
   const named = new Set([...state.channels.map((c) => `#${c.name}`), ...state.seats.map((s) => directPlace(s.name)), "#alerts"]);
   const others = state.places.map((p) => p.place).filter((id) => !named.has(id));
-  return list("chat",
-    [maker("New channel", newChannel)],
+  return list("chat", [],
+    group("Agents", tree().map(({ seat: s, depth }) => {
+      const unread = unreadIn(directPlace(s.name));
+      const node = item(s.name, chat.place === directPlace(s.name), openPlace(directPlace(s.name)), { member: s.name, before: dot(s), strong: unread > 0,
+        after: unread ? count(unread, true) : el("span", { className: "muted", textContent: condition(s).word }) });
+      node.title = condition(s).more;
+      node.classList.add(`deep-${Math.min(depth, 4)}`);
+      return node;
+    }), ["Add an agent", () => addMember(!state.seats.length)]),
     group("Channels", [...state.channels.map((c) => talk(`#${c.name}`, `# ${c.name}`)),
-      ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])]),
-    group("People", state.seats.map((s) => talk(directPlace(s.name), s.name, dot(s), s.name))),
-    group("Between agents", others.filter((id) => id.startsWith("dm:")).slice(0, 12).map((id) => talk(id, placeName(id)))),
-    group("About tasks", others.filter((id) => id.startsWith("task:")).slice(0, 12).map((id) => talk(id, `${placeName(id)} ${taskOf(placeName(id))?.title ?? ""}`))));
+      ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])], ["New channel", newChannel]),
+    others.length ? el("details", { id: "others", open: others.includes(chat.place) }, el("summary", {}, "Other conversations", count(others.reduce((sum, id) => sum + unreadIn(id), 0), true)),
+      ...others.slice(0, 24).map((id) => talk(id, id.startsWith("task:") ? `${placeName(id)} ${taskOf(placeName(id))?.title ?? ""}` : placeName(id)))) : null);
 }
 function newChannel() {
   const name = el("input", { required: true, maxLength: 30, placeholder: "design" });
@@ -236,16 +249,15 @@ function newChannel() {
 }
 function chatMain() {
   const { place, history, replyTo } = chat;
-  const member = state.seats.find((s) => s.vm && directPlace(s.name) === place);
+  const member = state.seats.find((s) => directPlace(s.name) === place);
   if (member) return agentPage(member);
+  if (!ready() && place === "#general") return [heading("Set up your team", "Three steps, then the coordinator takes over"), el("div", { className: "body", "data-scroll": "setup" }, setup())];
   const pair = place.startsWith("dm:") ? place.slice(3).split("+") : null;
-  const mine = pair?.includes("leader");
   // The leader joins a conversation between two agents by answering a message in it.
-  const to = replyTo ?? (pair ? (mine ? pair.find((n) => n !== "leader") : history.at(-1)?.id) : place.startsWith("task:") ? placeName(place) : place);
-  const seat = mine ? state.seats.find((s) => s.name === placeName(place)) : null;
+  const to = replyTo ?? (pair ? history.at(-1)?.id : place.startsWith("task:") ? placeName(place) : place);
   const task = place.startsWith("task:") ? taskOf(placeName(place)) : null;
   const note = state.channels.find((c) => `#${c.name}` === place)?.topic ?? task?.title
-    ?? (seat ? [condition(seat).word, condition(seat).more].filter(Boolean).join(": ") : pair ? "You can read this and join in" : place === "#alerts" ? "Problems the board noticed" : "");
+    ?? (pair ? "You can read this and join in" : place === "#alerts" ? "Problems the board noticed" : "");
   const day = (m) => new Date(m.at).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const items = history.flatMap((m, index) => {
     const before = history[index - 1];
@@ -256,31 +268,27 @@ function chatMain() {
   return [
     heading(placeName(place), note, task ? el("button", { textContent: "Open task", onclick: () => showTask(task.id) }) : null),
     el("div", { className: "messages", tabIndex: 0, "data-scroll": "messages" }, ...(items.length ? items : [empty("No messages yet", "What the team says here appears here.")])),
-    place === "#alerts" ? null : el("form", {
-      className: "write",
-      onsubmit: act(async () => {
-        await call("post", { to, text: $("message").value });
-        clear("message");
-        chat.replyTo = null;
-        await refresh();
-      }),
-    },
-      field("textarea", "message", "", {
-        "aria-label": "Message",
-        placeholder: `Message ${placeName(place)}`,
-        onkeydown: (event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-            event.preventDefault();
-            event.target.form.requestSubmit();
-          }
-        },
-      }),
-      el("div", { className: "row spread nowrap" },
-        replyTo
-          ? el("span", { className: "row muted" }, `Replying to ${replyTo}`, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: () => { chat.replyTo = null; render(); } }))
-          : el("span", { className: "muted", textContent: "Use @name to notify someone. The coordinator always hears you." }),
-        el("button", { className: "main", textContent: "Send" }))),
+    place === "#alerts" ? null : composer(`Message ${placeName(place)}${place.startsWith("#") ? ". Use @name to notify someone" : ""}`, (text) => call("post", { to, text })),
   ];
+}
+/** The box to write in. `tools` are the choices at its left, `extra` goes beside Send. */
+function composer(hint, deliver, tools = [], extra = null) {
+  const { replyTo } = chat;
+  const send = act(async () => {
+    const text = $("message").value.trim();
+    if (!text) return;
+    await deliver(text);
+    clear("message");
+    chat.replyTo = null;
+    await refresh();
+  });
+  return el("form", { className: "write", onsubmit: send },
+    replyTo ? el("div", { className: "row muted" }, `Replying to ${replyTo}`, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: () => { chat.replyTo = null; render(); } })) : null,
+    field("textarea", "message", "", { rows: 2, "aria-label": "Message", placeholder: hint, onkeydown: (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
+    } }),
+    el("div", { className: "row spread nowrap" }, el("div", { className: "row picks" }, ...tools),
+      el("div", { className: "row nowrap" }, extra, el("button", { className: "main round", title: "Send (Enter)", "aria-label": "Send" }, icon("send")))));
 }
 function message(m, first) {
   return el("article", { className: `message ${first ? "first" : ""}` },
@@ -323,25 +331,26 @@ function tasksSide() {
         after: g.status === "submitted" ? el("span", { className: "count hot", textContent: "Check" })
           : el("span", { className: "count", textContent: g.status === "done" ? "Done" : `${parts.filter((t) => t.status === "done").length}/${parts.length}` }),
       });
-    })),
-    group("By person", state.seats.map((s) => item(s.name, board.filter === `by ${s.name}`, show(`by ${s.name}`), {
-      member: s.name, before: dot(s), after: count(work.filter((t) => (t.owner ?? t.assignee) === s.name).length) }))));
+    })));
 }
 function tasksMain() {
   const { filter } = board;
   const goal = taskOf(filter);
-  const person = filter.startsWith("by ") ? filter.slice(3) : null;
+  const person = state.seats.some((s) => s.name === board.who) ? board.who : "";
   if (filter === "flow") return flow();
-  const all = state.tasks.filter((t) => t.kind === "task" && (goal ? t.goal === goal.id : person ? (t.owner ?? t.assignee) === person : true));
+  const all = state.tasks.filter((t) => t.kind === "task" && (!goal || t.goal === goal.id) && (!person || (t.owner ?? t.assignee) === person));
+  const whose = select("t-who", ["", ...state.seats.map((s) => s.name)], { "": "Everyone's tasks" }, person);
+  whose.setAttribute("aria-label", "Whose tasks");
+  whose.onchange = () => { whose.dataset.original = board.who = whose.value; render(); };
   return [
-    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, el("button", { className: goal.status === "submitted" ? "main" : "", textContent: goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
-      : heading(person ? `Tasks of ${person}` : "All tasks"),
+    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, el("button", { className: goal.status === "submitted" ? "main" : "", textContent: goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
+      : heading("All tasks", "", state.seats.length ? whose : null),
     all.length
       ? el("div", { className: "columns", "data-scroll": "columns" }, ...Object.entries(COLUMNS).map(([key, title]) => {
         const items = all.filter((t) => column(t) === key);
         return el("section", { className: `column ${key}` }, el("h2", {}, title, el("span", { className: "muted", textContent: items.length })), ...items.slice(0, 40).map(card));
       }))
-      : empty("No tasks here yet", state.seats.length ? "Set a goal, and the coordinator splits it into tasks." : "Add your coordinator in Team first. Then set a goal, and it splits it into tasks."),
+      : empty(person ? `No tasks of ${person} here` : "No tasks here yet", person ? "" : state.seats.length ? "Set a goal, and the coordinator splits it into tasks." : "Add your coordinator in Chat first. Then set a goal, and it splits it into tasks."),
   ];
 }
 function card(t) {
@@ -607,15 +616,31 @@ function overview() {
       `${seats.length} ${word === "VM problem" ? "with a VM problem" : word.toLowerCase()}`));
 }
 function statusGuide() {
+  const everyone = (duty) => act(async () => { for (const s of state.seats) await call("duty", { seat: s.name, duty }); await refresh(); node.close(); });
   const node = dialog("",
-    el("div", { className: "row spread nowrap" }, el("h1", { textContent: "What the statuses mean" }),
+    el("div", { className: "row spread nowrap" }, el("h1", { textContent: "What everyone does" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
     el("ul", { className: "statuses" }, ...Object.entries(STATUSES).map(([word, [picture, meaning]]) => {
       const now = membersWho(word).map((seat) => seat.name).join(", ");
       return el("li", {}, mark(picture), el("div", {}, el("strong", { textContent: word }), now ? el("span", { className: "now", textContent: `Now: ${now}` }) : null, el("p", { className: "muted", textContent: meaning })));
-    })));
+    })),
+    el("div", { className: "row" }, el("button", { textContent: "Start everyone", onclick: everyone("on") }), el("button", { textContent: "Stop everyone", onclick: everyone("off") })));
 }
-const teamPage = (page) => go("team", () => { team.page = page; });
+/** Opens the Setup window, or another page in it. */
+const setupPage = (page = team.page) => act(async () => {
+  team.page = page;
+  if (!team.node) {
+    team.node = dialog("setup-dialog", el("div", { className: "pane-body" }, el("nav", { className: "side", "aria-label": "Setup" }), el("div", { className: "main-part" })),
+      el("button", { className: "tool close", "aria-label": "Close", onclick: () => team.node.close() }, icon("close")));
+    team.node.addEventListener("close", () => { team.node = null; });
+  }
+  await refresh();
+});
+/** Opens the conversation with an agent, with a panel beside it. */
+const agentPanel = (name, panel) => act(async () => {
+  chat.panel = panel;
+  await openPlace(directPlace(name))();
+});
 const ready = () => state.seats.some((s) => s.role === "coordinator" && s.last_seen);
 const addSeat = (name, role) => act(async () => { showBrief(await call("seat", { name, role })); await refresh(); });
 
@@ -675,7 +700,7 @@ function keyRow(seat) {
     const use = useOf("seat", seat.name, kind);
     return el("td", { textContent: !seat.vm ? "-" : use ? keyName(use.key) : inherited("seat", seat.name, kind) });
   };
-  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: teamPage(seat.name) })), el("td", { textContent: seat.vm ?? "this PC" }), got("github"), got("mistral"));
+  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "settings") })), el("td", { textContent: seat.vm ?? "this PC" }), got("github"), got("mistral"));
 }
 function keysPage() {
   const table = (kind) => el("section", { className: "panel" },
@@ -691,7 +716,7 @@ function keysPage() {
         }) })))),
     keyChoice("everyone", "", kind));
   return [heading("Keys", "Paste a key once, then choose who gets it", el("button", { textContent: "How to make a GitHub key", onclick: githubGuide })),
-    el("div", { className: "body stack", "data-scroll": "team" }, table("github"), table("mistral"),
+    el("div", { className: "body stack", "data-scroll": "setup" }, table("github"), table("mistral"),
       el("section", { className: "panel" }, el("h2", { textContent: "Who gets what" }),
         el("p", { className: "muted", textContent: "A key for everyone goes to every member in a VM. A role or a member can have a different one. Members on this PC get none: they use the logins saved here." }),
         el("table", {}, el("thead", {}, el("tr", {}, ...["Member", "Runs in", "GitHub", "Mistral"].map((t) => el("th", { textContent: t })))),
@@ -710,23 +735,25 @@ function machinesPage() {
         await run("add")(event);
         if (!$("status").textContent) say("The VM is made. It sets itself up now, which takes a few minutes.");
       }) }) : null),
-    el("div", { className: "body stack", "data-scroll": "team" },
+    el("div", { className: "body stack", "data-scroll": "setup" },
       state.vms.length ? null : el("p", { textContent: "There are no VMs yet. All members run on this PC." }),
       state.vm_helper ? null : el("p", { className: "muted", textContent: "To add, start and stop VMs from here, the VM helper must be installed once. Until then, use Hyper-V Manager to start and stop them." }),
       el("div", { className: "seats" }, ...state.vms.map((vm) => el("section", { className: "panel" },
         el("h2", { textContent: vm.name }),
         el("p", { className: "condition" }, vmDot(vm), el("span", { textContent: vm.state === "ready" ? "Connected" : vm.problem ? "Has a problem" : vm.seat && state.seats.find((s) => s.name === vm.seat).duty === "on" ? "Starting" : "Off" })),
         vm.problem || (vm.note && vm.seat) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
-        el("p", {}, vm.seat ? el("button", { className: "link", textContent: vm.seat, onclick: teamPage(vm.seat) }) : vm.problem ? "Not used any more. You can delete it in Hyper-V Manager when you need nothing from its disk." : "Free. Add a member and choose this VM."),
+        el("p", {}, vm.seat ? el("button", { className: "link", textContent: vm.seat, onclick: agentPanel(vm.seat, "settings") }) : vm.problem ? "Not used any more. You can delete it in Hyper-V Manager when you need nothing from its disk." : "Free. Add a member and choose this VM."),
         state.vm_helper ? el("div", { className: "row" }, vm.state === "ready"
           ? el("button", { textContent: "Shut down", onclick: act(async (event) => { if (confirm(`Shut down ${vm.name}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop", vm.name)(event); }) })
           : el("button", { textContent: "Start", onclick: run("start", vm.name) })) : null))),
       el("p", { className: "muted", textContent: "The board starts the VM of every member on duty by itself. A VM uses up to 4 processor threads and 6 GB of memory, and this PC's own work goes first." }))];
 }
 async function loadAgent() {
-  const seat = state.seats.find((s) => directPlace(s.name) === chat.place && s.vm);
-  if (live.seat !== (seat?.name ?? null)) Object.assign(live, { seat: seat?.name ?? null, rev: 0, rows: new Map(), agent: null });
+  const seat = state.seats.find((s) => directPlace(s.name) === chat.place);
+  if (live.seat !== (seat?.name ?? null)) Object.assign(live, { seat: seat?.name ?? null, rev: 0, rows: new Map(), agent: null, events: [] });
   if (!seat) return;
+  if (chat.panel === "activity") live.events = await call("agent_events", { seat: seat.name });
+  if (!seat.vm) return;
   const { rows, agent } = await call("agent_output", { seat: seat.name, after: live.rev });
   if (live.seat !== seat.name) return;
   for (const row of rows) {
@@ -746,22 +773,15 @@ function outputRow(row) {
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
   return el("div", { className: `out ${row.kind}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, el("div", { className: "prose" }, ...rich(row.text)));
 }
-/** The model and effort of an agent in words. */
-const modelOf = (seat) => (seat.agent?.options ?? []).map((o) => {
-  const name = o.values.find((v) => v.value === o.value)?.name ?? o.value;
-  return o.id === "thinking" ? `${name} effort` : name;
-}).join(", ");
-/** Its choices of model and effort. They save at once. */
-function modelForm(seat) {
-  if (!seat.vm) return null;
-  const { state: now, options = [] } = seat.agent ?? {};
-  return el("section", { className: "panel" }, ...options.map((o) => {
-    const node = select(`m-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name])), o.value);
-    node.disabled = now === "busy";
-    node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); say("Saved."); await refresh(); });
-    return label(o.id === "thinking" ? "Effort" : o.name, node, now === "busy" ? "You can change this when it is done with its work." : "");
-  }), options.length ? null : el("p", { className: "muted", textContent: "You can choose its model and effort here once the agent runs." }));
-}
+/** Its model and effort, beside Send. They save at once. */
+const modelPicks = (seat) => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
+  const name = o.id === "thinking" ? "Effort" : o.name;
+  const node = select(`a-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name.replace(/ \((Preview|Mistral Hosted)\)$/, "")])), o.value);
+  node.setAttribute("aria-label", name);
+  node.disabled = seat.agent.state === "busy";
+  node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); await refresh(); });
+  return el("span", { className: "pick", title: node.disabled ? `${name}. You can change it when the agent is done` : name }, icon(o.id === "thinking" ? "gauge" : "spark"), node);
+});
 const agentRun = (seat, action) => act(async () => {
   if (action === "agent_start" && seat.started && !confirm(`Start a new agent as ${seat.name}? The conversation it has now ends. The new one goes on from the last save on the board.`)) return;
   await call(action, { seat: seat.name });
@@ -786,75 +806,97 @@ function vmProblem(seat) {
 function agentPage(seat) {
   const agent = live.agent ?? { state: "off", waiting: 0, options: [], used: 0, size: 0 };
   const full = agent.size ? Math.round((agent.used / agent.size) * 100) : 0;
+  const started = seat.vm ? seat.started : !!seat.last_seen;
   // An agent that cannot listen now finds the message on the board as soon as it can.
-  const listens = seat.started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
-  const send = act(async () => {
-    const text = $("message").value.trim();
-    if (!text) return;
-    if (listens && !chat.replyTo) await call("agent_say", { seat: seat.name, text });
-    else await call("post", { to: chat.replyTo ?? seat.name, text });
-    clear("message");
-    chat.replyTo = null;
-    await refresh();
-  });
+  const listens = seat.vm && started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
+  const deliver = (text) => (listens && !chat.replyTo ? call("agent_say", { seat: seat.name, text }) : call("post", { to: chat.replyTo ?? seat.name, text }));
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...[...live.rows.values()].map((row) => [row.at, () => outputRow(row)]),
     ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you" }, el("span", { className: "muted", textContent: `You, ${time(m.at)}, ${m.id}` }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
   const now = condition(seat);
-  const about = [modelOf(seat), full ? `memory ${full}% full` : ""].filter(Boolean).join(" \u00B7 ");
-  return [el("header", { className: "top" }, avatar(seat.name),
-    el("div", { className: "grow" },
-      el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}` }, dot(seat), now.word)),
-      about ? el("p", { className: "muted", textContent: about }) : null),
-    el("div", { className: "row" },
-      agent.state === "busy" ? el("button", { textContent: "Interrupt", title: "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }) : null,
-      seat.started ? null : el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") }),
-      el("button", { textContent: "Settings", onclick: teamPage(seat.name) }))),
-    vmProblem(seat),
-    seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
-    talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
-      : empty("Nothing yet", seat.started ? "" : "Press Start. The agent joins the board by itself, and you see here what it does."),
-    // What it does right now, where the next words will appear.
-    now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
-    el("form", { className: "write", onsubmit: send },
-      field("textarea", "message", "", { rows: 2, "aria-label": `Message to ${seat.name}`, placeholder: `Message ${seat.name}`, onkeydown: (event) => {
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
-      } }),
-      el("div", { className: "row spread nowrap" },
-        chat.replyTo ? el("span", { className: "row muted" }, `Replying to ${chat.replyTo}`, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: () => { chat.replyTo = null; render(); } }))
-          : el("span", { className: "muted", textContent: !listens ? "It reads this when it runs again" : agent.waiting ? `${agent.waiting} waiting until it is done` : agent.state === "busy" ? "It reads this when it is done. Interrupt to be sooner." : "Enter sends" }),
-        el("button", { className: "main", textContent: "Send" })))];
+  const toggle = (panel, picture, title) => el("button", { className: "with-icon", "aria-pressed": chat.panel === panel, onclick: agentPanel(seat.name, chat.panel === panel ? "" : panel) }, icon(picture), title);
+  const hint = !started ? `${seat.name} reads this once it has started` : seat.vm && !listens ? `${seat.name} reads this when it runs again`
+    : agent.waiting ? `${agent.waiting} waiting until it is done` : agent.state === "busy" ? "It reads this when it is done. Stop it to be sooner" : `Message ${seat.name}`;
+  return [
+    el("header", { className: "top" }, avatar(seat.name),
+      el("div", { className: "grow" },
+        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
+        el("p", { className: "muted", textContent: `${seat.role_name}${full ? ` \u00B7 memory ${full}% full` : ""}` })),
+      el("div", { className: "row" }, toggle("activity", "pulse", "Activity"), toggle("settings", "sliders", "Settings"))),
+    el("div", { className: `talk ${chat.panel ? "with-panel" : ""}` },
+      el("div", { className: "main-part" },
+        vmProblem(seat),
+        seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
+        talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
+          : empty(started ? "Nothing yet" : "Not started yet", started ? "" : seat.vm ? "It joins the board by itself, and you see here what it does." : "Copy its text into a new T3 Code chat. It then joins the board.",
+            started ? null : startButton(seat)),
+        // What it does right now, where the next words will appear.
+        now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
+        composer(hint, deliver, modelPicks(seat),
+          agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
+      chat.panel === "activity" ? activityPanel(seat) : chat.panel === "settings" ? settingsPanel(seat) : null)];
 }
+const startButton = (seat) => (seat.vm ? el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") })
+  : el("button", { className: "main", textContent: "Get its text", onclick: addSeat(seat.name) }));
+const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),
+  el("button", { className: "tool", title: "Close", "aria-label": `Close ${title}`, onclick: act(async () => { chat.panel = ""; await refresh(); }) }, icon("close")));
+/** What an agent does now, its tasks, and what happened with it. */
+function activityPanel(seat) {
+  const now = condition(seat);
+  const tasks = state.tasks.filter((t) => t.kind === "task" && !closed(t) && (t.owner ?? t.assignee) === seat.name);
+  return el("aside", { className: "beside", "aria-label": "Activity", "data-scroll": "activity" }, panelHead("Activity"),
+    el("p", { className: "condition" }, dot(seat), el("span", {}, el("strong", { textContent: now.word }), now.more ? el("span", { className: "muted" }, " ", ...rich(now.more)) : null)),
+    el("h3", { textContent: "Its tasks" }),
+    tasks.length ? el("div", {}, ...tasks.map(card)) : el("p", { className: "muted", textContent: "No open tasks." }),
+    el("h3", { textContent: "What happened" }),
+    live.events.length ? timeline(live.events, seat.name) : el("p", { className: "muted", textContent: "Nothing yet." }));
+}
+/** Everything about an agent that you can change, apart from its model. */
+function settingsPanel(seat) {
+  const [role, boss] = [roleField(`m-role-${seat.name}`, seat.role_id), bossField(`m-boss-${seat.name}`, seat)];
+  const place = act(async () => {
+    for (const node of [role, boss]) node.dataset.original = node.value;
+    await call("seat_place", { name: seat.name, role: role.value, reports_to: boss.value });
+    say("Saved.");
+    await refresh();
+  });
+  role.onchange = boss.onchange = place;
+  const started = seat.vm ? seat.started : !!seat.last_seen;
+  return el("aside", { className: "beside", "aria-label": "Settings", "data-scroll": "settings" }, panelHead("Settings"),
+    el("div", { className: "row" },
+      !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
+      started && seat.vm ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
+      started ? el("button", { textContent: "New agent", title: "Ends this conversation. A new agent goes on from the last save", onclick: seat.vm ? agentRun(seat, "agent_start") : act(async () => {
+        if (confirm(`Lock out the current ${seat.name} and give its place to a new agent?`)) showBrief(await call("seat", { name: seat.name }));
+      }) }) : null),
+    el("p", { className: "muted", textContent: `${seat.vm ? `Runs in the VM ${seat.vm}` : seat.machine ? `Runs on ${seat.machine}` : "Runs on this PC"}. ${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : "Not joined yet."}` }),
+    label("Role", role), label("Reports to", boss), placeForm(seat),
+    el("h3", { textContent: `Extra instructions only for ${seat.name}` }),
+    instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })));
+}
+const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function placeForm(seat) {
   const free = state.vms.filter((vm) => (!vm.seat && !vm.problem) || vm.seat === seat.name).map((vm) => vm.name);
-  const place = select("m-vm", ["", ...free], { "": "This PC" }, seat.vm ?? "");
-  return el("form", { className: "panel", onsubmit: act(async () => {
+  const place = select(`m-vm-${seat.name}`, ["", ...free], { "": "This PC" }, seat.vm ?? "");
+  return el("form", { className: "stack", onsubmit: act(async () => {
     if (place.value === (seat.vm ?? "")) return;
     if (seat.last_seen && !confirm(`Move ${seat.name} to ${place.value || "this PC"}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
     place.dataset.original = place.value;
     const moved = await call("seat_vm", { seat: seat.name, vm: place.value });
     await refresh();
     if (moved.brief) showBrief(moved);
-  }) }, label("Runs in", place, free.length ? "" : "No VM is free."), el("div", {}, el("button", { textContent: "Move" })),
+  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, el("button", { textContent: "Move" })), free.length ? "" : "No VM is free."),
   ...(seat.vm ? [keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")] : []));
 }
-function teamSide() {
-  return list("team",
-    [maker("Add member", () => addMember(), ready()), maker("New role", () => newRole())],
-    group("Members", [item("Everyone", team.page === "all", teamPage("all"), { after: count(state.seats.filter((s) => s.alert).length, true) }),
-      ...tree().map(({ seat, depth }) => {
-        const { word, more } = condition(seat);
-        const node = item(seat.name, team.page === seat.name, teamPage(seat.name), { member: seat.name, before: dot(seat), after: el("span", { className: "muted", textContent: word }) });
-        node.title = more;
-        node.classList.add(`deep-${Math.min(depth, 4)}`);
-        return node;
-      })]),
-    group("Roles", state.roles.map((r) => item(r.name, team.page === `role ${r.id}`, teamPage(`role ${r.id}`), { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))),
-    group("For everyone", [item("Project", team.page === "project", teamPage("project")), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]),
-    group("Access", [item("Keys", team.page === "keys", teamPage("keys")),
-      item("Machines", team.page === "machines", teamPage("machines"), { after: count(state.vms.filter((vm) => vm.seat && vm.problem).length, true) })]));
+function setupSide() {
+  const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
+  return list("setup-list", [el("h1", { textContent: "Setup" })],
+    group("For everyone", [page("project", "Project"), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]),
+    group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]),
+    group("Access", [page("keys", "Keys"), page("machines", "Machines", { after: count(state.vms.filter((vm) => vm.seat && vm.problem).length, true) })]),
+    group("History", [page("log", "Everything that happened")]));
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
@@ -870,7 +912,7 @@ function addMember(first = false) {
   const free = state.vms.filter((vm) => !vm.seat && !vm.problem).map((vm) => vm.name);
   const place = select("s-vm", [...free, ""], { "": "This PC, through T3 Code" });
   let opened;
-  form("Add a team member", "Add", async () => {
+  form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
     opened = await call("seat", { name: name.value.trim(), role: role.value, reports_to: boss.value });
     if (!place.value) return;
     const { seat } = opened;
@@ -881,7 +923,7 @@ function addMember(first = false) {
   },
     el("p", { className: "muted", textContent: "A coordinator can add devs to its own team too. Just ask it." }),
     label("Name", name), label("Role", role, "Make your own with New role."), label("Reports to", boss),
-    label("Runs in", place, free.length ? "In a VM the agent starts by itself." : "No VM is free. You can add one under Machines."))
+    label("Runs in", place, free.length ? "In a VM the agent starts by itself." : "No VM is free. You can add one in Setup, under Machines."))
     .addEventListener("close", () => { if (opened) showBrief(opened); });
 }
 function newRole(from = state.roles[0].id) {
@@ -893,7 +935,7 @@ function newRole(from = state.roles[0].id) {
   explain();
   form("New role", "Create role", async () => {
     const role = await call("role_copy", { name: name.value, from: source.value });
-    await teamPage(`role ${role.id}`)();
+    await setupPage(`role ${role.id}`)();
   }, label("Name", name), label("Copy from", source, "You can change the text next. The role may do the same as the one you copy."), may);
 }
 function rolePage(role) {
@@ -921,35 +963,17 @@ function rolePage(role) {
         role.builtin ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
           if (!confirm(`Delete the role ${role.name}?`)) return;
           await call("role_delete", { id: role.id });
-          team.page = "all";
+          team.page = "project";
           await refresh();
         }) })))];
 }
-function teamMain() {
-  if (team.page === "project") return [heading(PROJECT[0], "Agents get this when they join."), instructions("project", PROJECT[1], state.theme, (text) => call("instructions", { key: "theme", text }))];
+function setupMain() {
   if (team.page === "keys") return keysPage();
   if (team.page === "machines") return machinesPage();
+  if (team.page === "log") return [heading("Everything that happened", "Newest first"), el("div", { className: "body", "data-scroll": "log" }, timeline(state.events))];
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (role) return rolePage(role);
-  const seat = state.seats.find((s) => s.name === team.page);
-  if (seat) return [heading(seat.name, seat.role_name,
-    seat.vm && seat.started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
-    seat.vm ? el("button", { textContent: seat.started ? "New agent" : "Start", title: seat.started ? "Ends this conversation. A new agent goes on from the last save" : "", onclick: agentRun(seat, "agent_start") }) : null,
-    el("button", { textContent: "Open chat", onclick: openPlace(directPlace(seat.name)) })), el("div", { className: "body stack", "data-scroll": "team" }, seatCard(seat), modelForm(seat),
-    el("form", { className: "panel", onsubmit: act(async () => {
-      await call("seat_place", { name: seat.name, role: $("m-role").value, reports_to: $("m-boss").value });
-      for (const id of ["m-role", "m-boss"]) $(id).dataset.original = $(id).value;
-      say("Saved.");
-      await refresh();
-    }) }, label("Role", roleField("m-role", seat.role_id)), label("Reports to", bossField("m-boss", seat)), el("div", {}, el("button", { textContent: "Save" }))),
-    placeForm(seat),
-    el("h2", { textContent: `Extra instructions only for ${seat.name}` }), instructions(`i-${seat.name}`, "What this member is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })))];
-  if (!ready()) return [heading("Set up your team", "Three steps, then the coordinator takes over"), el("div", { className: "body", "data-scroll": "team" }, setup())];
-  const everyone = (duty) => act(async () => { for (const s of state.seats) await call("duty", { seat: s.name, duty }); });
-  return [
-    heading("Everyone", "What each member does right now",
-      el("button", { textContent: "Start all", onclick: everyone("on") }), el("button", { textContent: "Stop all", onclick: everyone("off") })),
-    el("div", { className: "body", "data-scroll": "team" }, el("div", { className: "seats" }, ...tree().map(({ seat: s, boss }) => seatCard(s, boss))))];
+  return [heading(PROJECT[0], "Agents get this when they join."), instructions("project", PROJECT[1], state.theme, (text) => call("instructions", { key: "theme", text }))];
 }
 function instructions(id, hint, value, save) {
   return el("form", { className: "body stack", onsubmit: act(async () => {
@@ -958,21 +982,6 @@ function instructions(id, hint, value, save) {
     say("Saved.");
     await refresh();
   }) }, field("textarea", `p-${id}`, value, { "aria-label": hint, placeholder: hint, className: "tall" }), el("div", {}, el("button", { className: "main", textContent: "Save" })));
-}
-function seatCard(seat, boss = seat.reports_to) {
-  return el("section", { className: `panel ${seat.alert ? "bad-edge" : ""}`, "data-member": seat.name },
-    el("div", { className: "row nowrap" }, avatar(seat.name), el("div", {}, el("h2", { textContent: seat.name }), el("p", { className: "muted", textContent: `${seat.role_name}${boss ? `, reports to ${boss}` : ""}` }))),
-    el("div", {},
-      el("p", { className: `condition ${seat.alert ? "bad" : ""}` }, dot(seat), el("strong", { textContent: condition(seat).word })),
-      el("p", { className: "muted clip", title: condition(seat).more }, ...rich(condition(seat).more)),
-      el("p", { className: "muted", textContent: seat.last_seen ? `Last seen ${time(seat.last_seen)}${seat.unread ? `, ${seat.unread} unread` : ""}` : "Start an agent with its text" }),
-      seat.vm || seat.machine ? el("p", { className: "muted", textContent: seat.vm ? `Runs in the VM ${seat.vm}` : `Runs on ${seat.machine}` }) : null),
-    el("div", { className: "row" },
-      el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", onclick: act(() => call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" })) }),
-      el("button", { textContent: "Message", onclick: openPlace(directPlace(seat.name)) }),
-      seat.vm ? el("button", { className: "plain", textContent: "Settings", onclick: teamPage(seat.name) }) : el("button", { className: "plain", textContent: seat.last_seen ? "Replace" : "Get text", onclick: act(async () => {
-        if (!seat.last_seen || confirm(`Lock out the current ${seat.name} and give its place to a new agent?`)) showBrief(await call("seat", { name: seat.name }));
-      }) })));
 }
 function setup() {
   const coordinator = state.seats.find((s) => s.role === "coordinator");
@@ -1167,20 +1176,44 @@ function fileTools(file) {
   ];
 }
 
-// ---- activity ----
+// ---- what happened ----
 
-function activitySide() {
-  const pick = (who) => go("activity", () => { activity.who = who; });
-  return list("activity", [], group("", [item("Everything", !activity.who, pick("")), item("You", activity.who === "leader", pick("leader")), item("The board", activity.who === "board", pick("board"))]),
-    group("Members", state.seats.map((s) => item(s.name, activity.who === s.name, pick(s.name), { member: s.name, before: dot(s) }))));
+const HAPPENED = {
+  message: (d) => `wrote ${d.id} in ${placeName(d.place)}`,
+  inbox: (d) => `read ${d.ids.join(", ")}`,
+  wake: (d) => `woke ${d.seat}`,
+  "wake.failed": (d) => `could not wake ${d.seat}: ${d.error}`,
+  alert: (d) => `${d.seat}: ${d.alert}`,
+  "seat.joined": () => "joined the board",
+  "seat.created": (d) => `added ${d.seat}`,
+  "seat.replaced": (d) => `gave the place of ${d.seat} to a new agent`,
+  "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
+  "seat.moved": (d) => `moved ${d.seat} to ${d.to}`,
+  "seat.duty": (d) => `put ${d.seat} ${d.duty} duty`,
+  "instructions.changed": (d) => `changed the instructions of ${d.page === "theme" ? "the project" : d.page}`,
+  "vm.added": (d) => `added the VM ${d.vm}`,
+  "vm.start": (d) => `started the VM ${d.vm}`,
+  "vm.stop": (d) => `shut down the VM ${d.vm}`,
+  "vm.ready": (d) => `${d.vm} is up`,
+  "vm.offline": (d) => `${d.vm} does not answer`,
+  "vm.problem": (d) => `${d.vm} has a problem. ${d.problem}`,
+  "vm.replaced": (d) => `moved ${d.seat} out of ${d.vm}`,
+  "file.saved": (d) => `saved ${d.path}`,
+  "file.moved": (d) => `moved ${d.path} to ${d.to}`,
+  "file.deleted": (d) => `deleted ${d.path}`,
+};
+/** One event in words. An unknown kind shows what the board stored. */
+function happened(e) {
+  const d = JSON.parse(e.detail);
+  if (HAPPENED[e.kind]) return HAPPENED[e.kind](d);
+  const [about, what] = e.kind.split(".");
+  if (about === "task") return `${d.id}: ${WORDS[what] ?? what}${[d.to, d.title, d.path].filter(Boolean).map((part) => ` ${part}`).join("")}`;
+  return `${e.kind} ${Object.values(d).filter((v) => typeof v === "string").join(", ")}`;
 }
-function activityMain() {
-  const events = state.events.filter((e) => !activity.who || e.actor === activity.who);
-  return [heading("Activity", "What really happened, newest first"), events.length ? el("div", { className: "body", "data-scroll": "activity" }, el("div", { className: "log" }, ...events.flatMap((e) => [
-    el("span", { className: "muted", textContent: time(e.at) }), el("strong", { textContent: you(e.actor) }), el("span", { textContent: e.kind }),
-    el("span", { className: "muted" }, ...rich(Object.entries(JSON.parse(e.detail)).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") || "nobody" : value}`).join("; "))),
-  ]))) : empty("Nothing has happened yet")];
-}
+/** Events, newest first. The name is left out for the agent whose list it is. */
+const timeline = (events, own) => el("div", { className: "log" }, ...events.flatMap((e) => [
+  el("span", { className: "muted", textContent: time(e.at) }),
+  el("span", {}, e.actor === own ? null : el("strong", { textContent: `${e.actor === "board" ? "Board" : you(e.actor)} ` }), ...rich(happened(e)))]));
 
 // ---- menu of a member ----
 
@@ -1192,10 +1225,10 @@ document.addEventListener("contextmenu", (event) => {
   $("member-menu")?.remove();
   const choice = (textContent, work) => el("button", { className: "item", role: "menuitem", textContent, onclick: (click) => { menu.hidePopover(); work(click); } });
   const menu = el("div", { id: "member-menu", popover: "auto", role: "menu", "aria-label": seat.name, ontoggle: ({ newState }) => { if (newState === "closed") menu.remove(); } },
-    choice("Settings", teamPage(seat.name)),
-    choice("Open chat", openPlace(directPlace(seat.name))),
+    choice("Settings", agentPanel(seat.name, "settings")),
+    choice("Activity", agentPanel(seat.name, "activity")),
     seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
-    choice(seat.duty === "on" ? "Stop" : "Start", act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); })));
+    choice(seat.duty === "on" ? "Stop" : "Start", dutyRun(seat)));
   document.body.append(menu);
   menu.showPopover();
   // The menu key of the keyboard gives no useful place, so then it opens at the name.
@@ -1237,7 +1270,8 @@ act(async () => {
     window.history.replaceState(null, "", location.pathname + location.search);
     await call("login", { key });
   }
-  await refresh();
+  // The panes go on the page first: what is not shown cannot be scrolled to its end.
   space.draw();
+  await refresh();
   listen();
 })();

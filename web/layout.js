@@ -99,6 +99,9 @@ export function workspace(root, { known, start, pane, changed, key }) {
     root.firstChild.style.flex = "1 1 0";
     root.classList.toggle("single", !!single());
     for (const [node, top, left] of scrolled) Object.assign(node, { scrollTop: top, scrollLeft: left });
+    // A conversation that was not visible before opens at its end.
+    const known = new Set(scrolled.map(([node]) => node));
+    for (const node of root.querySelectorAll(".messages")) if (!known.has(node)) node.scrollTop = node.scrollHeight;
     changed();
   }
   function set(next) {
