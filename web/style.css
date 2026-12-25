@@ -34,6 +34,8 @@ button, input, textarea, select {
 button { cursor: pointer; font-weight: 500; }
 button:hover { background: var(--hover); }
 button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.danger { background: #c93c37; border-color: #c93c37; color: #fff; }
+button.danger:hover { background: #b02f2b; border-color: #b02f2b; }
 button.main:hover { filter: brightness(1.08); }
 button.plain { border-color: transparent; background: none; }
 button.link { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 600; }

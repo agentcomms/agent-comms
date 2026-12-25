@@ -1248,7 +1248,7 @@ function agentSettings(seat) {
         instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text }))),
       el("section", { className: "stack" }, el("h2", { textContent: "Delete this agent" }),
         el("p", { className: "muted", textContent: "Its messages, shared files and VM stay. The record of its work in its chat is deleted for good." }),
-        el("div", {}, el("button", { textContent: `Delete ${seat.name}`, onclick: deleteAgent(seat) }))))];
+        el("div", {}, el("button", { className: "danger", textContent: `Delete ${seat.name}`, onclick: deleteAgent(seat) }))))];
 }
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function nameForm(seat) {
