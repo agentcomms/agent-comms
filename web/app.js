@@ -1208,7 +1208,7 @@ function agentPage(seat) {
   const deliver = (text) => (listens && !chat.replyTo ? call("agent_say", { seat: seat.name, text }) : call("post", { to: chat.replyTo ?? seat.name, text }));
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...[...live.rows.values()].filter((row) => !WORK.includes(row.kind)).map((row) => [row.at, () => outputRow(row)]),
+    ...spoken().map((row) => [row.at, () => outputRow(row)]),
     ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
   // Vibe reads a message only between two turns, so until then it stands here.
@@ -1253,10 +1253,19 @@ function agentPage(seat) {
 const startButton = (seat) => el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") });
 const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),
   el("button", { className: "tool", title: "Close", "aria-label": `Close ${title}`, onclick: act(async () => { chat.panel = ""; await refresh(); }) }, icon("close")));
-/** What an agent runs and thinks. Its page shows only what it says. */
-const WORK = ["tool", "thought"];
+/** What an agent says and thinks. All it thought between two messages is one line to open. */
+function spoken() {
+  const rows = [];
+  for (const row of [...live.rows.values()].filter((row) => row.kind !== "tool").sort((a, b) => a.id - b.id)) {
+    const before = rows.at(-1);
+    if (row.kind === "thought" && before?.kind === "thought") rows[rows.length - 1] = { ...before, text: `${before.text}\n\n${row.text}` };
+    else rows.push(row);
+  }
+  return rows;
+}
+/** What it runs has a panel of its own, because there is so much of it. */
 function commandsPanel(seat) {
-  const rows = [...live.rows.values()].filter((row) => WORK.includes(row.kind)).sort((a, b) => a.at - b.at).slice(-400);
+  const rows = [...live.rows.values()].filter((row) => row.kind === "tool").sort((a, b) => a.id - b.id).slice(-400);
   return el("aside", { className: "beside commands", "aria-label": "Commands" }, panelHead("Commands"),
     rows.length ? el("div", { className: "follow", "data-scroll": "commands" }, ...rows.map(outputRow))
       : el("p", { className: "muted", textContent: `What ${seat.name} runs, reads and changes appears here.` }));
