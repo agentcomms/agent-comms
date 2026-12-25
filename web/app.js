@@ -327,7 +327,7 @@ function atWork(seat) {
 }
 /** The fold of an agent at work that has no thoughts to show yet. */
 const noThoughts = (seat) => el("details", { id: "o-work", className: "thinking" }, el("summary", {}, ...atWork(seat)), el("div", { className: "steps-in" }, el("p", { textContent: "No thoughts to show yet." })));
-/** One line of what it said or thought last, and one of its newest command. Both lines are always there, so the message keeps its size while the agent works. The whole text is under Thinking. */
+/** One line of what it said or thought last, and one of its newest command. The second comes with its first command and then stays, so the message keeps its size while the agent works. The whole text is under Thinking. */
 function latest(thinking, writes = null) {
   const said = writes ?? thinking?.steps.findLast((step) => step.text)?.text;
   const thought = thinking?.steps.at(-1)?.thoughts.trim().split(/\n{2,}/).at(-1) ?? "";
@@ -339,8 +339,8 @@ function latest(thinking, writes = null) {
   // Selecting a part of it is not a click.
   const unfold = (event) => { if (getSelection().isCollapsed) { const fold = event.currentTarget.parentElement.querySelector(".thinking"); fold.open = !fold.open; } };
   return [el("p", { className: "latest cut", title: "Show all of it", textContent: line || "\u00a0", onclick: unfold }),
-    el("p", { className: `doing runs ${runs ? "" : "none"}`, onclick: unfold }, mark("\u{1F527}", over ? "Its last command" : "Running", Boolean(runs) && !over), el("span", { className: "words", textContent: runs?.words ?? "No command yet" }), runs?.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
-      !runs || over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })))];
+    !runs ? null : el("p", { className: "doing runs", onclick: unfold }, mark("\u{1F527}", over ? "Its last command" : "Running", !over), el("span", { className: "words", textContent: runs.words }), runs.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
+      over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })))];
 }
 const dot = (seat) => {
   const { word, more, picture } = condition(seat);
