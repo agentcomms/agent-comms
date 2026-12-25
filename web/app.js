@@ -1491,7 +1491,7 @@ function githubGuide() {
   const node = dialog("guide-dialog",
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Give agents access to GitHub" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
-    words("An agent does not use your own GitHub login. It needs a key to clone, push and open pull requests."),
+    words("An agent does not use your own GitHub login. It needs a key to clone, push and open pull requests. The key is a token for https links, so an agent has no SSH key."),
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "Coordinator", "Fine-grained, **Public repositories**. It only reads, so it needs no permissions. For a private repository: only that one, with **Contents: Read-only**"),

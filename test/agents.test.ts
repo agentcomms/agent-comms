@@ -160,6 +160,22 @@ test("a new key and a lost process both lead to a fresh process at the next mess
   }
 });
 
+test("an agent hears about its GitHub key once, and again when it changed", async () => {
+  const { board, agents, ready, said, idle } = setup();
+  ready();
+  const ask = async () => { await agents.send("dev-a", you("access?")); await idle(); return said().at(-1)!; };
+  try {
+    assert.match(await ask(), /You have no key/);
+    assert.equal(await ask(), "nothing new");
+    const { id } = board.saveKey(LEADER, { name: "g", kind: "github", sealed: "x" });
+    board.useKey(LEADER, { scope: "everyone", kind: "github", key: id });
+    agents.keysChanged("agent-1");
+    assert.match(await ask(), /not an SSH key/);
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("many commands do not push out what was said", () => {
   const { board } = setup();
   board.addOutput("dev-a", { kind: "you", key: null, text: "hello" });

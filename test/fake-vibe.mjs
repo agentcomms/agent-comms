@@ -28,6 +28,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const s = params.sessionId;
     turn = id;
     if (text === "hang") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "sleep", status: "in_progress", rawInput: { command: "sleep" } });
+    if (text === "access?") {
+      update(s, { sessionUpdate: "agent_message_chunk", messageId: `a-${id}-${process.pid}`, content: { type: "text", text: params.prompt[1]?.text ?? "nothing new" } });
+      turn = null;
+      return say({ id, result: { stopReason: "end_turn" } });
+    }
     if (text === "die") return process.exit(1);
     if (text === "ask") return say({ id: 900, method: "session/request_permission", params: { sessionId: s, options: [{ optionId: "no", kind: "reject_once" }, { optionId: "yes", kind: "allow_once" }] } });
     for (const part of ["mode ", chosen.mode, ", model ", chosen.model, `, ghp_${"a".repeat(30)}`]) update(s, { sessionUpdate: "agent_message_chunk", messageId: `m-${id}-${s}`, content: { type: "text", text: part } });

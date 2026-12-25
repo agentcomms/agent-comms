@@ -26,6 +26,8 @@ type Live = {
   opening: boolean;
   /** Its key changed while it worked, so it starts again after this turn. */
   stale: boolean;
+  /** It heard which GitHub access it has. A changed key starts a new process, so it hears of that too. */
+  told: boolean;
   closed: boolean;
   /** Closed on purpose, so the end of its turn is not a failure. */
   stopped: boolean;
@@ -178,7 +180,7 @@ export class Agents {
     const child = this.open(vm);
     let err = "";
     child.stderr?.on("data", (data) => (err = `${err}${data}`.slice(-600)));
-    const live: Live = { vm, child, session: "", opening: true, stale: false, closed: false, stopped: false, ready: Promise.resolve(),
+    const live: Live = { vm, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, ready: Promise.resolve(),
       acp: new Acp(child.stdout!, child.stdin!, (update) => {
         if (!live.closed && (!live.opening || update.sessionUpdate === "usage_update")) this.update(seat, update);
       }) };
@@ -256,7 +258,10 @@ export class Agents {
     if (!said) return;
     this.write(seat, said.kind, null, said.text);
     this.set(seat, { state: "busy" });
-    live.acp.request("session/prompt", { sessionId: live.session, prompt: [{ type: "text", text: said.text + (said.cutIn ? CUT_IN : "") }] }).then(
+    const prompt = [{ type: "text", text: said.text + (said.cutIn ? CUT_IN : "") }];
+    if (!live.told) prompt.push({ type: "text", text: `\n\n[agent-comms board] For your information, no answer needed: ${this.board.githubNote(seat)}` });
+    live.told = true;
+    live.acp.request("session/prompt", { sessionId: live.session, prompt }).then(
       ({ stopReason }) => {
         if (stopReason === "cancelled") this.write(seat, "note", null, "Interrupted.");
         else if (stopReason && stopReason !== "end_turn") this.write(seat, "note", null, `The agent stopped: ${String(stopReason).replaceAll("_", " ")}.`);

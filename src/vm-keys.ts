@@ -18,7 +18,9 @@ export function applyKeys({ member, github, mistral }: Delivery, home = homedir(
   if (github) put(join(own, "github"), github);
   else rmSync(join(own, "github"), { force: true });
   // Commits need a name. A repository or the agent's own settings can still say another one.
-  if (member) put(join(own, "gitconfig"), `[user]\n\tname = ${member}\n\temail = ${member}@agent-comms.invalid\n`);
+  const user = member ? `[user]\n\tname = ${member}\n\temail = ${member}@agent-comms.invalid\n` : "";
+  // Git reads a public repository without its key, and GitHub limits that more. So it always sends the key.
+  put(join(own, "gitconfig"), `${user}${github ? '[http "https://github.com/"]\n\tproactiveAuth = basic\n' : ""}`);
 
   const env = join(home, ".vibe", ".env");
   const lines = (existsSync(env) ? readFileSync(env, "utf8").split("\n") : []).filter((line) => line && !/^\s*(export\s+)?MISTRAL_API_KEY\s*=/.test(line));

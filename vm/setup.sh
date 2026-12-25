@@ -6,6 +6,8 @@ export DEBIAN_FRONTEND=noninteractive PATH="$HOME/.local/bin:$PATH"
 sudo mkdir -p -m 755 /etc/apt/keyrings
 curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
 echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+# Ubuntu's own git is too old to send a key without being asked for it. See vm-keys.ts.
+{ sudo apt-get -qq update && sudo apt-get -qq -y -o Dpkg::Use-Pty=0 install software-properties-common && sudo add-apt-repository -y ppa:git-core/ppa; } >/dev/null || echo "The newer git is not available."
 sudo apt-get -qq update
 sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -y -o Dpkg::Use-Pty=0 install git gh build-essential python3-venv jq ripgrep unzip zip shellcheck >/dev/null
 echo "tools done"
@@ -49,6 +51,9 @@ mkdir -p ~/src
 echo '{"port":47600}' > ~/.agent-comms/server.json
 git config --global credential.https://github.com.helper /usr/local/bin/board-git-credential
 git config --global --get-all include.path | grep -qx '~/.agent-comms/gitconfig' || git config --global --add include.path '~/.agent-comms/gitconfig'
+# The key works with https only, so SSH links to GitHub become https links.
+git config --global --replace-all url.https://github.com/.insteadOf git@github.com: '^git@'
+git config --global --replace-all url.https://github.com/.insteadOf ssh://git@github.com/ '^ssh:'
 git config --global init.defaultBranch main
 
 # A dropped connection is noticed soon, so the board can connect again.

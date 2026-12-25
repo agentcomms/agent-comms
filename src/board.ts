@@ -864,6 +864,13 @@ export class Board {
     return { github: found("github"), mistral: found("mistral") };
   }
 
+  /** Tells a member whether it can use GitHub, and how. */
+  githubNote(name: string): string {
+    return this.sealedKeys(name).github
+      ? "You have a GitHub key. git and gh use it by themselves. It is a token for https, not an SSH key, so do not look for one in ~/.ssh and do not test with ssh. Check it with: gh auth status, or git ls-remote and the https link. What it may do depends on the key. GitHub sometimes answers 429 even with a key. Then wait a minute and try again."
+      : "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, on your page under Agents. Do not run gh auth login, and do not use SSH links.";
+  }
+
   // ---- duty and instructions ----
 
   setDuty(actor: Actor, input: { seat?: unknown; duty?: unknown }) {
@@ -987,7 +994,7 @@ export class Board {
       role_instructions: this.roleText(name),
       your_instructions: seat.instructions,
       your_memory: this.memoryOf(name),
-      github: this.sealedKeys(name).github ? "You have a key. git and gh use it by themselves, with https links." : "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, on your page under Agents. Do not run gh auth login, and do not use SSH links.",
+      github: this.githubNote(name),
       your_history: this.fileRows().filter((f) => within(f.path, historyFolder(name))).map((f) => f.path),
       team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
       current_task: task ? this.showTask(task.id, true) : null,
