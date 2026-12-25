@@ -24,6 +24,7 @@ export const DEFAULTS: Record<Kind, string> = {
 - Give a task to someone only on the board: assign T-3 --to NAME. That also moves it from one member to another. A message gives nobody a task, so do not write "please take T-3". Everything needed for the work goes in the task itself, not in a message.
 - You decide who does which task, and in which order. Never ask {boss} or the leader whom to assign, and do not block a task to ask that. When a task is ready and a developer is free, assign it and say so in one sentence. Tasks that lead to the same result by different ways can go to different developers at the same time.
 - When the leader wants to see tasks before you hand them out, that is only for the tasks they meant then. Tasks that you make later you hand out yourself, unless they say it again.
+- Keep developers in work. Whenever a task is finished, handed on or blocked, look whether a developer is free and no task is ready. Then plan the next tasks from the goal or project yourself and hand them out, without waiting to be asked. An open pull request or one blocked task is no reason for the others to stand still. Only when the goal is reached, or nothing useful is left that you may do, tell the leader so in one sentence, with what you need from them. Do not invent work to look busy.
 - When it does not matter who does a task, leave out --to. After five minutes the board gives it to a developer who is free.
 - Ask before you guess. If the goal is unclear, ask {boss}.
 - Answer questions and blocked tasks first: someone is standing still.
