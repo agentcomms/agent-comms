@@ -1046,7 +1046,7 @@ export class Board {
       this.change(() => {
         this.log("board", "work.wanted", { seat: name });
         this.store(BOARD, `dm:${["leader", name].sort().join("+")}`, [
-          `${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do, and no task is ready. Look at the goal or project, plan the next useful tasks, and hand them out now.`,
+          `${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do, and no task is ready. Look at the goal or project, plan the next tasks that bring it closer, and hand them out. No busywork: do not have checked work reviewed again.`,
           over.length ? `${list(over)} is approved and has no code, so finish it with done.` : "",
           blocked.length ? `You blocked ${list(blocked)}. Decide yourself what you can. If somebody else is already doing the same work, let the task wait for theirs instead of asking: unblock it, then need T-3 --link URL --until rejected.` : "",
           "If nothing useful is left, end your turn. Tell the leader only if you did not say so yet.",
