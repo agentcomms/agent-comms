@@ -114,7 +114,6 @@ async function linkT3(vm: Vm, link: NonNullable<VmOptions["link"]>): Promise<voi
   if (typeof code !== "string") throw new Error("T3 Code in the VM gave no pairing code.");
   await link(`http://127.0.0.1:${t3Port(vm)} ${code}\n`);
   await inVm(vm, "date > ~/.agent-comms/linked");
-  await showInT3(vm);
 }
 
 /** Keeps every VM connected, set up, and in step with the keys on the Keys page. */
