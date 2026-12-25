@@ -98,6 +98,7 @@ function drawBar() {
       onclick: () => (shown.includes(view) ? (shown.length > 1 ? space.hide(view) : null) : space.reveal(view)),
     }))),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does right now", onclick: teamPage("all") }, ...overview()) : null,
+    state.seats.length ? el("button", { id: "status-help", className: "help", title: "What do these mean?", "aria-label": "What do the statuses mean?", textContent: "?", onclick: statusGuide }) : null,
     el("div", { className: "end" },
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
@@ -156,8 +157,11 @@ function avatar(name) {
   const letters = name === "leader" ? "You" : (parts.length > 1 ? parts[0][0] + parts.at(-1)[0] : name.slice(0, 2)).toUpperCase();
   return el("span", { className: `avatar ${special ?? `a${number}`}`, textContent: letters, "aria-hidden": "true" });
 }
-const mark = (look) => el("span", { className: `dot ${look}`, "aria-hidden": "true" });
-const dot = (seat) => mark(condition(seat).look);
+const mark = (picture, title = "", moving = false) => el("span", { className: `mark ${moving ? "moving" : ""}`, textContent: picture, title, "aria-hidden": "true" });
+const dot = (seat) => {
+  const { word, more, picture } = condition(seat);
+  return mark(picture, [word, more].filter(Boolean).join(": "), word === "Working");
+};
 const count = (n, hot = false) => (n ? el("span", { className: `count ${hot ? "hot" : ""}`, textContent: n }) : null);
 const heading = (title, note, ...actions) => el("header", { className: "top" },
   el("div", { className: "grow" }, el("h1", { textContent: title }), note ? el("p", { className: "muted", textContent: note }) : null),
@@ -544,36 +548,57 @@ const MAY = {
 };
 const RULES = "everyone/AGENTS.md";
 const PACKAGES = "everyone/packages.md";
-/** What a member does right now, in one or two words and one line. */
+/** Every status a member can have, the most urgent first: its picture and what it means. */
+const STATUSES = {
+  "Needs you": ["\u{1F6A8}", "Something is wrong, or it waits for an answer from you. Its page says what."],
+  Working: ["\u{1F9E0}", "Busy right now. The picture follows what it does: \u{1F9E0} thinking, \u{1F527} running a command or changing files, \u270F\uFE0F writing an answer."],
+  Active: ["\u26A1", "Used the board in the last two minutes. Only for agents in T3 Code, where the board cannot see more."],
+  Starting: ["\u{1F680}", "Its program is starting. This takes a few seconds."],
+  Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
+  Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
+  Sleeping: ["\u{1F4A4}", "Has nothing to do, or waits for a review. The board wakes it when something comes up."],
+  "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
+  "Not started": ["\u{1F195}", "Added to the team, but no agent has joined as this member yet."],
+  "VM is off": ["\u{1F4F4}", "The board cannot reach its machine. You can start it under Machines."],
+};
+const DOING = { Thinking: "\u{1F9E0}", Writing: "\u270F\uFE0F" };
+/** What a member does right now: one of the statuses, and one line. */
 function condition(seat) {
   const vm = seat.vm && state.vms.find((v) => v.name === seat.vm);
   const task = state.tasks.find((t) => t.id === `T-${seat.task}`);
   const on = task ? ` on ${task.id}` : "";
-  const say = (word, look, more = "") => ({ word, look, more });
-  if (seat.alert) return say("Needs you", "bad", seat.alert);
-  if (vm && vm.state !== "ready") return say("VM is off", "", vm.note || "The board cannot reach its VM.");
-  if (seat.agent?.state === "starting") return say("Starting", "busy");
-  if (seat.agent?.state === "busy") return say("Working", "busy", `${seat.agent.doing || "Thinking"}${on}`);
-  if (seat.vm ? !seat.started : !seat.last_seen) return say("Not started", "", seat.vm ? "Open it and press Start." : "Waiting for an agent to join.");
-  if (seat.duty === "off") return say("Off duty", "", "The board does not wake it.");
-  if (task?.status === "blocked") return say("Blocked", "wait", `${task.id} cannot go on yet.`);
+  const say = (word, more = "", picture = STATUSES[word][0]) => ({ word, more, picture });
+  if (seat.alert) return say("Needs you", seat.alert);
+  if (vm && vm.state !== "ready") return say("VM is off", vm.note || "The board cannot reach its VM.");
+  if (seat.agent?.state === "starting") return say("Starting");
+  if (seat.agent?.state === "busy") {
+    const doing = seat.agent.doing || "Thinking";
+    return say("Working", `${doing}${on}`, DOING[doing] ?? "\u{1F527}");
+  }
+  if (seat.vm ? !seat.started : !seat.last_seen) return say("Not started", seat.vm ? "Open it and press Start." : "Waiting for an agent to join.");
+  if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
+  if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
   // The board does not see inside T3 Code, only when the agent last used the board.
-  if (!seat.vm && Date.now() - seat.last_seen < 120_000) return say("Active", "busy", `Used the board just now${on}`);
-  if (task?.status === "claimed") return say("Pausing", "wait", `Between two turns${on}. The board wakes it.`);
+  if (!seat.vm && Date.now() - seat.last_seen < 120_000) return say("Active", `Used the board just now${on}`);
+  if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
-  if (handed) return say("Sleeping", "sleep", `Waits for the review of ${handed.id}.`);
-  return say("Sleeping", "sleep", "Nothing to do. The board wakes it when something comes up.");
+  return say("Sleeping", handed ? `Waits for the review of ${handed.id}.` : "Nothing to do. The board wakes it when something comes up.");
 }
+const membersWho = (word) => state.seats.filter((seat) => condition(seat).word === word);
 /** How many members do what, for the top bar. */
 function overview() {
-  const words = new Map();
-  for (const seat of state.seats) {
-    const { word, look } = condition(seat);
-    words.set(word, { look, n: (words.get(word)?.n ?? 0) + 1 });
-  }
-  const order = ["bad", "busy", "wait", "sleep", ""];
-  return [...words].sort((a, b) => order.indexOf(a[1].look) - order.indexOf(b[1].look))
-    .map(([word, { look, n }]) => el("span", { className: "row nowrap" }, mark(look), `${n} ${word === "VM is off" ? "with its VM off" : word.toLowerCase()}`));
+  return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
+    .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", word === "Working"),
+      `${seats.length} ${word === "VM is off" ? "with its VM off" : word.toLowerCase()}`));
+}
+function statusGuide() {
+  const node = dialog("",
+    el("div", { className: "row spread nowrap" }, el("h1", { textContent: "What the statuses mean" }),
+      el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
+    el("ul", { className: "statuses" }, ...Object.entries(STATUSES).map(([word, [picture, meaning]]) => {
+      const now = membersWho(word).map((seat) => seat.name).join(", ");
+      return el("li", {}, mark(picture), el("div", {}, el("strong", { textContent: word }), now ? el("span", { className: "now", textContent: `Now: ${now}` }) : null, el("p", { className: "muted", textContent: meaning })));
+    })));
 }
 const teamPage = (page) => go("team", () => { team.page = page; team.settings = false; });
 const ready = () => state.seats.some((s) => s.role === "coordinator" && s.last_seen);
