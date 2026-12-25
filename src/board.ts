@@ -111,7 +111,7 @@ const ENDS = { already_done: "already done", not_possible: "not possible", not_n
 /** Why a task is blocked, in words that follow its number. What it only waits for is a need or another task, and finished work is closed. */
 const BLOCKS = { decision: "needs a decision", problem: "is stuck", stopped: "is stopped" };
 /** How long an agent may write on a task. People read it. */
-const BRIEF = { reason: 240, summary: 400, comment: 700, evidence: 1500 };
+const BRIEF = { reason: 240, summary: 400, comment: 500, evidence: 1500 };
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -151,8 +151,8 @@ function brief(actor: Actor, words: string | null, max: number): void {
 }
 /** A longer message from an agent that the leader reads needs paragraphs. */
 function paragraphs(actor: Actor, words: string): void {
-  if (actor.role === "leader" || !words.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).some((part) => part.length > 350)) return;
-  throw new BoardError("Hard to read: one paragraph is over 350 characters. Put an empty line between two thoughts, and use a list for three or more things. Send it from a file or with - to keep the lines.");
+  if (actor.role === "leader" || !words.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).some((part) => part.length > 250)) return;
+  throw new BoardError("Hard to read: one paragraph is over 250 characters. Two short sentences are enough for one. Put an empty line between two thoughts, and use a list for three or more things. Send it from a file or with - to keep the lines.");
 }
 /** What was added to and removed from a text, by sentence. */
 function difference(before: string, after: string): string {

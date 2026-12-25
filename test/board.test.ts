@@ -1045,9 +1045,9 @@ test("what a task needs first is apart from what blocks it", () => {
 test("agents write short on a task, and a change says what changed", () => {
   const { board, lead, a } = setup();
   board.createTask(lead, { summary: "s", title: "Car", body: "Build it. Paint it red.", assignee: "dev-a" });
-  assert.throws(() => board.post(a, { to: "T-1", text: "y".repeat(701) }), /701 characters, and 700/);
+  assert.throws(() => board.post(a, { to: "T-1", text: "y".repeat(501) }), /501 characters, and 500/);
   const { id } = board.post(a, { to: "T-1", text: "Short" });
-  assert.throws(() => board.post(a, { to: id, text: "y".repeat(701) }), /Too long/);
+  assert.throws(() => board.post(a, { to: id, text: "y".repeat(501) }), /Too long/);
   board.post(LEADER, { to: "T-1", text: "y".repeat(3000) });
   board.post(a, { to: "lead", text: "y".repeat(3000) });
   assert.throws(() => board.update(lead, { id: "T-1", action: "block", as: "decision", note: "y".repeat(241) }), /Too long/);
@@ -1080,7 +1080,7 @@ test("the page can show how a message starts instead of its number", () => {
 test("agents use paragraphs in what the leader reads", () => {
   const { board, lead, a } = setup();
   board.createTask(lead, { title: "Car", summary: "s", body: "x", assignee: "dev-a" });
-  const long = "word ".repeat(60).trim();
+  const long = "word ".repeat(40).trim();
   for (const to of ["T-1", "leader"]) {
     assert.throws(() => board.post(a, { to, text: `${long} ${long}` }), /Hard to read/);
     const { id } = board.post(a, { to, text: `${long}\n\n${long}` });

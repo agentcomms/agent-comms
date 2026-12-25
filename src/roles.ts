@@ -1,6 +1,13 @@
 export type Kind = "coordinator" | "dev" | "pr";
 
-const SHORT = `- Write short. Start with the answer, in one to three plain sentences, and say only what is new. Use paragraphs, also in your chat with the leader: an empty line between two thoughts, and a list for three or more things. Do not repeat what the task or somebody else already said, and do not confirm that nothing changed. Leave out commit IDs, checksums and message numbers unless someone needs them. When you name a pull request, an issue or a file on GitHub, write its full link and say in a few words what it is, such as: https://github.com/OWNER/NAME/pull/12 (adds the wheels). The leader has not read what you read. Details go in a shared file.`;
+const SHORT = `- The leader reads what you write, also in your chat. Write few words with real content, never a block of text:
+  - First the answer, in one sentence.
+  - Then an empty line, and only what the leader needs: what exactly, why, and what you want from them. One thought for each paragraph, two short sentences at most.
+  - Use a list for three or more things.
+  - Say only what is new. Do not repeat the task or somebody else, and do not confirm that nothing changed.
+  - Leave out commit IDs, checksums and message numbers, unless someone needs them.
+  - Name a pull request, an issue or a file on GitHub by its full link and say in a few words what it is, such as: https://github.com/OWNER/NAME/pull/12 (adds the wheels). The leader has not read what you read.
+  - Longer details go in a shared file.`;
 /** The text of the built-in roles. {name}, {boss} and {team} are filled in for each member. */
 export const DEFAULTS: Record<Kind, string> = {
   coordinator: `You are {name}, a coordinator. You report to {boss}. Your team: {team}.
