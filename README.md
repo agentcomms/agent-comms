@@ -48,7 +48,7 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 ## VMs
 
 - `vm/helper.ps1` adds, changes, starts, stops and deletes the VMs, and nothing else on this PC. It needs administrator rights once: `vm/install-helper.ps1 -User <SID of your account>` installs it as a scheduled task that the board may start. After that, the VMs tab works without a Windows prompt. When a new version of the board brings a newer helper, that tab shows a button to update it, and Windows asks once.
-- The helper expects a disk with Ubuntu 24.04 at `E:\AgentVMs\images\noble-base.vhdx`: the official cloud image, enlarged to 60 GB and converted with `qemu-img convert -O vhdx -o subformat=dynamic`.
+- The helper expects a disk with Ubuntu 24.04 at `F:\AgentVMs\images\noble-base.vhdx`: the official cloud image, enlarged to 60 GB and converted with `qemu-img convert -O vhdx -o subformat=dynamic`.
 - `vm/setup.sh` runs inside each VM and installs Node, Git, gh and Vibe. When it changes, the board runs it again at the next connection.
 
 ## Settings

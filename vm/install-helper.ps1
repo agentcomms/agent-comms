@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 # Installs helper.ps1 where only administrators can change it, and lets one Windows account start it.
 # With -HelperOnly it replaces an older helper.ps1 and leaves the rest as it is.
-param([Parameter(Mandatory, ParameterSetName = 'All')][ValidatePattern('^S-1-5-21-[\d-]+$')][string]$User, [Parameter(Mandatory, ParameterSetName = 'Helper')][switch]$HelperOnly, [ValidatePattern('^[A-Z]:\\[\w\\-]+$')][string]$Root = 'E:\AgentVMs')
+param([Parameter(Mandatory, ParameterSetName = 'All')][ValidatePattern('^S-1-5-21-[\d-]+$')][string]$User, [Parameter(Mandatory, ParameterSetName = 'Helper')][switch]$HelperOnly, [ValidatePattern('^[A-Z]:\\[\w\\-]+$')][string]$Root = 'F:\AgentVMs')
 $ErrorActionPreference = 'Stop'
 $program = Join-Path $env:ProgramFiles 'agent-comms'
 $exchange = Join-Path $env:ProgramData 'agent-comms'
