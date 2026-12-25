@@ -130,3 +130,22 @@ test("only what changed is sent to the page", async () => {
   const rows = board.output({ seat: "dev-a", after: rev });
   assert.deepEqual(rows.map((r) => [r.text, r.title, r.status]), [["one two", "", ""], ["ls", "List", "completed"]]);
 });
+
+test("an agent started while its VM is down starts when it is up", async () => {
+  const { agents, ready, until, said, idle, started } = setup();
+  agents.start("dev-a", "hello there");
+  agents.resume("dev-a");
+  assert.equal(started(), 0);
+  ready();
+  agents.resume("dev-a");
+  await until(() => said().length > 0);
+  await idle();
+  agents.close("dev-a");
+  // Later it opens the same conversation, without giving the agent anything to do.
+  const before = said().length;
+  agents.resume("dev-a");
+  await idle();
+  assert.equal(started(), 2);
+  assert.equal(said().length, before);
+  agents.closeAll();
+});

@@ -264,4 +264,7 @@ dialog > * + * { margin-top: 14px; }
   .brand span, #arrange { display: none; }
   .task-body { grid-template-columns: 1fr; }
 }
-.pick { display: flex; flex-direction: row; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); font-size: 13px; }
+#member-menu { position: fixed; inset: auto; margin: 0; min-width: 150px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text); box-shadow: 0 8px 28px rgb(0 0 0 / 35%); }
+.status { display: inline-flex; align-items: center; gap: 4px; padding: 1px 10px 1px 6px; border-radius: 20px; background: var(--hover); font-size: 13px; font-weight: 500; }
+.status.good { color: var(--good); }
+.doing { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 18px 0; color: var(--muted); font-size: 13px; }

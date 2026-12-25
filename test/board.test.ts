@@ -609,10 +609,21 @@ test("an agent in a VM is woken there, and only while the VM answers", async () 
   assert.equal(sent.length, 0);
   pass(10);
   await round();
-  assert.match(board.seat("dev-a").alert!, /VM does not answer/);
+  assert.equal(sent.length, 0);
   board.noteVm("agent-1", "ready");
   pass(2);
   await round();
   assert.equal(sent[0]![1], "agent-1");
   assert.match(sent[0]![0], /Run: board inbox/);
+});
+
+test("an agent in a VM without a task gets no note about its duty", () => {
+  const { board, a } = setup();
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  board.setVm(LEADER, { seat: a.name, vm: "agent-1" });
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  board.setDuty(LEADER, { seat: "dev-a", duty: "on" });
+  assert.equal(board.waiting("dev-a"), 0);
+  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
+  assert.equal(board.history("dm:dev-b+leader").at(-1)!.from, "board");
 });

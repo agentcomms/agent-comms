@@ -46,15 +46,14 @@ async function ask(request: object): Promise<Record<string, string>> {
 
 /** Adds, starts and stops VMs through the helper that vm/install-helper.ps1 installs. */
 export function machines(board: Board): Machines {
-  let busy = false;
+  let last: Promise<unknown> = Promise.resolve();
   const installed = () => process.platform === "win32" && existsSync(HELPER);
   return {
     installed,
     async act({ action, name }) {
       if (!installed()) throw new BoardError("The helper for VMs is not installed.");
-      if (busy) throw new BoardError("Still busy with a VM. Try again in a moment.");
-      busy = true;
-      try {
+      // One at a time, so two new VMs never get the same number.
+      const mine = last.then(async () => {
         if (action === "add") {
           const used = new Set(board.vms().map((vm) => Number(vm.address.split(".")[3])));
           let number = 11;
@@ -70,9 +69,9 @@ export function machines(board: Board): Machines {
         await ask({ action, name: vm.name });
         board.log("leader", `vm.${action}`, { vm: vm.name });
         return { vm: vm.name };
-      } finally {
-        busy = false;
-      }
+      });
+      last = mine.catch(() => {});
+      return mine;
     },
   };
 }

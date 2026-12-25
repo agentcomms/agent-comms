@@ -6,13 +6,13 @@ let state = null;
 const VIEWS = {
   chat: { title: "Chat", side: chatSide, main: chatMain, subject: () => chat.place },
   tasks: { title: "Kanban", side: tasksSide, main: tasksMain, subject: () => board.filter },
-  team: { title: "Team", side: teamSide, main: teamMain, subject: () => `${team.page} ${team.settings}` },
+  team: { title: "Team", side: teamSide, main: teamMain, subject: () => team.page },
   files: { title: "Files", side: filesSide, main: filesMain, subject: () => `${files.path} ${files.version}` },
   activity: { title: "Activity", side: activitySide, main: activityMain, subject: () => activity.who },
 };
 const chat = { place: "#general", history: [], replyTo: null };
 const board = { filter: "all" };
-const team = { page: "all", settings: false };
+const team = { page: "all" };
 /** The live output of the agent that is open on the Team page. */
 const live = { seat: null, rev: 0, rows: new Map(), agent: null };
 const files = { path: null, version: null, open: null };
@@ -56,6 +56,7 @@ async function refresh() {
   state = await call("state");
   const shown = space.shown();
   if (shown.includes("chat")) {
+    await loadAgent();
     chat.history = await call("history", { place: chat.place });
     if (document.visibilityState === "visible" && unreadIn(chat.place)) {
       await call("seen", { place: chat.place });
@@ -64,7 +65,6 @@ async function refresh() {
     }
   }
   if (shown.includes("files")) await loadFile();
-  if (shown.includes("team")) await loadAgent();
   render();
 }
 function render() {
@@ -166,8 +166,8 @@ const count = (n, hot = false) => (n ? el("span", { className: `count ${hot ? "h
 const heading = (title, note, ...actions) => el("header", { className: "top" },
   el("div", { className: "grow" }, el("h1", { textContent: title }), note ? el("p", { className: "muted", textContent: note }) : null),
   el("div", { className: "row" }, ...actions));
-const item = (label, current, onclick, { before, after, strong } = {}) =>
-  el("button", { className: `item ${strong ? "new" : ""}`, "aria-current": current, title: label, onclick }, before, el("span", { className: "label", textContent: label }), after);
+const item = (label, current, onclick, { before, after, strong, member } = {}) =>
+  el("button", { className: `item ${strong ? "new" : ""}`, "aria-current": current, "data-member": member, title: label, onclick }, before, el("span", { className: "label", textContent: label }), after);
 const group = (title, items) => (items.length ? el("section", {}, title ? el("h3", { textContent: title }) : null, ...items) : null);
 /** The list on the left of a view: its buttons first, then what it holds. */
 const list = (name, buttons, ...groups) => [el("div", { className: "makers" }, ...buttons), el("div", { className: "list", "data-scroll": name }, ...groups)];
@@ -200,9 +200,9 @@ const openPlace = (next) => go("chat", () => {
   chat.replyTo = null;
 });
 function chatSide() {
-  const talk = (id, label, before) => {
+  const talk = (id, label, before, member) => {
     const unread = unreadIn(id);
-    return item(label, chat.place === id, openPlace(id), { before, after: count(unread, true), strong: unread > 0 });
+    return item(label, chat.place === id, openPlace(id), { before, after: count(unread, true), strong: unread > 0, member });
   };
   const named = new Set([...state.channels.map((c) => `#${c.name}`), ...state.seats.map((s) => directPlace(s.name)), "#alerts"]);
   const others = state.places.map((p) => p.place).filter((id) => !named.has(id));
@@ -210,7 +210,7 @@ function chatSide() {
     [maker("New channel", newChannel)],
     group("Channels", [...state.channels.map((c) => talk(`#${c.name}`, `# ${c.name}`)),
       ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])]),
-    group("People", state.seats.map((s) => talk(directPlace(s.name), s.name, dot(s)))),
+    group("People", state.seats.map((s) => talk(directPlace(s.name), s.name, dot(s), s.name))),
     group("Between agents", others.filter((id) => id.startsWith("dm:")).slice(0, 12).map((id) => talk(id, placeName(id)))),
     group("About tasks", others.filter((id) => id.startsWith("task:")).slice(0, 12).map((id) => talk(id, `${placeName(id)} ${taskOf(placeName(id))?.title ?? ""}`))));
 }
@@ -224,6 +224,8 @@ function newChannel() {
 }
 function chatMain() {
   const { place, history, replyTo } = chat;
+  const member = state.seats.find((s) => s.vm && directPlace(s.name) === place);
+  if (member) return agentPage(member);
   const pair = place.startsWith("dm:") ? place.slice(3).split("+") : null;
   const mine = pair?.includes("leader");
   // The leader joins a conversation between two agents by answering a message in it.
@@ -311,7 +313,7 @@ function tasksSide() {
       });
     })),
     group("By person", state.seats.map((s) => item(s.name, board.filter === `by ${s.name}`, show(`by ${s.name}`), {
-      before: dot(s), after: count(work.filter((t) => (t.owner ?? t.assignee) === s.name).length) }))));
+      member: s.name, before: dot(s), after: count(work.filter((t) => (t.owner ?? t.assignee) === s.name).length) }))));
 }
 function tasksMain() {
   const { filter } = board;
@@ -551,15 +553,15 @@ const PACKAGES = "everyone/packages.md";
 /** Every status a member can have, the most urgent first: its picture and what it means. */
 const STATUSES = {
   "Needs you": ["\u{1F6A8}", "Something is wrong, or it waits for an answer from you. Its page says what."],
+  "VM problem": ["\u{1F6E0}\uFE0F", "Its VM does not start or does not answer. The board keeps trying, and you or the coordinator can move it to a new one."],
   Working: ["\u{1F9E0}", "Busy right now. The picture follows what it does: \u{1F9E0} thinking, \u{1F527} running a command or changing files, \u270F\uFE0F writing an answer."],
   Active: ["\u26A1", "Used the board in the last two minutes. Only for agents in T3 Code, where the board cannot see more."],
-  Starting: ["\u{1F680}", "Its program is starting. This takes a few seconds."],
+  Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
   Sleeping: ["\u{1F4A4}", "Has nothing to do, or waits for a review. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
   "Not started": ["\u{1F195}", "Added to the team, but no agent has joined as this member yet."],
-  "VM is off": ["\u{1F4F4}", "The board cannot reach its machine. You can start it under Machines."],
 };
 const DOING = { Thinking: "\u{1F9E0}", Writing: "\u270F\uFE0F" };
 /** What a member does right now: one of the statuses, and one line. */
@@ -568,8 +570,9 @@ function condition(seat) {
   const task = state.tasks.find((t) => t.id === `T-${seat.task}`);
   const on = task ? ` on ${task.id}` : "";
   const say = (word, more = "", picture = STATUSES[word][0]) => ({ word, more, picture });
+  if (vm?.problem) return say("VM problem", vm.problem);
   if (seat.alert) return say("Needs you", seat.alert);
-  if (vm && vm.state !== "ready") return say("VM is off", vm.note || "The board cannot reach its VM.");
+  if (vm && vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vm.name} is starting.`);
   if (seat.agent?.state === "starting") return say("Starting");
   if (seat.agent?.state === "busy") {
     const doing = seat.agent.doing || "Thinking";
@@ -589,7 +592,7 @@ const membersWho = (word) => state.seats.filter((seat) => condition(seat).word =
 function overview() {
   return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
     .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", word === "Working"),
-      `${seats.length} ${word === "VM is off" ? "with its VM off" : word.toLowerCase()}`));
+      `${seats.length} ${word === "VM problem" ? "with a VM problem" : word.toLowerCase()}`));
 }
 function statusGuide() {
   const node = dialog("",
@@ -600,7 +603,7 @@ function statusGuide() {
       return el("li", {}, mark(picture), el("div", {}, el("strong", { textContent: word }), now ? el("span", { className: "now", textContent: `Now: ${now}` }) : null, el("p", { className: "muted", textContent: meaning })));
     })));
 }
-const teamPage = (page) => go("team", () => { team.page = page; team.settings = false; });
+const teamPage = (page) => go("team", () => { team.page = page; });
 const ready = () => state.seats.some((s) => s.role === "coordinator" && s.last_seen);
 const addSeat = (name, role) => act(async () => { showBrief(await call("seat", { name, role })); await refresh(); });
 
@@ -700,17 +703,16 @@ function machinesPage() {
       state.vm_helper ? null : el("p", { className: "muted", textContent: "To add, start and stop VMs from here, the VM helper must be installed once. Until then, use Hyper-V Manager to start and stop them." }),
       el("div", { className: "seats" }, ...state.vms.map((vm) => el("section", { className: "panel" },
         el("h2", { textContent: vm.name }),
-        el("p", { className: "condition" }, vmDot(vm), el("span", { textContent: vm.state === "ready" ? "Connected" : `Not connected since ${time(vm.since)}` })),
-        vm.note ? el("p", { className: "muted", textContent: vm.note }) : null,
-        el("p", {}, vm.seat ? el("button", { className: "link", textContent: vm.seat, onclick: teamPage(vm.seat) }) : "Free. Add a member and choose this VM."),
+        el("p", { className: "condition" }, vmDot(vm), el("span", { textContent: vm.state === "ready" ? "Connected" : vm.problem ? "Has a problem" : vm.seat && state.seats.find((s) => s.name === vm.seat).duty === "on" ? "Starting" : "Off" })),
+        vm.problem || (vm.note && vm.seat) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
+        el("p", {}, vm.seat ? el("button", { className: "link", textContent: vm.seat, onclick: teamPage(vm.seat) }) : vm.problem ? "Not used any more. You can delete it in Hyper-V Manager when you need nothing from its disk." : "Free. Add a member and choose this VM."),
         state.vm_helper ? el("div", { className: "row" }, vm.state === "ready"
-          ? el("button", { textContent: "Shut down", onclick: act(async (event) => { if (confirm(`Shut down ${vm.name}? Its agent stops.`)) await run("stop", vm.name)(event); }) })
+          ? el("button", { textContent: "Shut down", onclick: act(async (event) => { if (confirm(`Shut down ${vm.name}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop", vm.name)(event); }) })
           : el("button", { textContent: "Start", onclick: run("start", vm.name) })) : null))),
-      el("p", { className: "muted", textContent: "A VM uses up to 4 processor threads and 6 GB of memory, and this PC's own work goes first." }))];
+      el("p", { className: "muted", textContent: "The board starts the VM of every member on duty by itself. A VM uses up to 4 processor threads and 6 GB of memory, and this PC's own work goes first." }))];
 }
-const settingsPage = (on) => go("team", () => { team.settings = on; });
 async function loadAgent() {
-  const seat = state.seats.find((s) => s.name === team.page && s.vm);
+  const seat = state.seats.find((s) => directPlace(s.name) === chat.place && s.vm);
   if (live.seat !== (seat?.name ?? null)) Object.assign(live, { seat: seat?.name ?? null, rev: 0, rows: new Map(), agent: null });
   if (!seat) return;
   const { rows, agent } = await call("agent_output", { seat: seat.name, after: live.rev });
@@ -732,54 +734,95 @@ function outputRow(row) {
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
   return el("div", { className: `out ${row.kind}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, el("div", { className: "prose" }, ...rich(row.text)));
 }
+/** The model and effort of an agent in words. */
+const modelOf = (seat) => (seat.agent?.options ?? []).map((o) => {
+  const name = o.values.find((v) => v.value === o.value)?.name ?? o.value;
+  return o.id === "thinking" ? `${name} effort` : name;
+}).join(", ");
+/** Its choices of model and effort. They save at once. */
+function modelForm(seat) {
+  if (!seat.vm) return null;
+  const { state: now, options = [] } = seat.agent ?? {};
+  return el("section", { className: "panel" }, ...options.map((o) => {
+    const node = select(`m-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name])), o.value);
+    node.disabled = now === "busy";
+    node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); say("Saved."); await refresh(); });
+    return label(o.id === "thinking" ? "Effort" : o.name, node, now === "busy" ? "You can change this when it is done with its work." : "");
+  }), options.length ? null : el("p", { className: "muted", textContent: "You can choose its model and effort here once the agent runs." }));
+}
+const agentRun = (seat, action) => act(async () => {
+  if (action === "agent_start" && seat.started && !confirm(`Start a new agent as ${seat.name}? The conversation it has now ends. The new one goes on from the last save on the board.`)) return;
+  await call(action, { seat: seat.name });
+  await refresh();
+});
+/** What went wrong with a member's VM, and what to do about it. */
+function vmProblem(seat) {
+  const vm = state.vms.find((v) => v.name === seat.vm);
+  if (!vm?.problem) return null;
+  const run = (action, input) => act(async (event) => {
+    event.target.disabled = true;
+    try { await call(action, input); } finally { event.target.disabled = false; }
+    await refresh();
+  });
+  return el("div", { className: "notice" }, el("p", { textContent: `${vm.name}: ${vm.problem}` }),
+    state.vm_helper ? el("div", { className: "row" },
+      el("button", { textContent: "Try again now", onclick: run("vm", { action: "retry", name: vm.name }) }),
+      el("button", { textContent: "Move to a new VM", onclick: act(async (event) => {
+        if (confirm(`Move ${seat.name} to a new VM? A new agent goes on there from its last save. What was not saved or pushed stays behind on the disk of ${vm.name}.`)) await run("new_vm", { seat: seat.name })(event);
+      }) })) : null);
+}
 function agentPage(seat) {
   const agent = live.agent ?? { state: "off", waiting: 0, options: [], used: 0, size: 0 };
-  const run = (action, more = {}) => act(async () => { await call(action, { seat: seat.name, ...more }); await refresh(); });
-  const fresh = act(async () => {
-    if (seat.started && !confirm(`Start a new agent as ${seat.name}? The conversation it has now ends. The new one goes on from the last save on the board.`)) return;
-    await call("agent_start", { seat: seat.name });
-    await refresh();
-  });
   const full = agent.size ? Math.round((agent.used / agent.size) * 100) : 0;
+  // An agent that cannot listen now finds the message on the board as soon as it can.
+  const listens = seat.started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
   const send = act(async () => {
-    const text = $("a-say").value.trim();
+    const text = $("message").value.trim();
     if (!text) return;
-    await call("agent_say", { seat: seat.name, text });
-    $("a-say").value = "";
+    if (listens && !chat.replyTo) await call("agent_say", { seat: seat.name, text });
+    else await call("post", { to: chat.replyTo ?? seat.name, text });
+    clear("message");
+    chat.replyTo = null;
     await refresh();
   });
+  // Its own output and the messages it sent over the board are one conversation.
+  const talk = [
+    ...[...live.rows.values()].map((row) => [row.at, () => outputRow(row)]),
+    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you" }, el("span", { className: "muted", textContent: `You, ${time(m.at)}, ${m.id}` }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
+  ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
   const now = condition(seat);
-  return [heading(seat.name, `${seat.role_name} in ${seat.vm}. ${now.word}${now.more && !seat.alert ? `: ${now.more.replace(/\.$/, "")}` : ""}${full ? `. Memory ${full}% full` : ""}`,
-      ...agent.options.map((o) => {
-        const node = select(`a-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name])), o.value);
-        node.title = agent.state === "busy" ? "You can change this when it is done" : "";
-        node.disabled = agent.state === "busy";
-        node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); await refresh(); });
-        return el("label", { className: "pick" }, o.id === "thinking" ? "Effort" : o.name, node);
-      }),
-      agent.state === "busy" ? el("button", { textContent: "Interrupt", title: "Stop what it does right now", onclick: run("agent_interrupt") }) : null,
-      seat.started ? el("button", { textContent: seat.duty === "on" ? "Off duty" : "On duty", title: "Off duty, the board does not wake it", onclick: act(() => call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" })) }) : null,
-      seat.started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: run("agent_restart") }) : null,
-      el("button", { className: seat.started ? "" : "main", textContent: seat.started ? "New agent" : "Start", onclick: fresh }),
-      el("button", { textContent: "Settings", onclick: settingsPage(true) })),
+  const about = [modelOf(seat), full ? `memory ${full}% full` : ""].filter(Boolean).join(" \u00B7 ");
+  return [el("header", { className: "top" }, avatar(seat.name),
+    el("div", { className: "grow" },
+      el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}` }, dot(seat), now.word)),
+      about ? el("p", { className: "muted", textContent: about }) : null),
+    el("div", { className: "row" },
+      agent.state === "busy" ? el("button", { textContent: "Interrupt", title: "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }) : null,
+      seat.started ? null : el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") }),
+      el("button", { textContent: "Settings", onclick: teamPage(seat.name) }))),
+    vmProblem(seat),
     seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
-    live.rows.size ? el("div", { className: "messages output", "data-scroll": "output" }, ...[...live.rows.values()].sort((a, b) => a.id - b.id).slice(-400).map(outputRow))
+    talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
       : empty("Nothing yet", seat.started ? "" : "Press Start. The agent joins the board by itself, and you see here what it does."),
-    seat.started ? el("form", { className: "write", onsubmit: send },
-      field("textarea", "a-say", "", { rows: 2, "aria-label": `Message to ${seat.name}`, placeholder: `Talk to ${seat.name} directly. Only you see this.`, onkeydown: (event) => {
+    // What it does right now, where the next words will appear.
+    now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
+    el("form", { className: "write", onsubmit: send },
+      field("textarea", "message", "", { rows: 2, "aria-label": `Message to ${seat.name}`, placeholder: `Message ${seat.name}`, onkeydown: (event) => {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
       } }),
-      el("div", { className: "row" }, el("span", { className: "muted", textContent: agent.waiting ? `${agent.waiting} waiting until it is done` : agent.state === "busy" ? "It reads this when it is done. Interrupt to be sooner." : "Enter sends" }), el("button", { className: "main", textContent: "Send" }))) : null];
+      el("div", { className: "row spread nowrap" },
+        chat.replyTo ? el("span", { className: "row muted" }, `Replying to ${chat.replyTo}`, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: () => { chat.replyTo = null; render(); } }))
+          : el("span", { className: "muted", textContent: !listens ? "It reads this when it runs again" : agent.waiting ? `${agent.waiting} waiting until it is done` : agent.state === "busy" ? "It reads this when it is done. Interrupt to be sooner." : "Enter sends" }),
+        el("button", { className: "main", textContent: "Send" })))];
 }
 function placeForm(seat) {
-  const free = state.vms.filter((vm) => !vm.seat || vm.seat === seat.name).map((vm) => vm.name);
+  const free = state.vms.filter((vm) => (!vm.seat && !vm.problem) || vm.seat === seat.name).map((vm) => vm.name);
   const place = select("m-vm", ["", ...free], { "": "This PC" }, seat.vm ?? "");
   return el("form", { className: "panel", onsubmit: act(async () => {
     if (place.value === (seat.vm ?? "")) return;
     if (seat.last_seen && !confirm(`Move ${seat.name} to ${place.value || "this PC"}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
     place.dataset.original = place.value;
     const moved = await call("seat_vm", { seat: seat.name, vm: place.value });
-    team.settings = false;
     await refresh();
     if (moved.brief) showBrief(moved);
   }) }, label("Runs in", place, free.length ? "" : "No VM is free."), el("div", {}, el("button", { textContent: "Move" })),
@@ -791,7 +834,7 @@ function teamSide() {
     group("Members", [item("Everyone", team.page === "all", teamPage("all"), { after: count(state.seats.filter((s) => s.alert).length, true) }),
       ...tree().map(({ seat, depth }) => {
         const { word, more } = condition(seat);
-        const node = item(seat.name, team.page === seat.name, teamPage(seat.name), { before: dot(seat), after: el("span", { className: "muted", textContent: word }) });
+        const node = item(seat.name, team.page === seat.name, teamPage(seat.name), { member: seat.name, before: dot(seat), after: el("span", { className: "muted", textContent: word }) });
         node.title = more;
         node.classList.add(`deep-${Math.min(depth, 4)}`);
         return node;
@@ -799,7 +842,7 @@ function teamSide() {
     group("Roles", state.roles.map((r) => item(r.name, team.page === `role ${r.id}`, teamPage(`role ${r.id}`), { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))),
     group("For everyone", [item("Project", team.page === "project", teamPage("project")), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]),
     group("Access", [item("Keys", team.page === "keys", teamPage("keys")),
-      item("Machines", team.page === "machines", teamPage("machines"), { after: count(state.vms.filter((vm) => vm.seat && vm.state !== "ready").length, true) })]));
+      item("Machines", team.page === "machines", teamPage("machines"), { after: count(state.vms.filter((vm) => vm.seat && vm.problem).length, true) })]));
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
@@ -812,7 +855,7 @@ function addMember(first = false) {
   const role = roleField("s-role", first ? 1 : 2);
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
-  const free = state.vms.filter((vm) => !vm.seat).map((vm) => vm.name);
+  const free = state.vms.filter((vm) => !vm.seat && !vm.problem).map((vm) => vm.name);
   const place = select("s-vm", [...free, ""], { "": "This PC, through T3 Code" });
   let opened;
   form("Add a team member", "Add", async () => {
@@ -821,7 +864,7 @@ function addMember(first = false) {
     const { seat } = opened;
     opened = null;
     await call("seat_vm", { seat, vm: place.value });
-    await teamPage(seat)();
+    await openPlace(directPlace(seat))();
     await call("agent_start", { seat });
   },
     el("p", { className: "muted", textContent: "A coordinator can add devs to its own team too. Just ask it." }),
@@ -877,8 +920,10 @@ function teamMain() {
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (role) return rolePage(role);
   const seat = state.seats.find((s) => s.name === team.page);
-  if (seat?.vm && !team.settings) return agentPage(seat);
-  if (seat) return [heading(seat.name, seat.role_name, seat.vm ? el("button", { textContent: "Back to the agent", onclick: settingsPage(false) }) : null), el("div", { className: "body stack", "data-scroll": "team" }, seatCard(seat),
+  if (seat) return [heading(seat.name, seat.role_name,
+    seat.vm && seat.started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
+    seat.vm ? el("button", { textContent: seat.started ? "New agent" : "Start", title: seat.started ? "Ends this conversation. A new agent goes on from the last save" : "", onclick: agentRun(seat, "agent_start") }) : null,
+    el("button", { textContent: "Open chat", onclick: openPlace(directPlace(seat.name)) })), el("div", { className: "body stack", "data-scroll": "team" }, seatCard(seat), modelForm(seat),
     el("form", { className: "panel", onsubmit: act(async () => {
       await call("seat_place", { name: seat.name, role: $("m-role").value, reports_to: $("m-boss").value });
       for (const id of ["m-role", "m-boss"]) $(id).dataset.original = $(id).value;
@@ -903,7 +948,7 @@ function instructions(id, hint, value, save) {
   }) }, field("textarea", `p-${id}`, value, { "aria-label": hint, placeholder: hint, className: "tall" }), el("div", {}, el("button", { className: "main", textContent: "Save" })));
 }
 function seatCard(seat, boss = seat.reports_to) {
-  return el("section", { className: `panel ${seat.alert ? "bad-edge" : ""}` },
+  return el("section", { className: `panel ${seat.alert ? "bad-edge" : ""}`, "data-member": seat.name },
     el("div", { className: "row nowrap" }, avatar(seat.name), el("div", {}, el("h2", { textContent: seat.name }), el("p", { className: "muted", textContent: `${seat.role_name}${boss ? `, reports to ${boss}` : ""}` }))),
     el("div", {},
       el("p", { className: `condition ${seat.alert ? "bad" : ""}` }, dot(seat), el("strong", { textContent: condition(seat).word })),
@@ -913,13 +958,13 @@ function seatCard(seat, boss = seat.reports_to) {
     el("div", { className: "row" },
       el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", onclick: act(() => call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" })) }),
       el("button", { textContent: "Message", onclick: openPlace(directPlace(seat.name)) }),
-      seat.vm ? el("button", { className: "plain", textContent: "Open", onclick: teamPage(seat.name) }) : el("button", { className: "plain", textContent: seat.last_seen ? "Replace" : "Get text", onclick: act(async () => {
+      seat.vm ? el("button", { className: "plain", textContent: "Settings", onclick: teamPage(seat.name) }) : el("button", { className: "plain", textContent: seat.last_seen ? "Replace" : "Get text", onclick: act(async () => {
         if (!seat.last_seen || confirm(`Lock out the current ${seat.name} and give its place to a new agent?`)) showBrief(await call("seat", { name: seat.name }));
       }) })));
 }
 function setup() {
   const coordinator = state.seats.find((s) => s.role === "coordinator");
-  const byItself = coordinator ? coordinator.vm : state.vms.some((vm) => !vm.seat);
+  const byItself = coordinator ? coordinator.vm : state.vms.some((vm) => !vm.seat && !vm.problem);
   return el("ol", { className: "steps" },
     el("li", { className: state.theme ? "ok" : "" },
       el("h2", { textContent: "Say what the team is working on" }),
@@ -929,7 +974,7 @@ function setup() {
     el("li", {},
       el("h2", { textContent: "Add the coordinator" }),
       el("p", { className: "muted", textContent: coordinator?.vm ? "It runs in its own VM. Open it to see what it does." : coordinator ? "Its text is ready to paste. If you lost it, get a new one: the old code then stops working." : "It splits up the work and directs the other agents. You talk to it." }),
-      el("div", {}, el("button", { className: coordinator || !state.theme ? "" : "main", textContent: coordinator?.vm ? "Open coordinator" : coordinator ? "Get a new text" : "Add coordinator", onclick: coordinator?.vm ? teamPage(coordinator.name) : coordinator ? addSeat(coordinator.name, "coordinator") : () => addMember(true) }))),
+      el("div", {}, el("button", { className: coordinator || !state.theme ? "" : "main", textContent: coordinator?.vm ? "Open coordinator" : coordinator ? "Get a new text" : "Add coordinator", onclick: coordinator?.vm ? openPlace(directPlace(coordinator.name)) : coordinator ? addSeat(coordinator.name, "coordinator") : () => addMember(true) }))),
     el("li", {},
       el("h2", { textContent: byItself ? "Wait until it has joined" : "Paste the text into a new T3 Code chat" }),
       el("p", { className: "muted", textContent: "This page changes by itself when the coordinator has joined." })));
@@ -1115,7 +1160,7 @@ function fileTools(file) {
 function activitySide() {
   const pick = (who) => go("activity", () => { activity.who = who; });
   return list("activity", [], group("", [item("Everything", !activity.who, pick("")), item("You", activity.who === "leader", pick("leader")), item("The board", activity.who === "board", pick("board"))]),
-    group("Members", state.seats.map((s) => item(s.name, activity.who === s.name, pick(s.name), { before: dot(s) }))));
+    group("Members", state.seats.map((s) => item(s.name, activity.who === s.name, pick(s.name), { member: s.name, before: dot(s) }))));
 }
 function activityMain() {
   const events = state.events.filter((e) => !activity.who || e.actor === activity.who);
@@ -1124,6 +1169,30 @@ function activityMain() {
     el("span", { className: "muted" }, ...rich(Object.entries(JSON.parse(e.detail)).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") || "nobody" : value}`).join("; "))),
   ]))) : empty("Nothing has happened yet")];
 }
+
+// ---- menu of a member ----
+
+document.addEventListener("contextmenu", (event) => {
+  const holder = event.target.closest?.("[data-member]");
+  const seat = holder && state.seats.find((s) => s.name === holder.dataset.member);
+  if (!seat) return;
+  event.preventDefault();
+  $("member-menu")?.remove();
+  const choice = (textContent, work) => el("button", { className: "item", role: "menuitem", textContent, onclick: (click) => { menu.hidePopover(); work(click); } });
+  const menu = el("div", { id: "member-menu", popover: "auto", role: "menu", "aria-label": seat.name, ontoggle: ({ newState }) => { if (newState === "closed") menu.remove(); } },
+    choice("Settings", teamPage(seat.name)),
+    choice("Open chat", openPlace(directPlace(seat.name))),
+    seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
+    choice(seat.duty === "on" ? "Stop" : "Start", act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); })));
+  document.body.append(menu);
+  menu.showPopover();
+  // The menu key of the keyboard gives no useful place, so then it opens at the name.
+  const box = holder.getBoundingClientRect();
+  const [x, y] = event.button === 2 ? [event.clientX, event.clientY] : [box.left + 12, box.bottom];
+  menu.style.left = `${Math.min(x, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(y, innerHeight - menu.offsetHeight - 8)}px`;
+  menu.querySelector("button").focus({ focusVisible: false });
+});
 
 // ---- start ----
 
@@ -1140,10 +1209,10 @@ function listen() {
     const seat = state?.seats.find((s) => s.name === name);
     if (!seat?.vm) return;
     const changed = seat.agent?.state !== now.state || seat.agent?.doing !== now.doing;
-    seat.agent = now;
-    const open = name === live.seat && space.shown().includes("team");
+    seat.agent = { ...seat.agent, ...now };
+    const open = name === live.seat && space.shown().includes("chat");
     if ((!changed && !open) || drawing) return;
-    drawing = setTimeout(act(async () => { drawing = null; if (space.shown().includes("team")) await loadAgent(); render(); }), 200);
+    drawing = setTimeout(act(async () => { drawing = null; if (space.shown().includes("chat")) await loadAgent(); render(); }), 200);
   });
   events.onerror = () => say("Lost the connection to the board. Trying again.");
 }

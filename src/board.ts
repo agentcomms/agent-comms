@@ -63,7 +63,7 @@ type TaskRow = {
   link: string | null;
   updated_at: number;
 };
-export type Vm = { name: string; address: string; state: "offline" | "ready"; note: string; since: number };
+export type Vm = { name: string; address: string; state: "offline" | "ready"; note: string; since: number; problem: string | null };
 export type OutputKind = "you" | "board" | "agent" | "thought" | "tool" | "plan" | "note";
 export type OutputRow = { id: number; rev: number; at: number; kind: OutputKind; title: string; status: string; text: string };
 export type KeyKind = "github" | "mistral";
@@ -462,6 +462,7 @@ export class Board {
     const seat = this.seat(String(input.seat));
     const name = optional(input.vm, "vm");
     if (name && !this.vms().some((vm) => vm.name === name)) throw new BoardError(`There is no VM named "${name}".`);
+    if (name && name !== seat.vm && this.vms().some((vm) => vm.name === name && vm.problem)) throw new BoardError(`${name} has a problem. Choose another VM.`);
     const other = name && this.memberIn(name);
     if (other && other !== seat.name) throw new BoardError(`${other} already lives in ${name}. Each VM holds one member.`);
     if (name === seat.vm) return { seat: seat.name, vm: name };
@@ -476,7 +477,38 @@ export class Board {
     if (!vm || (vm.state === state && vm.note === note)) return;
     this.change(() => {
       this.run("UPDATE vms SET state = ?, note = ?, since = ? WHERE name = ?", state, note, vm.state === state ? vm.since : this.now(), name);
+      if (state === "ready") this.run("UPDATE vms SET problem = NULL WHERE name = ?", name);
       if (vm.state !== state) this.log("board", `vm.${state}`, { vm: name });
+    });
+  }
+  /** Notes that a VM cannot be brought up. The first time it tells the leader and the coordinator. */
+  vmProblem(name: string, problem: string): void {
+    const vm = this.vms().find((v) => v.name === name);
+    if (!vm || vm.problem === problem) return;
+    this.change(() => {
+      this.run("UPDATE vms SET problem = ? WHERE name = ?", problem, name);
+      if (vm.problem || !vm.seat) return;
+      this.log("board", "vm.problem", { vm: name, problem });
+      this.store({ name: "board", role: "leader" }, "#alerts",
+        `${vm.seat}: its VM ${name} has a problem. ${problem} The board keeps trying. To move ${vm.seat} to a new VM, its coordinator runs: new-vm ${vm.seat}. The leader can do it on the page of ${vm.seat}.`,
+        ["leader", ...this.bosses(vm.seat)]);
+    });
+  }
+  /** A new VM costs disk and memory, so an agent gets one only for a real problem, and only once a day per member. */
+  mayReplaceVm(actor: Actor, input: { seat?: unknown }): { seat: string; vm: string } {
+    const seat = this.seat(String(input.seat ?? "").replace(/^@/, ""));
+    this.mustDirect(actor, seat.name);
+    const vm = this.vms().find((v) => v.name === seat.vm);
+    if (!vm) throw new BoardError(`${seat.name} has no VM.`);
+    if (!vm.problem) throw new BoardError(`${vm.name} has no problem, so ${seat.name} stays there.`);
+    const last = this.get<{ at: number }>("SELECT max(at) at FROM events WHERE kind = 'vm.replaced' AND json_extract(detail, '$.seat') = ?", seat.name)?.at;
+    if (actor.role !== "leader" && last && this.now() - last < 24 * 60 * 60_000) throw new BoardError(`${seat.name} already got a new VM in the last 24 hours. Ask the leader.`);
+    return { seat: seat.name, vm: vm.name };
+  }
+  replacingVm(actor: Actor, seat: string, vm: string): void {
+    this.change(() => {
+      this.log(actor.name, "vm.replaced", { seat, vm });
+      this.run("UPDATE vms SET problem = ? WHERE name = ?", `${seat} moves to another VM. This takes a few minutes.`, vm);
     });
   }
 
@@ -613,7 +645,10 @@ export class Board {
         this.now(),
         seat.name,
       );
-      this.store(actor, `dm:${[actor.name, seat.name].sort().join("+")}`, words, [seat.name], { urgent: true });
+      // The board itself starts and wakes an agent in a VM, so without a task there is nothing to tell it.
+      if (seat.vm && !this.current(seat.name)) return { seat: seat.name, duty };
+      const from: Actor = actor.role === "leader" ? { name: "board", role: "leader" } : actor;
+      this.store(from, `dm:${[actor.name, seat.name].sort().join("+")}`, words, [seat.name], { urgent: true });
       return { seat: seat.name, duty };
     });
   }

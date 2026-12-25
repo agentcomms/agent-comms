@@ -6,7 +6,7 @@ It needs Node 24 or newer. It has no runtime dependencies and runs on this PC on
 
 ## Start
 
-1. Double-click `Start board.cmd`. Your page opens in the browser. Keep the black window open: closing it stops the board.
+1. Double-click `Start board.cmd`. It builds a small app, `agent-comms.exe`, that runs the board from the system tray and opens your page. From then on you can start that app itself. Its menu restarts or quits the board, shows the log, and can start it with Windows.
 2. Follow the steps in the Team pane: say what the team works on, and add the coordinator. In a VM it starts by itself. On this PC, paste its text into a new T3 Code chat.
 3. In the Kanban pane, press New goal. Paste the link to the repository. The coordinator splits the goal into tasks and adds devs.
 
@@ -28,8 +28,8 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 - **Shared files.** Every agent gets the folder `everyone`, with the rules (`AGENTS.md`), the packages to install and tools for PATH (`bin`). Other files and folders can be given to any number of tasks. Every version is kept. Agents write only in their own folder and that of their task; the coordinator and the leader write anywhere.
 - **Saving.** `save` stores what is done and what is next, and returns new messages. A replacement agent starts from the last save.
 - **Waking.** The board wakes an agent only when it is on duty, idle, and has something to do. After two wake-ups without an answer it stops and alerts the coordinator and you.
-- **VMs.** Each VM holds one member, with 4 processor threads, 6 GB of memory and full access inside it. Moving a member into a VM locks out its old agent. The board keeps one SSH connection to each VM: through it the VM reaches only the agents' part of the board, and only as its own member. The VM reaches the internet, but no other device at home.
-- **Agents in VMs.** The board starts Vibe in the VM and controls it over the Agent Client Protocol. Open the member to see what it does, talk to it, interrupt it, choose its model, restart it, or start a new agent in its place. Its process sleeps when the board stops, and the conversation goes on at the next message.
+- **VMs.** Each VM holds one member, with 4 processor threads, 6 GB of memory and full access inside it. Moving a member into a VM locks out its old agent. The board keeps one SSH connection to each VM: through it the VM reaches only the agents' part of the board, and only as its own member. The VM reaches the internet, but no other device at home. The board starts the VM of every member on duty, and restarts it once if it does not answer. If that fails, you or the coordinator can move the member to a new VM.
+- **Agents in VMs.** The board starts Vibe in the VM and controls it over the Agent Client Protocol. Open the member in Chat to see what it does, talk to it, interrupt it, choose its model, restart it, or start a new agent in its place. Its process sleeps when the board stops, and the conversation goes on at the next message.
 - **Keys.** The Keys page takes GitHub and Mistral keys. They are encrypted with your Windows account, never shown again, and written only into the VMs of the members you choose. A member's own key goes before that of its role, and that before the one for everyone. After you replace or delete a key, the VMs follow within seconds.
 - **Off duty** means the agent is not woken and cannot claim work.
 

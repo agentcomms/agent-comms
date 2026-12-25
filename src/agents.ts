@@ -65,6 +65,9 @@ export class Agents {
   private readonly text = new Map<string, { kind: OutputKind; key: string | null; text: string; timer: NodeJS.Timeout }>();
   private readonly queue = new Map<string, Said[]>();
   private readonly listeners = new Set<(seat: string) => void>();
+  /** The first messages of agents that wait until their VM is up. */
+  private readonly briefs = new Map<string, string>();
+  private readonly resumed = new Map<string, number>();
 
   /** `open` starts Vibe in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
   constructor(board: Board, open: (vm: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}) {
@@ -152,9 +155,15 @@ export class Agents {
   mustReach(seat: string): string {
     const { vm } = this.board.seat(seat);
     if (!vm) throw new BoardError(`${seat} has no VM.`);
-    if (this.board.vms().find((v) => v.name === vm)?.state !== "ready") throw new BoardError(`${vm} is not connected yet. Look at Machines.`);
-    if (!this.board.sealedKeys(seat).mistral) throw new BoardError(`${seat} has no Mistral key. Choose one on the Keys page.`);
+    if (!this.vmReady(vm)) throw new BoardError(`${vm} is not connected yet. Try again in a minute.`);
+    this.mustHaveKey(seat);
     return vm;
+  }
+  mustHaveKey(seat: string): void {
+    if (!this.board.sealedKeys(seat).mistral) throw new BoardError(`${seat} has no Mistral key. Choose one on the Keys page.`);
+  }
+  private vmReady(vm: string | null): boolean {
+    return this.board.vms().find((v) => v.name === vm)?.state === "ready";
   }
   private async connect(seat: string): Promise<Live> {
     const vm = this.mustReach(seat);
@@ -254,14 +263,14 @@ export class Agents {
         if (live.stopped) return;
         this.write(seat, "note", null, `The turn failed: ${error.message}`);
         // A lost connection passes by itself, and then the board wakes the agent again.
-        if (!live.closed) this.board.raise(seat, `its last turn failed (${error.message.slice(0, 150)})`, "Open the member on the Team page.");
+        if (!live.closed) this.board.raise(seat, `its last turn failed (${error.message.slice(0, 150)})`, "Open the member in Chat.");
       },
     ).finally(() => {
       if (live.stopped) return;
       this.flushText(seat);
       this.board.closeOutput(seat);
       if (live.closed) return this.tell(seat);
-      if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member on the Team page, and start a new agent or tell it what to do.");
+      if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member in Chat, and start a new agent or tell it what to do.");
       this.set(seat, { state: "idle" });
       if (live.stale) this.close(seat);
       if (this.queue.get(seat)?.length) {
@@ -281,11 +290,28 @@ export class Agents {
   /** Opens a new conversation for a member. What it knows comes from the board: its task and last save. */
   start(seat: string, brief: string): void {
     this.drop(seat);
+    if (!this.vmReady(this.board.seat(seat).vm)) {
+      this.briefs.set(seat, brief);
+      this.write(seat, "note", null, "It starts as soon as its VM is up.");
+      return;
+    }
     this.write(seat, "note", null, "A new agent starts.");
     this.send(seat, { kind: "board", text: brief }).catch((error: Error) => {
       this.write(seat, "note", null, `It could not start: ${error.message}`);
-      this.board.raise(seat, `it could not start (${error.message.slice(0, 150)})`, "Open the member on the Team page.");
+      this.board.raise(seat, `it could not start (${error.message.slice(0, 150)})`, "Open the member in Chat.");
     });
+  }
+  /** Its VM is up: start the agent that waited for that, or open the conversation it has. That runs no model. */
+  resume(seat: string): void {
+    const brief = this.briefs.get(seat);
+    if (brief) {
+      this.briefs.delete(seat);
+      return this.start(seat, brief);
+    }
+    if (this.live.has(seat) || !this.board.agentOf(seat).session || Date.now() - (this.resumed.get(seat) ?? 0) < 5 * 60_000) return;
+    this.resumed.set(seat, Date.now());
+    // Without a key, or when it fails, the next message says what is wrong.
+    this.connect(seat).then((live) => this.pump(seat, live), () => {});
   }
   interrupt(seat: string): void {
     const live = this.live.get(seat);
@@ -321,6 +347,7 @@ export class Agents {
   drop(seat: string): void {
     this.close(seat);
     this.queue.delete(seat);
+    this.briefs.delete(seat);
   }
   /** Vibe reads its key when it starts, so a new key needs a new process. */
   keysChanged(vm: string): void {

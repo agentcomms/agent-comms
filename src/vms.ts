@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
 import { HOME } from "./home.ts";
 import { unseal } from "./secret.ts";
+import { GETTING_READY } from "./vm-keeper.ts";
 import type { Delivery } from "./vm-keys.ts";
 
 const KEYS = join(HOME, "vms");
@@ -119,7 +120,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
       let link: Link | undefined;
       try {
         await inVm(vm, "true");
-        if (board.vms().find((v) => v.name === vm.name)?.state === "offline") board.noteVm(vm.name, "offline", "Getting it ready. The first time takes a few minutes.");
+        if (board.vms().find((v) => v.name === vm.name)?.state === "offline") board.noteVm(vm.name, "offline", GETTING_READY);
         await setUp(vm);
         link = connect(vm, port);
         let over = "";

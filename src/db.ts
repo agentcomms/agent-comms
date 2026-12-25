@@ -211,6 +211,11 @@ CREATE TABLE output (
 ) STRICT;
 CREATE INDEX output_rev ON output (seat, rev);
 `,
+  `
+-- Why the board cannot get a VM to run. Empty while there is nothing wrong, also when the VM is only off.
+ALTER TABLE vms ADD COLUMN problem TEXT;
+UPDATE seats SET alert = NULL WHERE alert = 'its VM does not answer';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

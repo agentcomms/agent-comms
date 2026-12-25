@@ -14,8 +14,6 @@ const MAX_WORK = 4;
 const BUSY_TOO_LONG = 45 * MINUTE;
 /** These pass by themselves, for example when the leader approves. The others need a new agent. */
 const NEEDS_APPROVAL = "it is waiting for an approval or an answer in T3";
-const VM_GONE = "its VM does not answer";
-const VM_PATIENCE = 5 * MINUTE;
 const LONG_BUSY = "it is busy but has not used the board for 45 minutes";
 const RECLAIM = "Give its seat to a new agent: seat NAME, then start an agent with the brief it prints.";
 
@@ -42,17 +40,14 @@ function reason(board: Board, seat: Seat, options: WakerOptions): { words: strin
 async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOptions): Promise<void> {
   const now = board.now();
   if (seat.duty === "off" || !seat.thread_id || now < seat.next_check) return;
-  if (seat.alert && seat.alert !== NEEDS_APPROVAL && seat.alert !== LONG_BUSY && seat.alert !== VM_GONE) return;
+  if (seat.alert && seat.alert !== NEEDS_APPROVAL && seat.alert !== LONG_BUSY) return;
   if (now - (seat.last_seen ?? 0) < AWAKE) return;
   const why = reason(board, seat, options);
   if (!why) return;
-  board.checkAgain(seat.name, now + RECHECK);
-
   const vm = board.vms().find((v) => v.name === seat.vm);
-  if (vm && vm.state !== "ready") {
-    if (now - vm.since > VM_PATIENCE) board.raise(seat.name, VM_GONE, "Look at Machines on the Team page.");
-    return;
-  }
+  // The board starts the VM of a member on duty by itself: see vm-keeper.ts.
+  if (vm && vm.state !== "ready") return;
+  board.checkAgain(seat.name, now + RECHECK);
 
   const state = await runner.state(seat.thread_id, seat.vm);
   // Anything may have changed during that wait: look again before acting on it.

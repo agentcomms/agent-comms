@@ -42,6 +42,7 @@ Coordinator:
   assign T-3 --to dev-a     reclaim T-3     cancel T-3
   seat NAME [--role ROLE] [--under NAME] [--instructions "..."]    create a seat, or give it to a new agent
   roles                     list the roles; the leader makes them
+  new-vm NAME               move a member to a new VM, when the board reports a problem with its own
   duty NAME on|off          post all "text" [--urgent]     channel NAME ["topic"]
 Leader:
   open                      print the link to the web page
@@ -245,6 +246,8 @@ async function run(): Promise<unknown> {
       const answer = await act("seat", { name: first, role: flags.role, reports_to: flags.under, instructions: words(flags.instructions) });
       return answer.result.brief;
     }
+    case "new-vm":
+      return act("new_vm", { seat: first });
     case "duty":
       return act("duty", { seat: first, duty: second });
     case "channel":

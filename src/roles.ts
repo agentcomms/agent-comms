@@ -11,6 +11,7 @@ export const DEFAULTS: Record<Kind, string> = {
 - Answer questions and blocked tasks first: someone is standing still.
 - Check handed-in work against "done when" before you approve it. Send it back with a clear reason if it falls short.
 - When an agent is stuck or gone, give its seat to a new agent. It continues from the last save.
+- When the board reports a problem with the VM of a member that you need, move it to a new one with new-vm. If the reason is this PC, such as too little memory, tell {boss} instead.
 - Tell {boss} when something important is finished, late or at risk. Keep it short.`,
   dev: `You are {name}, a developer. You report to {boss}.
 

@@ -1,0 +1,230 @@
+// The board as an app in the notification area: it runs the board without a window.
+// "Start board.cmd" builds it with the C# compiler that is part of Windows (C# 5).
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using Timer = System.Windows.Forms.Timer;
+
+[assembly: System.Reflection.AssemblyTitle("agent-comms")]
+[assembly: System.Reflection.AssemblyProduct("agent-comms")]
+
+static class Program {
+  [STAThread]
+  static void Main(string[] args) {
+    bool first;
+    using (var only = new Mutex(true, "Local\\agent-comms-tray", out first))
+    using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\agent-comms-show")) {
+      // A second start only opens the page of the first one.
+      if (!first) { show.Set(); return; }
+      Application.EnableVisualStyles();
+      Application.Run(new Tray(show, Array.IndexOf(args, "--quiet") < 0));
+    }
+  }
+}
+
+sealed class Tray : ApplicationContext {
+  const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+  readonly string root = AppDomain.CurrentDomain.BaseDirectory;
+  readonly NotifyIcon icon = new NotifyIcon();
+  readonly ToolStripMenuItem state = new ToolStripMenuItem { Enabled = false };
+  readonly ToolStripMenuItem atLogin = new ToolStripMenuItem("Start with Windows");
+  readonly Timer timer = new Timer { Interval = 500 };
+  readonly EventWaitHandle show;
+  readonly Icon on = Draw(true), off = Draw(false);
+  readonly object logLock = new object();
+  Process board;
+  Job job;
+  StreamWriter log;
+  DateTime started, retryAt;
+  int failures;
+  bool openWhenReady, running, told;
+
+  string DataFolder { get { return Environment.GetEnvironmentVariable("AGENT_COMMS_HOME") ?? Path.Combine(root, "data"); } }
+  string LogFile { get { return Path.Combine(DataFolder, "board.log"); } }
+
+  public Tray(EventWaitHandle show, bool open) {
+    this.show = show;
+    openWhenReady = open;
+    var menu = new ContextMenuStrip();
+    var openItem = new ToolStripMenuItem("Open board", null, delegate { OpenPage(); });
+    openItem.Font = new Font(openItem.Font, FontStyle.Bold);
+    atLogin.Click += delegate { ToggleLogin(); };
+    menu.Items.AddRange(new ToolStripItem[] {
+      state, new ToolStripSeparator(), openItem,
+      new ToolStripMenuItem("Restart board", null, delegate { StopBoard(); failures = 0; StartBoard(); }),
+      new ToolStripMenuItem("Show log", null, delegate { if (File.Exists(LogFile)) Process.Start("notepad.exe", "\"" + LogFile + "\""); }),
+      atLogin, new ToolStripSeparator(),
+      new ToolStripMenuItem("Quit", null, delegate { Quit(); }),
+    });
+    menu.Opening += delegate { using (var key = Registry.CurrentUser.OpenSubKey(RunKey)) atLogin.Checked = key != null && key.GetValue("agent-comms") != null; };
+    icon.ContextMenuStrip = menu;
+    icon.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) OpenPage(); };
+    icon.BalloonTipClicked += delegate { if (File.Exists(LogFile) && !running) Process.Start("notepad.exe", "\"" + LogFile + "\""); };
+    timer.Tick += delegate { Look(); };
+    StartBoard();
+    icon.Visible = true;
+    timer.Start();
+  }
+
+  void Say(string words, bool up) {
+    running = up;
+    state.Text = words;
+    icon.Text = "agent-comms: " + words;
+    icon.Icon = up ? on : off;
+  }
+
+  void StartBoard() {
+    Say("Starting", false);
+    started = DateTime.Now;
+    retryAt = DateTime.MaxValue;
+    try {
+      Directory.CreateDirectory(DataFolder);
+      if (File.Exists(LogFile) && new FileInfo(LogFile).Length > 2000000) File.Delete(LogFile);
+      log = new StreamWriter(new FileStream(LogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
+      Write("--- " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " start");
+      board = new Process { StartInfo = new ProcessStartInfo("node", "src\\main.ts") {
+        WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+        StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 } };
+      board.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { Write(e.Data); };
+      board.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { Write(e.Data); };
+      board.Start();
+      job = new Job();
+      job.Add(board);
+      board.BeginOutputReadLine();
+      board.BeginErrorReadLine();
+    } catch (Exception error) {
+      Write(error.Message);
+      board = null;
+      Failed(error is System.ComponentModel.Win32Exception ? "Node.js was not found. Install it from nodejs.org." : error.Message);
+    }
+  }
+
+  void Write(string line) {
+    lock (logLock) if (line != null && log != null) log.WriteLine(line);
+  }
+
+  void Failed(string why) {
+    failures++;
+    retryAt = DateTime.Now.AddSeconds(Math.Min(60, 5 * failures));
+    Say("Not running, trying again", false);
+    if (told) return;
+    told = true;
+    icon.ShowBalloonTip(10000, "The board is not running", why, ToolTipIcon.Warning);
+  }
+
+  void Look() {
+    if (show.WaitOne(0)) OpenPage();
+    if (board != null && board.HasExited) {
+      var code = board.ExitCode;
+      CloseBoard();
+      Failed(code == 0 ? "Another copy of the board is already running." : "It stopped by itself. Click here for the log.");
+    }
+    if (board == null && DateTime.Now >= retryAt) StartBoard();
+    if (board != null && !running && Answers()) {
+      Say("Running", true);
+      told = false;
+      if (openWhenReady) OpenPage();
+    }
+    if (running && DateTime.Now - started > TimeSpan.FromMinutes(5)) failures = 0;
+  }
+
+  /** The address of the page and the key that logs the leader in. */
+  Match Server() {
+    try { return Regex.Match(File.ReadAllText(Path.Combine(DataFolder, "server.json")), "\"port\":(\\d+),\"leaderKey\":\"([\\w-]+)\""); }
+    catch (IOException) { return Match.Empty; }
+  }
+  bool Answers() {
+    // The file is written once the port is open, so an older one from the last run does not count.
+    var file = new FileInfo(Path.Combine(DataFolder, "server.json"));
+    if (!file.Exists || file.LastWriteTime < started) return false;
+    var server = Server();
+    if (!server.Success) return false;
+    try { using (new TcpClient("127.0.0.1", int.Parse(server.Groups[1].Value))) return true; }
+    catch (SocketException) { return false; }
+  }
+  void OpenPage() {
+    if (!running) { openWhenReady = true; return; }
+    openWhenReady = false;
+    var server = Server();
+    if (server.Success) Process.Start("http://127.0.0.1:" + server.Groups[1].Value + "/#" + server.Groups[2].Value);
+  }
+
+  void ToggleLogin() {
+    using (var key = Registry.CurrentUser.CreateSubKey(RunKey)) {
+      if (atLogin.Checked) key.DeleteValue("agent-comms", false);
+      else key.SetValue("agent-comms", "\"" + Application.ExecutablePath + "\" --quiet");
+    }
+  }
+
+  void StopBoard() {
+    if (board != null && !board.HasExited) { job.Dispose(); board.WaitForExit(5000); }
+    CloseBoard();
+  }
+  void CloseBoard() {
+    if (job != null) job.Dispose();
+    if (board != null) board.Dispose();
+    job = null;
+    board = null;
+    lock (logLock) { if (log != null) log.Dispose(); log = null; }
+  }
+  void Quit() {
+    timer.Stop();
+    icon.Visible = false;
+    StopBoard();
+    ExitThread();
+  }
+
+  [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
+  static Icon Draw(bool up) {
+    using (var bitmap = new Bitmap(32, 32)) {
+      using (var g = Graphics.FromImage(bitmap)) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var path = new GraphicsPath())
+        using (var back = new SolidBrush(up ? Color.FromArgb(232, 163, 61) : Color.FromArgb(130, 134, 144)))
+        using (var front = new SolidBrush(Color.FromArgb(34, 26, 12))) {
+          path.AddArc(0, 0, 16, 16, 180, 90); path.AddArc(15, 0, 16, 16, 270, 90);
+          path.AddArc(15, 15, 16, 16, 0, 90); path.AddArc(0, 15, 16, 16, 90, 90);
+          path.CloseFigure();
+          g.FillPath(back, path);
+          g.FillPolygon(front, new[] { new Point(7, 9), new Point(25, 9), new Point(25, 20), new Point(15, 20), new Point(10, 25), new Point(10, 20), new Point(7, 20) });
+        }
+      }
+      var handle = bitmap.GetHicon();
+      try { return (Icon)Icon.FromHandle(handle).Clone(); } finally { DestroyIcon(handle); }
+    }
+  }
+}
+
+/** Ends the board together with every program it started, also when this app itself is ended. */
+sealed class Job : IDisposable {
+  [StructLayout(LayoutKind.Sequential)]
+  struct Limits {
+    public long ProcessTime, JobTime; public uint Flags; public UIntPtr MinSet, MaxSet; public uint Processes; public UIntPtr Affinity; public uint Priority, Scheduling;
+    public ulong ReadCount, WriteCount, OtherCount, ReadBytes, WriteBytes, OtherBytes; public UIntPtr ProcessMemory, JobMemory, PeakProcess, PeakJob;
+  }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr security, string name);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Limits limits, int size);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  IntPtr handle = CreateJobObject(IntPtr.Zero, null);
+  public Job() {
+    var limits = new Limits { Flags = 0x2000 }; // Kill on close.
+    if (!SetInformationJobObject(handle, 9, ref limits, Marshal.SizeOf(typeof(Limits)))) throw new InvalidOperationException("Windows refused the job: " + Marshal.GetLastWin32Error());
+  }
+  public void Add(Process process) {
+    if (!AssignProcessToJobObject(handle, process.Handle)) throw new InvalidOperationException("Windows refused to watch the board: " + Marshal.GetLastWin32Error());
+  }
+  public void Dispose() {
+    if (handle != IntPtr.Zero) CloseHandle(handle);
+    handle = IntPtr.Zero;
+  }
+}
