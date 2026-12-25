@@ -37,7 +37,7 @@ document.addEventListener("pointerdown", (down) => {
   document.addEventListener("pointermove", (event) => {
     if (!event.buttons) return end();
     const width = right ? edge.right - event.clientX : event.clientX - edge.left;
-    localStorage.setItem(`width-${name}`, String(Math.round(Math.max(right ? 220 : 150, Math.min(width, edge.width * 0.6)))));
+    localStorage.setItem(`width-${name}`, String(Math.round(right ? Math.max(220, Math.min(width, edge.width - 340)) : Math.max(150, Math.min(width, edge.width * 0.6)))));
     showWidth(name, widthRoot(name));
   }, { signal: stop.signal });
   for (const kind of ["pointerup", "pointercancel"]) document.addEventListener(kind, end, { signal: stop.signal });
@@ -1646,7 +1646,9 @@ function agentPage(seat) {
     ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted out-note from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: `System to ${seat.name}: ` }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", { textContent: "Details" }), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))), null, m.from === seat.name ? m : null]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own, sent]) => {
     // Its thinking, what it sent over the board meanwhile, and its answer share one bubble, which grows while it writes.
-    if (sent && all.at(-1)?.parts) all.at(-1).parts.push({ own: { ...sent, kind: "sent" }, draw: () => el("div", { className: "sent", "data-message": sent.id }, formatted(sent.text, links)) });
+    if (sent && all.at(-1)?.parts) all.at(-1).parts.push({ own: { ...sent, kind: "sent" }, draw: () => el("div", { className: "sent", "data-message": sent.id },
+      // It may have stood in a bubble of its own before, with its time. So the time comes along.
+      formatted(sent.text, links), el("p", { className: "sent-at", textContent: `Sent ${time(sent.at)}`, title: sent.id })) });
     else if (!own) all.push({ draw });
     else if (all.at(-1)?.parts) all.at(-1).parts.push({ own, draw });
     else all.push({ at, parts: [{ own, draw }] });
@@ -1669,7 +1671,7 @@ function agentPage(seat) {
     }), ...(busy ? latest(thinking?.own, newest.own.kind === "agent" ? newest.own.text : null) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
     return busy ? bubble() : kept(`bubble-${parts[0].own.id}`, parts.map((part) => part.own), bubble);
   });
-  if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest()));
+  if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest(), underIt(seat.name, agent.since || Date.now(), "")));
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
@@ -1726,12 +1728,13 @@ function commandsPanel(seat) {
 function activityPanel(seat) {
   const now = condition(seat);
   const tasks = state.tasks.filter((t) => t.kind === "task" && !closed(t) && (t.owner ?? t.assignee) === seat.name);
-  return el("aside", { className: "beside", "aria-label": "Activity", "data-scroll": "activity" }, panelHead("Activity"),
+  return el("aside", { className: "beside commands activity", "aria-label": "Activity", "data-scroll": "activity" }, panelHead("Activity"),
     el("p", { className: "condition" }, dot(seat), el("span", {}, el("strong", { textContent: now.word }), now.more ? el("span", { className: "muted" }, " ", ...rich(now.more)) : null)),
     el("h3", { textContent: "Its tasks" }),
     tasks.length ? el("div", {}, ...tasks.map(card)) : el("p", { className: "muted", textContent: "No open tasks." }),
     el("h3", { textContent: "What happened" }),
-    live.events.length ? timeline(live.events, seat.name) : el("p", { className: "muted", textContent: "Nothing yet." }));
+    // The newest stands at the bottom, as in the chat and under Commands.
+    live.events.length ? el("div", { className: "follow", "data-scroll": "happened" }, timeline(live.events.toReversed(), seat.name)) : el("p", { className: "muted", textContent: "Nothing yet." }));
 }
 /** Everything about one agent, and what it was told. */
 function agentSettings(seat) {

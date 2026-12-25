@@ -154,6 +154,8 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .indent { padding-left: 12px; }
 .list .none { margin: 0; padding: 3px 8px; }
 .main-part { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* What stands in it goes by the room that the list leaves, not by the whole pane. */
+.pane-body > .main-part { container-type: inline-size; }
 .top { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .top select { width: auto; max-width: 260px; }
 .grow { flex: 1 1 160px; min-width: 0; }
@@ -188,6 +190,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .output .message.first { margin-top: 0; }
 .bubble > .thinking + *, .bubble > .agent + *, .bubble > .sent + *, .bubble > .plan + * { margin-top: 8px; }
 .bubble > .thinking + .under { margin-top: 6px; }
+.sent-at { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; user-select: none; }
 .message .text { overflow-wrap: anywhere; }
 .under { display: flex; align-items: center; gap: 4px; margin: 6px 0 -4px -5px; color: var(--muted); font-size: 12.5px; user-select: none; }
 .under span { margin-left: 4px; }
@@ -396,12 +399,14 @@ dialog > * + * { margin-top: 14px; }
 
 /* An agent: its conversation, and a panel beside it. */
 .talk { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
-.talk.with-panel { --r: min(var(--beside, 340px), 60cqw); position: relative; grid-template-columns: minmax(0, 1fr) var(--r); }
+.talk.with-panel { /* The conversation always keeps 340px. Squeezed to a few letters a line it is useless, and so tall that resizing lags. */ --r: min(var(--beside, 340px), 100% - 340px); position: relative; grid-template-columns: minmax(0, 1fr) var(--r); }
 .beside { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; padding: 12px 14px 20px; border-left: 1px solid var(--line); background: var(--side); }
 .beside > * { flex: none; }
 .beside h3 { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .beside.commands { overflow: hidden; padding-bottom: 0; }
 .commands .follow { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; overflow: auto; padding-bottom: 16px; }
+.beside.activity { overflow: auto; }
+.activity .follow { min-height: 240px; }
 .commands .follow > * { flex: none; min-width: 0; }
 .agent > * { flex: none; max-width: 860px; }
 .agent { gap: 20px; }
@@ -425,7 +430,7 @@ dialog > * + * { margin-top: 14px; }
 .others summary { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 13px; cursor: pointer; }
 .others summary .label { flex: 1; }
 .item .from { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
-@container (max-width: 860px) {
+@container (max-width: 640px) {
   .talk.with-panel { grid-template-columns: minmax(0, 1fr); }
   .split.right { display: none; }
   .talk.with-panel > .main-part { display: none; }
