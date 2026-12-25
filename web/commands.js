@@ -64,7 +64,8 @@ export function describe(title) {
  */
 export function spoken(all) {
   const rows = [];
-  const sorted = [...all].sort((a, b) => a.id - b.id);
+  // Vibe reports another model as something the agent ran, also when it is not working.
+  const sorted = all.filter((row) => !(row.kind === "tool" && /^(Model|Thinking|Mode) changed to /.test(row.title ?? ""))).sort((a, b) => a.id - b.id);
   let said = null;
   const thinking = (row) => {
     if (rows.at(-1)?.kind !== "thinking") rows.push({ kind: "thinking", id: row.id, at: row.at, steps: [] });

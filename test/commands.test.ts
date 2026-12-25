@@ -33,3 +33,8 @@ test("what comes before an answer is one row with steps", () => {
     ["you", "Go"], ["thinking", [["On it", "a\n\nb"], [null, "c"]]], ["agent", "Done"], ["you", "Again"], ["thinking", [["Half", ""]]], ["agent", "Half"],
   ]);
 });
+
+test("another model after the answer does not fold the answer away", () => {
+  const rows = [{ id: 1, kind: "thought", text: "a" }, { id: 2, kind: "agent", text: "Done" }, { id: 3, kind: "tool", title: "Model changed to large", text: "" }];
+  assert.deepEqual(spoken(rows).map((r: { kind: string }) => r.kind), ["thinking", "agent"]);
+});
