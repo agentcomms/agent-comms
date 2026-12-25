@@ -63,6 +63,17 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
       if (!keeper) throw new BoardError("This board cannot manage VMs.");
       return keeper.replace(actor, input);
     },
+    check: (actor, input) => {
+      const seat = String(input.seat ?? "").replace(/^@/, "");
+      return board.check(actor, input, agents && board.seat(seat).vm ? agents.of(seat) : null);
+    },
+    restart(actor, input) {
+      if (!agents) throw new BoardError("This board cannot run agents.");
+      const seat = board.restarted(actor, input);
+      // Not awaited: an agent that hangs in a VM that hangs would keep the caller waiting too.
+      agents.restart(seat).catch((error: Error) => board.raise(seat, `it could not be restarted (${error.message.slice(0, 150)})`, `Look with: check ${seat}`));
+      return { seat, restarting: true };
+    },
     seat(actor, input) {
       const opened = board.openSeat(actor, input);
       const { vm } = board.seat(opened.seat);
@@ -158,7 +169,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       await running().send(seat.name, { kind: "you", text: words });
     },
     agent_interrupt: (_, input) => running().interrupt(board.seat(String(input.seat)).name),
-    agent_restart: (_, input) => running().restart(board.seat(String(input.seat)).name),
+    agent_restart: (actor, input) => running().restart(board.restarted(actor, input)),
     agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
     agent_output: (_, input) => ({ rows: board.output(input), agent: agents?.of(board.seat(String(input.seat)).name) ?? null }),
     agent_events: (_, input) => board.eventsOf(input),

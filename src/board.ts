@@ -100,6 +100,10 @@ const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "genera
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const taskRef = (id: number) => `T-${id}`;
 const messageRef = (id: number) => `M-${id}`;
+/** When an agent counts as hanging: checks without a sign of life, over this time, with a restart that did not help. */
+const HANGS = { checks: 3, time: 10 * 60_000 };
+const REMIND = 5 * 60_000;
+const JUST_SAVED = 15 * 60_000;
 const QUIET_MS = 45 * 60_000;
 
 function text(value: unknown, field: string, max = 20_000): string {
@@ -343,6 +347,17 @@ export class Board {
     for (const name of names) {
       if (!this.seat(name).last_seen) continue;
       this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, "Your instructions or your place in the team changed. Run: me - and follow them from now on.", [name]);
+    }
+  }
+  /** After an update of the board: whoever has a built-in role with a new text is told to read it. */
+  tellNewRoles(): void {
+    for (const role of this.roles().filter((r) => r.builtin && !r.changed)) {
+      const [key, now] = [`role-text:${role.id}`, hash(role.text)];
+      if (this.setting(key) === now) continue;
+      this.change(() => {
+        this.run("INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", key, now);
+        this.tellChange(LEADER, this.seats().filter((s) => s.role_id === role.id).map((s) => s.name));
+      });
     }
   }
   private bossFor(value: unknown, member?: string): string | null {
@@ -593,20 +608,90 @@ export class Board {
         ["leader", ...this.bosses(vm.seat)]);
     });
   }
-  /** A new VM costs disk and memory, so an agent gets one only for a real problem, and only once a day per member. */
-  mayReplaceVm(actor: Actor, input: { seat?: unknown }): { seat: string; vm: string } {
+  /** A new VM costs disk and memory, and leaves behind what was not saved. So an agent needs a good reason, and gets one only once a day per member. */
+  mayReplaceVm(actor: Actor, input: { seat?: unknown; note?: unknown }): { seat: string; vm: string; why: string | null } {
+    const why = optional(input.note, "note");
     const seat = this.seat(String(input.seat ?? "").replace(/^@/, ""));
     this.mustDirect(actor, seat.name);
     const vm = this.vms().find((v) => v.name === seat.vm);
     if (!vm) throw new BoardError(`${seat.name} has no VM.`);
-    if (!vm.problem) throw new BoardError(`${vm.name} has no problem, so ${seat.name} stays there.`);
     const last = this.get<{ at: number }>("SELECT max(at) at FROM events WHERE kind = 'vm.replaced' AND json_extract(detail, '$.seat') = ?", seat.name)?.at;
     if (actor.role !== "leader" && last && this.now() - last < 24 * 60 * 60_000) throw new BoardError(`${seat.name} already got a new VM in the last 24 hours. Ask the leader.`);
-    return { seat: seat.name, vm: vm.name };
+    if (actor.role !== "leader" && !vm.problem) {
+      if (!why) throw new BoardError("The VM answers, so say why it must go: --note \"...\".");
+      const task = this.current(seat.name);
+      const saved = !task || (task.saved_at ?? 0) > this.now() - JUST_SAVED;
+      const { checks, since, restarted } = this.silence(seat.name);
+      const hangs = checks >= HANGS.checks && this.now() - since >= HANGS.time && restarted;
+      // Nothing is lost when it has just saved. When it cannot save any more, that has to be sure first.
+      if (!saved && !hangs) {
+        throw new BoardError(`${seat.name} works on ${taskRef(task.id)} and has not saved in the last ${JUST_SAVED / 60_000} minutes. Tell it to push its branches and save, then try again. If it does not answer, first run: restart ${seat.name} - and check it ${HANGS.checks} times over ${HANGS.time / 60_000} minutes. Quiet checks so far: ${checks}${restarted ? ", and it was restarted" : ""}.`);
+      }
+    }
+    return { seat: seat.name, vm: vm.name, why };
   }
-  replacingVm(actor: Actor, seat: string, vm: string): void {
+  /** How long an agent has shown no sign of life, and what was done about it since. */
+  private silence(name: string): { checks: number; since: number; restarted: boolean } {
+    const said = this.get<{ at: number | null }>("SELECT max(at) at FROM output WHERE seat = ? AND kind IN ('agent', 'thought', 'tool', 'plan')", name)?.at ?? 0;
+    const life = Math.max(this.seat(name).last_seen ?? 0, said);
+    const count = (kind: string) => this.get<{ n: number; first: number | null }>("SELECT count(*) n, min(at) first FROM events WHERE kind = ? AND at > ? AND json_extract(detail, '$.seat') = ?", kind, life, name)!;
+    const checks = count("seat.checked");
+    return { checks: checks.n, since: checks.first ?? this.now(), restarted: count("seat.restarted").n > 0 };
+  }
+  /** A look at a member, for whoever directs it. The board reminds a coordinator to look again while there is no sign of life. */
+  check(actor: Actor, input: { seat?: unknown }, now: { state: string; doing: string; since: number } | null) {
+    const seat = this.seat(String(input.seat ?? "").replace(/^@/, ""));
+    this.mustDirect(actor, seat.name);
+    return this.change(() => {
+      this.log(actor.name, "seat.checked", { seat: seat.name });
+      const { checks, restarted } = this.silence(seat.name);
+      const ago = (at: number | null | undefined) => (at ? `${Math.max(0, Math.round((this.now() - at) / 60_000))} minutes ago` : "never");
+      const vm = this.vms().find((v) => v.name === seat.vm);
+      const task = this.current(seat.name);
+      const last = this.get<{ at: number; title: string }>("SELECT at, title FROM output WHERE seat = ? AND kind IN ('agent', 'thought', 'tool', 'plan') ORDER BY id DESC LIMIT 1", seat.name);
+      return {
+        seat: seat.name,
+        duty: seat.duty,
+        vm: !vm ? "none" : vm.problem ? `problem: ${vm.problem}` : vm.state === "ready" ? "running and answers" : "does not answer now",
+        agent: !now ? "unknown" : `${now.state}${now.doing ? `: ${now.doing}` : ""}${now.since ? `, since ${ago(now.since)}` : ""}`,
+        used_the_board: ago(seat.last_seen),
+        last_did_something: last ? `${ago(last.at)}${last.title ? `: ${last.title.slice(0, 120)}` : ""}` : "never",
+        unread_messages: this.waiting(seat.name),
+        task: task ? `${taskRef(task.id)} (${task.status}), saved ${ago(task.saved_at)}` : null,
+        quiet_checks: checks,
+        advice: checks === 0 ? "It is alive." : !task && !this.waiting(seat.name) ? "It has nothing to do, so it sleeps. Send it a message or a task and it wakes." : `No sign of life since your ${checks === 1 ? "last look" : `last ${checks} looks`}. A long command, such as a build, is normal. The board reminds you to look again in ${REMIND / 60_000} minutes, so end your turn. ${
+          restarted ? `After ${HANGS.checks} quiet checks over ${HANGS.time / 60_000} minutes you may give it a clean VM: new-vm ${seat.name} --note "why"` : `If it should have answered by now: restart ${seat.name}`}.`,
+      };
+    });
+  }
+  restarted(actor: Actor, input: { seat?: unknown }): string {
+    const { name } = this.seat(String(input.seat ?? "").replace(/^@/, ""));
+    this.mustDirect(actor, name);
     this.change(() => {
-      this.log(actor.name, "vm.replaced", { seat, vm });
+      // The board may wake it again: the restart may have helped.
+      this.run("UPDATE seats SET alert = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0 WHERE name = ?", name);
+      this.log(actor.name, "seat.restarted", { seat: name });
+    });
+    return name;
+  }
+  /** Wakes a coordinator to look again at a member that was silent, so it does not have to wait for that. */
+  remindChecks(): void {
+    for (const { name } of this.seats()) {
+      const { checks } = this.silence(name);
+      if (!checks || !(this.current(name) || this.waiting(name))) continue;
+      const last = this.get<{ seq: number; at: number; actor: string }>("SELECT seq, at, actor FROM events WHERE kind = 'seat.checked' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", name)!;
+      if (last.actor === "leader" || this.now() - last.at < REMIND || this.now() - last.at > 6 * REMIND || !this.seats().some((s) => s.name === last.actor)) continue;
+      if (this.get("SELECT 1 FROM events WHERE kind = 'seat.reminded' AND seq > ? AND json_extract(detail, '$.seat') = ?", last.seq, name)) continue;
+      this.change(() => {
+        this.log("board", "seat.reminded", { seat: name });
+        this.store(BOARD, `dm:${[last.actor, name].sort().join("+")}`, `${name} still shows no sign of life. Look again: check ${name}`, [last.actor]);
+      });
+    }
+  }
+  replacingVm(actor: Actor, seat: string, vm: string, why: string | null = null): void {
+    this.change(() => {
+      this.log(actor.name, "vm.replaced", { seat, vm, ...(why ? { why } : {}) });
+      if (actor.role !== "leader") this.store(BOARD, "#alerts", `${actor.name} gives ${seat} a clean VM.${why ? ` Reason: ${why}` : ""} The old one, ${vm}, is switched off and stays until you delete it.`, ["leader"]);
       this.run("UPDATE vms SET problem = ? WHERE name = ?", `${seat} moves to another VM. This takes a few minutes.`, vm);
     });
   }

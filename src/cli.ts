@@ -44,7 +44,9 @@ Coordinator:
   assign T-3 --to dev-a     reclaim T-3     cancel T-3
   seat NAME [--role ROLE] [--under NAME] [--instructions "..."]    create a seat, or give it to a new agent
   roles                     list the roles; the leader makes them
-  new-vm NAME               move a member to a new VM, when the board reports a problem with its own
+  check NAME                whether a member is alive, and what it does; the board reminds you to look again
+  restart NAME              restart the program of a member that hangs; its conversation goes on
+  new-vm NAME --note "why"  give a member a clean VM: after it saved, or when it hangs and a restart did not help
   duty NAME on|off          post all "text" [--urgent]     channel NAME ["topic"]
 Leader:
   open                      print the link to the web page
@@ -254,7 +256,10 @@ async function run(): Promise<unknown> {
       return answer.result.brief;
     }
     case "new-vm":
-      return act("new_vm", { seat: first });
+      return act("new_vm", { seat: first, note: words(flags.note) });
+    case "check":
+    case "restart":
+      return act(command, { seat: first });
     case "duty":
       return act("duty", { seat: first, duty: second });
     case "channel":

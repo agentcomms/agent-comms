@@ -952,7 +952,7 @@ function vmCard(vm) {
       missing && !vm.problem ? el("button", { textContent: "Install again", onclick: run("change") }) : null,
       failed ? el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: failed.id }); await refresh(); }) }) : null,
       vm.problem ? el("button", { textContent: "Try again", onclick: run("retry") }) : null,
-      vm.problem && seat ? moveButton(seat, vm) : null,
+      seat && !vm.fresh ? moveButton(seat, vm) : null,
       vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if (confirm(`Shut down ${vmTitle(vm.name)}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop")(); }) })
         : word === "Off" ? el("button", { textContent: "Start", onclick: run("start") }) : null,
       el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: act(async () => {
@@ -1107,8 +1107,8 @@ function vmProblem(seat) {
       el("button", { textContent: "Try again now", onclick: run("vm", { action: "retry", name: vm.name }) }),
       moveButton(seat, vm)) : null);
 }
-const moveButton = (seat, vm) => el("button", { textContent: "Move to a new VM", onclick: act(async () => {
-  if (!confirm(`Move ${seat.name} to a new VM? A new agent goes on there from its last save. What was not saved or pushed stays behind on the disk of ${vmTitle(vm.name)}.`)) return;
+const moveButton = (seat, vm) => el("button", { textContent: vm.problem ? "Move to a new VM" : "Reset", title: vm.problem ? "" : "Gives its agent a clean VM with the same settings", onclick: act(async () => {
+  if (!confirm(`Give ${seat.name} a clean VM with the same settings? It goes on there from its last save. What it did not save or push stays behind in ${vmTitle(vm.name)}, which is switched off and kept until you delete it.`)) return;
   await call("new_vm", { seat: seat.name });
   await refresh();
 }) });
@@ -1532,7 +1532,10 @@ const HAPPENED = {
   "vm.ready": (d) => `${vmTitle(d.vm)} is up`,
   "vm.offline": (d) => `${vmTitle(d.vm)} does not answer`,
   "vm.problem": (d) => `${vmTitle(d.vm)} has a problem. ${d.problem}`,
-  "vm.replaced": (d) => `moved ${d.seat} out of ${vmTitle(d.vm)}`,
+  "vm.replaced": (d) => `moved ${d.seat} out of ${vmTitle(d.vm)}${d.why ? `: ${d.why}` : ""}`,
+  "seat.checked": (d) => `looked whether ${d.seat} is alive`,
+  "seat.restarted": (d) => `restarted ${d.seat}`,
+  "seat.reminded": (d) => `saw no sign of life from ${d.seat}`,
   "file.saved": (d) => `saved ${d.path}`,
   "file.moved": (d) => `moved ${d.path} to ${d.to}`,
   "file.deleted": (d) => `deleted ${d.path}`,

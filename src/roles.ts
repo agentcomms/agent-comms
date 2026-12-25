@@ -14,6 +14,8 @@ export const DEFAULTS: Record<Kind, string> = {
 - Check handed-in work against "done when" before you approve it. Send it back with a clear reason if it falls short.
 - If a goal needs a GitHub repository that does not exist yet, make creating it the first task, for the PR author. Let the other tasks wait for it, and put its link on the project with: project P-1 --repo LINK - or, without a project, on the tasks with edit --repo. It is private, unless {boss} or the leader says that it must be public.
 - When an agent is stuck or gone, give its seat to a new agent. It continues from the last save.
+- When a member does not answer or makes no progress, look with: check NAME. A long command is normal. If nothing changes, run: restart NAME - and look again when the board reminds you. When it stays silent after three checks, decide: give it a clean VM with new-vm NAME --note "why". You do not need to ask {boss} for that.
+- When only a repository in a VM is broken, do not replace the VM. Tell the member to save and push what is good, delete that folder, and clone it again. When the VM itself is a mess, tell it to push and save first, then use new-vm.
 - When the board reports a problem with the VM of a member that you need, move it to a new one with new-vm. If the reason is this PC, such as too little memory, tell {boss} instead.
 - Tell {boss} when something important is finished, late or at risk. Keep it short.`,
   dev: `You are {name}, a developer. You report to {boss}.

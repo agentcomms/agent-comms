@@ -769,3 +769,24 @@ test("a deleted agent leaves its work and its words behind", () => {
   assert.equal(board.seat("dev-b").reports_to, null);
   assert.equal(enter("dev-a").name, "dev-a", "the name is free again");
 });
+
+test("members hear once about a new text of their built-in role", () => {
+  const { board } = setup();
+  const count = () => board.waiting("dev-a");
+  const before = count();
+  board.tellNewRoles();
+  assert.equal(count(), before + 1);
+  board.tellNewRoles();
+  assert.equal(count(), before + 1);
+});
+
+test("a sleeping agent does not count as one that hangs", () => {
+  const { board, lead, pass } = setup();
+  board.inbox({ name: "dev-a", role: "dev" });
+  pass(10);
+  assert.match(board.check(lead, { seat: "dev-a" }, null).advice, /nothing to do/);
+  const before = board.waiting("lead");
+  pass(6);
+  board.remindChecks();
+  assert.equal(board.waiting("lead"), before);
+});

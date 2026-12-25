@@ -84,7 +84,7 @@ test("a new VM without a member is watched until it was ready once", async () =>
 
 test("a coordinator moves a member out of a broken VM, once a day", async () => {
   const { board, keeper, did, pass, vm } = setup((action) => (action === "start" ? "Its disk is missing." : undefined));
-  assert.throws(() => keeper.replace(lead, { seat: "dev-a" }), /no problem/);
+  assert.throws(() => keeper.replace(lead, { seat: "dev-a" }), /say why/);
   await pass(1);
   assert.match(vm().problem!, /could not be started. Its disk is missing/);
   assert.throws(() => keeper.replace({ name: "dev-a", role: "dev" }, { seat: "dev-a" }), /coordinator/);
@@ -106,4 +106,57 @@ test("a failed move leaves the member where it was, with the reason", async () =
   for (let i = 0; i < 5; i++) await settle();
   assert.equal(board.seat("dev-a").vm, "agent-1");
   assert.match(vm().problem!, /could not get a new VM. Only 12 GB/);
+});
+
+test("a coordinator gives a silent member a clean VM only after several looks and a restart", async () => {
+  const { board, keeper, did, pass } = setup();
+  const { code } = board.openSeat(LEADER, { name: "dev-a" });
+  const dev = board.login(board.join({ code, thread: "vibe" }, "agent-1").token, "agent-1");
+  board.noteVm("agent-1", "ready");
+  board.addVm(LEADER, { name: "spare", address: "10.87.0.20" });
+  board.noteVm("spare", "ready");
+  board.createTask(lead, { title: "Work", body: "x", assignee: "dev-a" });
+  board.update(dev, { id: "T-1", action: "claim" });
+  const look = () => board.check(lead, { seat: "dev-a" }, { state: "busy", doing: "npm test", since: board.now() });
+  const reset = () => keeper.replace(lead, { seat: "dev-a", note: "It hangs" });
+  assert.throws(() => board.check({ name: "dev-a", role: "dev" }, { seat: "dev-a" }, null), /coordinator/);
+  await pass(20);
+  assert.equal(look().quiet_checks, 1);
+  assert.throws(reset, /has not saved/);
+  const before = board.waiting("coordinator");
+  await pass(6);
+  board.remindChecks();
+  board.remindChecks();
+  assert.equal(board.waiting("coordinator"), before + 1, "one reminder for each look");
+  look();
+  await pass(6);
+  assert.equal(look().quiet_checks, 3);
+  assert.throws(reset, /restart dev-a/);
+  board.restarted(lead, { seat: "dev-a" });
+  // A sign of life starts the count again.
+  board.addOutput("dev-a", { kind: "agent", key: null, text: "Here" });
+  await pass(1);
+  assert.equal(look().quiet_checks, 1);
+  assert.throws(reset, /Quiet checks so far: 1/);
+  board.restarted(lead, { seat: "dev-a" });
+  await pass(6);
+  look();
+  await pass(6);
+  look();
+  reset();
+  for (let i = 0; i < 5; i++) await settle();
+  assert.deepEqual(did, ["stop agent-1", "add agent-1"], "the spare VM stays free");
+  assert.equal(board.seat("dev-a").vm, "agent-2");
+  assert.match(board.history("#alerts").at(-1)!.text, /It hangs/);
+});
+
+test("a member that has just saved can get a clean VM at once", () => {
+  const { board, keeper } = setup();
+  const { code } = board.openSeat(LEADER, { name: "dev-a" });
+  const dev = board.login(board.join({ code, thread: "vibe" }, "agent-1").token, "agent-1");
+  board.createTask(lead, { title: "Work", body: "x", assignee: "dev-a" });
+  board.update(dev, { id: "T-1", action: "claim" });
+  assert.throws(() => keeper.replace(lead, { seat: "dev-a", note: "Broken packages" }), /has not saved/);
+  board.save(dev, { id: "T-1", done: "half", next: "rest" });
+  assert.equal(keeper.replace(lead, { seat: "dev-a", note: "Broken packages" }).moving, true);
 });

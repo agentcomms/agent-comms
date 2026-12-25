@@ -80,21 +80,23 @@ export class VmKeeper {
   }
 
   /** Moves a member to another VM. It answers at once: making a VM takes minutes. */
-  replace(actor: Actor, input: { seat?: unknown }): { seat: string; moving: true } {
-    const { seat, vm } = this.board.mayReplaceVm(actor, input);
+  replace(actor: Actor, input: { seat?: unknown; note?: unknown }): { seat: string; moving: true } {
+    const { seat, vm, why } = this.board.mayReplaceVm(actor, input);
+    // A free VM may be meant for something else. It is taken only when the old one is broken.
+    const clean = !this.board.vms().find((v) => v.name === vm)!.problem;
     if (!this.act) throw new BoardError("The helper for VMs is not installed, so the board cannot make one.");
     if (this.busy.has(vm)) throw new BoardError(`The board is busy with ${vm}. Try again in a few minutes.`);
     this.busy.add(vm);
-    this.board.replacingVm(actor, seat, vm);
-    this.move(this.act, seat, vm)
+    this.board.replacingVm(actor, seat, vm, why);
+    this.move(this.act, seat, vm, clean)
       .catch((error: Error) => this.board.vmProblem(vm, `${seat} could not get a new VM. ${error.message}`))
       .finally(() => this.busy.delete(vm));
     return { seat, moving: true };
   }
-  private async move(act: Act, seat: string, old: string): Promise<void> {
+  private async move(act: Act, seat: string, old: string, clean: boolean): Promise<void> {
     // It may be past stopping. Its disk stays, so nothing in it is lost.
     await act("stop", old).catch(() => {});
-    const free = this.board.vms().find((vm) => !vm.seat && !vm.problem && vm.state === "ready")?.name;
+    const free = clean ? undefined : this.board.vms().find((vm) => !vm.seat && !vm.problem && vm.state === "ready")?.name;
     const vm = free ?? (await act("add", old)).vm!;
     // The leader may have moved or removed it during those minutes.
     if (this.board.seat(seat).vm !== old) return;

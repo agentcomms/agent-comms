@@ -24,6 +24,7 @@ const known = existsSync(SERVER_FILE) ? (JSON.parse(readFileSync(SERVER_FILE, "u
 const leaderKey = known.leaderKey ?? randomBytes(24).toString("base64url");
 const db = openDatabase(join(HOME, "board.sqlite"));
 const board = new Board(db);
+board.tellNewRoles();
 const agents = new Agents(board, (name) => openVibe(board.vms().find((vm) => vm.name === name)!), (name) => vms.deliver(name));
 const helper = machines(board);
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });
