@@ -166,14 +166,22 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .messages { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px; }
 .day { display: flex; align-items: center; gap: 12px; margin: 14px 0 6px; color: var(--muted); font-size: 12.5px; }
 .day::before, .day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
-.message { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 0 12px; padding: 3px 8px; margin: 0 -8px; border-radius: 8px; }
+.bubble { width: fit-content; min-width: 0; max-width: min(92%, 94ch); padding: 8px 14px 10px; border: 1px solid var(--line); border-radius: 4px 14px 14px; background: var(--raised); }
+.bubble.you, .mine .bubble { border-color: transparent; border-radius: 14px 4px 14px 14px; background: color-mix(in srgb, var(--accent) 20%, var(--bg)); }
+.bubble .who { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-bottom: 2px; }
+.bubble .who .muted { font-size: 12.5px; }
+.message { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 0 10px; padding: 2px 0; border-radius: 8px; }
 .message.first { margin-top: 10px; }
-.message:hover { background: light-dark(#f3f0e8, #21252c); }
-.message .text { grid-column: 2; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
-.message .who { grid-column: 2; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
-.message .avatar { grid-row: span 2; }
-.message > .reply { position: absolute; right: 8px; top: 2px; padding: 2px 10px; background: var(--raised); border-color: var(--line); opacity: 0; font-size: 13px; }
-.message:hover > .reply, .message > .reply:focus-visible { opacity: 1; }
+.message .bubble { grid-column: 2; max-width: min(100%, 82ch); }
+.message.mine .bubble { justify-self: end; }
+.message .text { overflow-wrap: anywhere; }
+.who .reply { margin-left: auto; padding-left: 14px; color: var(--muted); font-size: 12.5px; }
+.who .reply:hover, .who .reply:focus-visible { color: var(--accent); }
+#cite { position: fixed; z-index: 50; padding: 3px 12px; font-size: 13px; box-shadow: 0 2px 8px rgb(0 0 0 / 35%); }
+#cite[hidden] { display: none; }
+.bubble .who { user-select: none; }
+.replying { padding: 2px 4px 8px; }
+.replying .cut { flex: 1; min-width: 0; }
 .tag { justify-self: start; padding: 0 7px; border-radius: 6px; background: var(--bad-soft); font-size: 12px; font-weight: 600; }
 .card .why { font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .stopped { display: flex; align-items: center; gap: 16px; margin: 0 20px 14px; padding: 10px 14px; border-radius: 8px; background: var(--bad-soft); }
@@ -282,10 +290,11 @@ legend { font-weight: 500; padding: 0 4px; }
 .formatted table { width: auto; }
 .formatted th, .formatted td { padding: 7px 12px; border: 1px solid var(--line); overflow-wrap: normal; }
 .formatted th { background: var(--hover); color: var(--text); }
-.out.you { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 12px; background: var(--hover); }
-.out.unread { border: 1px dashed var(--line); background: none; }
+.out.you { align-self: flex-end; max-width: 85%; }
+.out > .thinking + *, .out > .agent + *, .out > .plan + * { margin-top: 8px; }
+.out.unread { border: 1px dashed var(--muted); background: none; }
 .out.unread .row { margin-top: 8px; }
-.out.plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .tool-row summary { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-weight: 400; font-size: 13.5px; list-style: none; }
 .tool-row .box { margin-top: 4px; }
 .ran summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; padding: 5px 6px; border-radius: 8px; }

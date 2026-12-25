@@ -139,10 +139,64 @@ function render() {
   for (const view of space.shown()) {
     const { side, main } = panes[view];
     redraw(side, view, VIEWS[view].side);
+    // A redraw would drop the text that is selected in a message, so it waits.
+    held = view === "chat" && main.dataset.subject === VIEWS.chat.subject() && Boolean(citable());
+    if (held) continue;
     redraw(main, VIEWS[view].subject(), VIEWS[view].main);
   }
   drawTask();
 }
+let held = false;
+/** The part of one message that is selected, and its bubble. */
+function citable() {
+  const spot = getSelection();
+  if (!spot.rangeCount || spot.isCollapsed) return null;
+  const bubble = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest(".bubble");
+  const from = bubble(spot.anchorNode);
+  const text = spot.toString().trim();
+  // A triple click ends the selection at the start of what comes next.
+  return from && text && (bubble(spot.focusNode) === from || from.textContent.replace(/\s+/g, "").includes(text.replace(/\s+/g, ""))) ? { bubble: from, text, spot } : null;
+}
+const citeButton = el("button", { id: "cite", className: "main", textContent: "Cite", hidden: true, title: "Put this part in your message", onpointerdown: (event) => event.preventDefault(), onclick: () => cite() });
+document.body.append(citeButton);
+let pressing = false;
+function offerCite() {
+  const now = pressing || !$("message") ? null : citable();
+  citeButton.hidden = !now;
+  if (now) {
+    const box = [...now.spot.getRangeAt(0).getClientRects()].findLast((r) => r.width) ?? now.bubble.getBoundingClientRect();
+    const view = now.bubble.closest(".messages").getBoundingClientRect();
+    citeButton.hidden = box.bottom < view.top || box.top > view.bottom;
+    citeButton.style.left = `${Math.min(box.right + 6, innerWidth - 70)}px`;
+    citeButton.style.top = `${Math.min(box.bottom + 4, view.bottom - 34)}px`;
+  }
+  if (held && !pressing && !citable()) render();
+}
+function cite() {
+  const now = citable();
+  if (!now) return;
+  // A message on the board has a number, so the answer goes to that message.
+  const id = now.bubble.closest("[data-message]")?.dataset.message;
+  const from = chat.history.find((m) => m.id === id);
+  chat.replyTo = from ? { id, name: from.from, text: from.text } : null;
+  const quote = now.text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => `> ${line}`).join("\n");
+  $("message").value = `${[$("message").value.trimEnd(), quote].filter(Boolean).join("\n\n")}\n\n`;
+  getSelection().removeAllRanges();
+  render();
+  const box = $("message");
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+  box.scrollTop = box.scrollHeight;
+}
+document.addEventListener("selectionchange", offerCite);
+document.addEventListener("scroll", offerCite, true);
+document.addEventListener("pointerdown", (event) => {
+  if (event.target === citeButton) return;
+  pressing = true;
+  // What a button changes must show at once.
+  if (event.target.closest?.("button, summary")) getSelection().removeAllRanges();
+}, true);
+for (const over of ["pointerup", "pointercancel"]) document.addEventListener(over, () => { pressing = false; setTimeout(offerCite); }, true);
 /** Shows a view with a change to what it displays. */
 const go = (view, change = () => {}) => act(async () => {
   await change();
@@ -362,7 +416,7 @@ function chatMain() {
   if (!ready() && place === "#general") return [heading("Set up your team", "Three steps, then the coordinator takes over"), el("div", { className: "body", "data-scroll": "setup" }, setup())];
   const pair = place.startsWith("dm:") ? place.slice(3).split("+") : null;
   // The leader joins a conversation between two agents by answering a message in it.
-  const to = replyTo ?? (pair ? history.at(-1)?.id : place.startsWith("task:") ? placeName(place) : place);
+  const to = replyTo?.id ?? (pair ? history.at(-1)?.id : place.startsWith("task:") ? placeName(place) : place);
   const task = place.startsWith("task:") ? taskOf(placeName(place)) : null;
   const channel = state.channels.find((c) => `#${c.name}` === place);
   const open = (names) => names.includes("everyone");
@@ -397,23 +451,30 @@ function composer(hint, deliver, tools = [], extra = null) {
     await refresh();
   });
   return el("form", { className: "write", onsubmit: send },
-    replyTo ? el("div", { className: "row muted" }, `Replying to ${replyTo}`, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: () => { chat.replyTo = null; render(); } })) : null,
+    replyTo ? el("div", { className: "row nowrap muted replying" }, el("span", { className: "cut" }, `Replying to ${you(replyTo.name)}: ${short(replyTo.text)}`), el("button", { type: "button", className: "link", textContent: "Cancel", onclick: () => { chat.replyTo = null; render(); } })) : null,
     field("textarea", "message", "", { rows: 2, "aria-label": "Message", placeholder: hint, onkeydown: (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     } }),
     el("div", { className: "row spread nowrap" }, el("div", { className: "row picks" }, ...tools),
       el("div", { className: "row nowrap" }, extra, el("button", { className: "main round", title: "Send (Enter)", "aria-label": "Send" }, icon("send")))));
 }
+/** The start of a message on one line. */
+const short = (text, length = 200) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > length ? `${line.slice(0, length)}...` : line;
+};
+/** The top line of a bubble. What an agent says in its own chat has no number, so a reply to that quotes it. */
+const saidBy = (name, at, text, id = null) => el("div", { className: "who" }, el("strong", { textContent: you(name) }), el("span", { className: "muted", textContent: time(at), title: id ?? "" }),
+  name === "board" || !text ? null : el("button", { className: "link reply", textContent: "Reply", "aria-label": `Reply to ${you(name)}, ${time(at)}`, onclick: () => { chat.replyTo = { id, name, text }; render(); $("message").focus(); } }));
 function message(m, first) {
-  return el("article", { className: `message ${first ? "first" : ""}`, "data-message": m.id },
-    first ? avatar(m.from) : null,
-    first ? el("div", { className: "who" }, el("strong", { textContent: you(m.from) }),
-      el("span", { className: "muted", textContent: new Date(m.at).toLocaleTimeString([], { timeStyle: "short" }), title: m.id })) : null,
-    el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
+  const mine = m.from === "leader";
+  return el("article", { className: `message ${first ? "first" : ""} ${mine ? "mine" : ""}`, "data-message": m.id },
+    first && !mine ? avatar(m.from) : null,
+    el("div", { className: "bubble" }, saidBy(m.from, m.at, m.text, m.id),
+      el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
       m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
       m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
-      formatted(m.text, links)),
-    m.from === "board" ? null : el("button", { className: "plain reply", textContent: "Reply", "aria-label": `Reply to ${m.id}`, onclick: () => { chat.replyTo = m.id; render(); $("message").focus(); } }));
+      formatted(m.text, links))));
 }
 
 // ---- kanban ----
@@ -1181,7 +1242,8 @@ function outputRow(row) {
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
-  return el("div", { className: `out ${row.kind}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
+  if (row.kind === "you") return el("div", { className: "out bubble you" }, saidBy("leader", row.at, row.text), formatted(row.text, links));
+  return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
 const modelPicks = (seat, id = "a") => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
@@ -1222,16 +1284,31 @@ function agentPage(seat) {
   const { started } = seat;
   // An agent that cannot listen now finds the message on the board as soon as it can.
   const listens = seat.vm && started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
-  const deliver = (text) => (listens && !chat.replyTo ? call("agent_say", { seat: seat.name, text }) : call("post", { to: chat.replyTo ?? seat.name, text }));
+  const deliver = (words) => {
+    const { id, text: quote } = chat.replyTo ?? {};
+    const text = quote && !id ? `> ${short(quote, 300)}\n\n${words}` : words;
+    return listens && !id ? call("agent_say", { seat: seat.name, text }) : call("post", { to: id ?? seat.name, text });
+  };
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken([...live.rows.values()]).map((row, i, rows) => ({ ...row, last: i === rows.length - 1 })).map((row) => [row.at, () => outputRow(row)]),
-    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), formatted(m.text, links)) : message(m, true))]),
-  ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
+    ...spoken([...live.rows.values()]).map((row, i, rows) => ({ ...row, last: i === rows.length - 1 })).map((row) => [row.at, () => outputRow(row), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
+    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out bubble you", "data-message": m.id }, saidBy("leader", m.at, m.text, m.id), formatted(m.text, links))
+      : el("div", { className: "out bubble", "data-message": m.id }, saidBy(m.from, m.at, m.text, m.id), formatted(m.text, links)))]),
+  ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
+    // Its thinking and its answer share one bubble, which grows while it writes.
+    if (!own) all.push({ draw });
+    else if (all.at(-1)?.parts) all.at(-1).parts.push({ own, draw });
+    else all.push({ at, parts: [{ own, draw }] });
+    return all;
+  }, []).map(({ at, draw, parts }) => {
+    if (!parts) return draw();
+    const said = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
+    return el("div", { className: "out bubble" }, saidBy(seat.name, at, said), ...parts.map((part) => part.draw()));
+  });
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
-    talk.push(el("div", { className: "out you unread" }, el("span", { className: "muted", textContent: "You, not read yet" }), formatted(text, links),
+    talk.push(el("div", { className: "out bubble you unread" }, el("span", { className: "muted", textContent: "You, not read yet" }), formatted(text, links),
       el("div", { className: "row" },
         agent.state === "busy" ? el("button", { className: "main", textContent: "Send now", title: "Interrupts what it does, so it reads this at once and then goes on", onclick: act(async () => { await call("agent_send_now", { seat: seat.name, id }); await refresh(); }) }) : null,
         el("button", { textContent: "Edit", title: "Puts it back in the message box", onclick: act(async () => {
