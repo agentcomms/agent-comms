@@ -233,6 +233,26 @@ UPDATE channels SET writers = '["coordinators"]' WHERE name = 'announcements';
 UPDATE messages SET place = '#announcements', sender = 'board'
   WHERE place = '#general' AND (text LIKE 'The rules for everyone changed. Run: %' OR text LIKE 'The list of packages changed. Run: %');
 `,
+  `
+-- A project holds what its goals and tasks have in common: the repository, the background, and a folder of files.
+CREATE TABLE projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  folder TEXT NOT NULL UNIQUE,
+  about TEXT NOT NULL DEFAULT '',
+  target_repo TEXT,
+  target_branch TEXT,
+  upstream_repo TEXT,
+  upstream_branch TEXT,
+  closed_at INTEGER
+) STRICT;
+-- A task of a goal is in the project of that goal.
+ALTER TABLE tasks ADD COLUMN project_id INTEGER REFERENCES projects (id);
+-- What the leader calls a VM. Windows and the VM itself keep its first name.
+ALTER TABLE vms ADD COLUMN label TEXT NOT NULL DEFAULT '';
+-- Whether it gives back memory that it does not need. The VMs until now hold all of it.
+ALTER TABLE vms ADD COLUMN dynamic INTEGER NOT NULL DEFAULT 0;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

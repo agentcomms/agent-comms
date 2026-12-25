@@ -26,11 +26,19 @@ function Get-Size($value, [int]$low, [int]$high, [string]$what) {
   [int]$value
 }
 function Get-Sizes($request) {
+  if ($request.dynamic -isnot [bool]) { throw 'Say whether the memory is dynamic.' }
   @{
     processors = Get-Size $request.processors 1 ([Environment]::ProcessorCount) 'processors'
     memory = [int64](Get-Size $request.memory 2 64 'GB of memory') * 1GB
+    dynamic = $request.dynamic
     disk = [uint64](Get-Size $request.disk 60 500 'GB of disk space') * 1GB
   }
+}
+# Dynamic memory starts with 2 GB, grows up to the size that was chosen, and is given back when it is not needed.
+function Get-StartMemory($sizes) { if ($sizes.dynamic) { [int64]2GB } else { $sizes.memory } }
+function Set-Memory([string]$name, $sizes) {
+  if ($sizes.dynamic) { Set-VMMemory -VMName $name -DynamicMemoryEnabled $true -MinimumBytes 1GB -StartupBytes 2GB -MaximumBytes $sizes.memory -Buffer 20 }
+  else { Set-VMMemory -VMName $name -DynamicMemoryEnabled $false -StartupBytes $sizes.memory }
 }
 # Windows refuses to make a disk smaller here. Ubuntu takes the new room at its next start.
 function Set-DiskSize([string]$path, [uint64]$size) {
@@ -130,7 +138,7 @@ function Add-AgentVM([string]$name, [int]$number, [string]$sshKey, $sizes) {
   $folder = Join-Path $root $name
   if (Test-Path $folder) { throw "The folder $folder already exists." }
   if ((Get-PSDrive $root.Substring(0, 1)).Free -lt 80GB) { throw 'Less than 80 GB is free on the disk for VMs.' }
-  Assert-FreeMemory $sizes.memory
+  Assert-FreeMemory (Get-StartMemory $sizes)
   if (-not (Get-VMSwitch -Name $network -ErrorAction SilentlyContinue)) { New-VMSwitch -Name $network -SwitchType Internal -Notes $note | Out-Null }
   $card = "vEthernet ($network)"
   if (-not (Get-NetIPAddress -InterfaceAlias $card -IPAddress '10.87.0.1' -ErrorAction SilentlyContinue)) {
@@ -146,9 +154,10 @@ function Add-AgentVM([string]$name, [int]$number, [string]$sshKey, $sizes) {
     $disk = Join-Path $folder 'disk.vhdx'
     New-VHD -Path $disk -ParentPath (Join-Path $root 'images\noble-base.vhdx') -Differencing | Out-Null
     Set-DiskSize $disk $sizes.disk
-    New-VM -Name $name -Generation 2 -MemoryStartupBytes $sizes.memory -VHDPath $disk -Path $root -SwitchName 'Default Switch' | Out-Null
+    New-VM -Name $name -Generation 2 -MemoryStartupBytes 2GB -VHDPath $disk -Path $root -SwitchName 'Default Switch' | Out-Null
     $made = $true
-    Set-VM -Name $name -StaticMemory -AutomaticStartAction StartIfRunning -AutomaticStopAction ShutDown -AutomaticCheckpointsEnabled $false -Notes $note
+    Set-Memory $name $sizes
+    Set-VM -Name $name -AutomaticStartAction StartIfRunning -AutomaticStopAction ShutDown -AutomaticCheckpointsEnabled $false -Notes $note
     # Work on this PC goes first when both want the processor.
     Set-VMProcessor -VMName $name -Count $sizes.processors -Maximum 100 -RelativeWeight 50
     Set-VMNetworkAdapter -VMName $name -StaticMacAddress $internetMac
@@ -175,12 +184,13 @@ function Set-AgentVM([string]$name, $sizes) {
   if ($sizes.disk -lt (Get-VHD -Path $disk).Size) { throw 'A disk cannot get smaller.' }
   $ran = $vm.State -ne 'Off'
   if ($ran) {
-    if ($sizes.memory -gt $vm.MemoryStartup) { Assert-FreeMemory ($sizes.memory - $vm.MemoryStartup) }
+    $more = (Get-StartMemory $sizes) - $vm.MemoryAssigned
+    if ($more -gt 0) { Assert-FreeMemory $more }
     Stop-VM -VM $vm -Force
   }
   try {
     Set-VMProcessor -VMName $name -Count $sizes.processors
-    Set-VMMemory -VMName $name -StartupBytes $sizes.memory
+    Set-Memory $name $sizes
     Set-DiskSize $disk $sizes.disk
   } finally { if ($ran) { Start-VM -Name $name } }
 }

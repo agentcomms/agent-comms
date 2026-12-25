@@ -12,6 +12,7 @@ const HELP = `Agents:
   me                        your instructions, team and current task
   inbox                     new messages for you
   tasks [--all]             list tasks
+  projects                  list the projects, with their repository and what they are about
   read ID                   M-5, T-3, general, or dev-a+dev-b for their conversation
   search "words"
   post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
@@ -32,11 +33,12 @@ PR author:
   pr T-3 --link URL         the pull request is open
   done T-3                  it is merged
 Coordinator:
-  task "title" --body "..." [--goal T-1] [--check "done when..."] [--step "..."]... [--path src/api]...
+  task "title" --body "..." [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap]
-       [--repo LINK]       its repository, if not that of the goal
+       [--repo LINK]       its repository, if not that of the goal or project
        [--upstream LINK]   where pull requests go, if the repository is a fork
   edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
+  project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
   done T-3 --note "..."     close a task you created
   assign T-3 --to dev-a     reclaim T-3     cancel T-3
@@ -66,6 +68,8 @@ const options = {
   instructions: { type: "string" },
   branch: { type: "string" },
   goal: { type: "string" },
+  project: { type: "string" },
+  about: { type: "string" },
   repo: { type: "string" },
   upstream: { type: "string" },
   check: { type: "string" },
@@ -188,7 +192,7 @@ async function run(): Promise<unknown> {
       return act("task_create", {
         title: first,
         body: words(flags.body),
-        goal: flags.goal,
+        goal: flags.goal, project: flags.project,
         target: flags.repo,
         upstream: flags.upstream,
         checks: words(flags.check),
@@ -205,7 +209,7 @@ async function run(): Promise<unknown> {
         title: flags.title,
         body: words(flags.body),
         checks: words(flags.check),
-        goal: flags.goal,
+        goal: flags.goal, project: flags.project,
         target: flags.repo,
         upstream: flags.upstream,
         paths: flags.path,
@@ -226,6 +230,9 @@ async function run(): Promise<unknown> {
       return act("step", { id: first, title: second });
     case "tick":
       return act("tick", { id: first, done: !flags.undo });
+    case "project":
+      return act("project_save", { id: first, about: words(flags.about), target: flags.repo, upstream: flags.upstream });
+    case "projects":
     case "roles":
     case "files":
       return act(command);

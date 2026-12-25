@@ -86,7 +86,7 @@ export function machines(board: Board): Machines {
       const old = board.vms().find((vm) => vm.name === (action === "add" ? input.like : name));
       const now = old ?? board.usualDesign();
       const next = design(input, now);
-      const hardware = (["processors", "memory", "disk"] as const).some((key) => next[key] !== now[key]);
+      const hardware = (["processors", "memory", "dynamic", "disk"] as const).some((key) => next[key] !== now[key]);
       if (action === "add") board.nameForVm(name);
       else if (!old) throw new BoardError("There is no such VM.");
       if (outdated() && (action === "change" ? hardware : action === "add" || action === "delete")) throw new BoardError("Update the VM helper first. The button is on the VMs page.");
@@ -106,13 +106,13 @@ export function machines(board: Board): Machines {
           const vm = board.nameForVm(name);
           job.name = vm;
           tell();
-          const { address, hostKey } = await ask({ action, name: vm, number, sshKey: await sshKey(), processors: next.processors, memory: next.memory, disk: next.disk });
+          const { address, hostKey } = await ask({ action, name: vm, number, sshKey: await sshKey(), processors: next.processors, memory: next.memory, dynamic: next.dynamic, disk: next.disk });
           appendFileSync(join(KEYS, "known_hosts"), `${address} ${hostKey}\n`);
           return board.addVm(LEADER, { name: vm, address, design: next });
         }
         const vm = old!;
         if (action === "change") {
-          await ask({ action, name: vm.name, processors: next.processors, memory: next.memory, disk: next.disk });
+          await ask({ action, name: vm.name, processors: next.processors, memory: next.memory, dynamic: next.dynamic, disk: next.disk });
           board.setDesign(LEADER, vm.name, next);
           return { vm: vm.name };
         }

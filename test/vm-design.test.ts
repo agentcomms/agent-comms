@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { design, STANDARD } from "../src/vm-design.ts";
 
-const most = { processors: 8, memory: 32, disk: 500, free: 20 };
+const most = { processors: 8, memory: 32, disk: 500, free: 20, total: 64 };
 test("a design stays within what the PC has", () => {
   assert.deepEqual(design({}, STANDARD, most), STANDARD);
   assert.equal(design({ processors: 8, memory: 32 }, STANDARD, most).memory, 32);

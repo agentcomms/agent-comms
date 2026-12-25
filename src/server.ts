@@ -49,6 +49,8 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
     step: (actor, input) => board.addStep(actor, input),
     tick: (actor, input) => board.tick(actor, input),
     roles: () => board.roles(),
+    projects: () => board.projects(),
+    project_save: (actor, input) => board.saveProject(actor, input),
     files: () => board.files(),
     file_read: (_, input) => board.readFile(input),
     file_save: (actor, input) => board.saveFile(actor, input),
@@ -146,6 +148,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     agent_events: (_, input) => board.eventsOf(input),
     async vm(actor, input) {
       if (!options.machines) throw new BoardError("This board cannot manage VMs.");
+      if (input.action === "rename") return board.renameVm(actor, input);
       if (input.action === "retry") return options.keeper?.retry(String(input.name));
       // Otherwise the board would start it again at once.
       const member = (input.action === "stop" || input.action === "delete") && board.memberIn(String(input.name));
@@ -169,6 +172,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       notifications: board.notifications(),
       theme: board.setting("theme"),
       roles: board.roles(),
+      projects: board.projects(),
       keys: board.keys(),
       // `fresh` until it was ready for the first time.
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),

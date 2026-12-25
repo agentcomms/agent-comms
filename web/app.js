@@ -6,14 +6,14 @@ import { workspace } from "./layout.js";
 let state = null;
 const VIEWS = {
   chat: { title: "Chat", icon: "chat", side: chatSide, main: chatMain, subject: () => `${chat.place} ${chat.panel}` },
-  tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => board.filter },
+  tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => `${board.filter} ${board.edit}` },
   files: { title: "Files", icon: "folder", side: filesSide, main: filesMain, subject: () => `${files.path} ${files.version}` },
   vms: { title: "VMs", icon: "vm", side: () => [], main: machinesPage, subject: () => `vms ${machine.open}` },
   setup: { title: "Setup", icon: "sliders", side: setupSide, main: setupMain, subject: () => team.page },
 };
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
 const chat = { place: "#general", history: [], replyTo: null, panel: "" };
-const board = { filter: "all", who: "" };
+const board = { filter: "all", who: "", edit: false };
 /** The open page of Setup, and its file. */
 const team = { page: "project", file: null };
 /** The VM whose settings are open, "+" for a new one, with what is ticked there. */
@@ -75,7 +75,7 @@ if (!alone) for (const [view, { bar }] of Object.entries(panes)) space.draggable
 async function refresh() {
   const before = state;
   state = await call("state");
-  for (const vm of state.vms) if (vm.state === "ready" && before?.vms.some((old) => old.name === vm.name && old.fresh)) say(`${vm.name} is ready.`);
+  for (const vm of state.vms) if (vm.state === "ready" && before?.vms.some((old) => old.name === vm.name && old.fresh)) say(`${vmTitle(vm.name)} is ready.`);
   const shown = space.shown();
   if (shown.includes("chat")) {
     await loadAgent();
@@ -345,7 +345,40 @@ const statusName = (t) => (t.kind === "goal"
 const closed = (t) => ["done", "cancelled"].includes(t.status);
 const goals = () => state.tasks.filter((t) => t.kind === "goal").reverse();
 const inGoal = (id) => state.tasks.filter((t) => t.goal === id && t.status !== "cancelled");
-const show = (filter) => go("tasks", () => { board.filter = filter; });
+const show = (filter, edit = false) => go("tasks", () => { board.filter = filter; board.edit = edit; });
+const projectOf = (id) => state.projects.find((p) => p.id === id);
+/** The project that new work goes into: the one on the page, or the only one. */
+const projectHere = () => {
+  const open = state.projects.filter((p) => !p.closed);
+  return (projectOf(board.filter) ?? projectOf(taskOf(board.filter)?.project?.id))?.id ?? (open.length === 1 ? open[0].id : "");
+};
+const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((p) => !p.closed || p.id === chosen).map((p) => p.id)], { "": "None", ...Object.fromEntries(state.projects.map((p) => [p.id, p.name])) }, chosen);
+/** What a project is about, its repository and its files. */
+function projectPage(project) {
+  const save = act(async () => {
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim() });
+    for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
+    say("Saved.");
+    await show(saved.id)();
+  });
+  const files = project ? state.files.filter((f) => f.path.startsWith(`${project.files}/`)) : [];
+  const leave = act(async () => {
+    if (edited(panes.tasks.main) && !confirm("Leave without saving your changes?")) return;
+    for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
+    await show(project?.id ?? "all")();
+  });
+  return [heading(project ? project.name : "New project", "Every goal and task in it gets this", el("button", { textContent: "Back", onclick: leave })),
+    el("form", { className: "body stack design", "data-scroll": "project", onsubmit: save },
+      label("Name", field("input", "j-name", project?.name ?? "", { required: true, maxLength: 60, placeholder: "Racing game" })),
+      el("div", { className: "stack" }, el("strong", { textContent: "What agents need to know" }), markdown("j-about", project?.about ?? "", { "aria-label": "What agents need to know" })),
+      label("Repository", field("input", "j-repo", project?.repo ?? "", { placeholder: "https://github.com/you/game" }), "Paste its link. If it does not exist yet, leave this empty: the agents make a private one and fill it in."),
+      label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
+      project ? el("section", { className: "stack" }, el("h2", { textContent: "Files" }),
+        ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
+        label("Add from this PC", el("input", { type: "file", multiple: true, onchange: act(async (event) => { await uploadTo(event.target.files, project.files); await refresh(); }) }), "Every agent that works on this project gets them.")) : null,
+      el("div", { className: "row" }, el("button", { className: "main", textContent: project ? "Save" : "Create project" }),
+        project ? el("button", { type: "button", className: "plain", textContent: project.closed ? "Open it again" : "Close this project", onclick: act(async () => { await call("project_save", { id: project.id, closed: !project.closed }); await show(project.closed ? project.id : "all")(); }) }) : null))];
+}
 
 function tasksSide() {
   const work = state.tasks.filter((t) => t.kind === "task" && !closed(t));
@@ -355,7 +388,8 @@ function tasksSide() {
     group("", [
       item("All tasks", board.filter === "all", show("all"), { after: count(work.length) }),
       item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) })]),
-    group("Goals", goals().filter((g) => g.status !== "cancelled").map((g) => {
+    group("Projects", state.projects.filter((p) => !p.closed || p.id === board.filter).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()]),
+    group("Goals", goals().filter((g) => g.status !== "cancelled" && (!projectOf(board.filter) || g.project?.id === board.filter)).map((g) => {
       const parts = inGoal(g.id);
       return item(g.title, board.filter === g.id, show(g.id), {
         strong: g.status === "submitted",
@@ -367,14 +401,17 @@ function tasksSide() {
 function tasksMain() {
   const { filter } = board;
   const goal = taskOf(filter);
+  const project = projectOf(filter);
+  if (board.edit) return projectPage(project);
   const person = state.seats.some((s) => s.name === board.who) ? board.who : "";
   if (filter === "flow") return flow();
-  const all = state.tasks.filter((t) => t.kind === "task" && (!goal || t.goal === goal.id) && (!person || (t.owner ?? t.assignee) === person));
+  const all = state.tasks.filter((t) => t.kind === "task" && (!goal || t.goal === goal.id) && (!project || t.project?.id === project.id) && (!person || (t.owner ?? t.assignee) === person));
   const whose = select("t-who", ["", ...state.seats.map((s) => s.name)], { "": "Everyone's tasks" }, person);
   whose.setAttribute("aria-label", "Whose tasks");
   whose.onchange = () => { whose.dataset.original = board.who = whose.value; render(); };
   return [
     goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, el("button", { className: goal.status === "submitted" ? "main" : "", textContent: goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
+      : project ? heading(project.name, project.repo ? project.repo.replace(/^https:\/\//, "") : "No repository yet", whose, el("button", { className: "with-icon", onclick: show(project.id, true) }, icon("sliders"), "Settings"))
       : heading("All tasks", "", state.seats.length ? whose : null),
     all.length
       ? el("div", { className: "columns", "data-scroll": "columns" }, ...Object.entries(COLUMNS).map(([key, title]) => {
@@ -391,7 +428,8 @@ function card(t) {
     el("span", { textContent: t.title }),
     t.status === "blocked" ? el("span", { className: "tag bad", textContent: "Blocked" }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
-    el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody yet"}`));
+    el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody yet"}`),
+    t.project && !projectOf(board.filter) && state.projects.length > 1 ? el("span", { className: "muted", textContent: t.project.name }) : null);
 }
 
 const github = (target) => /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(target?.repo ?? "")?.[1];
@@ -463,13 +501,19 @@ function editTask(kind, old) {
   const paths = el("textarea", { rows: 2, value: old?.paths.join("\n") ?? "", placeholder: "src/cars" });
   const openGoals = goals().filter((g) => !closed(g) || g.id === old?.goal);
   const under = select("n-goal", ["", ...openGoals.map((g) => g.id)], { "": "None", ...Object.fromEntries(openGoals.map((g) => [g.id, g.title])) },
-    old ? old.goal ?? "" : taskOf(board.filter)?.kind === "goal" ? board.filter : openGoals[0]?.id ?? "");
-  const who = select("n-to", ["", ...state.seats.map((s) => s.name)], { "": "Let the coordinator decide" });
+    old ? old.goal ?? "" : taskOf(board.filter)?.kind === "goal" ? board.filter : openGoals.find((g) => !projectHere() || g.project?.id === projectHere())?.id ?? "");
+  const project = projectChoice("n-project", old ? old.project?.id ?? "" : projectHere());
+  // A task of a goal is in the project of that goal.
+  const follow = () => { project.disabled = !goal && !!under.value; if (project.disabled) project.value = taskOf(under.value)?.project?.id ?? ""; };
+  under.onchange = follow;
+  follow();
+  const who = select("n-to", ["", ...state.seats.map((s) => s.name)], { "": "The coordinator, or whoever is free" });
   const after = choices(state.tasks.filter((t) => t.kind === "task" && t.id !== old?.id && (!closed(t) || old?.depends_on.includes(t.id))).map((t) => [t.id, `${t.id} ${t.title}`]), old?.depends_on);
   const given = choices(attachable());
   const upload = el("input", { type: "file", multiple: true });
   form(old ? `Change ${old.id}` : goal ? "New goal" : "New task", old ? "Save" : goal ? "Set goal" : "Create task", async () => {
     const input = { kind, title: title.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
+    if (goal || !under.value) input.project = project.value;
     if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: after.value() });
     if (old) return void await call("task_edit", { id: old.id, ...input });
     const { id } = await call("task_create", { ...input, steps: linesOf(steps), attach: given.value(), assignee: who.value });
@@ -481,7 +525,8 @@ function editTask(kind, old) {
     label("What to do", body),
     label("Done when", checks, "How anyone can check it. Optional."),
     goal ? null : label("Part of goal", under),
-    label("Repository", target, goal ? "Paste its link. Each agent clones it and makes its own branches. To send pull requests to another branch than the main one, paste the link to that branch." : "Leave it empty to use that of the goal."),
+    state.projects.length ? label("Project", project) : null,
+    label("Repository", target, state.projects.length ? "Leave it empty to use that of the project." : goal ? "Paste its link. Each agent clones it and makes its own branches. To send pull requests to another branch than the main one, paste the link to that branch." : "Leave it empty to use that of the goal."),
     label("Pull requests go to", upstream, "Only if the repository above is a fork: paste the link to the original."),
     el("div", {}, el("button", { type: "button", className: "link", textContent: "How to give agents access to GitHub", onclick: githubGuide })),
     old || goal ? null : label("Who does it", who),
@@ -537,6 +582,7 @@ function taskParts(t) {
     el("header", { className: "row spread" },
       el("div", { className: "grow" }, el("h1", { textContent: t.title }),
         el("p", { className: "muted" }, [t.id, goal ? "goal" : null, statusName(t), t.owner ?? (t.assignee ? `for ${t.assignee}` : null), `from ${you(t.created_by).toLowerCase()}`].filter(Boolean).join(", "),
+          t.project ? `, project ${t.project.name}` : "",
           t.goal ? [", part of ", el("button", { className: "link", textContent: taskOf(t.goal)?.title ?? t.goal, onclick: () => showTask(t.goal) })] : null)),
       el("div", { className: "row" },
         isClosed ? null : el("button", { textContent: "Edit", onclick: () => editTask(t.kind, t) }),
@@ -629,7 +675,7 @@ function condition(seat) {
   const say = (word, more = "", picture = STATUSES[word][0]) => ({ word, more, picture });
   if (vm?.problem) return say("VM problem", vm.problem);
   if (seat.alert) return say("Needs you", seat.alert);
-  if (vm && vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vm.name} is starting.`);
+  if (vm && vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vmTitle(vm.name)} is starting.`);
   if (seat.agent?.state === "starting") return say("Starting");
   if (seat.agent?.state === "busy") {
     const doing = seat.agent.doing || "Thinking";
@@ -756,7 +802,7 @@ function keyRow(seat) {
     const use = useOf("seat", seat.name, kind);
     return el("td", { textContent: !seat.vm ? "-" : use ? keyName(use.key) : inherited("seat", seat.name, kind) });
   };
-  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "settings") })), el("td", { textContent: seat.vm ?? "this PC" }), got("github"), got("mistral"));
+  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "settings") })), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "this PC" }), got("github"), got("mistral"));
 }
 function keysPage() {
   const table = (kind) => el("section", { className: "panel" },
@@ -780,6 +826,9 @@ function keysPage() {
       el("p", { className: "muted", textContent: "An agent can read the key that works in its own VM, so give each key only the access that member needs." }))];
 }
 const VM_STEPS = ["Make the VM", "Start Ubuntu", "Install programs", "Connect to the board"];
+/** The name the leader gave a VM, or its first one. */
+const vmTitle = (name) => state.vms.find((vm) => vm.name === name)?.label || name;
+const vmTitles = () => Object.fromEntries(state.vms.map((vm) => [vm.name, vmTitle(vm.name)]));
 const jobOn = (vm) => state.vm_jobs.find((job) => job.name === vm.name && !job.error);
 /** VMs that are being made or set up, or that have a problem, on the tab. */
 function vmBadge() {
@@ -808,7 +857,7 @@ function vmCard(vm) {
   const [word, look] = vm.problem ? ["Problem", "bad"] : job?.action === "stop" ? ["Shutting down", "wait"] : job?.action === "change" ? ["Changing", "wait"] : job?.action === "delete" ? ["Deleting", "wait"] : vm.fresh ? ["Setting up", "wait"]
     : vm.state === "ready" ? ["Running", "good"] : job || installing || seat?.duty === "on" ? ["Starting", "wait"] : ["Off", ""];
   return el("section", { className: `panel vm ${vm.problem ? "bad-edge" : ""}` },
-    el("div", { className: "row spread nowrap" }, el("h2", { textContent: vm.name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
+    el("div", { className: "row spread nowrap" }, el("h2", { textContent: vmTitle(vm.name), title: vm.label ? `${vm.name} in Hyper-V` : "" }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
     ...(vm.fresh ? vmSteps(installing ? 2 : 1, installing ? vm.note.slice(11) : "", vm.since, !!vm.problem) : []),
     el("p", { className: "muted", textContent: sizeOf(vm) }),
     vm.programs.length ? el("p", { className: "muted", textContent: `With ${vm.programs.map(programTitle).join(", ")}` }) : null,
@@ -824,10 +873,10 @@ function vmCard(vm) {
       failed ? el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: failed.id }); await refresh(); }) }) : null,
       vm.problem ? el("button", { textContent: "Try again", onclick: run("retry") }) : null,
       vm.problem && seat ? moveButton(seat, vm) : null,
-      vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if (confirm(`Shut down ${vm.name}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop")(); }) })
+      vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if (confirm(`Shut down ${vmTitle(vm.name)}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop")(); }) })
         : word === "Off" ? el("button", { textContent: "Start", onclick: run("start") }) : null,
       el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: act(async () => {
-        if (!confirm(`Delete ${vm.name} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team, but has no VM then.` : ""}`)) return;
+        if (!confirm(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team, but has no VM then.` : ""}`)) return;
         call("vm", { action: "delete", name: vm.name }).catch((error) => say(error.message)).finally(update);
       }) })) : null);
 }
@@ -838,7 +887,7 @@ const jobCard = (job) => el("section", { className: `panel vm ${job.error ? "bad
   job.error ? el("p", { textContent: job.error }) : null,
   job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: openDesign("+") }),
     el("button", { textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: job.id }); await refresh(); }) })) : null);
-const sizeOf = (d) => `${d.processors} processor${d.processors === 1 ? "" : "s"}, ${d.memory} GB memory, ${d.disk} GB disk`;
+const sizeOf = (d) => `${d.processors} processor${d.processors === 1 ? "" : "s"}, ${d.dynamic ? "up to " : ""}${d.memory} GB memory, ${d.disk} GB disk`;
 const programTitle = (id) => state.vm_design.packs.find((p) => p.id === id)?.title ?? id;
 /** Opens the settings of a VM in the VMs tab. "+" is a new one. */
 const openDesign = (name) => go("vms", () => {
@@ -866,37 +915,41 @@ function designPage() {
     return node;
   };
   const tick = (checked, change, words) => el("label", { className: "choice" }, el("input", { type: "checkbox", checked, onchange: (event) => change(event.target.checked) }), words);
+  const kind = select("d-dynamic", ["yes", "no"], { yes: "Dynamic", no: "Fixed" }, now.dynamic ? "yes" : "no");
+  kind.disabled = state.vm_helper_old;
   const own = now.programs.filter((id) => !packs.some((p) => p.id === id)).join(" ");
   const save = act(async () => {
     const input = {
-      processors: Number($("d-processors").value), memory: Number($("d-memory").value), disk: Number($("d-disk").value),
+      processors: Number($("d-processors").value), memory: Number($("d-memory").value), dynamic: $("d-dynamic").value === "yes", disk: Number($("d-disk").value),
       programs: [...machine.ticks, ...$("d-own").value.split(/[\s,]+/).filter(Boolean)], usual: machine.usual,
     };
-    const resized = vm && ["processors", "memory", "disk"].some((key) => input[key] !== vm[key]);
-    if (resized && vm.state === "ready" && seat?.agent?.state === "busy" && !confirm(`${seat.name} is working right now. Restart ${vm.name} anyway? It goes on afterwards.`)) return;
+    const resized = vm && ["processors", "memory", "dynamic", "disk"].some((key) => input[key] !== vm[key]);
+    if (resized && vm.state === "ready" && seat?.agent?.state === "busy" && !confirm(`${seat.name} is working right now. Restart ${vmTitle(vm.name)} anyway? It goes on afterwards.`)) return;
     if (!vm) machine.last = input;
+    if (vm && $("d-label").value.trim() !== vmTitle(vm.name)) await call("vm", { action: "rename", name: vm.name, label: $("d-label").value });
     // Not awaited: the card shows how it goes, also what goes wrong.
     call("vm", { action: vm ? "change" : "add", name: vm ? vm.name : $("d-name").value.trim(), ...input })
       .then(() => { if (!vm) machine.last = null; }, (error) => say(error.message)).finally(update);
     machine.open = null;
     await refresh();
   });
-  return [heading(vm ? `Settings of ${vm.name}` : "New VM", vm ? (seat ? `${seat.name} lives here` : "No agent lives here yet") : "One agent can live in it, with full access inside it", el("button", { textContent: "Back", onclick: closeDesign })),
+  return [heading(vm ? `Settings of ${vmTitle(vm.name)}` : "New VM", vm ? (seat ? `${seat.name} lives here` : "No agent lives here yet") : "One agent can live in it, with full access inside it", el("button", { textContent: "Back", onclick: closeDesign })),
     el("form", { className: "body stack design", "data-scroll": "design", onsubmit: save },
       helperNotice(),
-      vm ? null : label("Name", field("input", "d-name", "", { maxLength: 15, pattern: "[a-z][a-z0-9\\-]*", placeholder: "Leave empty for the next agent-1, agent-2, ...", title: "Small letters, digits and hyphens" })),
+      vm ? label("Name", field("input", "d-label", vmTitle(vm.name), { required: true, maxLength: 40 }), "You can change it at any time. Nothing restarts") : label("Name", field("input", "d-name", "", { maxLength: 15, pattern: "[a-z][a-z0-9\\-]*", placeholder: "Leave empty for the next agent-1, agent-2, ...", title: "Small letters, digits and hyphens" })),
       el("div", { className: "sizes" },
-        label("Processors", sizes("processors", [1, 2, 4, 6, 8, 12, 16, 24, 32], "threads"), `This PC has ${limits.processors}, and its own work goes first`),
-        label("Memory", sizes("memory", [2, 4, 6, 8, 12, 16, 24, 32, 48, 64], "GB"), `${limits.free} GB is free now, and 10 GB always stays free`),
-        label("Disk", sizes("disk", [60, 100, 150, 200, 300, 500], "GB", vm?.disk), vm ? "It can only grow" : "It takes only the room that is used")),
+        label("Processors", sizes("processors", [1, 2, 4, 6, 8, 12, 16, 24, 32], "threads"), `How many of the ${limits.processors} threads of this PC it may use. When both are busy, this PC goes first.`),
+        label("Memory", sizes("memory", [2, 4, 6, 8, 12, 16, 24, 32, 48, 64], "GB"), `The most it may use. This PC has ${limits.free} of ${limits.total} GB free now.`),
+        label("Kind of memory", kind, "Dynamic: it starts with 2 GB, takes more when it works, and gives back what it does not need. Fixed: it holds all of it while it runs."),
+        label("Disk", sizes("disk", [60, 100, 150, 200, 300, 500], "GB", vm?.disk), `The most it may fill. ${vm ? "You can choose a bigger disk, but not a smaller one." : "It starts nearly empty and takes only what it uses."}`)),
       el("section", { className: "stack" }, el("h2", { textContent: "Programs" }),
         el("p", { className: "muted", textContent: "Every VM has Git, gh, Node.js, Python, build tools and Vibe. Tick what this one needs as well." }),
         el("div", { className: "programs" }, ...packs.map(({ id, title }) => tick(machine.ticks.has(id), (on) => machine.ticks[on ? "add" : "delete"](id), title))),
-        label("Other Ubuntu packages", field("input", "d-own", own, { placeholder: "ffmpeg imagemagick", spellcheck: false }), "With spaces between them"),
+        label("Other Ubuntu packages", field("input", "d-own", own, { placeholder: "ffmpeg imagemagick", spellcheck: false }), "Names of programs from Ubuntu's own store, with a space between them."),
         vm ? el("p", { className: "muted", textContent: "Unticking a program does not remove it from this VM." }) : null),
       tick(machine.usual, (on) => { machine.usual = on; }, "Also use these settings for new VMs from now on"),
       el("div", { className: "row" }, el("button", { className: "main", textContent: vm ? "Save" : "Create VM", disabled: !vm && state.vm_helper_old }), el("button", { type: "button", textContent: "Cancel", onclick: closeDesign })),
-      vm?.state === "ready" ? el("p", { className: "muted", textContent: "A new size restarts the VM, which takes about half a minute. New programs are installed while it runs." }) : null)];
+      vm?.state === "ready" ? el("p", { className: "muted", textContent: "The PC keeps 10 GB for itself: a VM does not start when less would be left. A new size restarts the VM, which takes about half a minute. New programs are installed while it runs." }) : null)];
 }
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
@@ -956,13 +1009,13 @@ function vmProblem(seat) {
     try { await call(action, input); } finally { event.target.disabled = false; }
     await refresh();
   });
-  return el("div", { className: "notice" }, el("p", { textContent: `${vm.name}: ${vm.problem}` }),
+  return el("div", { className: "notice" }, el("p", { textContent: `${vmTitle(vm.name)}: ${vm.problem}` }),
     state.vm_helper ? el("div", { className: "row" },
       el("button", { textContent: "Try again now", onclick: run("vm", { action: "retry", name: vm.name }) }),
       moveButton(seat, vm)) : null);
 }
 const moveButton = (seat, vm) => el("button", { textContent: "Move to a new VM", onclick: act(async () => {
-  if (!confirm(`Move ${seat.name} to a new VM? A new agent goes on there from its last save. What was not saved or pushed stays behind on the disk of ${vm.name}.`)) return;
+  if (!confirm(`Move ${seat.name} to a new VM? A new agent goes on there from its last save. What was not saved or pushed stays behind on the disk of ${vmTitle(vm.name)}.`)) return;
   await call("new_vm", { seat: seat.name });
   await refresh();
 }) });
@@ -1034,7 +1087,7 @@ function settingsPanel(seat) {
       started ? el("button", { textContent: "New agent", title: "Ends this conversation. A new agent goes on from the last save", onclick: seat.vm ? agentRun(seat, "agent_start") : act(async () => {
         if (confirm(`Lock out the current ${seat.name} and give its place to a new agent?`)) showBrief(await call("seat", { name: seat.name }));
       }) }) : null),
-    el("p", { className: "muted", textContent: `${seat.vm ? `Runs in the VM ${seat.vm}` : seat.machine ? `Runs on ${seat.machine}` : "Runs on this PC"}. ${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : "Not joined yet."}` }),
+    el("p", { className: "muted", textContent: `${seat.vm ? `Runs in the VM ${vmTitle(seat.vm)}` : seat.machine ? `Runs on ${seat.machine}` : "Runs on this PC"}. ${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : "Not joined yet."}` }),
     label("Role", role), label("Reports to", boss), placeForm(seat),
     el("h3", { textContent: `Extra instructions only for ${seat.name}` }),
     instructions(`i-${seat.name}`, "What it is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })));
@@ -1042,7 +1095,7 @@ function settingsPanel(seat) {
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function placeForm(seat) {
   const free = state.vms.filter((vm) => (!vm.seat && !vm.problem) || vm.seat === seat.name).map((vm) => vm.name);
-  const place = select(`m-vm-${seat.name}`, ["", ...free], { "": "This PC" }, seat.vm ?? "");
+  const place = select(`m-vm-${seat.name}`, ["", ...free], { "": "This PC", ...vmTitles() }, seat.vm ?? "");
   return el("form", { className: "stack", onsubmit: act(async () => {
     if (place.value === (seat.vm ?? "")) return;
     if (seat.last_seen && !confirm(`Move ${seat.name} to ${place.value || "this PC"}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
@@ -1056,7 +1109,7 @@ function placeForm(seat) {
 function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
-    group("For everyone", [page("project", "Project"), page("rules", "Rules"), page("packages", "Packages to install")]),
+    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install")]),
     group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]),
     group("Access", [page("keys", "Keys")]));
 }
@@ -1072,7 +1125,7 @@ function addMember(first = false, vm = "") {
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
   const free = state.vms.filter((vm) => !vm.seat && !vm.problem).map((vm) => vm.name);
-  const place = select("s-vm", [...free, ""], { "": "This PC, through T3 Code" }, vm || free[0] || "");
+  const place = select("s-vm", [...free, ""], { "": "This PC, through T3 Code", ...vmTitles() }, vm || free[0] || "");
   let opened;
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
     opened = await call("seat", { name: name.value.trim(), role: role.value, reports_to: boss.value });
@@ -1142,7 +1195,7 @@ function setupMain() {
     say("Saved. The agents are told.");
     await refresh();
   }) }, markdown("p-shared", team.file?.text ?? "", { "aria-label": shared[1] }), el("div", {}, el("button", { className: "main", textContent: "Save" })))];
-  return [heading(PROJECT[0], "Agents get this when they join."), instructions("project", PROJECT[1], state.theme, (text) => call("instructions", { key: "theme", text }))];
+  return [heading(PROJECT[0], "Every agent gets this when it joins. What belongs to one project goes into that project, in Kanban."), instructions("project", PROJECT[1], state.theme, (text) => call("instructions", { key: "theme", text }))];
 }
 function instructions(id, hint, value, save) {
   return el("form", { className: "body stack", onsubmit: act(async () => {
@@ -1360,17 +1413,20 @@ const HAPPENED = {
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
   "seat.moved": (d) => `moved ${d.seat} to ${d.to}`,
   "seat.duty": (d) => `put ${d.seat} ${d.duty} duty`,
+  "project.created": (d) => `made the project ${d.name}`,
+  "project.changed": (d) => `changed the project ${d.name}`,
+  "channel.changed": (d) => `changed the settings of ${d.channel}`,
   "instructions.changed": (d) => `changed the instructions of ${d.page === "theme" ? "the project" : d.page}`,
-  "vm.added": (d) => `added the VM ${d.vm}`,
-  "vm.deleted": (d) => `deleted the VM ${d.vm}`,
-  "vm.changed": (d) => `changed the VM ${d.vm}: ${sizeOf(d)}`,
+  "vm.added": (d) => `added the VM ${vmTitle(d.vm)}`,
+  "vm.deleted": (d) => `deleted the VM ${vmTitle(d.vm)}`,
+  "vm.changed": (d) => `changed the VM ${vmTitle(d.vm)}: ${sizeOf(d)}`,
   "vm.usual": (d) => `chose what new VMs get: ${sizeOf(d)}`,
-  "vm.start": (d) => `started the VM ${d.vm}`,
-  "vm.stop": (d) => `shut down the VM ${d.vm}`,
-  "vm.ready": (d) => `${d.vm} is up`,
-  "vm.offline": (d) => `${d.vm} does not answer`,
-  "vm.problem": (d) => `${d.vm} has a problem. ${d.problem}`,
-  "vm.replaced": (d) => `moved ${d.seat} out of ${d.vm}`,
+  "vm.start": (d) => `started the VM ${vmTitle(d.vm)}`,
+  "vm.stop": (d) => `shut down the VM ${vmTitle(d.vm)}`,
+  "vm.ready": (d) => `${vmTitle(d.vm)} is up`,
+  "vm.offline": (d) => `${vmTitle(d.vm)} does not answer`,
+  "vm.problem": (d) => `${vmTitle(d.vm)} has a problem. ${d.problem}`,
+  "vm.replaced": (d) => `moved ${d.seat} out of ${vmTitle(d.vm)}`,
   "file.saved": (d) => `saved ${d.path}`,
   "file.moved": (d) => `moved ${d.path} to ${d.to}`,
   "file.deleted": (d) => `deleted ${d.path}`,

@@ -37,11 +37,16 @@ export type Seat = {
   work_wakes: number;
   alert: string | null;
 };
+type ProjectRow = {
+  id: number; name: string; folder: string; about: string; closed_at: number | null;
+  target_repo: string | null; target_branch: string | null; upstream_repo: string | null; upstream_branch: string | null;
+};
 type TaskStatus = "open" | "claimed" | "blocked" | "submitted" | "approved" | "done" | "cancelled";
 type TaskRow = {
   id: number;
   kind: "goal" | "task";
   goal_id: number | null;
+  project_id: number | null;
   checks: string;
   branch: string | null;
   reviewer: string | null;
@@ -65,13 +70,15 @@ type TaskRow = {
   link: string | null;
   updated_at: number;
 };
-export type Vm = Design & { name: string; address: string; state: "offline" | "ready"; note: string; since: number; problem: string | null; programs_note: string };
+export type Vm = Design & { name: string; address: string; state: "offline" | "ready"; note: string; since: number; problem: string | null; programs_note: string; label: string };
 export type OutputKind = "you" | "board" | "agent" | "thought" | "tool" | "plan" | "note";
 export type OutputRow = { id: number; rev: number; at: number; kind: OutputKind; title: string; status: string; text: string };
 export type KeyKind = "github" | "mistral";
 /** The board itself, when it has something to say. */
 const BOARD: Actor = { name: "board", role: "leader" };
 const NEWS = "#announcements";
+/** How long a coordinator has to give a task to someone, before the board gives it to a developer who is free. */
+const UNCLAIMED_MS = 5 * 60_000;
 const KEY_KINDS: KeyKind[] = ["github", "mistral"];
 type KeyRow = { id: number; name: string; kind: KeyKind; sealed: string; changed_at: number };
 type KeyUse = { scope: "everyone" | "role" | "seat"; target: string; kind: KeyKind; key_id: number | null };
@@ -444,7 +451,7 @@ export class Board {
   // ---- VMs ----
 
   vms() {
-    return this.all<Omit<Vm, "programs"> & { programs: string }>("SELECT * FROM vms ORDER BY name").map((vm) => ({ ...vm, programs: JSON.parse(vm.programs) as string[], seat: this.memberIn(vm.name) }));
+    return this.all<Omit<Vm, "programs" | "dynamic"> & { programs: string; dynamic: number }>("SELECT * FROM vms ORDER BY name").map((vm) => ({ ...vm, dynamic: !!vm.dynamic, programs: JSON.parse(vm.programs) as string[], seat: this.memberIn(vm.name) }));
   }
   /** Whether a VM was never ready: it is still being set up for the first time. */
   isFresh(vm: { name: string; state: Vm["state"] }): boolean {
@@ -470,9 +477,19 @@ export class Board {
   setDesign(actor: Actor, name: string, next: Design): void {
     this.leader(actor);
     this.change(() => {
-      this.run("UPDATE vms SET processors = ?, memory = ?, disk = ?, programs = ?, programs_note = '' WHERE name = ?", next.processors, next.memory, next.disk, JSON.stringify(next.programs), name);
+      this.run("UPDATE vms SET processors = ?, memory = ?, dynamic = ?, disk = ?, programs = ?, programs_note = '' WHERE name = ?", next.processors, next.memory, Number(next.dynamic), next.disk, JSON.stringify(next.programs), name);
       this.log(actor.name, "vm.changed", { vm: name, ...next });
     });
+  }
+  /** Gives a VM another name on the board. Windows, the network and the events keep the first one. */
+  renameVm(actor: Actor, input: { name?: unknown; label?: unknown }): void {
+    this.leader(actor);
+    const vms = this.vms();
+    const vm = vms.find((v) => v.name === input.name);
+    if (!vm) throw new BoardError("There is no such VM.");
+    const label = text(input.label, "name", 40);
+    if (vms.some((v) => v !== vm && [v.name, v.label].some((other) => other.toLowerCase() === label.toLowerCase()))) throw new BoardError(`There is already a VM named ${label}.`);
+    this.change(() => this.run("UPDATE vms SET label = ? WHERE name = ?", label === vm.name ? "" : label, vm.name));
   }
   noteProgramsOf(name: string, note: string): void {
     this.change(() => this.run("UPDATE vms SET programs_note = ? WHERE name = ?", note.slice(0, 600), name));
@@ -492,13 +509,13 @@ export class Board {
   }
   addVm(actor: Actor, input: { name?: unknown; address?: unknown; design?: Design }) {
     this.leader(actor);
-    const { processors, memory, disk, programs } = input.design ?? design({}, STANDARD);
+    const { processors, memory, dynamic, disk, programs } = input.design ?? design({}, STANDARD);
     const [name, address] = [String(input.name), String(input.address)];
     // This range is the private network that vm/create-vm.ps1 makes.
     if (!/^[a-z][a-z0-9-]{0,14}$/.test(name) || !/^10\.87\.0\.(1[1-9]|[2-9]\d|1\d\d|2[0-4]\d|250)$/.test(address)) throw new BoardError("Give a VM name and its address, 10.87.0.11 to 10.87.0.250.");
     if (this.vms().some((vm) => vm.name === name || vm.address === address)) throw new BoardError("There is already a VM with this name or address.");
     return this.change(() => {
-      this.run("INSERT INTO vms (name, address, since, processors, memory, disk, programs) VALUES (?, ?, ?, ?, ?, ?, ?)", name, address, this.now(), processors, memory, disk, JSON.stringify(programs));
+      this.run("INSERT INTO vms (name, address, since, processors, memory, dynamic, disk, programs) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", name, address, this.now(), processors, memory, Number(dynamic), disk, JSON.stringify(programs));
       this.log(actor.name, "vm.added", { vm: name });
       return { vm: name };
     });
@@ -747,7 +764,7 @@ export class Board {
       role_instructions: this.role(seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key]!),
       your_instructions: seat.instructions,
       team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
-      current_task: task ? this.showTask(task.id) : null,
+      current_task: task ? this.showTask(task.id, true) : null,
       takeover: task?.saved_at
         ? "This task was already started. Compare the last checkpoint with the real files before you continue, and do not redo finished steps."
         : null,
@@ -958,7 +975,7 @@ export class Board {
       const replies = this.all<MessageRow>("SELECT * FROM messages WHERE reply_to = ? ORDER BY id LIMIT 50", row.id);
       return { message: this.showMessage(row), replies: replies.map((r) => this.showMessage(r)) };
     }
-    if (/^T-/i.test(id)) return { task: this.showTask(ref(id, "T")), messages: this.history(this.place(id)) };
+    if (/^T-/i.test(id)) return { task: this.showTask(ref(id, "T"), true), messages: this.history(this.place(id)) };
     const place = this.place(id);
     this.mustRead(actor, place);
     return { place, messages: this.history(place, input.before ? ref(input.before, "M") : undefined) };
@@ -992,6 +1009,62 @@ export class Board {
     };
   }
 
+  // ---- projects ----
+
+  private showProject(p: ProjectRow) {
+    const link = (repo: string | null, branch: string | null) => (repo ? `${repo}${branch ? `#${branch}` : ""}` : "");
+    return { id: `P-${p.id}`, name: p.name, about: p.about, repo: link(p.target_repo, p.target_branch), upstream: link(p.upstream_repo, p.upstream_branch), files: `projects/${p.folder}`, closed: p.closed_at !== null };
+  }
+  projects() {
+    return this.all<ProjectRow>("SELECT * FROM projects ORDER BY closed_at IS NOT NULL, name").map((p) => this.showProject(p));
+  }
+  /** A project by its P-1 or its name. */
+  private project(value: unknown): ProjectRow {
+    const row = this.get<ProjectRow>("SELECT * FROM projects WHERE 'P-' || id = upper(?1) OR name = ?1", String(value).trim());
+    if (!row) throw new BoardError(`There is no project ${String(value)}. Projects: ${this.projects().map((p) => `${p.id} ${p.name}`).join(", ") || "none yet"}.`);
+    return row;
+  }
+  private projectOf(task: TaskRow): ProjectRow | null {
+    const id = task.goal_id ? this.task(task.goal_id).project_id : task.project_id;
+    return id ? this.get<ProjectRow>("SELECT * FROM projects WHERE id = ?", id)! : null;
+  }
+  /** For a goal, or a task without a goal. */
+  private projectFor(value: unknown): number | null {
+    if (value === undefined || value === null || value === "") return null;
+    const row = this.project(value);
+    if (row.closed_at) throw new BoardError(`The project ${row.name} is closed.`);
+    return row.id;
+  }
+  /** The leader makes, renames and closes projects. A coordinator may fill in the rest, such as a repository that was just made. */
+  saveProject(actor: Actor, input: { id?: unknown; name?: unknown; about?: unknown; target?: unknown; upstream?: unknown; closed?: unknown }) {
+    this.lead(actor);
+    const old = input.id ? this.project(input.id) : null;
+    if (!old || input.name !== undefined || input.closed !== undefined) this.leader(actor);
+    return this.change(() => {
+      const name = input.name === undefined && old ? old.name : text(input.name, "name", 60);
+      if (this.get("SELECT 1 FROM projects WHERE name = ? AND id <> ?", name, old?.id ?? 0)) throw new BoardError(`There is already a project named ${name}.`);
+      let id = old?.id;
+      if (!id) {
+        // The folder keeps its name when the project gets another one, so its files stay where they are.
+        const plain = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
+        const taken = new Set(this.all<{ folder: string }>("SELECT folder FROM projects").map((p) => p.folder));
+        let folder = plain;
+        for (let n = 2; taken.has(folder); n++) folder = `${plain}-${n}`;
+        id = this.get<{ id: number }>("INSERT INTO projects (name, folder) VALUES (?, ?) RETURNING id", name, folder)!.id;
+      }
+      const next: Record<string, SQLInputValue> = { name };
+      if (input.about !== undefined) next.about = optional(input.about, "about") ?? "";
+      for (const field of ["target", "upstream"] as const) if (input[field] !== undefined) Object.assign(next, this.linkFields(input[field], field));
+      if (input.closed !== undefined) {
+        if (input.closed && this.tasks().some((t) => t.project?.id === `P-${id}`)) throw new BoardError("Finish or cancel its open goals and tasks first.");
+        next.closed_at = input.closed ? this.now() : null;
+      }
+      this.run(`UPDATE projects SET ${Object.keys(next).map((key) => `${key} = ?`).join(", ")} WHERE id = ?`, ...Object.values(next), id);
+      this.log(actor.name, old ? "project.changed" : "project.created", { project: `P-${id}`, name });
+      return this.showProject(this.project(`P-${id}`));
+    });
+  }
+
   // ---- tasks ----
 
   private task(id: number): TaskRow {
@@ -1008,8 +1081,32 @@ export class Board {
       (task) => this.obstacles(task).length === 0,
     );
   }
-  showTask(id: number) {
+  /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */
+  offerTasks(): void {
+    const free = this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.thread_id && !s.alert && !this.current(s.name) && !this.get("SELECT 1 FROM tasks WHERE status = 'open' AND assignee = ?", s.name));
+    if (!free.length) return;
+    const waiting = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", this.now() - UNCLAIMED_MS);
+    for (const task of waiting) {
+      if (!free.length) return;
+      if (this.obstacles(task).length) continue;
+      const maker = this.names("coordinator").includes(task.created_by) ? task.created_by : null;
+      const can = free.filter((s) => !maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name));
+      if (!can.length) continue;
+      // Who knows the project already goes first.
+      const project = this.projectOf(task)?.id;
+      const knows = (name: string) => {
+        const last = this.get<TaskRow>("SELECT * FROM tasks WHERE owner = ? ORDER BY updated_at DESC LIMIT 1", name);
+        return !!last && !!project && this.projectOf(last)?.id === project;
+      };
+      const seat = can.find((s) => knows(s.name)) ?? can[0]!;
+      this.change(() => this.giveTo(BOARD, task.id, seat.name));
+      free.splice(free.indexOf(seat), 1);
+    }
+  }
+  /** With `full`, the task also says what its project is about. Lists leave that out. */
+  showTask(id: number, full = false) {
     const task = this.task(id);
+    const project = this.projectOf(task);
     const last = this.get<{ seat: string; done: string; next: string; blocker: string | null; commit_id: string | null; created_at: number }>(
       "SELECT seat, done, next, blocker, commit_id, created_at FROM checkpoints WHERE task_id = ? ORDER BY id DESC LIMIT 1",
       id,
@@ -1019,6 +1116,7 @@ export class Board {
       id: taskRef(id),
       kind: task.kind,
       goal: task.goal_id ? taskRef(task.goal_id) : null,
+      project: project && { id: `P-${project.id}`, name: project.name, ...(full ? { about: project.about, files: `projects/${project.folder}` } : {}) },
       title: task.title,
       body: task.body,
       checks: task.checks,
@@ -1050,9 +1148,13 @@ export class Board {
     return rows.map((r) => this.showTask(r.id));
   }
 
-  /** Where the finished code goes: the task's own repository, or that of its goal. A branch is optional. */
+  /** Where the finished code goes: the task's own repository, or that of its goal or project. A branch is optional. */
   private target(task: TaskRow): Code | null {
-    const goal = task.goal_id ? this.target(this.task(task.goal_id)) : null;
+    const project = task.goal_id ? null : this.projectOf(task);
+    // What a task takes over: from its goal, which has it from the project, or from the project itself.
+    const goal: Code | null = task.goal_id ? this.target(this.task(task.goal_id))
+      : project?.target_repo ? { repo: project.target_repo, branch: project.target_branch, upstream: project.upstream_repo ? { repo: project.upstream_repo, branch: project.upstream_branch } : null }
+      : null;
     const own = task.target_repo ? { repo: task.target_repo, branch: task.target_branch } : null;
     const upstream = task.upstream_repo ? { repo: task.upstream_repo, branch: task.upstream_branch } : null;
     // The goal's upstream belongs to the goal's repository, so a task with another repository does not take it.
@@ -1078,7 +1180,7 @@ export class Board {
   createTask(
     actor: Actor,
     input: {
-      kind?: unknown; goal?: unknown; title?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
+      kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
       attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown;
     },
   ) {
@@ -1091,8 +1193,8 @@ export class Board {
     return this.change(() => {
       const depends = kind === "goal" ? [] : [...new Set(list(input.depends_on, "depends_on").map((id) => this.task(ref(id, "T")).id))];
       const { id } = this.get<{ id: number }>(
-        `INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10) RETURNING id`,
+        `INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks, project_id)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11) RETURNING id`,
         title,
         body,
         JSON.stringify(paths),
@@ -1103,6 +1205,7 @@ export class Board {
         kind,
         kind === "goal" ? null : this.goalFor(input.goal),
         optional(input.checks, "checks") ?? "",
+        kind === "task" && input.goal ? null : this.projectFor(input.project),
       )!;
       this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream") });
       this.log(actor.name, "task.created", { id: taskRef(id) });
@@ -1117,7 +1220,7 @@ export class Board {
   /** Changes what a task says. Moving it on is `update`. */
   editTask(
     actor: Actor,
-    input: { id?: unknown; title?: unknown; body?: unknown; checks?: unknown; goal?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown },
+    input: { id?: unknown; title?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown },
   ) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -1131,6 +1234,7 @@ export class Board {
       if (input.body !== undefined) next.body = text(input.body, "body");
       if (input.checks !== undefined) next.checks = optional(input.checks, "checks") ?? "";
       for (const field of ["target", "upstream"] as const) if (input[field] !== undefined) Object.assign(next, this.linkFields(input[field], field));
+      if (input.project !== undefined) next.project_id = this.projectFor(input.project);
       if (task.kind === "task") {
         if (input.goal !== undefined) next.goal_id = this.goalFor(input.goal);
         if (input.paths !== undefined) {
@@ -1237,7 +1341,11 @@ export class Board {
     const mine = JSON.parse(task.paths) as string[];
     const found: string[] = [];
     const active = this.all<TaskRow>("SELECT * FROM tasks WHERE status IN ('claimed', 'blocked', 'submitted', 'approved') AND id <> ?", task.id);
+    const repo = this.target(task)?.repo;
     for (const other of active) {
+      // The same path in another repository is another file.
+      const theirs = this.target(other)?.repo;
+      if (repo && theirs && repo !== theirs) continue;
       const shared = mine.filter((a) => (JSON.parse(other.paths) as string[]).some((b) => overlaps(a, b)));
       if (shared.length) found.push(`${taskRef(other.id)} (${other.owner}) is already changing ${shared.join(", ")}`);
     }
@@ -1571,7 +1679,7 @@ export class Board {
     if (what && !/^T-\d+$/i.test(what)) paths = [cleanPath(what)];
     else {
       const task = what ? this.task(ref(what, "T")) : this.current(actor.name);
-      paths = [EVERYONE, ...(task ? [`tasks/${taskRef(task.id)}`, ...this.attached(task.id)] : []), ...(task?.goal_id ? this.attached(task.goal_id) : [])];
+      paths = [EVERYONE, ...(task ? [`tasks/${taskRef(task.id)}`, ...this.attached(task.id)] : []), ...(task?.goal_id ? this.attached(task.goal_id) : []), ...(task && this.projectOf(task) ? [`projects/${this.projectOf(task)!.folder}`] : [])];
     }
     const files = this.fileRows().filter((f) => paths.some((path) => within(f.path, path)));
     if (!files.length && what) throw new BoardError(`There are no files for ${what}.`);

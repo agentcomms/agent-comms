@@ -653,15 +653,19 @@ test("news goes to its own channel, from the board, and only leads write there",
 });
 test("a VM keeps its design, and a deleted one leaves its member on the team", () => {
   const { board } = setup();
-  const small = { processors: 2, memory: 4, disk: 60, programs: ["docker"] };
+  const small = { processors: 2, memory: 4, dynamic: false, disk: 60, programs: ["docker"] };
   board.setUsualDesign(LEADER, small);
   assert.deepEqual(board.usualDesign(), small);
   assert.equal(board.nameForVm(undefined), "agent-1");
   board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11", design: small });
   assert.equal(board.vms()[0]!.memory, 4);
+  assert.equal(board.vms()[0]!.dynamic, false);
   assert.deepEqual(board.vms()[0]!.programs, ["docker"]);
   assert.throws(() => board.nameForVm("agent-1"), /already/);
   assert.throws(() => board.nameForVm("Bad name"), /small letter/);
+  board.renameVm(LEADER, { name: "agent-1", label: "Big one" });
+  assert.equal(board.vms()[0]!.label, "Big one");
+  assert.throws(() => board.renameVm(LEADER, { name: "agent-1", label: " " }));
   board.noteVm("agent-1", "ready");
   board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" });
   board.removeVm(LEADER, "agent-1");
@@ -687,4 +691,38 @@ test("the leader decides who reads and writes in a channel", () => {
   assert.throws(() => board.editChannel(LEADER, { name: "plans", readers: ["nobody"] }));
   board.addChannel(lead, { name: "plans", topic: "Later" });
   assert.deepEqual(board.channels().find((c) => c.name === "plans")!.readers, ["dev-a"]);
+});
+test("a task gets its repository, background and files from its project", () => {
+  const { board, lead, a } = setup();
+  const game = board.saveProject(LEADER, { name: "Racing game", about: "Cars.", target: "https://github.com/me/game" });
+  assert.throws(() => board.saveProject(lead, { name: "Mine" }), /leader/);
+  assert.throws(() => board.saveProject(LEADER, { name: "racing GAME" }), /already/);
+  board.saveFile(LEADER, { path: `${game.files}/map.md`, base64: Buffer.from("x").toString("base64") });
+  const goal = board.createTask(LEADER, { kind: "goal", title: "Race", body: "b", project: "P-1" });
+  const task = board.createTask(lead, { title: "Car", body: "b", goal: goal.id, assignee: "dev-a" });
+  assert.equal(task.target!.repo, "https://github.com/me/game");
+  assert.equal(task.project!.name, "Racing game");
+  assert.equal(board.createTask(lead, { title: "Own", body: "b", project: "racing game", target: "https://github.com/me/other" }).target!.repo, "https://github.com/me/other");
+  board.update(a, { id: task.id, action: "claim" });
+  assert.equal(board.briefing("dev-a").current_task!.project!.about, "Cars.");
+  assert.ok(board.pull(a, {}).files.some((f) => f.path === "projects/racing-game/map.md"));
+  board.saveProject(lead, { id: "P-1", target: "https://github.com/me/new" });
+  assert.equal(board.showTask(2).target!.repo, "https://github.com/me/new");
+  assert.throws(() => board.saveProject(LEADER, { id: "P-1", closed: true }), /open goals/);
+});
+test("a free developer gets a task of any project, but only after the coordinator had time", () => {
+  const { board, lead, a, pass } = setup();
+  board.saveProject(LEADER, { name: "One", target: "https://github.com/me/one" });
+  board.saveProject(LEADER, { name: "Two", target: "https://github.com/me/two" });
+  const first = board.createTask(lead, { title: "First", body: "b", project: "One", paths: ["src"], assignee: "dev-a" });
+  board.update(a, { id: first.id, action: "claim" });
+  const second = board.createTask(lead, { title: "Second", body: "b", project: "Two", paths: ["src"] });
+  const third = board.createTask(lead, { title: "Third", body: "b", project: "Two", depends_on: [second.id] });
+  board.offerTasks();
+  assert.equal(board.showTask(2).assignee, null);
+  pass(6);
+  board.offerTasks();
+  // The same folder in another repository is no reason to wait, and who is busy gets nothing.
+  assert.equal(board.showTask(2).assignee, "dev-b");
+  assert.equal(board.showTask(3).assignee, null, third.id);
 });
