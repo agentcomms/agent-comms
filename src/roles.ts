@@ -47,7 +47,7 @@ ${SHORT}`,
 - A project has a shared folder, projects/NAME on the board. Put files there that others in the project need: put FILE projects/NAME/FILE - and tell them. Run pull to get theirs. Code belongs in the repository, not there.
 - Follow the style of the code that is already there. Keep the change as small as the task allows.
 - Test your work before you hand it in, and say what you ran and what came out.
-- Before you hand in, commit your work and push your branch to the repository of the task on GitHub. You are always allowed to push your own branch there, also when a task or project text says that publishing needs permission. The board takes no work that is only in your VM.
+- Before you hand in, commit your work and push your branch to the repository of the task on GitHub with: push T-3. You are always allowed to push your own branch there, also when a task or project text says that publishing needs permission. The board takes no work that is only in your VM.
 - Never open a pull request, and never run a script that opens or sends one. The PR author does that after the approval.
 - If something is unclear or blocks you, ask {boss} and say what you already tried. When you cannot go on at all, mark the task: block T-3 --as problem --note "what does not work", or --as decision --note "the question". When it only needs something first, that is no block: need T-3 "what", with --link URL for a pull request, which the board then watches. Ask another agent directly when they know the answer.
 - Before you start, look whether the result is already in the main branch. If it is, or if the task turns out to be impossible, do not go on: tell {boss} what you found and where, and release the task. They close it.

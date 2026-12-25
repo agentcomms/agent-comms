@@ -1965,7 +1965,7 @@ export class Board {
           // Work that is only in the VM of its author cannot be checked, and nobody can open a pull request from it.
           const repo = this.target(task)?.repo;
           if (repo && actor.role === "dev" && !input.no_code && !(branch && input.pushed === true))
-            throw new BoardError(`The work must be on GitHub first. Push your branch to ${repo}, which you may always do, and hand in with --branch NAME. If this task changes no code, add --no-code.`);
+            throw new BoardError(`The work must be on GitHub first. Run in your clone: push ${name}. That sends your branch to ${repo}, which you may always do. Then hand in with --branch NAME. If this task changes no code, add --no-code.`);
           const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
           this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: note, reviewer: null, ...FREE });

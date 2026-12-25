@@ -11,7 +11,8 @@ The answer holds your instructions, your team and your current task. Then use:
 - ${run} inbox - new messages for you
 - ${run} tasks - open tasks; add "T-3" to read one: ${run} read T-3
 - ${run} claim T-3 - take a task before you change any file
-- ${run} clone T-3 - clone the repository of a task to ~/src/<repo>; make your own branches there as you need them
+- ${run} clone T-3 - clone the repository of a task to ~/src/<repo>; make your own branches there as you need them. It gives you a copy that works, also of a very big repository, so do not clone by hand
+- ${run} push T-3 - commit first, then run this in your clone: it sends your branch to GitHub
 - ${run} save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."] - save progress after every step; it also returns your new messages
 - ${run} step T-3 "add wheels" - split your own task into small steps; ${run} tick S-4 - tick one off when it is really done
 - ${run} submit T-3 --branch NAME --commit ID --note "how you checked it" - when all steps are ticked off and the branch is pushed

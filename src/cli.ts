@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
-import { clone, pushed } from "./repo.ts";
+import { clone, push, pushed } from "./repo.ts";
 import { noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -19,6 +19,7 @@ const HELP = `Agents:
   post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
   claim T-3
   clone T-3                 get the repository of this task, in ~/src/<repo>
+  push T-3                  send the branch you are on to the repository of this task; you may always do that
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
@@ -262,6 +263,11 @@ async function run(): Promise<unknown> {
         ? "This is a fork. Start your branches from the upstream remote, so they hold its latest work, and push them to origin."
         : "Make your own branches here as you need them.";
       return { ...place, next, pull_requests_go_into: `${into.repo}, ${into.branch ?? "the default branch"}`, notice };
+    }
+    case "push": {
+      const { task } = (await act("read", { id: first })).result;
+      if (!task?.target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
+      return push(task.target, process.cwd(), flags.branch);
     }
     case "step":
       return act("step", { id: first, title: second });

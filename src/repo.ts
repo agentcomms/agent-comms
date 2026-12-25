@@ -49,17 +49,68 @@ const git = async (...args: string[]) => {
 export async function pushed(repo: string, branch: string, commit?: string): Promise<string> {
   const found = await git("ls-remote", "--", repo, `refs/heads/${branchName(branch)}`);
   const there = found.split(/\s/)[0]!;
-  const how = `Run in your clone: git push ${repo} HEAD:refs/heads/${branch} - and then hand in again. You may always push your own branch there.`;
+  const how = `Run in your clone: board push T-3, with the number of your task - and then hand in again. You may always push your own branch there.`;
   if (!there) throw new Error(`The branch ${branch} is not in ${repo}, so nobody else can reach your work. ${how}`);
   if (commit && !there.startsWith(commit.toLowerCase())) throw new Error(`The branch ${branch} in ${repo} stands at ${there}, not at ${commit}. ${how}`);
   return there;
 }
 
-async function addUpstream(folder: string, upstream: Target | null): Promise<void> {
+/** OWNER/NAME of a repository on GitHub. */
+const onGitHub = (repo: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(repo)?.[1] ?? null;
+const gh = async (...args: string[]) => (await promisify(execFile)("gh", args, { timeout: 60_000 })).stdout.trim();
+
+/** Brings the main branch of a fork up to date with its original. A push from an old fork would have to send everything it misses. */
+async function freshFork(target: Code): Promise<string | null> {
+  const [fork, original] = [onGitHub(target.repo), target.upstream && onGitHub(target.upstream.repo)];
+  if (!fork || !original) return null;
+  try {
+    await gh("repo", "sync", fork, "--source", original, ...(target.upstream!.branch ? ["--branch", target.upstream!.branch] : []));
+    return null;
+  } catch (error) {
+    return `The fork ${fork} could not be brought up to date: ${((error as { stderr?: string }).stderr || (error as Error).message).trim().slice(0, 200)}`;
+  }
+}
+const HUGE_KB = 500_000;
+/** Whether a repository is too big to copy with its whole history. */
+async function huge(repo: string): Promise<boolean> {
+  const name = onGitHub(repo);
+  if (!name) return false;
+  return Number(await gh("api", `repos/${name}`, "--jq", ".size").catch(() => 0)) > HUGE_KB;
+}
+const LIGHT = ["--depth", "1", "--filter=blob:none"];
+const MANY_FILES = 20_000;
+/** Puts the files of a light copy in its folder. When there are very many, only those at the top, and the agent adds what it needs. */
+async function fill(folder: string): Promise<string> {
+  const files = (await git("-C", folder, "ls-tree", "-r", "--name-only", "HEAD")).split("\n").length;
+  if (files > MANY_FILES) await git("-C", folder, "sparse-checkout", "set", "--cone");
+  await git("-C", folder, "checkout");
+  return `This repository is very big, so you have only its newest state, without the history.${files > MANY_FILES ? ` It has ${files} files, and your folder holds only those at the top. Add a small folder that you need with: git sparse-checkout add FOLDER. From a very big folder, read one file with: git show HEAD:PATH - and commit a new file with: git add --sparse PATH` : ""}`;
+}
+
+async function addUpstream(folder: string, upstream: Target | null, light = false): Promise<void> {
   if (!upstream) return;
   const known = (await git("-C", folder, "remote")).split(/\s+/).includes("upstream");
   await git("-C", folder, "remote", known ? "set-url" : "add", "upstream", upstream.repo);
-  await git("-C", folder, "fetch", "upstream");
+  await git("-C", folder, "fetch", ...(light ? [...LIGHT, "--no-tags", "upstream", upstream.branch ?? "HEAD"] : ["upstream"]));
+}
+
+/** Pushes the branch that is checked out to the repository of a task, and makes sure that it is there. */
+export async function push(target: Code, folder: string, wanted?: string) {
+  const branch = wanted ? branchName(wanted) : await git("-C", folder, "branch", "--show-current");
+  const main = (await git("ls-remote", "--symref", "--", target.repo, "HEAD")).match(/refs\/heads\/(\S+)/)?.[1];
+  if (!branch) throw new Error("No branch is checked out here. Make one first: git switch -c NAME");
+  if (branch === main || branch === target.branch) throw new Error(`${branch} is the main branch. Make one of your own for the task: git switch -c NAME`);
+  if (await git("-C", folder, "status", "--porcelain", "--untracked-files=no")) throw new Error("There are changes that you did not commit. Commit them first, or put them back.");
+  const note = await freshFork(target);
+  const name = onGitHub(target.repo);
+  if (name && (await git("-C", folder, "rev-parse", "--is-shallow-repository")) === "true" && !(await git("ls-remote", "--", target.repo, `refs/heads/${branch}`))) {
+    // A light copy does not know what GitHub already has. A branch at the commit it started from tells it, so that only the new work is sent.
+    const start = (await git("-C", folder, "rev-list", "--max-parents=0", "HEAD")).split("\n")[0]!;
+    await gh("api", `repos/${name}/git/refs`, "-f", `ref=refs/heads/${branch}`, "-f", `sha=${start}`).catch(() => {});
+  }
+  await git("-C", folder, "push", "--", target.repo, `HEAD:refs/heads/${branch}`);
+  const commit = await pushed(target.repo, branch, await git("-C", folder, "rev-parse", "HEAD"));
+  return { branch, commit, repo: target.repo, ...(note ? { note } : {}) };
 }
 
 /**
@@ -67,21 +118,24 @@ async function addUpstream(folder: string, upstream: Target | null): Promise<voi
  * folder each get their own clone, because two agents in one clone would overwrite each other.
  */
 export async function clone(target: Code, seat: string, home = homedir()) {
+  const note = await freshFork(target);
+  const light = await huge(target.repo);
   const name = target.repo.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).at(-1)!;
   for (const folder of [join(home, "src", name), join(home, "src", `${name}-${seat}`)]) {
     const mark = join(folder, ".git", "agent-comms.json");
     if (existsSync(folder)) {
       const owner = existsSync(mark) ? (JSON.parse(readFileSync(mark, "utf8")) as { seat: string; repo: string }) : null;
       if (owner?.seat !== seat || owner.repo !== target.repo) continue;
-      await git("-C", folder, "fetch", "origin");
-      await addUpstream(folder, target.upstream);
-      return { folder, already_there: true };
+      await git("-C", folder, "fetch", ...(light ? [...LIGHT, "--no-tags"] : []), "origin");
+      await addUpstream(folder, target.upstream, light);
+      return { folder, already_there: true, ...(note ? { note } : {}) };
     }
     mkdirSync(dirname(folder), { recursive: true });
-    await git("clone", ...(target.branch ? ["--branch", target.branch] : []), "--", target.repo, folder);
+    await git("clone", ...(light ? [...LIGHT, "--no-tags", "--no-checkout"] : []), ...(target.branch ? ["--branch", target.branch] : []), "--", target.repo, folder);
     writeFileSync(mark, JSON.stringify({ seat, repo: target.repo }));
-    await addUpstream(folder, target.upstream);
-    return { folder, already_there: false };
+    const about = light ? await fill(folder) : null;
+    await addUpstream(folder, target.upstream, light);
+    return { folder, already_there: false, ...(about ? { about } : {}), ...(note ? { note } : {}) };
   }
   throw new Error(`~/src/${name} and ~/src/${name}-${seat} already hold something else. Clone ${target.repo} yourself, somewhere else.`);
 }
