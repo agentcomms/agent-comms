@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { design, STANDARD } from "../src/vm-design.ts";
+import { design, freeNumber, STANDARD } from "../src/vm-design.ts";
 
 const most = { processors: 8, memory: 32, disk: 500, free: 20, total: 64 };
 test("a design stays within what the PC has", () => {
@@ -18,4 +18,11 @@ test("a VM has one version of Python, from the list", () => {
   for (const bad of ["python:2.7", "python:3x13", "python:3.13; ls"]) assert.throws(() => design({ programs: [bad] }, STANDARD, most), /versions of Python/);
   assert.throws(() => design({ programs: ["python:3.13", "python:3.11"] }, STANDARD, most), /one version/);
   assert.throws(() => design({ programs: ["pip:numpy"] }, STANDARD, most), /not the name/);
+});
+
+test("a new VM gets the first free number, from where this board starts", () => {
+  assert.equal(freeNumber([], 11), 11);
+  assert.equal(freeNumber(["10.87.0.11", "10.87.0.13"], 11), 12);
+  assert.equal(freeNumber(["10.87.0.101"], 101), 102);
+  assert.throws(() => freeNumber([], 5), /11 to 250/);
 });

@@ -1,0 +1,68 @@
+import "./env.ts";
+import { readFileSync } from "node:fs";
+
+/** Fills the example board: a project, a team with VMs, and a goal. It adds only what is missing. */
+const { SERVER_FILE } = await import("../src/home.ts");
+const { port, leaderKey } = JSON.parse(readFileSync(SERVER_FILE, "utf8")) as { port: number; leaderKey: string };
+
+type State = {
+  seats: { name: string; vm: string | null }[];
+  projects: { id: string; name: string }[];
+  tasks: { kind: string }[];
+  keys: { list: { id: number; kind: string }[] };
+  vms: { name: string }[];
+};
+async function leader(action: string, input: object = {}): Promise<unknown> {
+  const response = await fetch(`http://127.0.0.1:${port}/leader/${action}`, { method: "POST", headers: { cookie: `board=${leaderKey}` }, body: JSON.stringify(input) });
+  const answer = (await response.json()) as { error?: string };
+  if (!response.ok) throw new Error(`${action}: ${answer.error}`);
+  return answer;
+}
+const state = async () => (await leader("state")) as State;
+
+const PROJECT = "Fair Share";
+const ABOUT = `A small web app that splits the costs of a trip: who paid what, and who owes whom.
+
+- Node 24 or newer, plain JavaScript modules, no packages and no build.
+- There is no Git repository. The code lives on the board, in projects/fair-share/app. Get it with: board pull projects/fair-share - and share a file with: board put FILE projects/fair-share/app/FILE. Pull again before you change a file that somebody else may have changed.
+- Hand in with: board submit T-3 --no-code --note "how you checked it".
+- Files: split.js (the calculation), server.js (the web server), index.html (the page), test/ (tests for node --test).`;
+const GOAL = {
+  kind: "goal",
+  title: "Build the first version of Fair Share",
+  summary: "A web app where friends enter what each one paid, and see the fewest payments that settle everything.",
+  body: `split.js exports settle(expenses). Each expense is { payer, amount, people }: amount in whole cents, shared equally by people. It returns payments { from, to, amount }, in cents. Cents that do not divide evenly go to the first people in the list, so nothing is lost.
+server.js uses only node:http. It listens on 127.0.0.1 at PORT, or 4180. GET / gives index.html, POST /api/settle takes { expenses } and answers { payments }. Bad input gets status 400 with { error }.
+index.html adds and removes expenses, and shows the payments from the server. It works on a phone.
+Give each developer a part that the other does not touch. Agree on the shapes above, so both can start at once.`,
+  checks: "node --test passes in projects/fair-share/app\nnode server.js serves the page, and the page shows the right payments\nSomebody other than its author checked each part",
+};
+const TEAM = [
+  { name: "lead", role: "coordinator", vm: "example-lead" },
+  { name: "dev-a", role: "dev", vm: "example-dev-a" },
+  { name: "dev-b", role: "dev", vm: "example-dev-b" },
+];
+const SIZE = { processors: 2, memory: 4, dynamic: true, disk: 60, programs: [] };
+
+let now = await state();
+if (!now.projects.some((p) => p.name === PROJECT)) await leader("project_save", { name: PROJECT, about: ABOUT });
+for (const { name, role } of TEAM) {
+  if (!now.seats.some((s) => s.name === name)) await leader("seat", { name, role, ...(role === "dev" ? { reports_to: "lead" } : {}) });
+}
+
+let key = now.keys.list.find((k) => k.kind === "mistral")?.id;
+const file = process.argv[2];
+if (!key && file) key = ((await leader("key_save", { name: "Example", kind: "mistral", value: readFileSync(file, "utf8") })) as { id: number }).id;
+if (!key) throw new Error("The agents need a Mistral key. Give a file that holds one, or save it on the Keys page of the example board, and run this again.");
+await leader("key_use", { scope: "everyone", kind: "mistral", key });
+
+now = await state();
+if (!now.tasks.some((t) => t.kind === "goal")) await leader("task_create", { ...GOAL, project: now.projects.find((p) => p.name === PROJECT)!.id });
+// The developers go first, so the coordinator finds its team.
+for (const { name, vm } of TEAM.toReversed()) {
+  if (now.seats.find((s) => s.name === name)?.vm) continue;
+  console.log(`${name}: making its VM ${vm}`);
+  if (now.vms.some((v) => v.name === vm)) await leader("seat_vm", { seat: name, vm });
+  else await leader("vm", { action: "add", name: vm, seat: name, ...SIZE });
+}
+console.log("The team is there. Each agent starts as soon as its VM is set up, which takes some minutes.");

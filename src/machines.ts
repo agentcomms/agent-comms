@@ -8,7 +8,7 @@ import type { Board } from "./board.ts";
 import { BoardError } from "./error.ts";
 import { HOME } from "./home.ts";
 import type { Machines } from "./server.ts";
-import { design } from "./vm-design.ts";
+import { design, freeNumber } from "./vm-design.ts";
 
 const KEYS = join(HOME, "vms");
 const EXCHANGE = join(process.env.ProgramData ?? "C:\\ProgramData", "agent-comms");
@@ -100,9 +100,7 @@ export function machines(board: Board): Machines {
       tell();
       const mine = last.then(async () => {
         if (action === "add") {
-          const used = new Set(board.vms().map((vm) => Number(vm.address.split(".")[3])));
-          let number = 11;
-          while (used.has(number)) number++;
+          const number = freeNumber(board.vms().map((vm) => vm.address));
           const vm = board.nameForVm(name);
           job.name = vm;
           tell();

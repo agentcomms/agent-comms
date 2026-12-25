@@ -30,6 +30,15 @@ export function program(id: string): { title: string; script: string } {
   return Object.hasOwn(PACKS, id) ? PACKS[id]! : { title: id, script: apt(id) };
 }
 
+/** The number of a new VM. Its address and network cards follow from it, so two boards on one PC must start at different ones. */
+export function freeNumber(addresses: string[], first = Number(process.env.AGENT_COMMS_FIRST_VM ?? 11)): number {
+  if (!Number.isInteger(first) || first < 11 || first > 250) throw new BoardError("AGENT_COMMS_FIRST_VM must be a number from 11 to 250.");
+  const used = new Set(addresses.map((address) => Number(address.split(".")[3])));
+  let number = first;
+  while (used.has(number)) number++;
+  return number;
+}
+
 const gigabytes = (bytes: number) => Math.floor(bytes / 2 ** 30);
 /** How big one VM can be on this PC. */
 export const limits = () => ({
