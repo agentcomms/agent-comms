@@ -298,6 +298,12 @@ legend { font-weight: 500; padding: 0 4px; }
 .bubble .doing { padding: 4px 0 0; }
 .thinking > summary > .cut { font-size: 13px; }
 .thinking[open] > summary > .cut { display: none; }
+/* Opened, the thinking itself shows the newest part. */
+.thinking[open] ~ .latest { display: none; }
+p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble .runs { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--side); }
+.runs .words { flex: none; }
+.runs code { padding: 0; background: none; font-size: 12px; }
 .steps-in { display: grid; gap: 6px; margin: 4px 0 4px 3px; padding-left: 14px; border-left: 2px solid var(--line); }
 .steps-in > * { min-width: 0; max-width: 90ch; }
 .thoughts { max-height: 45vh; margin: 4px 0 8px 14px; padding: 10px 14px; overflow: auto; border-radius: 8px; background: var(--side); font-size: 13.5px; }

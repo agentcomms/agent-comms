@@ -311,8 +311,23 @@ function inStep(node) {
   node.style.setProperty("--clock", `-${Date.now() % 16800}ms`);
   return node;
 }
-/** What an agent does right now, inside its message. */
-const atWork = (seat) => [dot(seat), el("span", { className: "at-work", textContent: condition(seat).more || "Working" }), inStep(el("span", { className: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))];
+/** That an agent is at work, inside its message. What it runs stands below that. */
+function atWork(seat) {
+  const known = DOING[seat.agent?.doing || "Thinking"];
+  return [mark(known ?? BRAIN, "", true), el("span", { className: "at-work", textContent: known ? condition(seat).more : `Working${seat.task ? ` on ${seat.task}` : ""}` }),
+    inStep(el("span", { className: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))];
+}
+/** The last thing it said on the way, or else the end of its thoughts, and the command that runs right now. */
+function latest(thinking) {
+  const update = thinking?.steps.findLast((step) => step.text)?.text;
+  const thought = thinking?.steps.at(-1)?.thoughts.split(/\n{2,}/).at(-1) ?? "";
+  const tool = [...live.rows.values()].filter((row) => row.kind === "tool").sort((a, b) => a.id - b.id).at(-1);
+  const runs = tool && !["completed", "failed", "stopped"].includes(tool.status) ? describe(tool.title) : null;
+  return [update ? el("div", { className: "latest" }, formatted(update, links))
+    : thought ? el("p", { className: "latest muted", textContent: thought.length > 300 ? `...${thought.slice(-300).replace(/^\S*\s/, "")}` : thought }) : null,
+  runs ? el("p", { className: "doing runs" }, mark("\u{1F527}", "Running", true), el("span", { className: "words", textContent: runs.words }), runs.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
+    inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))) : null];
+}
 const dot = (seat) => {
   const { word, more, picture } = condition(seat);
   return mark(picture, [word, more].filter(Boolean).join(": "), word === "Working");
@@ -1289,10 +1304,8 @@ function outputRow(row, seat = null) {
   if (row.kind === "thinking") {
     const thoughts = (text) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
     const updates = row.steps.filter((step) => step.text !== null);
-    // While it works, the newest update shows without opening anything.
-    const newest = seat && updates.length ? updates.at(-1).text.replace(/[`*]/g, "").replace(/\s+/g, " ") : "";
     return el("details", { id: `o-${row.id}`, className: "thinking" },
-      el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thinking" })]), el("span", { className: "cut", textContent: newest || (updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "") })),
+      el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thinking" })]), el("span", { className: "cut", textContent: updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "" })),
       el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => (step.text !== null && !step.thoughts ? formatted(step.text, links)
         : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step.thoughts)))) : [thoughts(row.steps[0].thoughts)])));
   }
@@ -1359,9 +1372,9 @@ function agentPage(seat) {
     shown ||= Boolean(busy);
     const answer = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
     return said(seat.name, {}, ...parts.map((part, n) => part.draw(n === parts.length - 1 ? busy : null)),
-      busy && parts.at(-1).own.kind !== "thinking" ? el("p", { className: "doing" }, ...atWork(seat)) : null, underIt(seat.name, at, answer));
+      ...(!busy ? [] : parts.at(-1).own.kind === "thinking" ? latest(parts.at(-1).own) : [el("p", { className: "doing" }, ...atWork(seat))]), underIt(seat.name, at, answer));
   });
-  if (working && !shown) talk.push(said(seat.name, {}, el("p", { className: "doing" }, ...atWork(seat))));
+  if (working && !shown) talk.push(said(seat.name, {}, el("p", { className: "doing" }, ...atWork(seat)), ...latest()));
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
