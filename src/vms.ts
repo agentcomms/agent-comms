@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
 import { HOME } from "./home.ts";
 import { unseal } from "./secret.ts";
-import { missing, program } from "./vm-design.ts";
+import { program } from "./vm-design.ts";
 import { GETTING_READY } from "./vm-keeper.ts";
 import type { Delivery } from "./vm-keys.ts";
 
@@ -77,12 +77,12 @@ async function installPrograms(board: Board, name: string, note: (what: string) 
   const mark = programsMark(vm);
   const done = JSON.parse((await inVm(vm, "cat ~/.agent-comms/programs 2>/dev/null || true")).trim() || "{}") as Record<string, 1>;
   const failed: string[] = [];
-  for (const id of missing(vm.programs, done)) {
+  for (const id of vm.programs.filter((id) => !done[id])) {
     const { title, script } = program(id);
     note(title);
     try {
       await inVm(vm, `set -e; export DEBIAN_FRONTEND=noninteractive; ${script}`, "", 1200);
-      if (id.startsWith("python:")) for (const old of Object.keys(done)) if (/^(python|pip):/.test(old)) delete done[old];
+      if (id.startsWith("python:")) for (const old of Object.keys(done)) if (old.startsWith("python:")) delete done[old];
       done[id] = 1;
       await inVm(vm, "cat > ~/.agent-comms/programs", JSON.stringify(done));
     } catch (error) {
