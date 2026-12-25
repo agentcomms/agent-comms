@@ -80,6 +80,8 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
     },
     restart(actor, input) {
       if (!agents) throw new BoardError("This board cannot run agents.");
+      // While its VM still starts there is nothing to restart: the agent comes back with it. That is an answer, and no alarm.
+      agents.mustReach(String(input.seat ?? "").replace(/^@/, ""));
       const seat = board.restarted(actor, input);
       // Not awaited: an agent that hangs in a VM that hangs would keep the caller waiting too.
       agents.restart(seat).catch((error: Error) => board.raise(seat, `it could not be restarted (${error.message.slice(0, 150)})`, `Look with: check ${seat}`));
