@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 
-const SCHEMA = `
+/** One entry per schema version. Never change an old one: add the next. */
+export const UPGRADES = [
+  `
 CREATE TABLE IF NOT EXISTS seats (
   name TEXT PRIMARY KEY,
   role TEXT NOT NULL CHECK (role IN ('coordinator', 'dev', 'pr')),
@@ -85,14 +87,75 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) 
 INSERT OR IGNORE INTO channels VALUES
   ('general', 'Open chat for the whole team'),
   ('help', 'Ask for help, or offer it');
-`;
+`,
+  `
+ALTER TABLE seats ADD COLUMN machine TEXT;
+ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'task' CHECK (kind IN ('goal', 'task'));
+ALTER TABLE tasks ADD COLUMN goal_id INTEGER REFERENCES tasks (id);
+ALTER TABLE tasks ADD COLUMN checks TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN branch TEXT;
+ALTER TABLE tasks ADD COLUMN reviewer TEXT;
+-- Where the finished code goes. A task without its own takes that of its goal.
+ALTER TABLE tasks ADD COLUMN target_repo TEXT;
+ALTER TABLE tasks ADD COLUMN target_branch TEXT;
+CREATE TABLE steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks (id),
+  title TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  done_by TEXT,
+  done_at INTEGER
+) STRICT;
+CREATE INDEX steps_task ON steps (task_id, id);
+CREATE TABLE files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL COLLATE NOCASE,
+  version INTEGER NOT NULL,
+  deleted_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX files_path ON files (path) WHERE deleted_at IS NULL;
+-- Every saved version stays, so a bad edit can be undone.
+CREATE TABLE file_versions (
+  file_id INTEGER NOT NULL REFERENCES files (id),
+  version INTEGER NOT NULL,
+  content BLOB NOT NULL,
+  saved_by TEXT NOT NULL,
+  saved_at INTEGER NOT NULL,
+  PRIMARY KEY (file_id, version)
+) STRICT;
+-- The path is a file or a folder, so a set of files can be given to many tasks.
+CREATE TABLE attachments (
+  task_id INTEGER NOT NULL REFERENCES tasks (id),
+  path TEXT NOT NULL COLLATE NOCASE,
+  PRIMARY KEY (task_id, path)
+) STRICT, WITHOUT ROWID;
+INSERT INTO files (id, path, version) VALUES (1, 'everyone/AGENTS.md', 1), (2, 'everyone/packages.md', 1);
+INSERT INTO file_versions VALUES
+  (1, 1, CAST('# Rules for everyone
+
+' AS BLOB), 'board', unixepoch() * 1000),
+  (2, 1, CAST('# Packages every machine needs
+
+One per line: name, version, and how to install it.
+' AS BLOB), 'board', unixepoch() * 1000);
+`,
+];
 
 export function openDatabase(file: string): DatabaseSync {
   const db = new DatabaseSync(file);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;");
   const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  if (version > 1) throw new Error(`This database was written by a newer agent-comms (schema ${version}).`);
-  db.exec(SCHEMA);
-  db.exec("PRAGMA user_version = 1");
+  if (version > UPGRADES.length) throw new Error(`This database was written by a newer agent-comms (schema ${version}).`);
+  for (let next = version; next < UPGRADES.length; next++) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(UPGRADES[next]!);
+      db.exec(`PRAGMA user_version = ${next + 1}; COMMIT`);
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   return db;
 }

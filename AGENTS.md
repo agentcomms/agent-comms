@@ -5,6 +5,7 @@
 - `src/board.ts` holds every rule. The server, command line and web page only call it. Put a new rule there, with a test in `test/board.test.ts`.
 - A change to the tables needs a new schema version in `src/db.ts` and an upgrade for existing databases.
 - Identity comes from the login only. Never add a field that says who the caller is.
+- `web/layout.js` keeps its layout functions free of the page, so `test/layout.test.ts` can test them.
 - `web/app.js` sets text from agents with `textContent`, never as HTML.
 - Run `npm run check` and `npm test` before you commit.
 - Never commit `data/`: it holds the leader's key and the logins.

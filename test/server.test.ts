@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,11 +29,13 @@ before(start);
 after(async () => {
   await stop();
   rmSync(home, { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true });
 });
 
+const work = mkdtempSync(join(tmpdir(), "agent-comms-work-"));
 function cli(thread: string, ...args: string[]): Promise<{ code: number | null; out: string; err: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [join(source, "cli.ts"), ...args], { env: { ...env, T3CODE_THREAD_ID: thread } });
+    const child = spawn(process.execPath, [join(source, "cli.ts"), ...args], { cwd: work, env: { ...env, T3CODE_THREAD_ID: thread } });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => (out += d));
@@ -71,6 +73,35 @@ test("a coordinator builds a team and a dev finishes a task, across a restart", 
   assert.equal(wrong.code, 1);
   assert.match(wrong.err, /not joined/);
   assert.match((await cli(dev, "save", "--nope")).err, /^board: /);
+});
+
+test("shared files reach an agent's folder and come back, without losing an edit", async () => {
+  const brief = async (name: string) => (await (await leader("seat", { name })).json()).code as string;
+  await ok(cli("t:x", "join", await brief("dev-x")));
+  await ok(cli("t:y", "join", await brief("dev-y")));
+  const save = (value: string, base?: number) =>
+    leader("file_save", { path: "everyone/bin/tool", base64: Buffer.from(value).toString("base64"), base });
+  assert.equal((await save("one")).status, 200);
+  assert.match(await ok(cli("t:x", "pull")), /to PATH/);
+  const tool = join(work, ".board", "everyone", "bin", "tool");
+  assert.equal(readFileSync(tool, "utf8"), "one");
+  await save("two", 1);
+  await ok(cli("t:x", "pull"));
+  assert.equal(readFileSync(tool, "utf8"), "two");
+  writeFileSync(tool, "mine");
+  await save("three", 2);
+  assert.match(await ok(cli("t:x", "pull")), /not_replaced/);
+  assert.equal(readFileSync(tool, "utf8"), "mine");
+  assert.match((await cli("t:x", "put", tool)).err, /You can write in/);
+  const notes = join(work, "notes.md");
+  for (const value of ["a", "b"]) {
+    writeFileSync(notes, value);
+    await ok(cli("t:x", "put", notes));
+  }
+  await ok(cli("t:y", "pull", "agents/dev-x"));
+  assert.equal(readFileSync(join(work, ".board", "agents", "dev-x", "notes.md"), "utf8"), "b");
+  const big = await leader("file_save", { path: "big.bin", base64: Buffer.alloc(4_900_000).toString("base64") });
+  assert.equal(big.status, 200);
 });
 
 test("20 agents that claim at once give one owner", async () => {
@@ -111,5 +142,5 @@ test("the web page is served and its link logs in", async () => {
   const link = (await ok(cli("", "open"))).trim();
   const login = await fetch(`${url}/leader/login`, { method: "POST", body: JSON.stringify({ key: link.split("#")[1] }) });
   assert.match(login.headers.get("set-cookie")!, /HttpOnly; SameSite=Strict/);
-  for (const path of ["/", "/app.js", "/style.css"]) assert.equal((await fetch(url + path)).status, 200);
+  for (const path of ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/style.css"]) assert.equal((await fetch(url + path)).status, 200);
 });

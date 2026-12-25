@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
+import { checkout } from "./repo.ts";
+import { noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
   join CODE                 log in with the one-time code from your brief
@@ -13,13 +16,28 @@ const HELP = `Agents:
   search "words"
   post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
   claim T-3
+  checkout T-3              get the branch this work goes into, in ~/src/<branch>
   save T-3 --done "..." --next "..." [--commit ID] [--blocker "..."]
-  submit T-3 --note "how you checked it" [--commit ID]
+  step T-3 "add wheels"     add a small step to your own task
+  tick S-4 [--undo]         tick a step off, or open it again
+  submit T-3 --note "how you checked it" [--branch NAME --commit ID]
   release T-3 [--note "..."]
   approve|reject T-3 --note "..."
-  done T-3 [--link URL]     PR author and coordinator
+Shared files:
+  files                     list them
+  pull [T-3|PATH]           copy everyone's files and those of your task into .board/
+  put FILE [PATH]           share a file; without PATH it goes to your own folder on the board
+  attach T-3 PATH [--undo]  give a shared file or folder to a task
+PR author:
+  pr T-3 --link URL         the pull request is open
+  done T-3                  it is merged
 Coordinator:
-  task "title" --body "..." [--path src/api]... [--after T-2]... [--to dev-a] [--allow-overlap]
+  task "title" --body "..." [--goal T-1] [--check "done when..."] [--step "..."]... [--path src/api]...
+       [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap]
+       [--target LINK]     the branch its code goes into, if not that of the goal
+  edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--target LINK]
+  submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
+  done T-3 --note "..."     close a task you created
   assign T-3 --to dev-a     reclaim T-3     cancel T-3
   seat NAME [--role dev|pr] [--instructions "..."]    create a seat, or give it to a new agent
   duty NAME on|off          post all "text" [--urgent]     channel NAME ["topic"]
@@ -42,6 +60,14 @@ const options = {
   to: { type: "string" },
   role: { type: "string" },
   instructions: { type: "string" },
+  branch: { type: "string" },
+  goal: { type: "string" },
+  target: { type: "string" },
+  check: { type: "string" },
+  title: { type: "string" },
+  undo: { type: "boolean" },
+  step: { type: "string", multiple: true },
+  attach: { type: "string", multiple: true },
   path: { type: "string", multiple: true },
   after: { type: "string", multiple: true },
   help: { type: "boolean" },
@@ -103,7 +129,7 @@ function token(): string {
 }
 const act = (action: string, input: object = {}) => call(`agent/${action}`, input, { authorization: `Bearer ${token()}` });
 const move = (action: string) =>
-  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, link: flags.link, to: flags.to });
+  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to });
 
 async function run(): Promise<unknown> {
   switch (command) {
@@ -123,6 +149,7 @@ async function run(): Promise<unknown> {
         code: first,
         thread: process.env.T3CODE_THREAD_ID,
         cwd: process.cwd(),
+        machine: `${hostname()} (${process.platform === "win32" ? "Windows" : process.platform})`,
       });
       mkdirSync(join(HOME, "logins"), { recursive: true });
       writeFileSync(loginFile(), JSON.stringify({ token: login }), { mode: 0o600 });
@@ -146,6 +173,7 @@ async function run(): Promise<unknown> {
     case "release":
     case "approve":
     case "reject":
+    case "pr":
     case "done":
     case "assign":
     case "reclaim":
@@ -155,11 +183,52 @@ async function run(): Promise<unknown> {
       return act("task_create", {
         title: first,
         body: words(flags.body),
+        goal: flags.goal,
+        target: flags.target,
+        checks: words(flags.check),
+        steps: flags.step,
+        attach: flags.attach,
         paths: flags.path,
         depends_on: flags.after,
         assignee: flags.to,
         allow_overlap: flags["allow-overlap"],
       });
+    case "edit":
+      return act("task_edit", {
+        id: first,
+        title: flags.title,
+        body: words(flags.body),
+        checks: words(flags.check),
+        goal: flags.goal,
+        target: flags.target,
+        paths: flags.path,
+        depends_on: flags.after,
+      });
+    case "checkout": {
+      const { result } = await act("read", { id: first });
+      if (!result.task?.target) throw new Error("This task has no target branch. Ask the coordinator which repository to use.");
+      const place = await checkout(result.task.target, (await act("me")).result.seat);
+      return { ...place, next: `Make your own branch from ${place.branch ?? "the current one"} and work on that. The pull request brings it into ${place.branch ?? "the default branch"}.` };
+    }
+    case "step":
+      return act("step", { id: first, title: second });
+    case "tick":
+      return act("tick", { id: first, done: !flags.undo });
+    case "files":
+      return act("files");
+    case "attach":
+      return act("attach", { id: first, path: second, remove: flags.undo });
+    case "pull": {
+      const { result, notice } = await act("pull", { what: first });
+      return { ...store(result.files), notice };
+    }
+    case "put": {
+      if (!first) throw new Error("Which file? put FILE [PATH]");
+      const { path, base, base64 } = prepare(first, second);
+      const { result, notice } = await act("file_save", { path, base64, base: base(path.startsWith("~/") ? (await act("me")).result.seat : "") });
+      noteSaved(result.path, result.version, first);
+      return { ...result, notice };
+    }
     case "seat": {
       const answer = await act("seat", { name: first, role: flags.role, instructions: words(flags.instructions) });
       return answer.result.brief;

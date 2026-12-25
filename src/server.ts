@@ -12,10 +12,14 @@ export type ServerOptions = { port: number; leaderKey: string; cli: string };
 const PAGES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html"],
   "/app.js": ["app.js", "text/javascript"],
+  "/dom.js": ["dom.js", "text/javascript"],
+  "/layout.js": ["layout.js", "text/javascript"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
   "/style.css": ["style.css", "text/css"],
 };
 const MAX_BODY = 200_000;
+/** A 5 MB file grows by a third on the way here. */
+const MAX_FILE_BODY = 7_000_000;
 
 function same(a: string, b: string): boolean {
   const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -31,6 +35,16 @@ function shared(board: Board, cli: string): Record<string, (actor: Actor, input:
     tasks: (_, input) => board.tasks(input),
     task_create: (actor, input) => board.createTask(actor, input),
     task_update: (actor, input) => board.update(actor, input),
+    task_edit: (actor, input) => board.editTask(actor, input),
+    task_log: (_, input) => board.taskLog(input),
+    step: (actor, input) => board.addStep(actor, input),
+    tick: (actor, input) => board.tick(actor, input),
+    files: () => board.files(),
+    file_read: (_, input) => board.readFile(input),
+    file_save: (actor, input) => board.saveFile(actor, input),
+    file_move: (actor, input) => board.moveFile(actor, input),
+    file_delete: (actor, input) => board.deleteFile(actor, input),
+    attach: (actor, input) => board.attach(actor, input),
     channel: (actor, input) => board.addChannel(actor, input),
     duty: (actor, input) => board.setDuty(actor, input),
     seat(actor, input) {
@@ -47,19 +61,22 @@ export async function startServer(board: Board, options: ServerOptions) {
     me: (actor) => board.briefing(actor.name),
     inbox: (actor) => board.inbox(actor),
     save: (actor, input) => board.save(actor, input),
+    pull: (actor, input) => board.pull(actor, input),
   };
   const leader: typeof common = {
     ...common,
     instructions: (actor, input) => board.setInstructions(actor, input),
     history: (_, input) => board.history(String(input.place)),
-    seen: (_, input) => board.markRead(String(input.place)),
+    seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
       seats: board.seats().map((seat) => ({ ...seat, unread: board.unread(seat.name), task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),
       places: board.places(),
+      files: board.files(),
+      notifications: board.notifications(),
       pages: Object.fromEntries(["theme", "role:coordinator", "role:dev", "role:pr"].map((key) => [key, board.setting(key)])),
-      events: board.events(40),
+      events: board.events(100),
     }),
   };
 
@@ -103,7 +120,7 @@ export async function startServer(board: Board, options: ServerOptions) {
         res.writeHead(200, {
           "content-type": `${page[1]}; charset=utf-8`,
           "cache-control": "no-store",
-          "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+          "content-security-policy": "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'",
           "x-content-type-options": "nosniff",
         });
         return res.end(body);
@@ -123,7 +140,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     let size = 0;
     for await (const chunk of req as AsyncIterable<Buffer>) {
       size += chunk.length;
-      if (size > MAX_BODY) return send(res, 413, { error: "Too long." });
+      if (size > (path.endsWith("/file_save") ? MAX_FILE_BODY : MAX_BODY)) return send(res, 413, { error: "Too long." });
       chunks.push(chunk);
     }
     const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");

@@ -1,6 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { BoardError } from "./error.ts";
+import { cleanPath, EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, within } from "./files.ts";
 import { overlaps } from "./paths.ts";
+import { branchName, parseTarget } from "./repo.ts";
+import type { Target } from "./repo.ts";
+
+export { BoardError };
 
 export type Role = "coordinator" | "dev" | "pr";
 export type Actor = { name: string; role: Role | "leader" };
@@ -13,6 +19,7 @@ export type Seat = {
   duty: "on" | "off";
   thread_id: string | null;
   cwd: string | null;
+  machine: string | null;
   last_seen: number | null;
   last_wake: number | null;
   next_check: number;
@@ -23,6 +30,14 @@ export type Seat = {
 type TaskStatus = "open" | "claimed" | "blocked" | "submitted" | "approved" | "done" | "cancelled";
 type TaskRow = {
   id: number;
+  kind: "goal" | "task";
+  goal_id: number | null;
+  checks: string;
+  branch: string | null;
+  reviewer: string | null;
+  target_repo: string | null;
+  target_branch: string | null;
+  created_by: string;
   title: string;
   body: string;
   paths: string;
@@ -38,6 +53,8 @@ type TaskRow = {
   link: string | null;
   updated_at: number;
 };
+type StepRow = { id: number; task_id: number; title: string; created_by: string; done_by: string | null; done_at: number | null };
+type FileRow = { id: number; path: string; version: number; saved_by: string; saved_at: number; size: number };
 type MessageRow = {
   id: number;
   place: string;
@@ -47,9 +64,6 @@ type MessageRow = {
   urgent: number;
   created_at: number;
 };
-
-/** A mistake by the caller. Its text is shown to the agent, so it says what to do. */
-export class BoardError extends Error {}
 
 const NAME = /^[a-z][a-z0-9-]{0,30}$/;
 const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "general", "help", "alerts"]);
@@ -65,10 +79,15 @@ function text(value: unknown, field: string, max = 20_000): string {
 }
 const optional = (value: unknown, field: string) =>
   value === undefined || value === null || value === "" ? null : text(value, field);
-function ref(value: unknown, letter: "T" | "M"): number {
+function ref(value: unknown, letter: "T" | "M" | "S"): number {
   const match = new RegExp(`^${letter}-(\\d{1,12})$`, "i").exec(String(value ?? "").trim());
   if (!match) throw new BoardError(`Give an id such as ${letter}-3.`);
   return Number(match[1]);
+}
+function webLink(value: unknown): string | null {
+  const link = optional(value, "link");
+  if (link && !/^https?:\/\/\S+$/i.test(link)) throw new BoardError("`link` must start with https://");
+  return link;
 }
 function list(value: unknown, field: string): string[] {
   if (value === undefined || value === null) return [];
@@ -77,6 +96,9 @@ function list(value: unknown, field: string): string[] {
   }
   return value;
 }
+
+const where = (task: { branch: string | null; commit_id: string | null }) =>
+  `${task.branch ? ` Branch ${task.branch}.` : ""}${task.commit_id ? ` Commit ${task.commit_id}.` : ""}`;
 
 export class Board {
   readonly db: DatabaseSync;
@@ -135,7 +157,7 @@ export class Board {
   }
   seat(name: string): Seat {
     const seat = this.get<Seat>(
-      `SELECT name, role, instructions, duty, thread_id, cwd, last_seen, last_wake, next_check,
+      `SELECT name, role, instructions, duty, thread_id, cwd, machine, last_seen, last_wake, next_check,
          silent_wakes, work_wakes, alert FROM seats WHERE name = ?`,
       name,
     );
@@ -162,7 +184,7 @@ export class Board {
       if (known) {
         if (known.role === "coordinator") this.leader(actor);
         this.run(
-          `UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, cwd = NULL, last_seen = NULL,
+          `UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, cwd = NULL, machine = NULL, last_seen = NULL,
              last_wake = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0, alert = NULL WHERE name = ?`,
           hash(code),
           name,
@@ -188,17 +210,18 @@ export class Board {
     });
   }
 
-  join(input: { code?: unknown; thread?: unknown; cwd?: unknown }) {
+  join(input: { code?: unknown; thread?: unknown; cwd?: unknown; machine?: unknown }) {
     const code = String(input.code ?? "").trim().toUpperCase();
     return this.change(() => {
       const found = this.get<{ name: string }>("SELECT name FROM seats WHERE code_hash = ?", hash(code));
       if (!found) throw new BoardError("This code is unknown or was already used. Ask the coordinator for a new one.");
       const token = randomBytes(32).toString("base64url");
       this.run(
-        "UPDATE seats SET code_hash = NULL, token_hash = ?, thread_id = ?, cwd = ?, last_seen = ? WHERE name = ?",
+        "UPDATE seats SET code_hash = NULL, token_hash = ?, thread_id = ?, cwd = ?, machine = ?, last_seen = ? WHERE name = ?",
         hash(token),
         optional(input.thread, "thread"),
         optional(input.cwd, "cwd"),
+        optional(input.machine, "machine"),
         this.now(),
         found.name,
       );
@@ -265,6 +288,8 @@ export class Board {
       role: seat.role,
       duty: seat.duty,
       theme: this.setting("theme"),
+      rules_for_everyone: this.fileText(RULES_FILE),
+      packages: this.fileText(PACKAGES_FILE),
       role_instructions: this.setting(`role:${seat.role}`),
       your_instructions: seat.instructions,
       team: this.seats().map((s) => `${s.name} (${s.role}, ${s.duty} duty)`),
@@ -394,11 +419,11 @@ export class Board {
   }
 
   /** The web page shows messages without a hand-over, so the leader marks them read by place. */
-  markRead(place: string): void {
+  markRead(place: string | null): void {
     this.change(() =>
       this.run(
         `UPDATE inbox SET delivered_at = ?1, read_at = ?1 WHERE recipient = 'leader' AND read_at IS NULL
-           AND message_id IN (SELECT id FROM messages WHERE place = ?2)`,
+           AND message_id IN (SELECT id FROM messages WHERE ?2 IS NULL OR place = ?2)`,
         this.now(),
         place,
       ),
@@ -446,6 +471,13 @@ export class Board {
     const rows = this.all<MessageRow>("SELECT * FROM messages WHERE place = ? AND id < ? ORDER BY id DESC LIMIT ?", place, before, limit);
     return rows.reverse().map((row) => this.showMessage(row));
   }
+  /** What the leader was told: unread first, then the latest of the rest. */
+  notifications() {
+    return this.all<MessageRow & { read_at: number | null }>(
+      `SELECT m.*, i.read_at FROM inbox i JOIN messages m ON m.id = i.message_id
+         WHERE i.recipient = 'leader' ORDER BY i.read_at IS NULL DESC, m.id DESC LIMIT 40`,
+    ).map((row) => ({ ...this.showMessage(row), text: row.text.slice(0, 300), place: row.place, unread: row.read_at === null }));
+  }
   places() {
     return this.all<{ place: string; last: number; unread: number }>(
       `SELECT place, max(id) last, (SELECT count(*) FROM inbox i JOIN messages u ON u.id = i.message_id
@@ -485,10 +517,21 @@ export class Board {
       "SELECT seat, done, next, blocker, commit_id, created_at FROM checkpoints WHERE task_id = ? ORDER BY id DESC LIMIT 1",
       id,
     );
+    const steps = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? ORDER BY id", id);
     return {
       id: taskRef(id),
+      kind: task.kind,
+      goal: task.goal_id ? taskRef(task.goal_id) : null,
       title: task.title,
       body: task.body,
+      checks: task.checks,
+      steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
+      attached: this.attached(id),
+      created_by: task.created_by,
+      reviewer: task.reviewer,
+      target: this.target(task),
+      own_target: task.target_repo !== null,
+      branch: task.branch,
       status: task.status,
       assignee: task.assignee,
       owner: task.owner,
@@ -509,19 +552,45 @@ export class Board {
     return rows.map((r) => this.showTask(r.id));
   }
 
+  /** Where the finished code goes: the task's own branch, or that of its goal. */
+  private target(task: TaskRow): Target | null {
+    if (task.target_repo) return { repo: task.target_repo, branch: task.target_branch };
+    return task.goal_id ? this.target(this.task(task.goal_id)) : null;
+  }
+  private targetFields(value: unknown): { target_repo: string | null; target_branch: string | null } {
+    const link = optional(value, "target");
+    const target = link ? parseTarget(link) : null;
+    return { target_repo: target?.repo ?? null, target_branch: target?.branch ?? null };
+  }
+  private lines(value: unknown, field: string): string[] {
+    return list(value, field).map((line) => text(line, field, 300));
+  }
+  private goalFor(value: unknown): number | null {
+    if (value === undefined || value === null || value === "") return null;
+    const goal = this.task(ref(value, "T"));
+    if (goal.kind !== "goal") throw new BoardError(`${taskRef(goal.id)} is not a goal.`);
+    if (["done", "cancelled"].includes(goal.status)) throw new BoardError(`The goal ${taskRef(goal.id)} is ${goal.status}.`);
+    return goal.id;
+  }
+  /** The leader sets goals. Tasks belong to a goal, and steps are the small parts of a task. */
   createTask(
     actor: Actor,
-    input: { title?: unknown; body?: unknown; paths?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown },
+    input: {
+      kind?: unknown; goal?: unknown; title?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
+      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown;
+    },
   ) {
     this.lead(actor);
+    const kind = input.kind === "goal" ? "goal" : "task";
+    if (kind === "goal") this.leader(actor);
     const title = text(input.title, "title", 200);
     const body = text(input.body, "body");
-    const paths = list(input.paths, "paths");
+    const paths = kind === "goal" ? [] : list(input.paths, "paths");
     return this.change(() => {
-      const depends = [...new Set(list(input.depends_on, "depends_on").map((id) => this.task(ref(id, "T")).id))];
+      const depends = kind === "goal" ? [] : [...new Set(list(input.depends_on, "depends_on").map((id) => this.task(ref(id, "T")).id))];
       const { id } = this.get<{ id: number }>(
-        `INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) RETURNING id`,
+        `INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10) RETURNING id`,
         title,
         body,
         JSON.stringify(paths),
@@ -529,11 +598,112 @@ export class Board {
         input.allow_overlap === true ? 1 : 0,
         actor.name,
         this.now(),
+        kind,
+        kind === "goal" ? null : this.goalFor(input.goal),
+        optional(input.checks, "checks") ?? "",
       )!;
+      if (input.target) this.set(id, "open", this.targetFields(input.target));
       this.log(actor.name, "task.created", { id: taskRef(id) });
-      if (input.assignee) this.giveTo(actor, id, String(input.assignee));
+      if (kind === "task") for (const step of this.lines(input.steps, "steps")) this.addStepTo(actor, id, step);
+      for (const path of list(input.attach, "attach")) this.attachTo(id, path);
+      if (input.assignee && kind === "task") this.giveTo(actor, id, String(input.assignee));
+      else if (actor.role === "leader") this.tell(actor, id, `New ${kind} ${taskRef(id)}: ${title}`, []);
       return this.showTask(id);
     });
+  }
+
+  /** Changes what a task says. Moving it on is `update`. */
+  editTask(
+    actor: Actor,
+    input: { id?: unknown; title?: unknown; body?: unknown; checks?: unknown; goal?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown },
+  ) {
+    this.lead(actor);
+    const id = ref(input.id, "T");
+    return this.change(() => {
+      const task = this.task(id);
+      if (task.kind === "goal") this.leader(actor);
+      if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${taskRef(id)} is ${task.status}.`);
+      const next: Record<string, SQLInputValue> = {};
+      if (input.title !== undefined) next.title = text(input.title, "title", 200);
+      if (input.body !== undefined) next.body = text(input.body, "body");
+      if (input.checks !== undefined) next.checks = optional(input.checks, "checks") ?? "";
+      if (input.target !== undefined) Object.assign(next, this.targetFields(input.target));
+      if (task.kind === "task") {
+        if (input.goal !== undefined) next.goal_id = this.goalFor(input.goal);
+        if (input.paths !== undefined) {
+          next.paths = JSON.stringify(list(input.paths, "paths"));
+          const active = !["open"].includes(task.status) && !task.allow_overlap;
+          const clash = active && this.overlapping({ ...task, paths: next.paths });
+          if (clash && clash.length) throw new BoardError(`${clash.join("; ")}.`);
+        }
+        if (input.depends_on !== undefined) {
+          const depends = [...new Set(list(input.depends_on, "depends_on").map((d) => this.task(ref(d, "T")).id))];
+          if (depends.some((d) => this.leadsTo(d, id))) throw new BoardError("These tasks would wait for each other.");
+          next.depends_on = JSON.stringify(depends);
+        }
+      }
+      this.set(id, task.status, next);
+      this.log(actor.name, "task.edited", { id: taskRef(id) });
+      this.tell(actor, id, `The text of ${taskRef(id)} was changed. Read it again.`, [task.owner ?? task.assignee]);
+      return this.showTask(id);
+    });
+  }
+  /** Whether a task is, or waits for, another one. */
+  private leadsTo(from: number, target: number, seen = new Set<number>()): boolean {
+    if (from === target) return true;
+    if (seen.has(from)) return false;
+    seen.add(from);
+    return (JSON.parse(this.task(from).depends_on) as number[]).some((next) => this.leadsTo(next, target, seen));
+  }
+
+  // ---- steps ----
+
+  private addStepTo(actor: Actor, id: number, title: string): string {
+    const step = this.get<{ id: number }>(
+      "INSERT INTO steps (task_id, title, created_by, created_at) VALUES (?, ?, ?, ?) RETURNING id",
+      id,
+      title,
+      actor.name,
+      this.now(),
+    )!;
+    return `S-${step.id}`;
+  }
+  private stepsOf(actor: Actor, id: number): TaskRow {
+    const task = this.task(id);
+    if (task.kind === "goal") throw new BoardError("A goal has tasks, not steps.");
+    if (task.owner !== actor.name) this.lead(actor);
+    if (["submitted", "approved", "done", "cancelled"].includes(task.status)) throw new BoardError(`${taskRef(id)} is ${task.status}.`);
+    return task;
+  }
+  /** An agent splits its own task into steps and ticks them off itself. */
+  addStep(actor: Actor, input: { id?: unknown; title?: unknown }) {
+    const title = text(input.title, "title", 300);
+    return this.change(() => {
+      const id = ref(input.id, "T");
+      this.stepsOf(actor, id);
+      const step = this.addStepTo(actor, id, title);
+      this.log(actor.name, "task.step_added", { id: taskRef(id), step, title });
+      return { step, title };
+    });
+  }
+  tick(actor: Actor, input: { id?: unknown; done?: unknown }) {
+    return this.change(() => {
+      const step = this.get<StepRow>("SELECT * FROM steps WHERE id = ?", ref(input.id, "S"));
+      if (!step) throw new BoardError(`There is no step ${String(input.id)}.`);
+      this.stepsOf(actor, step.task_id);
+      const done = input.done !== false;
+      this.run("UPDATE steps SET done_by = ?, done_at = ? WHERE id = ?", done ? actor.name : null, done ? this.now() : null, step.id);
+      this.log(actor.name, done ? "task.step_done" : "task.step_reopened", { id: taskRef(step.task_id), step: `S-${step.id}`, title: step.title });
+      return { step: `S-${step.id}`, done };
+    });
+  }
+
+  /** The real history of one task, oldest first. */
+  taskLog(input: { id?: unknown }) {
+    return this.all<{ at: number; actor: string; kind: string; detail: string }>(
+      "SELECT at, actor, kind, detail FROM events WHERE kind LIKE 'task.%' AND json_extract(detail, '$.id') = ? ORDER BY seq LIMIT 500",
+      taskRef(ref(input.id, "T")),
+    ).map((e) => ({ ...e, detail: JSON.parse(e.detail) as Record<string, string> }));
   }
 
   private set(id: number, status: TaskStatus, more: Record<string, SQLInputValue> = {}): void {
@@ -557,13 +727,15 @@ export class Board {
       .map((id) => this.task(id))
       .filter((t) => t.status !== "done")
       .map((t) => `${taskRef(t.id)} must be done first (it is ${t.status})`);
-    if (!task.allow_overlap) {
-      const mine = JSON.parse(task.paths) as string[];
-      const active = this.all<TaskRow>("SELECT * FROM tasks WHERE status IN ('claimed', 'blocked', 'submitted', 'approved') AND id <> ?", task.id);
-      for (const other of active) {
-        const shared = mine.filter((a) => (JSON.parse(other.paths) as string[]).some((b) => overlaps(a, b)));
-        if (shared.length) found.push(`${taskRef(other.id)} (${other.owner}) is already changing ${shared.join(", ")}`);
-      }
+    return task.allow_overlap ? found : [...found, ...this.overlapping(task)];
+  }
+  private overlapping(task: TaskRow): string[] {
+    const mine = JSON.parse(task.paths) as string[];
+    const found: string[] = [];
+    const active = this.all<TaskRow>("SELECT * FROM tasks WHERE status IN ('claimed', 'blocked', 'submitted', 'approved') AND id <> ?", task.id);
+    for (const other of active) {
+      const shared = mine.filter((a) => (JSON.parse(other.paths) as string[]).some((b) => overlaps(a, b)));
+      if (shared.length) found.push(`${taskRef(other.id)} (${other.owner}) is already changing ${shared.join(", ")}`);
     }
     return found;
   }
@@ -581,7 +753,7 @@ export class Board {
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
   update(
     actor: Actor,
-    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; link?: unknown; to?: unknown },
+    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown },
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
@@ -589,6 +761,11 @@ export class Board {
     return this.change(() => {
       const task = this.task(id);
       const name = taskRef(id);
+      if (task.kind === "goal") {
+        this.moveGoal(actor, task, input.action, note);
+        this.log(actor.name, `task.${String(input.action)}`, { id: name, ...(note ? { note } : {}) });
+        return this.showTask(id);
+      }
       switch (input.action) {
         case "assign":
           this.lead(actor);
@@ -617,27 +794,50 @@ export class Board {
           const own = this.mine(actor, id, ["claimed", "blocked"]);
           this.savedSinceClaim(own);
           if (!note) throw new BoardError("Say how you checked it: --note \"tests run and their result\".");
-          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), evidence: note });
-          this.tell(actor, id, `${name} is ready for review.${input.commit ? ` Commit ${input.commit}.` : ""} ${note}`, coordinators());
+          const branch = input.branch ? branchName(String(input.branch)) : task.branch;
+          if (input.commit && !branch) throw new BoardError("Say which branch holds the commit: --branch NAME.");
+          const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
+          if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
+          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: note, reviewer: null });
+          this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}`, coordinators());
           break;
         }
         case "approve":
         case "reject": {
-          if (task.status !== "submitted") throw new BoardError(`${name} is ${task.status}, not submitted.`);
+          // Work can still go back when the pull request shows a problem.
+          const late = input.action === "reject" && task.status === "approved" && actor.role !== "dev";
+          if (task.status !== "submitted" && !late) throw new BoardError(`${name} is ${task.status}, not submitted.`);
           if (task.owner === actor.name) throw new BoardError("Someone other than the author must review it.");
           if (!note) throw new BoardError("Say what you checked or what must change: --note \"...\".");
           const good = input.action === "approve";
           if (!good && this.current(task.owner!)) {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
-          } else this.set(id, good ? "approved" : "claimed", good ? {} : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}`, [task.owner, ...coordinators(), ...(good ? this.names("pr") : [])]);
+          } else this.set(id, good ? "approved" : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
+          const into = this.target(task);
+          const pr = good && this.names("pr").length ? ` PR author: open the pull request, then run: pr ${name} --link URL.${where(task)}${into?.branch ? ` It goes into ${into.branch}.` : ""}` : "";
+          this.tell(actor, id, `${name} ${good ? "is approved" : "needs changes"}: ${note}${pr}`, [task.owner, ...coordinators(), ...(good ? this.names("pr") : [])]);
+          break;
+        }
+        case "pr": {
+          if (actor.role === "dev") throw new BoardError("The PR author, the coordinator or the leader adds the pull request.");
+          if (task.status !== "approved") throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
+          const link = webLink(text(input.link, "link"));
+          this.set(id, "approved", { link });
+          this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, [task.owner, ...coordinators()]);
           break;
         }
         case "done": {
-          if (actor.role === "dev") throw new BoardError("The PR author, the coordinator or the leader closes tasks.");
-          if (task.status !== "approved") throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
-          this.set(id, "done", { link: optional(input.link, "link") });
+          if (actor.role === "dev") throw new BoardError("The PR author, the coordinator or the leader closes tasks. Tick off your own steps with: tick S-3");
+          if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
+          if (task.status !== "approved" && actor.role !== "leader") {
+            if (actor.role === "pr" || task.created_by !== actor.name || task.owner === actor.name) {
+              throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
+            }
+            if (task.status === "claimed" || task.status === "blocked") throw new BoardError(`${task.owner} still works on ${name}. Reclaim it first.`);
+            if (!note) throw new BoardError("Say why it is done without a review: --note \"...\".");
+          }
+          this.set(id, "done", { link: webLink(input.link) ?? task.link });
           this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...coordinators()]);
           break;
         }
@@ -654,11 +854,44 @@ export class Board {
           this.tell(actor, id, `${name} is cancelled. ${note ?? ""}`, [task.owner ?? task.assignee]);
           break;
         default:
-          throw new BoardError("`action` is assign, claim, release, submit, approve, reject, done, reclaim or cancel.");
+          throw new BoardError("`action` is assign, claim, release, submit, approve, reject, pr, done, reclaim or cancel.");
       }
-      this.log(actor.name, `task.${String(input.action)}`, { id: name });
+      const detail = Object.entries({ note, branch: input.branch, commit: input.commit, link: input.link, to: input.to }).filter(([, value]) => value);
+      this.log(actor.name, `task.${String(input.action)}`, { id: name, ...Object.fromEntries(detail) });
       return this.showTask(id);
     });
+  }
+
+  /** The coordinator says when a goal is reached. Only the leader closes it. */
+  private moveGoal(actor: Actor, goal: TaskRow, action: unknown, note: string | null): void {
+    const name = taskRef(goal.id);
+    if (["done", "cancelled"].includes(goal.status)) throw new BoardError(`${name} is ${goal.status}.`);
+    const open = this.all<{ id: number }>("SELECT id FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", goal.id);
+    const finished = () => {
+      if (open.length) throw new BoardError(`These tasks of ${name} are not finished: ${open.map((t) => taskRef(t.id)).join(", ")}. Finish or cancel them first.`);
+    };
+    switch (action) {
+      case "submit":
+        this.lead(actor);
+        finished();
+        if (!note) throw new BoardError("Say what was reached and how you checked it: --note \"...\".");
+        this.set(goal.id, "submitted", { evidence: note });
+        return this.tell(actor, goal.id, `The goal ${name} looks reached. Please check and close it. ${note}`, ["leader"]);
+      case "done":
+      case "cancel":
+        if (actor.role !== "leader") throw new BoardError(`Only the leader closes a goal. Tell them it is ready: submit ${name} --note "..."`);
+        finished();
+        this.set(goal.id, action === "done" ? "done" : "cancelled");
+        return this.tell(actor, goal.id, `The goal ${name} is ${action === "done" ? "done" : "cancelled"}. ${note ?? ""}`, []);
+      case "reject":
+        this.leader(actor);
+        if (goal.status !== "submitted") throw new BoardError(`${name} is ${goal.status}, not submitted.`);
+        if (!note) throw new BoardError("Say what is still missing.");
+        this.set(goal.id, "open");
+        return this.tell(actor, goal.id, `The goal ${name} is not reached yet: ${note}`, []);
+      default:
+        throw new BoardError(`${name} is a goal. Split it into tasks: task "title" --goal ${name} --body "..."`);
+    }
   }
 
   /** Saves progress. The answer carries new messages, so an agent that saves cannot miss them. */
@@ -682,9 +915,157 @@ export class Board {
       this.set(id, blocker ? "blocked" : "claimed", { saved_at: this.now(), quiet_alert: 0 });
       this.run("UPDATE seats SET work_wakes = 0 WHERE name = ?", actor.name);
       if (blocker && task.status !== "blocked") this.tell(actor, id, `${taskRef(id)} is blocked: ${blocker}`, this.names("coordinator"));
-      this.log(actor.name, "task.saved", { id: taskRef(id) });
+      this.log(actor.name, "task.saved", { id: taskRef(id), done, next, ...(blocker ? { blocker } : {}) });
       return { saved: taskRef(id), messages: this.take(actor.name) };
     });
+  }
+
+  // ---- shared files ----
+
+  files(): { path: string; version: number; size: number; by: string; at: number }[] {
+    return this.fileRows().map((f) => ({ path: f.path, version: f.version, size: f.size, by: f.saved_by, at: f.saved_at }));
+  }
+  private fileRows(): FileRow[] {
+    return this.all<FileRow>(
+      `SELECT f.id, f.path, f.version, v.saved_by, v.saved_at, length(v.content) size
+         FROM files f JOIN file_versions v ON v.file_id = f.id AND v.version = f.version
+         WHERE f.deleted_at IS NULL ORDER BY f.path`,
+    );
+  }
+  private content(id: number, version: number): Buffer {
+    const row = this.get<{ content: Uint8Array }>("SELECT content FROM file_versions WHERE file_id = ? AND version = ?", id, version);
+    if (!row) throw new BoardError(`There is no version ${version}.`);
+    return Buffer.from(row.content);
+  }
+  private fileText(path: string): string {
+    const file = this.fileRows().find((f) => f.path === path);
+    return file ? this.content(file.id, file.version).toString("utf8") : "";
+  }
+  readFile(input: { path?: unknown; version?: unknown }) {
+    const path = cleanPath(input.path);
+    const file = this.fileRows().find((f) => f.path.toLowerCase() === path.toLowerCase());
+    if (!file) throw new BoardError(`There is no file ${path}.`);
+    const version = input.version === undefined ? file.version : Number(input.version);
+    return {
+      path: file.path,
+      version,
+      latest: file.version,
+      base64: this.content(file.id, version).toString("base64"),
+      versions: this.all<{ version: number; by: string; at: number }>(
+        "SELECT version, saved_by \"by\", saved_at \"at\" FROM file_versions WHERE file_id = ? ORDER BY version DESC LIMIT 50",
+        file.id,
+      ),
+    };
+  }
+  /** The leader and the coordinator write anywhere. An agent writes in its own folder and in that of a task it holds. */
+  private mayWrite(actor: Actor, path: string): void {
+    if (actor.role === "leader" || actor.role === "coordinator" || within(path, `agents/${actor.name}`)) return;
+    const task = /^tasks\/T-(\d{1,12})\//i.exec(path);
+    if (task && this.get("SELECT 1 FROM tasks WHERE id = ? AND owner = ?", Number(task[1]), actor.name)) return;
+    throw new BoardError(`You can write in agents/${actor.name}/ and in tasks/T-3/ of your own task. Ask the coordinator for other places.`);
+  }
+  private freePath(path: string, files: FileRow[]): void {
+    const clash = files.find((f) => within(f.path, path) || within(path, f.path));
+    if (clash) throw new BoardError(`${clash.path} is in the way.`);
+  }
+  /** `base` is the version that was edited, so nobody overwrites a change they have not seen. */
+  saveFile(actor: Actor, input: { path?: unknown; base64?: unknown; base?: unknown }) {
+    const path = cleanPath(String(input.path ?? "").replace(/^~\//, `agents/${actor.name}/`));
+    if (typeof input.base64 !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.base64)) throw new BoardError("`base64` must hold the file's bytes.");
+    const content = Buffer.from(input.base64, "base64");
+    if (content.length > MAX_FILE) throw new BoardError("The file is over 5 MB. Share it through Git or a link.");
+    this.mayWrite(actor, path);
+    return this.change(() => {
+      const files = this.fileRows();
+      const old = files.find((f) => f.path.toLowerCase() === path.toLowerCase());
+      if (old && input.base !== old.version) {
+        throw new BoardError(`${old.path} already exists, at version ${old.version} by ${old.saved_by}. Pull it, add your change to that version, and save again.`);
+      }
+      if (old && this.content(old.id, old.version).equals(content)) return { path: old.path, version: old.version };
+      if (!old) this.freePath(path, files);
+      const version = (old?.version ?? 0) + 1;
+      const id = old?.id ?? this.get<{ id: number }>("INSERT INTO files (path, version) VALUES (?, 1) RETURNING id", path)!.id;
+      this.run("INSERT INTO file_versions VALUES (?, ?, ?, ?, ?)", id, version, content, actor.name, this.now());
+      this.run("UPDATE files SET version = ? WHERE id = ?", version, id);
+      this.log(actor.name, "file.saved", { path: old?.path ?? path, version });
+      if (old && (old.path === RULES_FILE || old.path === PACKAGES_FILE)) {
+        const news = old.path === RULES_FILE ? "The rules for everyone changed" : "The list of packages changed";
+        this.store(actor, "#general", `${news}. Run: pull - and read ${old.path}.`, ["leader", ...this.seats().map((s) => s.name)]);
+      }
+      return { path: old?.path ?? path, version };
+    });
+  }
+  /** Renames a file or a whole folder. Tasks that use it keep it. */
+  moveFile(actor: Actor, input: { path?: unknown; to?: unknown }) {
+    const [path, to] = [cleanPath(input.path), cleanPath(input.to)];
+    return this.change(() => {
+      const files = this.fileRows();
+      const moving = files.filter((f) => within(f.path, path));
+      if (!moving.length) throw new BoardError(`There is no file or folder ${path}.`);
+      if (within(to, path) && to.toLowerCase() !== path.toLowerCase()) throw new BoardError("A folder cannot move into itself.");
+      this.freePath(to, files.filter((f) => !moving.includes(f)));
+      for (const file of moving) {
+        const next = cleanPath(to + file.path.slice(path.length));
+        this.mayWrite(actor, file.path);
+        this.mayWrite(actor, next);
+        this.run("UPDATE files SET path = ? WHERE id = ?", next, file.id);
+      }
+      const attached = this.all<{ task_id: number; path: string }>("SELECT * FROM attachments").filter((a) => within(a.path, path));
+      for (const a of attached) this.run("UPDATE OR REPLACE attachments SET path = ? WHERE task_id = ? AND path = ?", to + a.path.slice(path.length), a.task_id, a.path);
+      this.log(actor.name, "file.moved", { path, to });
+      return { path: to, files: moving.length };
+    });
+  }
+  deleteFile(actor: Actor, input: { path?: unknown }) {
+    const path = cleanPath(input.path);
+    return this.change(() => {
+      const gone = this.fileRows().filter((f) => within(f.path, path));
+      if (!gone.length) throw new BoardError(`There is no file or folder ${path}.`);
+      for (const file of gone) {
+        this.mayWrite(actor, file.path);
+        this.run("UPDATE files SET deleted_at = ? WHERE id = ?", this.now(), file.id);
+      }
+      for (const a of this.all<{ task_id: number; path: string }>("SELECT * FROM attachments")) {
+        if (within(a.path, path)) this.run("DELETE FROM attachments WHERE task_id = ? AND path = ?", a.task_id, a.path);
+      }
+      this.log(actor.name, "file.deleted", { path, files: gone.length });
+      return { deleted: gone.length };
+    });
+  }
+
+  private attached(id: number): string[] {
+    return this.all<{ path: string }>("SELECT path FROM attachments WHERE task_id = ? ORDER BY path", id).map((a) => a.path);
+  }
+  private attachTo(id: number, value: unknown): string {
+    const path = cleanPath(value);
+    if (!this.fileRows().some((f) => within(f.path, path))) throw new BoardError(`There is no file or folder ${path}.`);
+    this.run("INSERT OR IGNORE INTO attachments VALUES (?, ?)", id, path);
+    return path;
+  }
+  /** Gives a file or folder to a task. One set of files can serve many tasks. */
+  attach(actor: Actor, input: { id?: unknown; path?: unknown; remove?: unknown }) {
+    const id = ref(input.id, "T");
+    return this.change(() => {
+      const task = this.task(id);
+      if (task.owner !== actor.name) this.lead(actor);
+      const path = input.remove === true ? cleanPath(input.path) : this.attachTo(id, input.path);
+      if (input.remove === true) this.run("DELETE FROM attachments WHERE task_id = ? AND path = ?", id, path);
+      this.log(actor.name, input.remove === true ? "task.detached" : "task.attached", { id: taskRef(id), path });
+      return { task: taskRef(id), attached: this.attached(id) };
+    });
+  }
+  /** The files an agent needs: everyone's, and those of the task and its goal. Or one file or folder by path. */
+  pull(actor: Actor, input: { what?: unknown }) {
+    const what = String(input.what ?? "").trim();
+    let paths: string[];
+    if (what && !/^T-\d+$/i.test(what)) paths = [cleanPath(what)];
+    else {
+      const task = what ? this.task(ref(what, "T")) : this.current(actor.name);
+      paths = [EVERYONE, ...(task ? [`tasks/${taskRef(task.id)}`, ...this.attached(task.id)] : []), ...(task?.goal_id ? this.attached(task.goal_id) : [])];
+    }
+    const files = this.fileRows().filter((f) => paths.some((path) => within(f.path, path)));
+    if (!files.length && what) throw new BoardError(`There are no files for ${what}.`);
+    return { files: files.map((f) => ({ path: f.path, version: f.version, base64: this.content(f.id, f.version).toString("base64") })) };
   }
 
   // ---- alerts and waking ----

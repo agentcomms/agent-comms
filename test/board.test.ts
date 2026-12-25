@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Board, LEADER } from "../src/board.ts";
 import type { Actor } from "../src/board.ts";
-import { openDatabase } from "../src/db.ts";
+import { openDatabase, UPGRADES } from "../src/db.ts";
 import { overlaps } from "../src/paths.ts";
+import { checkout, parseTarget } from "../src/repo.ts";
 import type { ThreadState } from "../src/runner-t3.ts";
 import { wakeRound } from "../src/waker.ts";
 
@@ -95,7 +101,8 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   assert.throws(() => board.save(b, { id: "T-1", done: "x", next: "y" }), /not yours/);
   board.save(a, { id: "T-1", done: "all", next: "review" });
   assert.throws(() => go(a, "submit"), /how you checked/);
-  go(a, "submit", { commit: "abc", note: "12 tests pass" });
+  assert.throws(() => go(a, "submit", { commit: "abc", note: "12 tests pass" }), /which branch/);
+  go(a, "submit", { branch: "t-1-export", commit: "abc", note: "12 tests pass" });
   assert.throws(() => go(a, "approve", { note: "fine" }), /other than the author/);
   assert.throws(() => go(pr, "done"), /approved first/);
   go(b, "reject", { note: "empty file fails" });
@@ -105,8 +112,15 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   board.inbox(pr);
   go(b, "approve", { note: "ran the tests" });
   assert.equal(board.waiting("pr-1"), 1);
+  assert.match(board.inbox(pr).messages[0]!.text, /Branch t-1-export\. Commit def/);
   assert.throws(() => go(b, "done"), /PR author/);
-  assert.equal(go(pr, "done", { link: "https://example.test/1" }).status, "done");
+  assert.throws(() => go(pr, "pr", { link: "javascript:alert(1)" }), /https/);
+  assert.equal(go(pr, "pr", { link: "https://example.test/1" }).status, "approved");
+  const closed = go(pr, "done");
+  assert.deepEqual([closed.status, closed.link, closed.branch, closed.reviewer], ["done", "https://example.test/1", "t-1-export", "dev-b"]);
+  assert.deepEqual(board.taskLog({ id: "T-1" }).map((e) => e.kind.slice(5)).filter((k) => !["saved", "created", "assigned"].includes(k)), [
+    "claim", "submit", "reject", "submit", "approve", "pr", "done",
+  ]);
   assert.equal(go(b, "claim", {}, "T-2").owner, "dev-b");
 });
 
@@ -253,4 +267,162 @@ test("the open chat wakes an agent only when it is new and it has no work", asyn
   await wakeRound(board, t3, options);
   assert.equal(t3.sent.length, 1);
   assert.match(t3.sent[0]!, /open chat/);
+});
+
+test("a link names the branch the work goes into, and tasks take it from their goal", () => {
+  for (const [link, repo, branch] of [
+    ["https://github.com/me/game/tree/feature/cars", "https://github.com/me/game", "feature/cars"],
+    ["https://gitlab.com/a/b/game/-/tree/dev", "https://gitlab.com/a/b/game", "dev"],
+    ["https://github.com/me/game.git#dev", "https://github.com/me/game.git", "dev"],
+    ["https://github.com/me/game", "https://github.com/me/game", null],
+    ["git@github.com:me/game.git#dev", "git@github.com:me/game.git", "dev"],
+  ] as const) assert.deepEqual(parseTarget(link), { repo, branch }, link);
+  for (const link of ["ext::sh -c x", "--upload-pack=x", "http://x.test/a", "https://me:key@x.test/a", "file:///c/x", "https://x.test/a#-b", "https://x.test/a#a..b", "x"]) {
+    assert.throws(() => parseTarget(link), /./, link);
+  }
+  const { board, lead } = setup();
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", target: "https://github.com/me/game/tree/main" });
+  board.createTask(lead, { goal: "T-1", title: "Car", body: "x" });
+  board.createTask(lead, { goal: "T-1", title: "Site", body: "x", target: "https://github.com/me/site#dev" });
+  assert.deepEqual(board.showTask(2).target, { repo: "https://github.com/me/game", branch: "main" });
+  assert.equal(board.showTask(3).target!.branch, "dev");
+  assert.equal(board.editTask(lead, { id: "T-3", target: "" }).target!.branch, "main");
+});
+
+test("each agent gets its own checkout of the branch", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-comms-home-"));
+  const repo = join(home, "origin");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { stdio: "pipe" });
+  git("init", "-q", "-b", "team/cars", repo);
+  git("-C", repo, "commit", "-q", "--allow-empty", "-m", "start");
+  const target = { repo, branch: "team/cars" };
+  const first = await checkout(target, "dev-a", home);
+  assert.deepEqual([first.folder, first.already_there], [join(home, "src", "team-cars"), false]);
+  assert.equal((await checkout(target, "dev-a", home)).already_there, true);
+  assert.equal((await checkout(target, "dev-b", home)).folder, join(home, "src", "team-cars-dev-b"));
+  await assert.rejects(checkout({ repo, branch: "none" }, "dev-a", home), /git failed/);
+  rmSync(home, { recursive: true, force: true });
+});
+
+const bytes = (value: string) => Buffer.from(value).toString("base64");
+
+test("each level is closed by the one who set it", () => {
+  const { board, lead, a, b } = setup();
+  assert.throws(() => board.createTask(lead, { kind: "goal", title: "Game", body: "x" }), /Only the leader/);
+  board.createTask(LEADER, { kind: "goal", title: "Create a racing game", body: "x" });
+  assert.equal(board.waiting("lead"), 1);
+  assert.throws(() => board.update(a, { id: "T-1", action: "claim" }), /is a goal/);
+  board.createTask(lead, { goal: "T-1", title: "Create a car", body: "x", steps: ["add wheels"], assignee: "dev-a" });
+  board.update(a, { id: "T-2", action: "claim" });
+  const { step } = board.addStep(a, { id: "T-2", title: "add doors" });
+  assert.throws(() => board.addStep(b, { id: "T-2", title: "x" }), /Only the coordinator/);
+  assert.throws(() => board.tick(b, { id: step }), /Only the coordinator/);
+  board.save(a, { id: "T-2", done: "x", next: "y" });
+  board.tick(a, { id: step });
+  assert.throws(() => board.update(a, { id: "T-2", action: "submit", note: "ok" }), /S-1 add wheels/);
+  board.tick(a, { id: "S-1" });
+  board.update(a, { id: "T-2", action: "submit", note: "ok" });
+  assert.throws(() => board.tick(a, { id: step, done: false }), /submitted/);
+  assert.throws(() => board.update(lead, { id: "T-1", action: "submit", note: "all" }), /T-2/);
+  assert.throws(() => board.update(lead, { id: "T-2", action: "done" }), /without a review/);
+  assert.equal(board.update(lead, { id: "T-2", action: "done", note: "I read it" }).status, "done");
+  assert.throws(() => board.update(lead, { id: "T-1", action: "done" }), /Only the leader/);
+  assert.throws(() => board.update(lead, { id: "T-1", action: "cancel" }), /Only the leader/);
+  board.update(lead, { id: "T-1", action: "submit", note: "drives" });
+  assert.match(board.notifications()[0]!.text, /T-1 looks reached/);
+  board.update(LEADER, { id: "T-1", action: "reject", note: "no sound" });
+  assert.equal(board.update(LEADER, { id: "T-1", action: "done" }).status, "done");
+  assert.throws(() => board.createTask(lead, { goal: "T-1", title: "x", body: "x" }), /goal T-1 is done/);
+});
+
+test("the coordinator cannot close its own unreviewed work or that of the leader", () => {
+  const { board, lead } = setup();
+  board.createTask(lead, { title: "own", body: "x" });
+  board.createTask(LEADER, { title: "his", body: "x" });
+  board.update(lead, { id: "T-1", action: "claim" });
+  board.save(lead, { id: "T-1", done: "x", next: "y" });
+  board.update(lead, { id: "T-1", action: "submit", note: "ok" });
+  assert.throws(() => board.update(lead, { id: "T-1", action: "done", note: "ok" }), /approved first/);
+  assert.throws(() => board.update(lead, { id: "T-2", action: "done", note: "ok" }), /approved first/);
+});
+
+test("a task can be edited, but not into a circle or onto other work", () => {
+  const { board, lead, a, b } = setup();
+  board.createTask(lead, { title: "one", body: "x", paths: ["src/a"] });
+  board.createTask(lead, { title: "two", body: "x", paths: ["src/b"], depends_on: ["T-1"] });
+  board.createTask(lead, { title: "three", body: "x", paths: ["src/c"] });
+  assert.throws(() => board.editTask(lead, { id: "T-1", depends_on: ["T-2"] }), /wait for each other/);
+  assert.throws(() => board.editTask(a, { id: "T-1", title: "x" }), /Only the coordinator/);
+  board.update(a, { id: "T-1", action: "claim" });
+  board.update(b, { id: "T-3", action: "claim" });
+  assert.throws(() => board.editTask(lead, { id: "T-3", paths: ["src/a/x.ts"] }), /T-1 \(dev-a\)/);
+  const edited = board.editTask(lead, { id: "T-1", title: "new", checks: "tests pass" });
+  assert.deepEqual([edited.title, edited.body, edited.checks, edited.status], ["new", "x", "tests pass", "claimed"]);
+  assert.match(board.inbox(a).messages.at(-1)!.text, /Read it again/);
+});
+
+test("shared files have a place, a history and an owner", () => {
+  const { board, lead, a, b } = setup();
+  const save = (who: Actor, path: string, value: string, base?: number) => board.saveFile(who, { path, base64: bytes(value), base });
+  for (const path of ["../x", "a/../b", "/", "a//b", "c:/x", "nul.txt", "a/b.", "x".repeat(101)]) {
+    assert.throws(() => save(LEADER, path, "x"), /Use a path/, path);
+  }
+  save(lead, "design/colours.md", "red");
+  assert.throws(() => save(a, "design/colours.md", "blue", 1), /You can write in agents\/dev-a/);
+  assert.throws(() => save(a, "everyone/bin/tool", "x"), /You can write/);
+  assert.equal(save(a, "~/notes.md", "hi").path, "agents/dev-a/notes.md");
+  assert.throws(() => save(b, "agents/dev-a/notes.md", "x", 1), /You can write/);
+  assert.throws(() => save(lead, "design/colours.md", "blue"), /already exists/);
+  assert.throws(() => save(lead, "design/colours.md/x", "blue"), /in the way/);
+  assert.equal(save(LEADER, "Design/Colours.md", "blue", 1).version, 2);
+  assert.throws(() => save(lead, "design/colours.md", "green", 1), /version 2 by leader/);
+  assert.equal(board.readFile({ path: "design/colours.md", version: 1 }).base64, bytes("red"));
+  board.inbox(a);
+  save(lead, "everyone/AGENTS.md", "Never push to main.", 1);
+  assert.equal(board.briefing("dev-a").rules_for_everyone, "Never push to main.");
+  assert.match(board.inbox(a).messages[0]!.text, /rules for everyone changed/);
+});
+
+test("a folder serves many tasks, and stays attached when it moves", () => {
+  const { board, lead, a } = setup();
+  const put = (path: string) => board.saveFile(lead, { path, base64: bytes(path) });
+  put("art/car.txt");
+  put("art/road.txt");
+  put("goal.txt");
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", attach: ["goal.txt"] });
+  board.createTask(lead, { goal: "T-1", title: "Car", body: "x", attach: ["art"] });
+  board.createTask(lead, { title: "Road", body: "x", attach: ["art/road.txt"] });
+  assert.throws(() => board.attach(a, { id: "T-2", path: "goal.txt" }), /Only the coordinator/);
+  assert.throws(() => board.attach(lead, { id: "T-2", path: "nothing" }), /no file/);
+  board.moveFile(LEADER, { path: "art", to: "assets/art" });
+  assert.throws(() => board.moveFile(LEADER, { path: "assets", to: "assets/x" }), /into itself/);
+  assert.throws(() => board.moveFile(a, { path: "goal.txt", to: "agents/dev-a/goal.txt" }), /You can write/);
+  const names = (what?: string) => board.pull(a, { what }).files.map((f) => f.path);
+  const always = ["everyone/AGENTS.md", "everyone/packages.md"];
+  assert.deepEqual(names(), always);
+  assert.deepEqual(names("T-2"), ["assets/art/car.txt", "assets/art/road.txt", ...always, "goal.txt"]);
+  assert.deepEqual(names("T-3"), ["assets/art/road.txt", ...always]);
+  board.update(a, { id: "T-3", action: "claim" });
+  board.saveFile(a, { path: "tasks/T-3/result.txt", base64: bytes("x") });
+  assert.throws(() => board.saveFile(a, { path: "tasks/T-2/result.txt", base64: bytes("x") }), /You can write/);
+  assert.ok(names().includes("tasks/T-3/result.txt"));
+  board.deleteFile(LEADER, { path: "assets" });
+  assert.deepEqual(board.showTask(2).attached, []);
+});
+
+test("a database from before goals and files is upgraded and keeps its data", () => {
+  const folder = mkdtempSync(join(tmpdir(), "agent-comms-db-"));
+  const file = join(folder, "board.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(UPGRADES[0]!);
+  old.exec(`PRAGMA user_version = 1;
+    INSERT INTO tasks (title, body, created_by, created_at, updated_at) VALUES ('Old', 'x', 'leader', 1, 1)`);
+  old.close();
+  for (let round = 0; round < 2; round++) {
+    const db = openDatabase(file);
+    const board = new Board(db);
+    assert.deepEqual([board.showTask(1).title, board.showTask(1).kind, board.files().length], ["Old", "task", 2]);
+    db.close();
+  }
+  rmSync(folder, { recursive: true, force: true });
 });

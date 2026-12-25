@@ -1,0 +1,127 @@
+// Small helpers. Text from agents is only ever set as text, never as HTML.
+export const $ = (id) => document.getElementById(id);
+
+const present = (child) => child !== null && child !== undefined && child !== false && child !== "";
+export function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined) continue;
+    if (key.startsWith("aria-") || key.startsWith("data-") || key === "popovertarget") node.setAttribute(key, value);
+    else node[key] = value;
+  }
+  node.append(...children.flat().filter(present));
+  return node;
+}
+const ICONS = {
+  bell: "M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0",
+  grow: "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7",
+  shrink: "M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7",
+  window: "M14 4h6v6M20 4 11 13M18 14v6H4V6h6",
+  close: "M6 6l12 12M18 6 6 18",
+};
+export function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+let quiet;
+export function say(message = "") {
+  // An open dialog covers the page, so the message goes inside it.
+  const holder = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
+  if ($("status").parentNode !== holder) holder.append($("status"));
+  $("status").textContent = message;
+  clearTimeout(quiet);
+  if (message) quiet = setTimeout(say, 7000);
+}
+export async function call(action, input = {}) {
+  const response = await fetch(`/leader/${action}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  }).catch(() => { throw new Error("The board is not running. Double-click \"Start board\" to start it."); });
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error);
+  return answer;
+}
+/** Runs a button's work and shows a failure instead of hiding it. */
+export const act = (work) => async (event) => {
+  event?.preventDefault?.();
+  say();
+  try {
+    await work(event);
+  } catch (error) {
+    say(error.message);
+  }
+};
+
+/** A field that remembers its saved value, so a redraw knows whether it was edited. */
+export function field(tag, id, value = "", props = {}) {
+  const node = el(tag, { id, value, ...props });
+  node.dataset.original = node.value;
+  return node;
+}
+export function clear(...ids) {
+  for (const id of ids) $(id).value = $(id).dataset.original;
+}
+const fieldsIn = (root) => [...root.querySelectorAll("input[id]:not([type=file]):not([type=checkbox]), textarea[id], select[id]")];
+export const edited = (root) => fieldsIn(root).some((f) => f.value !== f.dataset.original);
+
+/** Redraws a part of the page, but keeps what is typed, unfolded, focused and scrolled in it. */
+export function redraw(root, subject, build) {
+  const same = root.dataset.subject === subject;
+  const old = new Map(fieldsIn(root).map((f) => [f.id, f]));
+  const folds = new Map([...root.querySelectorAll("details[id]")].map((d) => [d.id, d.open]));
+  const active = root.contains(document.activeElement) ? document.activeElement : null;
+  const cursor = active && [active.selectionStart, active.selectionEnd];
+  const scrolls = new Map([...root.querySelectorAll("[data-scroll]")].map((s) => [s.dataset.scroll, {
+    top: s.scrollTop, left: s.scrollLeft, end: s.scrollHeight - s.scrollTop - s.clientHeight < 60,
+  }]));
+  root.replaceChildren(...build().flat().filter(present));
+  root.dataset.subject = subject;
+  for (const f of fieldsIn(root)) {
+    const before = old.get(f.id);
+    if (before && before.value !== before.dataset.original) f.value = before.value;
+  }
+  for (const d of root.querySelectorAll("details[id]")) if (folds.has(d.id)) d.open = folds.get(d.id);
+  if (active?.id && $(active.id)) {
+    $(active.id).focus({ preventScroll: true });
+    if (typeof cursor[0] === "number") $(active.id).setSelectionRange?.(...cursor);
+  }
+  for (const s of root.querySelectorAll("[data-scroll]")) {
+    const was = scrolls.get(s.dataset.scroll);
+    const follow = s.classList.contains("messages") && (!same || !was || was.end);
+    if (follow) s.scrollTop = s.scrollHeight;
+    else if (was && (same || s.classList.contains("list"))) Object.assign(s, { scrollTop: was.top, scrollLeft: was.left });
+  }
+}
+
+export function select(id, values, labels = {}, chosen = values[0]) {
+  const node = el("select", { id }, ...values.map((v) => el("option", { value: v, textContent: labels[v] ?? v })));
+  node.value = chosen ?? "";
+  node.dataset.original = node.value;
+  return node;
+}
+export function dialog(className, ...children) {
+  const node = el("dialog", { className, onclose: () => { document.body.append($("status")); node.remove(); } }, ...children);
+  document.body.append(node);
+  node.showModal();
+  return node;
+}
+export const time = (value) => {
+  const date = new Date(value);
+  const today = date.toDateString() === new Date().toDateString();
+  return date.toLocaleString([], today ? { timeStyle: "short" } : { dateStyle: "short", timeStyle: "short" });
+};
+export const base64 = (blob) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+  reader.onerror = () => reject(new Error("This file could not be read."));
+  reader.readAsDataURL(blob);
+});
+export const bytes = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
