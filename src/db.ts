@@ -265,6 +265,12 @@ CREATE TABLE project_texts (
 ) STRICT;
 INSERT INTO project_texts SELECT id, 1, about, 'leader', unixepoch() * 1000 FROM projects WHERE about <> '';
 `,
+  `
+-- Who says that a task cannot go on, and why. The agent, the coordinator or the leader can, also before anyone works on it.
+ALTER TABLE tasks ADD COLUMN blocked_by TEXT;
+ALTER TABLE tasks ADD COLUMN blocked_why TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET blocked_by = owner, blocked_why = coalesce((SELECT blocker FROM checkpoints WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), '') WHERE status = 'blocked';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

@@ -715,6 +715,33 @@ test("a task gets its repository, background and files from its project", () => 
   assert.equal(board.showTask(2).target!.repo, "https://github.com/me/new");
   assert.throws(() => board.saveProject(LEADER, { id: "P-1", closed: true }), /open goals/);
 });
+test("the agent, the coordinator and the leader can block a task, and say why", () => {
+  const { board, enter, lead, a } = setup();
+  const b = enter("dev-z");
+  const first = board.createTask(lead, { title: "Car", body: "b", assignee: "dev-a" }).id;
+  const run = (actor: Parameters<Board["update"]>[0], action: string, note?: string) => board.update(actor, { id: first, action, note });
+  assert.throws(() => run(lead, "block"), /why/);
+  assert.throws(() => run(b, "block", "No"), /coordinator/);
+  run(lead, "block", "No wheels yet");
+  assert.deepEqual(board.showTask(1).blocked, { by: "lead", why: "No wheels yet" });
+  assert.match(JSON.stringify(board.notifications()), /No wheels yet/);
+  assert.equal(board.ready("dev-a"), undefined);
+  assert.throws(() => run(a, "claim"), /lead blocked it: No wheels yet/);
+  assert.throws(() => run(a, "unblock"), /coordinator/);
+  run(LEADER, "unblock");
+  run(a, "claim");
+  run(a, "block", "No key");
+  assert.deepEqual([board.showTask(1).status, board.showTask(1).blocked!.by], ["blocked", "dev-a"]);
+  board.save(a, { id: first, done: "x", next: "y" });
+  assert.deepEqual([board.showTask(1).status, board.showTask(1).blocked], ["claimed", null]);
+  run(lead, "block", "Wait");
+  board.save(a, { id: first, done: "x", next: "y" });
+  assert.deepEqual([board.showTask(1).status, board.showTask(1).blocked!.by], ["blocked", "lead"]);
+  assert.throws(() => run(a, "submit", "ok"), /lead blocked/);
+  run(lead, "unblock");
+  run(a, "submit", "ok");
+  assert.equal(board.showTask(1).status, "submitted");
+});
 test("a renamed agent keeps its login, work, conversations and files", () => {
   const { board, lead, a } = setup();
   const task = board.createTask(lead, { title: "Car", body: "b", assignee: "dev-a" });

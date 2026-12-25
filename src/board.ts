@@ -43,6 +43,8 @@ type ProjectRow = {
 };
 type TaskStatus = "open" | "claimed" | "blocked" | "submitted" | "approved" | "done" | "cancelled";
 type TaskRow = {
+  blocked_by: string | null;
+  blocked_why: string;
   id: number;
   kind: "goal" | "task";
   goal_id: number | null;
@@ -96,6 +98,8 @@ type MessageRow = {
 };
 
 const NAME = /^[a-z][a-z0-9-]{0,30}$/;
+/** What a task looks like that nobody blocks. */
+const FREE = { blocked_by: null, blocked_why: "" };
 const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const taskRef = (id: number) => `T-${id}`;
@@ -398,6 +402,7 @@ export class Board {
       const coordinators = this.bosses(name);
       const held = this.all<TaskRow>("SELECT * FROM tasks WHERE owner = ? AND status IN ('claimed', 'blocked')", name);
       for (const task of held) this.set(task.id, "open", { owner: null, assignee: null });
+      this.run("UPDATE tasks SET blocked_by = NULL, blocked_why = '' WHERE blocked_by = ?", name);
       this.run("UPDATE tasks SET assignee = NULL WHERE assignee = ?", name);
       this.run("UPDATE tasks SET owner = NULL WHERE owner = ?", name);
       this.run("UPDATE seats SET reports_to = ? WHERE reports_to = ?", boss, name);
@@ -437,7 +442,7 @@ export class Board {
       this.run("PRAGMA defer_foreign_keys = ON");
       this.run("UPDATE seats SET name = ? WHERE name = ?", to, name);
       const places: [string, string[]][] = [
-        ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by"]], ["steps", ["created_by", "done_by"]],
+        ["seats", ["reports_to"]], ["messages", ["sender"]], ["inbox", ["recipient"]], ["tasks", ["assignee", "owner", "reviewer", "created_by", "blocked_by"]], ["steps", ["created_by", "done_by"]],
         ["checkpoints", ["seat"]], ["events", ["actor"]], ["file_versions", ["saved_by"]], ["project_texts", ["saved_by"]], ["output", ["seat"]],
       ];
       for (const [table, columns] of places) for (const column of columns) this.run(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, to, name);
@@ -1363,6 +1368,7 @@ export class Board {
       own_upstream: task.upstream_repo !== null,
       branch: task.branch,
       status: task.status,
+      blocked: task.blocked_by ? { by: task.blocked_by, why: task.blocked_why } : null,
       assignee: task.assignee,
       owner: task.owner,
       paths: JSON.parse(task.paths) as string[],
@@ -1569,6 +1575,7 @@ export class Board {
       .map((id) => this.task(id))
       .filter((t) => t.status !== "done")
       .map((t) => `${taskRef(t.id)} must be done first (it is ${t.status})`);
+    if (task.blocked_by) found.unshift(`${task.blocked_by} blocked it: ${task.blocked_why}`);
     return task.allow_overlap ? found : [...found, ...this.overlapping(task)];
   }
   private overlapping(task: TaskRow): string[] {
@@ -1636,7 +1643,26 @@ export class Board {
           this.set(id, "open", { owner: null, assignee: null });
           this.tell(actor, id, `${actor.name} released ${name}. ${note ?? ""}`, coordinators());
           break;
+        case "block": {
+          const mine = actor.name === (task.owner ?? task.assignee) || (actor.role === "pr" && task.status === "approved");
+          if (!mine) this.mustLeadTask(actor, task);
+          if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
+          if (!note) throw new BoardError("Write in the note why it is blocked.");
+          if (task.blocked_by && task.blocked_by !== actor.name && mine) throw new BoardError(`${task.blocked_by} already blocked ${name}: ${task.blocked_why}`);
+          this.set(id, task.status === "claimed" ? "blocked" : task.status, { blocked_by: actor.name, blocked_why: note });
+          const stop = task.owner && task.owner !== actor.name && ["claimed", "blocked"].includes(task.status) ? ` @${task.owner}: save your progress and stop work on it.` : "";
+          // The coordinator hears it from an agent, and the leader from the coordinator.
+          this.tell(actor, id, `${name} is blocked: ${note}${stop}`, [task.owner ?? task.assignee, ...coordinators(), ...(actor.role === "coordinator" ? ["leader"] : [])]);
+          break;
+        }
+        case "unblock":
+          if (!task.blocked_by) throw new BoardError(`${name} is not blocked.`);
+          if (task.blocked_by !== actor.name) this.mustLeadTask(actor, task);
+          this.set(id, task.status === "blocked" ? "claimed" : task.status, { ...FREE, claimed_at: this.now(), quiet_alert: 0 });
+          this.tell(actor, id, `${name} can go on. ${note ?? ""}`, [task.owner ?? task.assignee, ...coordinators()]);
+          break;
         case "submit": {
+          if (task.blocked_by && task.blocked_by !== actor.name) throw new BoardError(`${task.blocked_by} blocked ${name}: ${task.blocked_why}. Ask them to unblock it first.`);
           const own = this.mine(actor, id, ["claimed", "blocked"]);
           this.savedSinceClaim(own);
           if (!note) throw new BoardError("Say how you checked it: --note \"tests run and their result\".");
@@ -1644,7 +1670,7 @@ export class Board {
           if (input.commit && !branch) throw new BoardError("Say which branch holds the commit: --branch NAME.");
           const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
-          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: note, reviewer: null });
+          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: note, reviewer: null, ...FREE });
           this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}`, coordinators());
           break;
         }
@@ -1685,24 +1711,25 @@ export class Board {
             if (task.status === "claimed" || task.status === "blocked") throw new BoardError(`${task.owner} still works on ${name}. Reclaim it first.`);
             if (!note) throw new BoardError("Say why it is done without a review: --note \"...\".");
           }
-          this.set(id, "done", { link: webLink(input.link) ?? task.link });
+          this.set(id, "done", { link: webLink(input.link) ?? task.link, ...FREE });
           this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...coordinators()]);
           break;
         }
         case "reclaim":
           this.mustLeadTask(actor, task);
           if (!task.owner || ["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
-          this.set(id, "open", { owner: null, assignee: null });
+          // What stopped one agent need not stop the next. A block by someone else stays.
+          this.set(id, "open", { owner: null, assignee: null, ...(task.blocked_by === task.owner ? FREE : {}) });
           this.tell(actor, id, `${name} was taken back from @${task.owner}. Stop work on it. ${note ?? ""}`, [task.owner]);
           break;
         case "cancel":
           this.mustLeadTask(actor, task);
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
-          this.set(id, "cancelled");
+          this.set(id, "cancelled", FREE);
           this.tell(actor, id, `${name} is cancelled. ${note ?? ""}`, [task.owner ?? task.assignee]);
           break;
         default:
-          throw new BoardError("`action` is assign, claim, release, submit, approve, reject, pr, done, reclaim or cancel.");
+          throw new BoardError("`action` is assign, claim, release, block, unblock, submit, approve, reject, pr, done, reclaim or cancel.");
       }
       const detail = Object.entries({ note, branch: input.branch, commit: input.commit, link: input.link, to: input.to }).filter(([, value]) => value);
       this.log(actor.name, `task.${String(input.action)}`, { id: name, ...Object.fromEntries(detail) });
@@ -1761,7 +1788,10 @@ export class Board {
         optional(input.commit, "commit"),
         this.now(),
       );
-      this.set(id, blocker ? "blocked" : "claimed", {
+      // Its own block ends when it saves without one. One by somebody else stays.
+      const others = task.blocked_by && task.blocked_by !== actor.name;
+      this.set(id, blocker || others ? "blocked" : "claimed", {
+        ...(others ? {} : blocker ? { blocked_by: actor.name, blocked_why: blocker } : FREE),
         saved_at: this.now(),
         quiet_alert: 0,
         ...(input.branch ? { branch: branchName(String(input.branch)) } : {}),

@@ -368,10 +368,12 @@ function message(m, first) {
 const COLUMNS = {
   open: "To do", claimed: "In progress", submitted: "In review", approved: "Ready for PR", pr: "PR open", done: "Done",
 };
+/** The tasks that must be done before this one can start. */
+const waitsFor = (t) => (t.status === "open" ? t.depends_on.filter((id) => taskOf(id)?.status !== "done") : []);
 const column = (t) => (t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
 const statusName = (t) => (t.kind === "goal"
   ? { open: "Being worked on", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
-  : t.status === "blocked" ? "Blocked" : COLUMNS[column(t)] ?? "Cancelled");
+  : t.blocked ? "Blocked" : COLUMNS[column(t)] ?? "Cancelled");
 const closed = (t) => ["done", "cancelled"].includes(t.status);
 const goals = () => state.tasks.filter((t) => t.kind === "goal").reverse();
 const inGoal = (id) => state.tasks.filter((t) => t.goal === id && t.status !== "cancelled");
@@ -481,7 +483,9 @@ function card(t) {
   const ticked = t.steps.filter((s) => s.done).length;
   return el("button", { className: "card", onclick: () => showTask(t.id) },
     el("span", { textContent: t.title }),
-    t.status === "blocked" ? el("span", { className: "tag bad", textContent: "Blocked" }) : null,
+    t.blocked ? el("span", { className: "tag bad", textContent: "Blocked" }) : null,
+    t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${t.blocked.why}` }) : null,
+    !t.blocked && waitsFor(t).length ? el("span", { className: "muted", textContent: `Waits for ${waitsFor(t).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
     el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody yet"}`),
     t.project && !projectOf(board.filter) && state.projects.length > 1 ? el("span", { className: "muted", textContent: t.project.name }) : null);
@@ -512,7 +516,7 @@ function flow() {
   const rows = state.tasks.filter((t) => t.kind === "task" && t.branch && t.status !== "cancelled");
   const turn = (t) => {
     const pr = state.seats.find((s) => s.role === "pr")?.name ?? "the coordinator";
-    return { open: "Waits for someone to take it", claimed: `${t.owner} works on it`, blocked: `${t.owner} is blocked`, submitted: "Waits for a review", approved: `${pr} opens the pull request`, pr: `${pr} merges it`, done: "Merged" }[t.status === "blocked" ? "blocked" : column(t)];
+    return { open: "Waits for someone to take it", claimed: `${t.owner} works on it`, blocked: `${t.owner} is blocked`, submitted: "Waits for a review", approved: `${pr} opens the pull request`, pr: `${pr} merges it`, done: "Merged" }[t.status === "blocked" ? "blocked" : column(t)] + (t.blocked && t.status !== "blocked" ? ", blocked" : "");
   };
   return [heading("Branches and PRs", "Each branch, where it goes, and whose move it is"),
     rows.length ? el("div", { className: "body", "data-scroll": "flow" }, el("table", {},
@@ -611,7 +615,7 @@ function drawTask() {
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
   created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", step_done: "ticked off",
-  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", cancel: "cancelled it",
+  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "cancelled it",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
 function taskParts(t) {
@@ -643,7 +647,8 @@ function taskParts(t) {
         isClosed ? null : el("button", { textContent: "Edit", onclick: () => editTask(t.kind, t) }),
         el("button", { className: "tool", "aria-label": "Close", onclick: () => openTask.node.close() }, icon("close")))),
     goal || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
-      el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.status === "blocked" ? "now blocked" : "now") : "", textContent: index === at && t.status === "blocked" ? "Blocked" : TRACK[key] }))),
+      el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? "Blocked" : TRACK[key] }))),
+    t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" }, el("strong", { textContent: `Blocked by ${t.blocked.by === "leader" ? "you" : t.blocked.by}` }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : null,
     el("div", { className: "task-body" },
       el("div", { className: "stack" },
         part("What to do", text(t.body)),
@@ -654,7 +659,7 @@ function taskParts(t) {
             el("input", { type: "checkbox", checked: s.done, disabled: !canStep, onchange: (event) => change("tick", { id: s.id, done: event.target.checked })() }), el("span", { textContent: s.title }), el("span", { className: "muted", textContent: you(s.by) }))),
           canStep ? el("form", { className: "row nowrap", onsubmit: act(async () => { await call("step", { id: t.id, title: $("t-step").value }); clear("t-step"); await refresh(); }) },
             field("input", "t-step", "", { required: true, placeholder: "Add a step", "aria-label": "New step" }), el("button", { textContent: "Add" })) : t.steps.length ? null : el("p", { className: "muted", textContent: "None" })),
-        save && !isClosed ? part(`Last save, ${time(save.at)}`, text(`Done: ${save.done}\nNext: ${save.next}${save.blocker ? `\nBlocked: ${save.blocker}` : ""}`)) : null,
+        save && !isClosed ? part(`Last save, ${time(save.at)}`, text(`Done: ${save.done}\nNext: ${save.next}`)) : null,
         t.evidence ? part("How it was checked", text(t.evidence)) : null,
         part("History", el("ul", { className: "history" }, ...openTask.log.map((e) => el("li", {},
           el("span", { className: "muted", textContent: time(e.at) }), " ", el("strong", { textContent: you(e.actor) }), ` ${WORDS[e.kind.slice(5)] ?? e.kind} `,
@@ -687,6 +692,11 @@ function taskParts(t) {
         t.status === "submitted" && !goal ? move("approve", "Approve", true) : null,
         t.status === "submitted" || (t.status === "approved" && !goal) ? move("reject", goal ? "Not there yet" : "Ask for changes") : null,
         !goal && !isClosed ? move("done", "Mark done") : null,
+        !goal && !isClosed && !t.blocked ? el("button", { textContent: "Block", title: "It cannot go on. Write the reason in the note", onclick: (event) => {
+          if ($("t-note").value.trim()) return change("task_update", { id: t.id, action: "block", note: $("t-note").value })(event).then(() => clear("t-note"));
+          $("t-note").placeholder = "Why is it blocked? Write it here, then press Block again";
+          $("t-note").focus();
+        } }) : null,
         t.owner && !isClosed ? move("reclaim", "Take back") : null,
         el("button", { textContent: "Discuss", onclick: (event) => { openTask.node.close(); openPlace(`task:${t.id.slice(2)}`)(event); } }),
         isClosed ? null : move("cancel", goal ? "Cancel goal" : "Cancel task"))),

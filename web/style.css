@@ -167,6 +167,10 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .message > .reply { position: absolute; right: 8px; top: 2px; padding: 2px 10px; background: var(--raised); border-color: var(--line); opacity: 0; font-size: 13px; }
 .message:hover > .reply, .message > .reply:focus-visible { opacity: 1; }
 .tag { justify-self: start; padding: 0 7px; border-radius: 6px; background: var(--bad-soft); font-size: 12px; font-weight: 600; }
+.card .why { font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.stopped { display: flex; align-items: center; gap: 16px; margin: 0 20px 14px; padding: 10px 14px; border-radius: 8px; background: var(--bad-soft); }
+.stopped .grow { flex: 1; min-width: 0; }
+.stopped p { margin: 2px 0 0; overflow-wrap: anywhere; }
 .avatar { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; font-size: 13px; font-weight: 700; color: #fff; }
 .a0 { background: #3f6fb0; } .a1 { background: #8a5aa8; } .a2 { background: #2f7f78; }
 .a3 { background: #b0533f; } .a4 { background: #5b7a34; } .a5 { background: #a3487a; }

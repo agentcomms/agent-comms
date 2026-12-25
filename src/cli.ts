@@ -24,6 +24,8 @@ const HELP = `Agents:
   tick S-4 [--undo]         tick a step off, or open it again
   submit T-3 --note "how you checked it" [--branch NAME --commit ID]
   release T-3 [--note "..."]
+  block T-3 --note "why"    it cannot go on; everyone sees it on the board, and nobody can start it
+  unblock T-3 [--note "..."]
   approve|reject T-3 --note "..."
 Shared files:
   files                     list them
@@ -186,6 +188,8 @@ async function run(): Promise<unknown> {
     case "claim":
     case "submit":
     case "release":
+    case "block":
+    case "unblock":
     case "approve":
     case "reject":
     case "pr":
