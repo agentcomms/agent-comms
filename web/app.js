@@ -680,7 +680,7 @@ const message = (m, first) => said(m.from, { id: m.id, first },
 // ---- kanban ----
 
 const COLUMNS = {
-  open: "To do", claimed: "In progress", submitted: "In review", approved: "Ready for PR", pr: "PR open", done: "Done",
+  open: "To do", claimed: "In progress", submitted: "In review", approved: "Approved", pr: "PR open", done: "Done",
 };
 /** The tasks that must be done before this one can start. */
 const waitsFor = (t) => (closed(t) ? [] : [...(t.status === "open" ? t.depends_on.filter((id) => taskOf(id)?.status !== "done") : []), ...(t.needs ?? []).filter((n) => !n.met).map((n) => n.title)]);
@@ -867,7 +867,7 @@ function flow() {
   const rows = state.tasks.filter((t) => t.kind === "task" && t.branch && t.status !== "cancelled");
   const turn = (t) => {
     const pr = state.seats.find((s) => s.role === "pr")?.name ?? "the coordinator";
-    return { open: "Waits for someone to take it", claimed: `${t.owner} works on it`, blocked: `${t.owner} is blocked`, submitted: "Waits for a review", approved: `${pr} opens the pull request`, pr: `${pr} merges it`, done: "Merged" }[t.status === "blocked" ? "blocked" : column(t)] + (t.blocked && t.status !== "blocked" ? ", blocked" : "");
+    return { open: "Waits for someone to take it", claimed: `${t.owner} works on it`, blocked: `${t.owner} is blocked`, submitted: `${pr} reviews it`, approved: `${pr} opens the pull request`, pr: `${pr} merges it`, done: "Merged" }[t.status === "blocked" ? "blocked" : column(t)] + (t.blocked && t.status !== "blocked" ? ", blocked" : "");
   };
   return [heading("Branches and PRs", "Each branch, where it goes, and whose move it is"),
     rows.length ? el("div", { className: "body", "data-scroll": "flow" }, el("table", {},
@@ -1174,7 +1174,7 @@ const PROJECT = ["What the team is working on", "The project, the goal, and file
 const MAY = {
   coordinator: "Can direct a team: add members, give out tasks and close them",
   dev: "Can take tasks and hand in work",
-  pr: "Can take tasks, open pull requests and close merged tasks",
+  pr: "Can check handed-in work, merge it or send it back",
 };
 const RULES = "everyone/AGENTS.md";
 const PACKAGES = "everyone/packages.md";
@@ -1946,15 +1946,15 @@ function githubGuide() {
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "Coordinator", "Fine-grained, **Public repositories**. It only reads, so it needs no permissions. For a private repository: only that one, with **Contents: Read-only**"),
-      row("td", "PR author, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
-      row("td", "PR author, fork and original in one organization", "Fine-grained, both repositories. **Contents** and **Pull requests: Read and write**"),
-      row("td", "PR author, original belongs to someone else", "Classic. A fine-grained key does not work there"),
-      row("td", "PR author, creates new repositories", "Classic with **repo** ticked. Or fine-grained with **All repositories**, and **Administration**, **Contents** and **Pull requests: Read and write**")))),
+      row("td", "Reviewer, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
+      row("td", "Reviewer, fork and original in one organization", "Fine-grained, both repositories. **Contents** and **Pull requests: Read and write**"),
+      row("td", "Reviewer, original belongs to someone else", "Classic. A fine-grained key does not work there"),
+      row("td", "Reviewer, creates new repositories", "Classic with **repo** ticked. Or fine-grained with **All repositories**, and **Administration**, **Contents** and **Pull requests: Read and write**")))),
     part("Make a fine-grained key", steps(
       "On GitHub, click your picture, then **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**.",
       "Click **Generate new token**. Give it a name and an end date.",
       "Under **Repository access**, choose **Only select repositories** and pick the repository. With \"Public repositories\" the key cannot write.",
-      "Under **Permissions**, click **Add permissions** and tick **Contents**. For the PR author, also tick **Pull requests**.",
+      "Under **Permissions**, click **Add permissions** and tick **Contents**. For the reviewer, also tick **Pull requests**.",
       "On each of those lines, change **Access: Read-only** to **Read and write**.",
       "Click **Generate token** and copy it. GitHub shows it only once. Then press **Add key** on the Keys page and paste it."),
       web("https://github.com/settings/personal-access-tokens/new", "Open this page on GitHub")),

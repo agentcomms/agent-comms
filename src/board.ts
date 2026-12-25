@@ -353,7 +353,7 @@ export class Board {
     if (this.names("coordinator").includes(task.created_by)) found.add(task.created_by);
     return [...found];
   }
-  /** The PR authors of the nearest team that has one. */
+  /** The reviewers of the nearest team that has one. */
   private prFor(name: string | null): string[] {
     for (let boss = name && this.seat(name).reports_to; boss; boss = this.seat(boss).reports_to) {
       const near = this.under(boss).filter((n) => this.seat(n).role === "pr");
@@ -370,7 +370,7 @@ export class Board {
       id: r.id, name: r.name, kind: r.kind, builtin: r.builtin === 1, changed: r.builtin === 1 && r.text !== null, text: r.text ?? DEFAULTS[r.kind],
     }));
   }
-  /** Finds a role by its number or name. dev, pr and coordinator mean the built-in ones. */
+  /** Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones. */
   private role(value: unknown) {
     const wanted = String(value ?? "").trim().toLowerCase();
     const roles = this.roles();
@@ -1935,7 +1935,7 @@ export class Board {
         this.run("UPDATE tasks SET link_standing = ? WHERE id = ?", standing, task.id);
         const name = taskRef(task.id);
         const to = [task.owner, ...this.leadersOf(task), ...this.prFor(task.owner)];
-        if (standing === "merged") this.tell(BOARD, task.id, `The pull request of ${name} is merged: ${link}. PR author or coordinator: finish it with done ${name}.`, to);
+        if (standing === "merged") this.tell(BOARD, task.id, `The pull request of ${name} is merged: ${link}. Reviewer or coordinator: finish it with done ${name}.`, to);
         else if (["closed", "invalid"].includes(standing)) this.tell(BOARD, task.id, `The pull request of ${name} ${STANDS[standing]}: ${link}. Find out why, then send it back with reject ${name} --note "...", or close ${name}.`, to);
       }
     });
@@ -2009,6 +2009,9 @@ export class Board {
 
   private giveTo(actor: Actor, id: number, who: string): void {
     const seat = this.mayGive(actor, who);
+    const { title } = this.task(id);
+    const reviewed = seat.role === "pr" && [...title.matchAll(/\bT-(\d+)/g)].map((m) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ?", Number(m[1]))).find((t) => t && ["submitted", "approved"].includes(t.status));
+    if (reviewed) throw new BoardError(`${seat.name} has ${taskRef(reviewed.id)} already: handed-in work goes to the reviewer by itself, to check and to merge. No task is needed for it.`);
     this.run("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", seat.name, this.now(), id);
     this.log(actor.name, "task.assigned", { id: taskRef(id), to: seat.name });
     this.tell(actor, id, `${taskRef(id)} is assigned to @${seat.name}: ${this.task(id).title}`, [seat.name]);
@@ -2042,6 +2045,14 @@ export class Board {
   }
   private savedSinceClaim(task: TaskRow): void {
     if (!task.saved_at || task.saved_at < (task.claimed_at ?? 0)) throw new BoardError(`Save your progress first: save ${taskRef(task.id)} --done "..." --next "..."`);
+  }
+
+  /** Whether this is a reviewer who takes handed-in work on, which says that it is good. */
+  private passes(actor: Actor, task: TaskRow): boolean {
+    if (actor.role !== "pr" || task.status !== "submitted" || task.owner === actor.name) return false;
+    const waits = this.waitsFor(task);
+    if (waits.length) throw new BoardError(`${taskRef(task.id)} still waits: ${waits.join(". ")}. Mark that with met first, or send the task back.`);
+    return true;
   }
 
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
@@ -2129,7 +2140,13 @@ export class Board {
           const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
           this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: note, reviewer: null, ...FREE });
-          this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}`, coordinators());
+          // One member checks it and merges it. The coordinator only does that when there is nobody for it.
+          const reviewers = this.prFor(actor.name).filter((n) => n !== actor.name && this.seat(n).duty === "on");
+          const code = !input.no_code && !!branch;
+          const next = !reviewers.length ? "" : code
+            ? `\n\nCheck it as the leader would. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL.${this.target(task)?.upstream ? "" : ` Then merge it, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
+            : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
+          this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${next}`, reviewers.length ? reviewers : coordinators());
           break;
         }
         case "approve":
@@ -2142,7 +2159,7 @@ export class Board {
           const good = input.action === "approve";
           // Without a branch there is nothing to open a pull request from, so the approval is the end of it.
           const code = good && !!(task.branch || task.commit_id || task.link);
-          // An approval tells the PR author to go on, so nothing may hold the task any more.
+          // An approval tells the reviewer to go on, so nothing may hold the task any more.
           const waits = good ? this.waitsFor(task) : [];
           if (waits.length) throw new BoardError(`${name} still waits: ${waits.join(". ")}. Mark that with met first, or send the task back.`);
           // An author that left the team cannot change it any more, so it is free for another one.
@@ -2152,31 +2169,37 @@ export class Board {
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
           const authors = code ? this.prFor(task.owner) : [];
           const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL.${this.target(task)?.upstream ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
-          this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...coordinators()]);
+          this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())]);
           // Only for those who do it. Others would look into it as well.
           if (pr) this.tell(BOARD, id, pr, authors);
           break;
         }
         case "pr": {
-          if (actor.role === "dev") throw new BoardError("The PR author, the coordinator or the leader adds the pull request.");
-          if (task.status !== "approved") throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
+          if (actor.role === "dev") throw new BoardError("The reviewer, the coordinator or the leader adds the pull request.");
+          const passed = this.passes(actor, task);
+          if (task.status !== "approved" && !passed) throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
           const link = webLink(text(input.link, "link"));
-          this.set(id, "approved", { link, link_standing: "" });
-          this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, [task.owner, ...coordinators()]);
+          this.set(id, "approved", { link, link_standing: "", ...(passed ? { reviewer: actor.name } : {}) });
+          // When the reviewer merges it next, that is the news.
+          this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, actor.role === "pr" && !this.target(task)?.upstream ? [] : [task.owner, ...coordinators()]);
           break;
         }
         case "done": {
-          if (actor.role === "dev") throw new BoardError("The PR author, the coordinator or the leader closes tasks. Tick off your own steps with: tick S-3");
+          if (actor.role === "dev") throw new BoardError("The reviewer, the coordinator or the leader closes tasks. Tick off your own steps with: tick S-3");
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
           if (actor.role === "coordinator") this.mustLeadTask(actor, task);
-          if (task.status !== "approved" && actor.role !== "leader") {
+          const passed = this.passes(actor, task);
+          if (passed) {
+            if ((task.branch || task.commit_id) && !input.link && !task.link) throw new BoardError(`Open its pull request and merge it first: pr ${name} --link URL.`);
+            if (!note) throw new BoardError("Say what you checked: --note \"...\".");
+          } else if (task.status !== "approved" && actor.role !== "leader") {
             if (actor.role === "pr" || task.created_by !== actor.name || task.owner === actor.name) {
               throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
             }
             if (task.status === "claimed" || task.status === "blocked") throw new BoardError(`${task.owner} still works on ${name}. Reclaim it first.`);
             if (!note) throw new BoardError("Say why it is done without a review: --note \"...\".");
           }
-          this.set(id, "done", { link: webLink(input.link) ?? task.link, ...FREE });
+          this.set(id, "done", { link: webLink(input.link) ?? task.link, ...(passed ? { reviewer: actor.name } : {}), ...FREE });
           this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...coordinators()]);
           break;
         }

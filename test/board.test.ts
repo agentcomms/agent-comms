@@ -84,7 +84,7 @@ test("a code works once and a new code locks out the old agent", () => {
   assert.throws(() => board.login(""), /not joined/);
   assert.throws(() => board.openSeat(a, { name: "dev-d" }), /Only the coordinator/);
   assert.throws(() => board.openSeat(lead, { name: "boss", role: "coordinator" }), /Only the leader/);
-  assert.throws(() => board.openSeat(lead, { name: "x", role: "boss" }), /Roles: Coordinator, Dev, PR author/);
+  assert.throws(() => board.openSeat(lead, { name: "x", role: "boss" }), /Roles: Coordinator, Dev, Reviewer/);
   assert.throws(() => board.openSeat(lead, { name: "leader" }), /short name/);
 });
 
@@ -105,7 +105,7 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   assert.throws(() => go(a, "submit", { commit: "abc", note: "12 tests pass" }), /which branch/);
   go(a, "submit", { branch: "t-1-export", commit: "abc", note: "12 tests pass" });
   assert.throws(() => go(a, "approve", { note: "fine" }), /other than the author/);
-  assert.throws(() => go(pr, "done"), /approved first/);
+  assert.throws(() => go(pr, "done"), /Open its pull request/);
   go(b, "reject", { note: "empty file fails" });
   assert.throws(() => go(a, "submit", { note: "fixed" }), /Save your progress first/);
   board.save(a, { id: "T-1", done: "fixed", next: "review" });
@@ -114,7 +114,7 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   go(b, "approve", { note: "ran the tests" });
   assert.equal(board.waiting("pr-1"), 1);
   assert.match(board.inbox(pr).messages[0]!.text, /Branch t-1-export\. Commit def/);
-  assert.throws(() => go(b, "done"), /PR author/);
+  assert.throws(() => go(b, "done"), /The reviewer/);
   assert.throws(() => go(pr, "pr", { link: "javascript:alert(1)" }), /https/);
   assert.equal(go(pr, "pr", { link: "https://example.test/1" }).status, "approved");
   const closed = go(pr, "done");
@@ -469,7 +469,7 @@ test("a database from before goals and files is upgraded and keeps its data", ()
     const db = openDatabase(file);
     const board = new Board(db);
     assert.deepEqual([board.showTask(1).title, board.showTask(1).kind, board.files().length], ["Old", "task", 2]);
-    assert.deepEqual([board.seat("pr-1").role_name, board.briefing("pr-1").role_instructions], ["PR author", "Be kind."]);
+    assert.deepEqual([board.seat("pr-1").role_name, board.briefing("pr-1").role_instructions], ["Reviewer", "Be kind."]);
     db.close();
   }
   rmSync(folder, { recursive: true, force: true });
@@ -1246,6 +1246,38 @@ test("the PR author merges what was approved, but not in somebody else's reposit
   };
   assert.match(approve(), /merge it, unless the project says otherwise, and run: done/);
   assert.doesNotMatch(approve("https://github.com/them/game"), /merge it/);
+});
+
+test("the reviewer checks and merges what is handed in, in one go", () => {
+  const { board, enter, lead, a } = setup();
+  const reviewer = enter("rev", "reviewer");
+  assert.equal(reviewer.role, "pr");
+  const handIn = (title: string, more = {}) => {
+    const { id } = board.createTask(lead, { title, summary: "s", body: "x", assignee: "dev-a", target: "https://github.com/me/game" });
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "it", next: "nothing" });
+    board.inbox(lead);
+    board.inbox(reviewer);
+    board.update(a, { id, action: "submit", note: "tests pass", ...more });
+    return id;
+  };
+  const id = handIn("Track", { branch: "track", commit: "abc1234", pushed: true });
+  assert.match(texts(board.inbox(reviewer).messages)[0]!, /ready for review[^]*reject T-1[^]*pr T-1 --link URL\. Then merge it/);
+  assert.equal(board.waiting("lead"), 0, "the coordinator does not review it too");
+  assert.throws(() => board.createTask(lead, { title: `Merge ${id}`, summary: "s", body: "x", assignee: "rev" }), /No task is needed/);
+  assert.throws(() => board.update(a, { id, action: "pr", link: "https://github.com/me/game/pull/1" }), /The reviewer/);
+  board.update(reviewer, { id, action: "reject", note: "the car leaves the road" });
+  assert.equal(board.waiting("lead"), 0);
+  board.save(a, { id, done: "it", next: "nothing" });
+  board.update(a, { id, action: "submit", note: "fixed", branch: "track", commit: "abc1235", pushed: true });
+  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1" }).status, "approved");
+  assert.equal(board.waiting("lead"), 0);
+  const done = board.update(reviewer, { id, action: "done" });
+  assert.deepEqual([done.status, done.reviewer], ["done", "rev"]);
+  assert.equal(board.waiting("lead"), 1);
+  const plain = handIn("Look it up", { no_code: true });
+  assert.throws(() => board.update(reviewer, { id: plain, action: "done" }), /what you checked/);
+  assert.equal(board.update(reviewer, { id: plain, action: "done", note: "read it" }).status, "done");
 });
 
 test("the size of a goal says how many developers the coordinator may take on", () => {

@@ -320,6 +320,10 @@ ALTER TABLE tasks ADD COLUMN link_standing TEXT NOT NULL DEFAULT '';
 -- How much work a goal deserves: quick, normal or thorough. Empty for tasks, and for goals from before this.
 ALTER TABLE tasks ADD COLUMN scale TEXT NOT NULL DEFAULT '';
 `,
+  `
+-- One member checks the work and merges it. Its kind stays 'pr'. A role that the leader made with this name keeps it.
+UPDATE roles SET name = 'Reviewer' WHERE builtin = 1 AND kind = 'pr' AND NOT EXISTS (SELECT 1 FROM roles WHERE name = 'Reviewer');
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
