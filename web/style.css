@@ -300,6 +300,9 @@ legend { font-weight: 500; padding: 0 4px; }
 .thinking[open] > summary > .cut { display: none; }
 /* Opened, the thinking itself shows the newest part. */
 .thinking[open] ~ .latest { display: none; }
+/* What it says while it still works. The answer gets the normal colour. */
+.still, .still strong { color: var(--muted); }
+.bubble > .doing + * { margin-top: 8px; }
 p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble .runs { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--side); }
 .runs .words { flex: none; }

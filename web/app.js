@@ -317,16 +317,18 @@ function atWork(seat) {
   return [mark(known ?? BRAIN, "", true), el("span", { className: "at-work", textContent: known ? condition(seat).more : `Working${seat.task ? ` on ${seat.task}` : ""}` }),
     inStep(el("span", { className: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))];
 }
-/** The last thing it said on the way, or else the end of its thoughts, and the command that runs right now. */
+/** The last thing it said on the way, or else the end of its thoughts, and the newest command of this turn. Both stay until something newer comes, so nothing jumps. */
 function latest(thinking) {
   const update = thinking?.steps.findLast((step) => step.text)?.text;
   const thought = thinking?.steps.at(-1)?.thoughts.split(/\n{2,}/).at(-1) ?? "";
-  const tool = [...live.rows.values()].filter((row) => row.kind === "tool").sort((a, b) => a.id - b.id).at(-1);
-  const runs = tool && !["completed", "failed", "stopped"].includes(tool.status) ? describe(tool.title) : null;
-  return [update ? el("div", { className: "latest" }, formatted(update, links))
+  const rows = [...live.rows.values()].sort((a, b) => a.id - b.id);
+  const tool = rows.slice(rows.findLastIndex((row) => row.kind === "you" || row.kind === "board") + 1).findLast((row) => row.kind === "tool");
+  const over = tool && ["completed", "failed", "stopped"].includes(tool.status);
+  const runs = tool ? describe(tool.title) : null;
+  return [update ? el("div", { className: "latest still" }, formatted(update, links))
     : thought ? el("p", { className: "latest muted", textContent: thought.length > 300 ? `...${thought.slice(-300).replace(/^\S*\s/, "")}` : thought }) : null,
-  runs ? el("p", { className: "doing runs" }, mark("\u{1F527}", "Running", true), el("span", { className: "words", textContent: runs.words }), runs.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
-    inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))) : null];
+  runs ? el("p", { className: "doing runs" }, mark("\u{1F527}", over ? "Its last command" : "Running", !over), el("span", { className: "words", textContent: runs.words }), runs.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
+    over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))) : null];
 }
 const dot = (seat) => {
   const { word, more, picture } = condition(seat);
@@ -1371,8 +1373,14 @@ function agentPage(seat) {
     const busy = working && i === all.length - 1 ? seat : null;
     shown ||= Boolean(busy);
     const answer = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
-    return said(seat.name, {}, ...parts.map((part, n) => part.draw(n === parts.length - 1 ? busy : null)),
-      ...(!busy ? [] : parts.at(-1).own.kind === "thinking" ? latest(parts.at(-1).own) : [el("p", { className: "doing" }, ...atWork(seat))]), underIt(seat.name, at, answer));
+    // Nobody knows yet whether what it writes is its answer. So it stays grey, in the same place, until the agent is done.
+    const thinking = parts.findLast((part) => part.own.kind === "thinking");
+    const newest = parts.at(-1);
+    return said(seat.name, {}, busy && !thinking ? el("p", { className: "doing" }, ...atWork(seat)) : null, ...parts.map((part) => {
+      const node = part.draw(part === thinking ? busy : null);
+      if (busy && part === newest && part !== thinking) node.classList.add("still");
+      return node;
+    }), ...(busy ? latest(newest === thinking ? thinking.own : null) : []), underIt(seat.name, at, answer));
   });
   if (working && !shown) talk.push(said(seat.name, {}, el("p", { className: "doing" }, ...atWork(seat)), ...latest()));
   // Vibe reads a message only between two turns, so until then it stands here.
