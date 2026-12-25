@@ -304,3 +304,6 @@ dialog.setup-dialog[open] { display: flex; }
   .list .adds { display: flex; }
   .list .adds span { display: none; }
 }
+/* One view at a time needs no title: the top bar shows which one it is. */
+.single .pane-bar { display: none; }
+#pop-out { align-self: center; }

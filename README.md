@@ -12,7 +12,7 @@ It needs Node 24 or newer. It has no runtime dependencies and runs on this PC on
 
 ## The page
 
-Chat, Kanban and Files are panes, each with its own list on the left. Chat lists your agents. Open one to talk to it, choose its model and effort beside Send, and open its Activity or Settings beside the conversation. A right click on its name does the same. Setup holds the project, roles, rules, keys and machines. Drag a pane by its title to an edge of another pane, or to its middle to swap them. Drag the gap between panes to resize them. "Arrange" holds ready-made layouts, and every pane can open in its own window. The bell shows what needs you.
+Chat, Kanban and Files are shown one at a time, each with its own list on the left. The button beside the open one puts it in its own window. "Arrange" shows several side by side, or goes back to one at a time. Chat lists your agents. Open one to talk to it, choose its model and effort beside Send, and open its Activity or Settings beside the conversation. A right click on its name does the same. Setup holds the project, roles, rules, keys and machines. With several on the page, drag a pane by its title to an edge of another pane, or to its middle to swap them. Drag the gap between panes to resize them. The bell shows what needs you.
 
 Without the file: `npm start`, then `node src/cli.ts open` prints your link. It holds your key, so do not share it. `node src/cli.ts help` lists every command.
 

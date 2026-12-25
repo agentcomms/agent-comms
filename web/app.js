@@ -40,15 +40,14 @@ const LAYOUTS = {
 
 // ---- panes ----
 
+const popOut = (view) => { if (open(`/?only=${view}`, `board-${view}`, "popup,width=1000,height=800")) space.hide(view); };
 const panes = Object.fromEntries(Object.entries(VIEWS).map(([view, { title }]) => {
   const parts = { side: el("nav", { className: "side", "aria-label": title }), main: el("div", { className: "main-part" }) };
   const grow = el("button", { className: "tool", onclick: () => space.toggleAlone(view) });
   parts.grow = grow;
   parts.bar = el("header", { className: "pane-bar", title: "Drag to move, double-click to enlarge" }, el("h2", { textContent: title }), alone ? null : el("div", { className: "tools" },
     grow,
-    el("button", { className: "tool", title: "Open in its own window", "aria-label": `Open ${title} in its own window`, onclick: () => {
-      if (open(`/?only=${view}`, `board-${view}`, "popup,width=1000,height=800")) space.hide(view);
-    } }, icon("window")),
+    el("button", { className: "tool", title: "Open in its own window", "aria-label": `Open ${title} in its own window`, onclick: () => popOut(view) }, icon("window")),
     el("button", { className: "tool", title: "Close", "aria-label": `Close ${title}`, onclick: () => space.hide(view) }, icon("close"))));
   parts.root = el("section", { className: "pane", "aria-label": title, "data-view": view }, parts.bar, el("div", { className: "pane-body" }, parts.side, parts.main));
   parts.root.addEventListener("pointerdown", () => space.used(view), true);
@@ -110,17 +109,19 @@ function drawBar() {
   document.title = unread ? `(${unread}) agent-comms` : "agent-comms";
   redraw($("bar"), "bar", () => [
     el("div", { className: "brand" }, el("img", { src: "/icon.svg", alt: "" }), el("span", { textContent: "agent-comms" })),
-    alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).map(([view, { title, icon: picture }]) => el("button", {
-      id: `v-${view}`, "aria-pressed": shown.includes(view), title: shown.includes(view) ? `Close ${title}` : `Show ${title}`,
-      onclick: () => (shown.includes(view) ? (shown.length > 1 ? space.hide(view) : null) : space.reveal(view)),
-    }, icon(picture), title))),
+    alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).flatMap(([view, { title, icon: picture }]) => [el("button", {
+      id: `v-${view}`, "aria-pressed": shown.includes(view), title: shown.includes(view) && !space.isAlone() ? `Close ${title}` : `Show ${title}`,
+      onclick: () => (space.isAlone() || !shown.includes(view) ? space.reveal(view) : shown.length > 1 ? space.hide(view) : null),
+    }, icon(picture), title),
+      space.isAlone() && shown[0] === view ? el("button", { id: "pop-out", className: "tool", title: `Open ${title} in its own window`, "aria-label": `Open ${title} in its own window`, onclick: () => popOut(view) }, icon("window")) : null])),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
         event.target.value = "";
-        space.arrange(structuredClone(next));
-      } }, el("option", { value: "", textContent: "Arrange" }), ...Object.keys(LAYOUTS).map((name) => el("option", { value: name, textContent: name }))),
+        if (next) space.arrange(structuredClone(next));
+        else if (!space.isAlone()) space.toggleAlone(shown[0]);
+      } }, el("option", { value: "", textContent: "Arrange" }), el("option", { value: "one", textContent: "One at a time" }), ...Object.keys(LAYOUTS).map((name) => el("option", { value: name, textContent: name }))),
       el("button", { id: "setup", className: "with-icon", onclick: setupPage() }, icon("sliders"), "Setup"),
       el("button", { id: "bell", className: `bell ${unread ? "hot" : ""}`, popovertarget: "alerts", "aria-label": unread ? `${unread} new alerts` : "Alerts" },
         icon("bell"), unread ? el("span", { className: "count hot", textContent: unread }) : null)),

@@ -46,7 +46,9 @@ export function zone(box, x, y) {
 export function workspace(root, { known, start, pane, changed, key }) {
   const narrow = matchMedia("(max-width: 760px)");
   let tree = start;
-  let alone = null;
+  // One view at a time, until the leader picks an arrangement of several.
+  let alone = key ? localStorage.getItem(`${key}-alone`) ?? known[0] : null;
+  if (!known.includes(alone)) alone = null;
   let last = null;
   try {
     const stored = key && JSON.parse(localStorage.getItem(key));
@@ -55,7 +57,11 @@ export function workspace(root, { known, start, pane, changed, key }) {
 
   const single = () => alone ?? (narrow.matches ? last ?? viewsIn(tree)[0] : null);
   const shown = () => (single() ? [single()] : viewsIn(tree));
-  const save = () => { if (key) localStorage.setItem(key, JSON.stringify(tree)); };
+  const save = () => {
+    if (!key) return;
+    localStorage.setItem(key, JSON.stringify(tree));
+    localStorage.setItem(`${key}-alone`, alone ?? "");
+  };
 
   function build(node) {
     if (typeof node === "string") return pane(node);
@@ -163,6 +169,7 @@ export function workspace(root, { known, start, pane, changed, key }) {
   }
   function toggleAlone(view) {
     alone = alone ? null : view;
+    save();
     draw();
   }
   narrow.addEventListener("change", draw);
@@ -179,11 +186,15 @@ export function workspace(root, { known, start, pane, changed, key }) {
     reveal(view) {
       last = view;
       if (shown().includes(view)) return;
-      if (single()) { if (alone) alone = view; return draw(); }
+      if (single()) { if (alone) alone = view; save(); return draw(); }
       set(place(tree, view, null, "right"));
     },
     hide(view) {
-      alone = null;
+      if (alone) {
+        if (alone === view) alone = known.find((other) => other !== view);
+        save();
+        return draw();
+      }
       const rest = without(tree, view);
       if (rest) set(rest); else draw();
     },
