@@ -131,7 +131,7 @@ export class Agents {
         const input = update.rawInput === undefined || update.rawInput === null ? "" : typeof update.rawInput === "string" ? update.rawInput : JSON.stringify(update.rawInput);
         const result = words(update.content) || (update.rawOutput ? words(update.rawOutput) || JSON.stringify(update.rawOutput) : "");
         return this.write(seat, "tool", key, cut(result ? printed(result) : input, 6000), {
-          title: update.title ? cut(String(update.title), 300) : undefined, status: update.status ? String(update.status) : undefined,
+          title: update.title ? cut(String(update.title), 4000) : undefined, status: update.status ? String(update.status) : undefined,
         });
       }
       case "plan":

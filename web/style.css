@@ -262,6 +262,13 @@ legend { font-weight: 500; padding: 0 4px; }
 .out.plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .tool-row summary { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-weight: 400; font-size: 13.5px; list-style: none; }
 .tool-row .box { margin-top: 4px; }
+.ran summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; padding: 5px 6px; border-radius: 8px; }
+.ran summary:hover { background: var(--hover); }
+.ran summary > .muted { font-size: 12px; line-height: 20px; }
+.ran .what { display: grid; min-width: 0; line-height: 20px; }
+.ran .what code { padding: 0; background: none; color: var(--muted); font-size: 12px; }
+.ran .failed { width: 18px; height: 18px; border-radius: 50%; background: #c93c37; color: #fff; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
+.ran .spinner { margin-top: 3px; }
 .out-note { text-align: center; }
 
 /* Team */

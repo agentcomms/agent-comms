@@ -19,6 +19,7 @@ export type ServerOptions = { port: number; leaderKey: string; cli: string; mach
 const PAGES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html"],
   "/app.js": ["app.js", "text/javascript"],
+  "/commands.js": ["commands.js", "text/javascript"],
   "/dom.js": ["dom.js", "text/javascript"],
   "/editor.js": ["editor.js", "text/javascript"],
   "/layout.js": ["layout.js", "text/javascript"],

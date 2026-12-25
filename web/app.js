@@ -1,5 +1,6 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, say, select, time } from "./dom.js";
+import { describe } from "./commands.js";
 import { markdown } from "./editor.js";
 import { workspace } from "./layout.js";
 
@@ -1157,8 +1158,15 @@ async function loadAgent() {
 }
 function outputRow(row) {
   if (row.kind === "tool") {
-    const word = { completed: "done", failed: "failed", stopped: "stopped" }[row.status] ?? "running";
-    return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: `dot ${row.status === "failed" ? "bad" : row.status === "completed" ? "on" : ""}`, title: word }), el("span", { className: "cut", textContent: row.title || "Tool" })),
+    const { words, command } = describe(row.title);
+    // Only what is not simply finished gets a mark.
+    const mark = row.status === "completed" ? null : row.status === "failed" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
+      : row.status === "stopped" ? el("span", { className: "muted", textContent: "Stopped" }) : el("span", { className: "spinner", title: "Running", ariaLabel: "Running" });
+    return el("details", { id: `o-${row.id}`, className: "tool-row ran" },
+      el("summary", {}, el("span", { className: "muted", textContent: time(row.at) }),
+        el("span", { className: "what" }, el("span", { className: "cut", textContent: words, title: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null),
+        mark),
+      command ? el("pre", { className: "box", textContent: command }) : null,
       el("pre", { className: "box", textContent: row.text || "No output" }));
   }
   if (row.kind === "thought") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", { className: "muted", textContent: "Thinking" }), el("p", { className: "prose muted", textContent: row.text }));
