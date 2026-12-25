@@ -1553,17 +1553,17 @@ function outputRow(row, seat = null) {
       el("summary", {}, el("span", { className: "muted", textContent: time(row.at) }),
         el("span", { className: "what" }, el("span", { className: "cut", textContent: words, title: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null),
         mark),
-      command ? el("pre", { className: "box", textContent: command }) : null,
-      el("pre", { className: "box", textContent: row.text === "client interrupt" ? "It was stopped before it was done." : row.text || "No output" }));
+      command ? el("pre", { className: "box", "data-scroll": `command-${row.id}`, textContent: command }) : null,
+      el("pre", { className: "box", "data-scroll": `result-${row.id}`, textContent: row.text === "client interrupt" ? "It was stopped before it was done." : row.text || "No output" }));
   }
   if (row.kind === "thinking") {
-    const thoughts = (text) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
+    const thoughts = ({ id, thoughts: text }) => { const node = formatted(text, links); node.classList.add("thoughts", "follow"); node.dataset.scroll = `thoughts-${id}`; return node; };
     const updates = row.steps.filter((step) => step.text !== null);
     // The first thoughts take the place of an empty fold, open or not.
     return el("details", { id: `o-${row.id}`, className: "thinking", open: Boolean(seat && $("o-work")?.open) },
       el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thinking" })]), el("span", { className: "cut", textContent: updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "" })),
       el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => (step.text !== null && !step.thoughts ? formatted(step.text, links)
-        : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step.thoughts)))) : [thoughts(row.steps[0].thoughts)])));
+        : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step)))) : [thoughts(row.steps[0])])));
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
