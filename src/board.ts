@@ -1108,11 +1108,23 @@ export class Board {
     return Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks WHERE status <> 'claimed'")!.at ?? 0,
       this.get<{ at: number | null }>("SELECT max(created_at) at FROM messages WHERE sender = 'leader' OR (sender = 'board' AND place LIKE 'task:%')")!.at ?? 0);
   }
+  /** The tasks that go on without the coordinator: somebody works on them or checks them, or the board can give them out. */
+  private moving(): TaskRow[] {
+    return this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status IN ('open', 'claimed', 'submitted', 'approved')")
+      .filter((t) => !t.blocked_by && (t.status === "open" ? !this.obstacles(t).length : !this.waitsFor(t).length));
+  }
+  /** When a report that the coordinator waits last ran out. While the team works, only the leader or a change to a goal ends it: one finished task is no reason to wake it. */
+  private stale(): number {
+    if (!this.moving().length) return this.lastChange();
+    return Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks WHERE kind = 'goal'")!.at ?? 0,
+      this.get<{ at: number | null }>("SELECT max(created_at) at FROM messages WHERE sender = 'leader'")!.at ?? 0);
+  }
   /** Why a coordinator sleeps long, or null when it does not. It ends as soon as something opens up. */
   resting(name: string): string | null {
-    const report = this.get<{ note: string; looked: string | null }>("SELECT json_extract(detail, '$.note') note, json_extract(detail, '$.looked') looked FROM events WHERE kind = 'work.reported' AND at >= ? AND actor = ? ORDER BY seq DESC LIMIT 1", this.lastChange(), name);
+    const report = this.get<{ at: number; how: string; note: string; looked: string | null }>("SELECT at, json_extract(detail, '$.as') how, json_extract(detail, '$.note') note, json_extract(detail, '$.looked') looked FROM events WHERE kind = 'work.reported' AND actor = ? ORDER BY seq DESC LIMIT 1", name);
+    if (!report || report.at < (report.how === "waiting" ? this.stale() : this.lastChange())) return null;
     // A report from when everybody had work does not hold once somebody has none.
-    return report && (report.looked || !this.standingStill(name).length) ? report.note : null;
+    return (report.looked || !this.standingStill(name).length) ? report.note : null;
   }
   /** Wakes the coordinator when fewer tasks are lined up than it has developers. While one of them stands still, it asks until there is work or a report that there is none. */
   askForWork(): void {
@@ -1884,6 +1896,9 @@ export class Board {
     return this.change(() => {
       const id = ref(input.id, "T");
       const task = this.canPrepare(actor, id);
+      // The board knows by itself when a task is done, and nobody has to mark it.
+      const known = link || how ? undefined : (JSON.parse(task.depends_on) as number[]).map(taskRef).find((t) => new RegExp(`\\b${t}\\b`).test(title));
+      if (known) throw new BoardError(`${taskRef(id)} waits for ${known} already, and starts by itself when that is done.`);
       const need = `N-${this.get<{ id: number }>("INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how, link, until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         id, title, actor.name, this.now(), how ? actor.name : null, how ? this.now() : null, how ?? "", link, until)!.id}`;
       this.log(actor.name, "task.need_added", { id: taskRef(id), title, ...(how ? { note: how } : {}) });
@@ -2096,7 +2111,7 @@ export class Board {
           const obstacles = this.obstacles(task);
           if (obstacles.length) throw new BoardError(`${name} cannot start yet: ${obstacles.join("; ")}.`);
           this.set(id, "claimed", { owner: actor.name, claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          this.tell(actor, id, note ?? `${actor.name} claimed ${name}.`, coordinators());
+          this.tell(actor, id, note ?? `${actor.name} claimed ${name}.`, note ? coordinators() : []);
           break;
         }
         case "release":
@@ -2200,7 +2215,8 @@ export class Board {
             if (!note) throw new BoardError("Say why it is done without a review: --note \"...\".");
           }
           this.set(id, "done", { link: webLink(input.link) ?? task.link, ...(passed ? { reviewer: actor.name } : {}), ...FREE });
-          this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...coordinators()]);
+          // The coordinator need not wake for each one while others go on. It hears of the last.
+          this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...(actor.role === "pr" && this.moving().length ? [] : coordinators())]);
           break;
         }
         case "reclaim":
