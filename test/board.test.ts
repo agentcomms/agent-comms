@@ -577,7 +577,7 @@ test("keys land in the VM's own files and leave them again", () => {
     applyKeys({ member: null, github: null, mistral: null }, home);
     assert.equal(read(".vibe", ".env"), "OTHER=1\n");
     assert.equal(existsSync(join(home, ".agent-comms", "github")), false);
-    assert.equal(read(".agent-comms", "gitconfig"), "");
+    assert.doesNotMatch(read(".agent-comms", "gitconfig"), /name|proactiveAuth/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -20,7 +20,9 @@ export function applyKeys({ member, github, mistral }: Delivery, home = homedir(
   // Commits need a name. A repository or the agent's own settings can still say another one.
   const user = member ? `[user]\n\tname = ${member}\n\temail = ${member}@agent-comms.invalid\n` : "";
   // Git reads a public repository without its key, and GitHub limits that more. So it always sends the key.
-  put(join(own, "gitconfig"), `${user}${github ? '[http "https://github.com/"]\n\tproactiveAuth = basic\n' : ""}`);
+  // When GitHub says there were too many requests, git waits as long as GitHub asks, or else 20 seconds, and tries again.
+  const retry = "[http]\n\tmaxRetries = 4\n\tretryAfter = 20\n\tmaxRetryTime = 120\n";
+  put(join(own, "gitconfig"), `${user}${retry}${github ? '[http "https://github.com/"]\n\tproactiveAuth = basic\n' : ""}`);
 
   const env = join(home, ".vibe", ".env");
   const lines = (existsSync(env) ? readFileSync(env, "utf8").split("\n") : []).filter((line) => line && !/^\s*(export\s+)?MISTRAL_API_KEY\s*=/.test(line));

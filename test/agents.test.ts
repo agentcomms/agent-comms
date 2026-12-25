@@ -170,7 +170,7 @@ test("an agent hears about its GitHub key once, and again when it changed", asyn
     const { id } = board.saveKey(LEADER, { name: "g", kind: "github", sealed: "x" });
     board.useKey(LEADER, { scope: "everyone", kind: "github", key: id });
     agents.keysChanged("agent-1");
-    assert.match(await ask(), /not an SSH key/);
+    assert.match(await ask(), /not an SSH key[^]*GraphQL/);
   } finally {
     agents.closeAll();
   }
