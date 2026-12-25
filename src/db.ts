@@ -304,6 +304,10 @@ CREATE TABLE needs (
 ) STRICT;
 CREATE INDEX needs_task ON needs (task_id, id);
 `,
+  `
+-- What a task is about in plain words, for the leader. The body holds the details for the agents.
+ALTER TABLE tasks ADD COLUMN summary TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

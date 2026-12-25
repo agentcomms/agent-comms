@@ -220,6 +220,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     key_use: (actor, input) => board.useKey(actor, input),
     channel_edit: (actor, input) => board.editChannel(actor, input),
     history: (_, input) => board.history(String(input.place)),
+    glimpses: (_, input) => board.glimpses(input),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
       page: pageVersion(),

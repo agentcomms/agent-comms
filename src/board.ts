@@ -47,6 +47,7 @@ type TaskRow = {
   blocked_by: string | null;
   blocked_why: string;
   blocked_as: string;
+  summary: string;
   closed_as: string;
   closed_by: string | null;
   closed_why: string;
@@ -110,7 +111,7 @@ const ENDS = { already_done: "already done", not_possible: "not possible", not_n
 /** Why a task is blocked, in words that follow its number. What it only waits for is a need or another task, and finished work is closed. */
 const BLOCKS = { decision: "needs a decision", problem: "is stuck", stopped: "is stopped" };
 /** How long an agent may write on a task. People read it. */
-const BRIEF = { reason: 240, comment: 700, evidence: 1500 };
+const BRIEF = { reason: 240, summary: 400, comment: 700, evidence: 1500 };
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 const RESERVED = new Set(["leader", "human", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -135,6 +136,14 @@ function text(value: unknown, field: string, max = 20_000): string {
 }
 const optional = (value: unknown, field: string) =>
   value === undefined || value === null || value === "" ? null : text(value, field);
+/** An agent says what a task is about in plain words, because the leader does not read the details. */
+function summary(actor: Actor, value: unknown): string {
+  const words = optional(value, "summary") ?? "";
+  if (actor.role === "leader") return words;
+  if (!words) throw new BoardError("Say what it is about for the leader, in two or three plain sentences without IDs or file names: --summary \"...\". The details for the agents go in --body.");
+  brief(actor, words, BRIEF.summary);
+  return words;
+}
 /** What an agent writes on a task stays short, so that the leader can follow it. */
 function brief(actor: Actor, words: string | null, max: number): void {
   if (!words || words.length <= max || actor.role === "leader") return;
@@ -1265,6 +1274,13 @@ export class Board {
     const rows = this.all<MessageRow>("SELECT * FROM messages WHERE place = ? AND id < ? ORDER BY id DESC LIMIT ?", place, before, limit);
     return rows.reverse().map((row) => this.showMessage(row));
   }
+  /** Who wrote these messages and how they start, for the leader's page. */
+  glimpses(input: { ids?: unknown }) {
+    return list(input.ids, "ids").slice(0, 200).flatMap((id) => {
+      const row = this.get<MessageRow>("SELECT * FROM messages WHERE id = ?", ref(id, "M"));
+      return row ? [{ id: messageRef(row.id), from: row.sender, at: row.created_at, text: row.text.slice(0, 400) }] : [];
+    });
+  }
   /** What the leader was told: unread first, then the latest of the rest. */
   notifications() {
     return this.all<MessageRow & { read_at: number | null }>(
@@ -1414,6 +1430,7 @@ export class Board {
       goal: task.goal_id ? taskRef(task.goal_id) : null,
       project: project && { id: `P-${project.id}`, name: project.name, ...(full ? { about: project.about, files: `projects/${project.folder}` } : {}) },
       title: task.title,
+      summary: task.summary,
       body: task.body,
       checks: task.checks,
       steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
@@ -1506,7 +1523,7 @@ export class Board {
   createTask(
     actor: Actor,
     input: {
-      kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
+      kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
       attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown;
     },
   ) {
@@ -1514,6 +1531,7 @@ export class Board {
     const kind = input.kind === "goal" ? "goal" : "task";
     if (kind === "goal") this.leader(actor);
     const title = text(input.title, "title", 200);
+    const about = summary(actor, input.summary);
     const body = text(input.body, "body");
     const paths = kind === "goal" ? [] : list(input.paths, "paths");
     return this.change(() => {
@@ -1525,8 +1543,8 @@ export class Board {
         if (before.length) throw new BoardError(`This looks like work that was closed before. ${before.join(" ")} Read that first. If yours is something else, or that changed, add --anyway.`);
       }
       const { id } = this.get<{ id: number }>(
-        `INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks, project_id)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11) RETURNING id`,
+        `INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks, project_id, summary)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id`,
         title,
         body,
         JSON.stringify(paths),
@@ -1538,6 +1556,7 @@ export class Board {
         goalId,
         optional(input.checks, "checks") ?? "",
         projectId,
+        about,
       )!;
       this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream") });
       this.log(actor.name, "task.created", { id: taskRef(id) });
@@ -1552,7 +1571,7 @@ export class Board {
   /** Changes what a task says. Moving it on is `update`. */
   editTask(
     actor: Actor,
-    input: { id?: unknown; title?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown },
+    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown },
   ) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -1563,6 +1582,7 @@ export class Board {
       if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${taskRef(id)} is ${task.status}.`);
       const next: Partial<Record<keyof TaskRow, SQLInputValue>> = {};
       if (input.title !== undefined) next.title = text(input.title, "title", 200);
+      if (input.summary !== undefined) next.summary = summary(actor, input.summary);
       if (input.body !== undefined) next.body = text(input.body, "body");
       if (input.checks !== undefined) next.checks = optional(input.checks, "checks") ?? "";
       for (const field of ["target", "upstream"] as const) if (input[field] !== undefined) Object.assign(next, this.linkFields(input[field], field));
@@ -1581,10 +1601,10 @@ export class Board {
           next.depends_on = JSON.stringify(depends);
         }
       }
-      const names: Partial<Record<keyof TaskRow, string>> = { title: "The title", body: "What to do", checks: "Done when", paths: "The files it changes", depends_on: "The tasks before it", goal_id: "Its goal", project_id: "Its project", target_repo: "The repository", target_branch: "The branch", upstream_repo: "Where pull requests go", upstream_branch: "The branch for pull requests" };
+      const names: Partial<Record<keyof TaskRow, string>> = { title: "The title", summary: "In short", body: "The details", checks: "Done when", paths: "The files it changes", depends_on: "The tasks before it", goal_id: "Its goal", project_id: "Its project", target_repo: "The repository", target_branch: "The branch", upstream_repo: "Where pull requests go", upstream_branch: "The branch for pull requests" };
       const plain = (field: keyof TaskRow, value: unknown) => (value === null || value === "" ? "nothing" : field === "goal_id" ? taskRef(Number(value)) : field === "project_id" ? `P-${String(value)}`
         : field === "depends_on" ? (JSON.parse(String(value)) as number[]).map(taskRef).join(", ") || "nothing" : field === "paths" ? (JSON.parse(String(value)) as string[]).join(", ") || "nothing" : String(value));
-      const changes = (Object.keys(next) as (keyof TaskRow)[]).filter((field) => next[field] !== task[field]).map((field) => (field === "body" || field === "checks"
+      const changes = (Object.keys(next) as (keyof TaskRow)[]).filter((field) => next[field] !== task[field]).map((field) => (field === "body" || field === "checks" || field === "summary"
         ? `${names[field]}:${difference(String(task[field]), String(next[field]))}` : `${names[field]}: ${plain(field, next[field])} (was ${plain(field, task[field])}).`));
       if (!changes.length) return this.showTask(id);
       this.set(id, task.status, next as Record<string, SQLInputValue>);
@@ -1652,7 +1672,7 @@ export class Board {
   waitsFor(task: TaskRow): string[] {
     return [
       ...(JSON.parse(task.depends_on) as number[]).map((id) => this.task(id)).filter((t) => t.status !== "done").map((t) => `${taskRef(t.id)} must be done first (it is ${t.status})`),
-      ...this.needsOf(task.id).filter((n) => n.met_at === null).map((n) => `N-${n.id} must be there first: ${n.title}`),
+      ...this.needsOf(task.id).filter((n) => n.met_at === null).map((n) => `${n.title} (N-${n.id}) must be there first`),
     ];
   }
   private canPrepare(actor: Actor, id: number): TaskRow {
@@ -1673,7 +1693,7 @@ export class Board {
       const need = `N-${this.get<{ id: number }>("INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
         id, title, actor.name, this.now(), how ? actor.name : null, how ? this.now() : null, how ?? "")!.id}`;
       this.log(actor.name, "task.need_added", { id: taskRef(id), title, ...(how ? { note: how } : {}) });
-      if (!how) this.tell(actor, id, `${taskRef(id)} waits for ${need}: ${title}`, [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)]);
+      if (!how) this.tell(actor, id, `${taskRef(id)} waits until this is there: ${title}`, [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)]);
       return { need, title, met: how !== null };
     });
   }

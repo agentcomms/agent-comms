@@ -115,7 +115,7 @@ test("a coordinator gives a silent member a clean VM only after several looks an
   board.noteVm("agent-1", "ready");
   board.addVm(LEADER, { name: "spare", address: "10.87.0.20" });
   board.noteVm("spare", "ready");
-  board.createTask(lead, { title: "Work", body: "x", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Work", body: "x", assignee: "dev-a" });
   board.update(dev, { id: "T-1", action: "claim" });
   const look = () => board.check(lead, { seat: "dev-a" }, { state: "busy", doing: "npm test", since: board.now() });
   const reset = () => keeper.replace(lead, { seat: "dev-a", note: "It hangs" });
@@ -156,7 +156,7 @@ test("a member that has just saved can get a clean VM at once", () => {
   const { board, keeper } = setup();
   const { code } = board.openSeat(LEADER, { name: "dev-a" });
   const dev = board.login(board.join({ code, thread: "vibe" }, "agent-1").token, "agent-1");
-  board.createTask(lead, { title: "Work", body: "x", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Work", body: "x", assignee: "dev-a" });
   board.update(dev, { id: "T-1", action: "claim" });
   assert.throws(() => keeper.replace(lead, { seat: "dev-a", note: "Broken packages" }), /has not saved/);
   board.save(dev, { id: "T-1", done: "half", next: "rest" });

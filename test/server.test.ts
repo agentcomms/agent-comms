@@ -64,7 +64,7 @@ test("a coordinator builds a team and a dev finishes a task, across a restart", 
   const joined = await ok(cli(lead, "join", codeIn(await ok(cli("", "start-team")))));
   assert.ok(!joined.includes("token"));
   await ok(cli(dev, "join", codeIn(await ok(cli(lead, "seat", "dev-a")))));
-  await ok(cli(lead, "task", "Export", "--body", "Add it", "--path", "src/export", "--to", "dev-a"));
+  await ok(cli(lead, "task", "Export", "--summary", "People can save their work.", "--body", "Add it", "--path", "src/export", "--to", "dev-a"));
   assert.match(await ok(cli(dev, "claim", "T-1")), /"status": "claimed"/);
   await stop();
   assert.match((await cli(dev, "inbox")).err, /does not answer/);

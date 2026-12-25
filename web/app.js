@@ -379,11 +379,36 @@ function pointAt(node, found) {
   void node.offsetWidth;
   node.classList.add("found");
 }
-/** What a message is called in a text: who wrote it and when, as far as the page knows. */
-function messageName(id) {
-  const m = chat.history.find((m) => m.id === id);
-  return m ? `${m.from === "leader" ? "your" : `${m.from}'s`} message of ${new Date(m.at).toLocaleTimeString([], { timeStyle: "short" })}` : id;
+/** The start of messages that a text names. What the page does not have yet is asked for once, and then the page is drawn again. */
+const glimpses = new Map();
+const wanted = new Set();
+function glimpse(id) {
+  if (!glimpses.has(id)) {
+    glimpses.set(id, null);
+    if (!wanted.size) setTimeout(async () => {
+      const ids = [...wanted];
+      wanted.clear();
+      try {
+        for (const m of await call("glimpses", { ids })) glimpses.set(m.id, m);
+        render();
+      } catch {
+        // It keeps its number, and is asked for again the next time.
+        for (const one of ids) glimpses.delete(one);
+      }
+    });
+    wanted.add(id);
+  }
+  return glimpses.get(id);
 }
+/** What a message is called in a text: who wrote it and how it starts. */
+function messageName(id) {
+  const m = glimpse(id);
+  return m ? `${you(m.from)}: "${short(m.text.replace(/[`*#]/g, ""), 45)}"` : id;
+}
+/** The same names where nothing can be clicked, such as on a card. */
+const named = (text) => text.replace(/\b[TM]-\d+\b/g, (id) => (id[0] === "M" ? messageName(id) : taskOf(id) ? short(taskOf(id).title, 60) : id));
+/** What a task is called in a text. Inside its own window it needs no name. */
+const taskName = (id, first) => (openTask?.id === id && drawingTask ? `${first ? "This" : "this"} task` : short(taskOf(id).title, 60));
 /** Text with `code`, **bold**, links, and tasks and messages as buttons. */
 function rich(text, link = links) {
   return text.split(/`([TM]-\d+)`/).map((part, i) => (i % 2 ? part : part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/))).flat().flatMap((part) => {
@@ -393,7 +418,9 @@ function rich(text, link = links) {
   });
 }
 function links(text) {
-  return text.split(/\b([TM]-\d+)\b|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part) => {
+  // "T-3 is assigned to dev: its name" would say the name twice, now that the name stands there.
+  for (const [ref] of text.matchAll(/\bT-\d+\b/g)) if (taskOf(ref)) text = text.replace(`: ${taskOf(ref).title}`, "");
+  return text.split(/\b([TM]-\d+)\b|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part, i, all) => {
     if (/^https:/.test(part)) return web(part, part);
     // Such as an example in an instruction.
     if (/^T-\d+$/.test(part) && !taskOf(part)) return part;
@@ -403,9 +430,9 @@ function links(text) {
     }
     return el("button", {
       className: "link",
-      textContent: part.startsWith("T") ? part : messageName(part),
-      ...(part.startsWith("T") ? { "data-task": part } : { title: `Show message ${part}` }),
-      onclick: part.startsWith("T") ? act(() => showTask(part)) : showMessage(part),
+      textContent: part.startsWith("T") ? taskName(part, /(^|[.!?]\s+|\n)$/.test(all[i - 1] ?? "")) : messageName(part),
+      ...(part.startsWith("T") ? { "data-task": part } : { "data-glimpse": part }),
+      onclick: part.startsWith("T") ? act(() => showTask(part)) : showMention({ id: part }),
     });
   }).flat();
 }
@@ -428,15 +455,18 @@ function hidePeek() {
 }
 function showPeek(link) {
   const t = taskOf(link.dataset.task);
+  const m = glimpses.get(link.dataset.glimpse);
   hidePeek();
-  if (!t || !link.isConnected) return;
-  const who = t.owner ?? t.assignee;
-  const why = t.blocked ?? t.closed;
-  peek.node = el("div", { className: "peek", "data-task": t.id },
+  if ((!t && !m) || !link.isConnected) return;
+  const who = t?.owner ?? t?.assignee;
+  const why = t?.blocked ?? t?.closed;
+  peek.node = m ? el("div", { className: "peek", "data-glimpse": m.id },
+    el("button", { className: "link", textContent: `${you(m.from)}, ${time(m.at)}`, title: "Show it in its chat", onclick: () => { hidePeek(); showMention({ id: m.id })(); } }),
+    el("p", { className: "cut-5", textContent: short(m.text, 380) })) : el("div", { className: "peek", "data-task": t.id },
     el("button", { className: "link", textContent: t.title, title: `Open ${t.id}`, onclick: () => { hidePeek(); showTask(t.id); } }),
     el("p", { className: "muted", textContent: [t.id, statusName(t), who ?? "nobody yet", t.project?.name].filter(Boolean).join(", ") }),
-    why?.why ? el("p", { className: "cut-3" }, el("strong", { textContent: `${you(why.by)}: ` }), why.why) : null,
-    el("p", { className: "cut-3", textContent: short(t.body, 400) }));
+    why?.why ? el("p", { className: "cut-3" }, el("strong", { textContent: `${you(why.by)}: ` }), named(why.why)) : null,
+    el("p", { className: "cut-3", textContent: short(t.summary || t.body, 400) }));
   // Outside an open dialog nothing can be clicked.
   (link.closest("dialog") ?? document.body).append(peek.node);
   const at = link.getBoundingClientRect();
@@ -445,7 +475,7 @@ function showPeek(link) {
   peek.node.style.top = `${at.bottom + height + 12 < innerHeight ? at.bottom + 4 : Math.max(8, at.top - height - 4)}px`;
 }
 document.addEventListener("pointerover", (event) => {
-  const on = event.target.closest?.("[data-task]");
+  const on = event.target.closest?.("[data-task], [data-glimpse]");
   if (on && on === peek.node) return void clearTimeout(peek.timer);
   clearTimeout(peek.timer);
   // Time to move from the number to its details, and none for a pointer that only passes.
@@ -742,11 +772,11 @@ function card(t) {
   return el("button", { className: "card", onclick: () => showTask(t.id) },
     el("span", { textContent: t.title }),
     t.blocked ? el("span", { className: `tag ${t.blocked.as === "decision" ? "ask" : "bad"}`, textContent: blockName(t) }) : null,
-    t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${t.blocked.why}` }) : null,
+    t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${named(t.blocked.why)}` }) : null,
     t.closed ? el("span", { className: `tag ${t.closed.as === "already_done" ? "good" : "plain"}`, textContent: ENDS[t.closed.as] }) : null,
-    t.closed?.why ? el("span", { className: "why", title: t.closed.why, textContent: `${you(t.closed.by)}: ${t.closed.why}` }) : null,
+    t.closed?.why ? el("span", { className: "why", title: t.closed.why, textContent: `${you(t.closed.by)}: ${named(t.closed.why)}` }) : null,
     waitsFor(t).length ? el("span", { className: "tag plain", textContent: "Waiting" }) : null,
-    waitsFor(t).length ? el("span", { className: "why", textContent: `For ${waitsFor(t).join(", ")}` }) : null,
+    waitsFor(t).length ? el("span", { className: "why", textContent: `For ${waitsFor(t).map((one) => taskOf(one)?.title ?? one).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
     el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody yet"}`),
     t.project && !projectOf(board.filter) && state.projects.length > 1 ? el("span", { className: "muted", textContent: t.project.name }) : null);
@@ -839,6 +869,7 @@ function editTask(kind, old) {
   const goal = kind === "goal";
   const title = el("input", { required: true, maxLength: 200, value: old?.title ?? "", placeholder: goal ? "Create a racing game" : "Create a car" });
   const body = el("textarea", { required: true, rows: 4, value: old?.body ?? "" });
+  const about = el("textarea", { rows: 2, value: old?.summary ?? "" });
   const checks = el("textarea", { rows: 2, value: old?.checks ?? "" });
   const target = el("input", { value: old?.own_target ? `${old.target.repo}${old.target.branch ? `#${old.target.branch}` : ""}` : "", placeholder: "https://github.com/you/game" });
   const upstream = el("input", { value: old?.own_upstream ? `${old.target.upstream.repo}${old.target.upstream.branch ? `#${old.target.upstream.branch}` : ""}` : "", placeholder: "https://github.com/original/game" });
@@ -857,7 +888,7 @@ function editTask(kind, old) {
   const given = choices(attachable());
   const upload = el("input", { type: "file", multiple: true });
   form(old ? `Change ${old.id}` : goal ? "New goal" : "New task", old ? "Save" : goal ? "Set goal" : "Create task", async () => {
-    const input = { kind, title: title.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
+    const input = { kind, title: title.value, summary: about.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
     if (goal || !under.value) input.project = project.value;
     if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: after.value() });
     if (old) return void await call("task_edit", { id: old.id, ...input });
@@ -867,6 +898,7 @@ function editTask(kind, old) {
   },
     goal ? el("p", { className: "muted", textContent: "The coordinator splits a goal into tasks. Only you can close it." }) : null,
     label("Title", title),
+    old?.summary || (old && old.created_by !== "leader") ? label("In short", about, "What it is about, in plain words") : null,
     label("What to do", body),
     label("Done when", checks, "How anyone can check it. Optional."),
     goal ? null : label("Part of goal", under),
@@ -883,6 +915,8 @@ function editTask(kind, old) {
 }
 
 let openTask = null;
+/** Whether the window of the open task is being drawn, and not the page behind it. */
+let drawingTask = false;
 function showTask(id) {
   if (!taskOf(id)) return say(`There is no task ${id}.`);
   openTask?.node.close();
@@ -899,7 +933,8 @@ async function loadLog() {
   const place = `task:${id.slice(2)}`;
   const [log, comments, mentions] = await Promise.all([call("task_log", { id }), call("history", { place }), call("task_mentions", { id })]);
   if (openTask?.id !== id) return;
-  Object.assign(openTask, { log, comments, mentions });
+  // That it was made stands in its history.
+  Object.assign(openTask, { log, comments: comments.filter((m) => !/^New (task|goal) T-\d+: /.test(m.text)), mentions });
   if (document.visibilityState === "visible" && unreadIn(place)) {
     await call("seen", { place });
     for (const n of state.notifications) if (n.place === place) n.unread = false;
@@ -908,7 +943,8 @@ async function loadLog() {
 }
 function drawTask() {
   if (!openTask || !taskOf(openTask.id)) return;
-  redraw(openTask.node.querySelector(".task"), openTask.id, () => taskParts(taskOf(openTask.id)));
+  drawingTask = true;
+  try { redraw(openTask.node.querySelector(".task"), openTask.id, () => taskParts(taskOf(openTask.id))); } finally { drawingTask = false; }
 }
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
@@ -980,21 +1016,24 @@ function taskParts(t) {
         el("button", { className: "tool", "aria-label": "Close", onclick: () => openTask.node.close() }, icon("close")))),
     goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
       el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? blockName(t) : index === at && waitsFor(t).length ? "Waiting" : TRACK[key] }))),
-    t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" }, el("strong", { textContent: `${blockName(t)}, says ${t.blocked.by === "leader" ? "you" : t.blocked.by}`.replace("says you", "by you") }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : null,
     t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
       el("div", { className: "stack" },
-        part("What to do", text(t.body)),
-        t.checks ? part("Done when", text(t.checks)) : null,
+        ...(t.summary ? [part("In short", text(t.summary))] : t.created_by === "leader" ? [part("What to do", text(t.body))]
+          : [part("In short", el("p", { className: "muted", textContent: `${t.created_by} has not written this part yet.` }))]),
+        goal || isClosed ? null : part("What blocks it", t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" },
+          el("strong", { textContent: `${blockName(t)}, ${t.blocked.by === "leader" ? "by you" : `says ${t.blocked.by}`}` }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : el("p", { className: "muted", textContent: "Nothing" })),
         goal ? part("Tasks", inGoal(t.id).length ? el("div", {}, ...inGoal(t.id).reverse().map((c) => item(`${c.id} ${c.title}`, false, () => showTask(c.id), { after: el("span", { className: "muted", textContent: statusName(c) }) }))) : el("p", { className: "muted", textContent: "The coordinator has not split it yet." })) : null,
         goal ? null : part("Needed first",
-          ...t.depends_on.map((id) => el("p", { className: "need" }, taskOf(id)?.status === "done" ? "\u2705" : "\u23F3", " ", ...rich(id), ` ${taskOf(id)?.title ?? ""}`)),
+          ...t.depends_on.map((id) => el("p", { className: "need" }, taskOf(id)?.status === "done" ? "\u2705" : "\u23F3", " ", ...rich(id))),
           ...(t.needs ?? []).map((n) => el("label", { className: "choice" },
             el("input", { type: "checkbox", checked: n.met, disabled: isClosed, onchange: (event) => change("met", { id: n.id, done: event.target.checked })() }),
             el("span", {}, ...rich(n.title), n.how ? el("span", { className: "muted" }, " ", ...rich(n.how)) : null), el("span", { className: "muted", textContent: n.met ? "There" : "Not there yet" }))),
           t.depends_on.length || t.needs?.length ? null : el("p", { className: "muted", textContent: "Nothing" }),
           isClosed ? null : el("form", { className: "row nowrap", onsubmit: act(async () => { await call("need", { id: t.id, title: $("t-need").value }); clear("t-need"); await refresh(); }) },
             field("input", "t-need", "", { required: true, maxLength: 240, placeholder: "Such as a pull request that must be merged", "aria-label": "Needed first" }), el("button", { textContent: "Add" }))),
+        t.summary || t.created_by !== "leader" || t.checks ? el("details", { id: "t-details", className: "details" }, el("summary", { textContent: "Details for the agents" }), el("div", { className: "stack" },
+          t.summary || t.created_by !== "leader" ? part("What to do", text(t.body)) : null, t.checks ? part("Done when", text(t.checks)) : null)) : null,
         goal ? null : part("Steps",
           ...t.steps.map((s) => el("label", { className: "choice" },
             el("input", { type: "checkbox", checked: s.done, disabled: !canStep, onchange: (event) => change("tick", { id: s.id, done: event.target.checked })() }), el("span", { textContent: s.title }), el("span", { className: "muted", textContent: you(s.by) }))),

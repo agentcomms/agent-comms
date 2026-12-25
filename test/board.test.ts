@@ -91,9 +91,9 @@ test("a code works once and a new code locks out the old agent", () => {
 test("one task moves from claim to done, and nothing skips a step", () => {
   const { board, enter, lead, a, b } = setup();
   const pr = enter("pr-1", "pr");
-  assert.throws(() => board.createTask(a, { title: "x", body: "y" }), /Only the coordinator/);
-  board.createTask(lead, { title: "Export", body: "Add CSV", paths: ["src/export"], assignee: "dev-a" });
-  board.createTask(lead, { title: "Button", body: "Add it", paths: ["src/ui"], depends_on: ["T-1"] });
+  assert.throws(() => board.createTask(a, { summary: "s", title: "x", body: "y" }), /Only the coordinator/);
+  board.createTask(lead, { summary: "s", title: "Export", body: "Add CSV", paths: ["src/export"], assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Button", body: "Add it", paths: ["src/ui"], depends_on: ["T-1"] });
   const go = (who: Actor, action: string, more = {}, id = "T-1") => board.update(who, { id, action, ...more });
   assert.throws(() => go(b, "claim"), /assigned to dev-a/);
   assert.throws(() => go(b, "claim", {}, "T-2"), /T-1 must be done first/);
@@ -128,7 +128,7 @@ test("one task moves from claim to done, and nothing skips a step", () => {
 test("overlapping work is refused until the first task is finished", () => {
   const { board, lead, a, b } = setup();
   for (const [title, allow_overlap] of [["one", false], ["two", false], ["three", true]] as const) {
-    board.createTask(lead, { title, body: "x", paths: ["src/api/**"], allow_overlap });
+    board.createTask(lead, { summary: "s", title, body: "x", paths: ["src/api/**"], allow_overlap });
   }
   board.update(a, { id: "T-1", action: "claim" });
   assert.throws(() => board.update(a, { id: "T-3", action: "claim" }), /one task at a time/);
@@ -140,7 +140,7 @@ test("overlapping work is refused until the first task is finished", () => {
 
 test("saving hands over new messages, and a replacement gets the last checkpoint", () => {
   const { board, lead, a } = setup();
-  board.createTask(lead, { title: "Six steps", body: "x", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Six steps", body: "x", assignee: "dev-a" });
   board.update(a, { id: "T-1", action: "claim" });
   board.inbox(a);
   board.post(LEADER, { to: "dev-a", text: "six colours" });
@@ -155,7 +155,7 @@ test("saving hands over new messages, and a replacement gets the last checkpoint
 
 test("a failed change leaves nothing behind", () => {
   const { board, lead } = setup();
-  assert.throws(() => board.createTask(lead, { title: "x", body: "y", assignee: "nobody" }), /no seat/);
+  assert.throws(() => board.createTask(lead, { summary: "s", title: "x", body: "y", assignee: "nobody" }), /no seat/);
   assert.equal(board.tasks().length, 0);
 });
 
@@ -237,7 +237,7 @@ test("an agent that never answers is reported once, not woken for ever", async (
 test("a claimed task is continued, but not without progress for ever", async () => {
   const { board, lead, a, pass } = housed();
   const runs = runner({ lead: "busy" });
-  board.createTask(lead, { title: "Long", body: "x", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Long", body: "x", assignee: "dev-a" });
   board.update(a, { id: "T-1", action: "claim" });
   board.inbox(a);
   const { code } = board.openSeat(LEADER, { name: "dev-a" });
@@ -289,8 +289,8 @@ test("a link names the repository, and tasks take it from their goal", () => {
   }
   const { board, lead } = setup();
   board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", target: "https://github.com/me/game/tree/main" });
-  board.createTask(lead, { goal: "T-1", title: "Car", body: "x" });
-  board.createTask(lead, { goal: "T-1", title: "Site", body: "x", target: "https://github.com/me/site#dev" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Car", body: "x" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Site", body: "x", target: "https://github.com/me/site#dev" });
   assert.deepEqual(board.showTask(2).target, { repo: "https://github.com/me/game", branch: "main", upstream: null });
   assert.equal(board.showTask(3).target!.branch, "dev");
   assert.equal(board.editTask(lead, { id: "T-3", target: "" }).target!.branch, "main");
@@ -323,8 +323,8 @@ test("work in a fork goes to the upstream repository", () => {
   const pr = enter("pr-1", "pr");
   const [fork, original] = ["https://github.com/me/game", "https://github.com/them/game"];
   board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", target: fork, upstream: `${original}/tree/dev` });
-  board.createTask(lead, { goal: "T-1", title: "Car", body: "x" });
-  board.createTask(lead, { goal: "T-1", title: "Site", body: "x", target: "https://github.com/me/site" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Car", body: "x" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Site", body: "x", target: "https://github.com/me/site" });
   assert.deepEqual(board.showTask(2).target, { repo: fork, branch: null, upstream: { repo: original, branch: "dev" } });
   assert.equal(board.showTask(3).target!.upstream, null);
   assert.throws(() => board.editTask(lead, { id: "T-2", upstream: "ext::x" }), /./);
@@ -337,7 +337,7 @@ test("work in a fork goes to the upstream repository", () => {
 
 test("a branch shows on the board as soon as it is saved", () => {
   const { board, lead, a } = setup();
-  board.createTask(lead, { title: "Car", body: "x" });
+  board.createTask(lead, { summary: "s", title: "Car", body: "x" });
   board.update(a, { id: "T-1", action: "claim" });
   assert.throws(() => board.save(a, { id: "T-1", done: "x", next: "y", branch: "-x" }), /not a branch name/);
   board.save(a, { id: "T-1", done: "x", next: "y", branch: "wheels" });
@@ -349,11 +349,11 @@ const bytes = (value: string) => Buffer.from(value).toString("base64");
 
 test("each level is closed by the one who set it", () => {
   const { board, lead, a, b } = setup();
-  assert.throws(() => board.createTask(lead, { kind: "goal", title: "Game", body: "x" }), /Only the leader/);
+  assert.throws(() => board.createTask(lead, { summary: "s", kind: "goal", title: "Game", body: "x" }), /Only the leader/);
   board.createTask(LEADER, { kind: "goal", title: "Create a racing game", body: "x" });
   assert.equal(board.waiting("lead"), 1);
   assert.throws(() => board.update(a, { id: "T-1", action: "claim" }), /is a goal/);
-  board.createTask(lead, { goal: "T-1", title: "Create a car", body: "x", steps: ["add wheels"], assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Create a car", body: "x", steps: ["add wheels"], assignee: "dev-a" });
   board.update(a, { id: "T-2", action: "claim" });
   const { step } = board.addStep(a, { id: "T-2", title: "add doors" });
   assert.throws(() => board.addStep(b, { id: "T-2", title: "x" }), /Only the coordinator/);
@@ -373,12 +373,12 @@ test("each level is closed by the one who set it", () => {
   assert.match(board.notifications()[0]!.text, /T-1 looks reached/);
   board.update(LEADER, { id: "T-1", action: "reject", note: "no sound" });
   assert.equal(board.update(LEADER, { id: "T-1", action: "done" }).status, "done");
-  assert.throws(() => board.createTask(lead, { goal: "T-1", title: "x", body: "x" }), /goal T-1 is done/);
+  assert.throws(() => board.createTask(lead, { summary: "s", goal: "T-1", title: "x", body: "x" }), /goal T-1 is done/);
 });
 
 test("the coordinator cannot close its own unreviewed work or that of the leader", () => {
   const { board, lead } = setup();
-  board.createTask(lead, { title: "own", body: "x" });
+  board.createTask(lead, { summary: "s", title: "own", body: "x" });
   board.createTask(LEADER, { title: "his", body: "x" });
   board.update(lead, { id: "T-1", action: "claim" });
   board.save(lead, { id: "T-1", done: "x", next: "y" });
@@ -389,9 +389,9 @@ test("the coordinator cannot close its own unreviewed work or that of the leader
 
 test("a task can be edited, but not into a circle or onto other work", () => {
   const { board, lead, a, b } = setup();
-  board.createTask(lead, { title: "one", body: "x", paths: ["src/a"] });
-  board.createTask(lead, { title: "two", body: "x", paths: ["src/b"], depends_on: ["T-1"] });
-  board.createTask(lead, { title: "three", body: "x", paths: ["src/c"] });
+  board.createTask(lead, { summary: "s", title: "one", body: "x", paths: ["src/a"] });
+  board.createTask(lead, { summary: "s", title: "two", body: "x", paths: ["src/b"], depends_on: ["T-1"] });
+  board.createTask(lead, { summary: "s", title: "three", body: "x", paths: ["src/c"] });
   assert.throws(() => board.editTask(lead, { id: "T-1", depends_on: ["T-2"] }), /wait for each other/);
   assert.throws(() => board.editTask(a, { id: "T-1", title: "x" }), /Only the coordinator/);
   board.update(a, { id: "T-1", action: "claim" });
@@ -431,8 +431,8 @@ test("a folder serves many tasks, and stays attached when it moves", () => {
   put("art/road.txt");
   put("goal.txt");
   board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", attach: ["goal.txt"] });
-  board.createTask(lead, { goal: "T-1", title: "Car", body: "x", attach: ["art"] });
-  board.createTask(lead, { title: "Road", body: "x", attach: ["art/road.txt"] });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Car", body: "x", attach: ["art"] });
+  board.createTask(lead, { summary: "s", title: "Road", body: "x", attach: ["art/road.txt"] });
   assert.throws(() => board.attach(a, { id: "T-2", path: "goal.txt" }), /Only the coordinator/);
   assert.throws(() => board.attach(lead, { id: "T-2", path: "nothing" }), /no file/);
   board.moveFile(LEADER, { path: "art", to: "assets/art" });
@@ -507,9 +507,9 @@ test("a team coordinator directs its own team only, and hears only about it", ()
   assert.throws(() => board.placeSeat(LEADER, { name: "lead", reports_to: "red" }), /in the team of lead/);
   assert.throws(() => board.placeSeat(LEADER, { name: "red", role: "dev" }), /still reports to red/);
   assert.throws(() => board.placeSeat(LEADER, { name: "red-1", reports_to: "dev-a" }), /not a coordinator/);
-  board.createTask(lead, { title: "Other", body: "x", assignee: "dev-a" });
-  board.createTask(red, { title: "Ours", body: "x", assignee: "red-1" });
-  assert.throws(() => board.createTask(red, { title: "x", body: "x", assignee: "dev-a" }), /not in your team/);
+  board.createTask(lead, { summary: "s", title: "Other", body: "x", assignee: "dev-a" });
+  board.createTask(red, { summary: "s", title: "Ours", body: "x", assignee: "red-1" });
+  assert.throws(() => board.createTask(red, { summary: "s", title: "x", body: "x", assignee: "dev-a" }), /not in your team/);
   assert.throws(() => board.update(red, { id: "T-1", action: "cancel" }), /another team/);
   for (const who of [lead, red]) while (board.inbox(who).messages.length);
   board.update(dev, { id: "T-2", action: "claim" });
@@ -705,10 +705,10 @@ test("a task gets its repository, background and files from its project", () => 
   assert.throws(() => board.saveProject(LEADER, { name: "racing GAME" }), /already/);
   board.saveFile(LEADER, { path: `${game.files}/map.md`, base64: Buffer.from("x").toString("base64") });
   const goal = board.createTask(LEADER, { kind: "goal", title: "Race", body: "b", project: "P-1" });
-  const task = board.createTask(lead, { title: "Car", body: "b", goal: goal.id, assignee: "dev-a" });
+  const task = board.createTask(lead, { summary: "s", title: "Car", body: "b", goal: goal.id, assignee: "dev-a" });
   assert.equal(task.target!.repo, "https://github.com/me/game");
   assert.equal(task.project!.name, "Racing game");
-  assert.equal(board.createTask(lead, { title: "Own", body: "b", project: "racing game", target: "https://github.com/me/other" }).target!.repo, "https://github.com/me/other");
+  assert.equal(board.createTask(lead, { summary: "s", title: "Own", body: "b", project: "racing game", target: "https://github.com/me/other" }).target!.repo, "https://github.com/me/other");
   board.update(a, { id: task.id, action: "claim" });
   assert.equal(board.briefing("dev-a").current_task!.project!.about, "Cars.");
   assert.ok(board.pull(a, {}).files.some((f) => f.path === "projects/racing-game/map.md"));
@@ -719,7 +719,7 @@ test("a task gets its repository, background and files from its project", () => 
 test("the agent, the coordinator and the leader can block a task, and say why", () => {
   const { board, enter, lead, a } = setup();
   const b = enter("dev-z");
-  const first = board.createTask(lead, { title: "Car", body: "b", assignee: "dev-a" }).id;
+  const first = board.createTask(lead, { summary: "s", title: "Car", body: "b", assignee: "dev-a" }).id;
   const run = (actor: Parameters<Board["update"]>[0], action: string, note?: string) => board.update(actor, { id: first, action, note, ...(action === "block" ? { as: "problem" } : {}) });
   assert.throws(() => run(lead, "block"), /why/);
   assert.throws(() => run(b, "block", "No"), /coordinator/);
@@ -745,7 +745,7 @@ test("the agent, the coordinator and the leader can block a task, and say why", 
 });
 test("a renamed agent keeps its login, work, conversations and files", () => {
   const { board, lead, a } = setup();
-  const task = board.createTask(lead, { title: "Car", body: "b", assignee: "dev-a" });
+  const task = board.createTask(lead, { summary: "s", title: "Car", body: "b", assignee: "dev-a" });
   board.update(a, { id: task.id, action: "claim" });
   board.post(LEADER, { to: "@dev-a", text: "Hi" });
   board.saveFile(a, { path: "agents/dev-a/memory.md", base64: Buffer.from("I know").toString("base64") });
@@ -793,7 +793,7 @@ test("agents share files in the folder of the project they work on, and only the
   board.saveProject(LEADER, { name: "Game" });
   board.saveProject(LEADER, { name: "Game two" });
   const goal = board.createTask(LEADER, { kind: "goal", title: "Race", body: "b", project: "Game" });
-  const task = board.createTask(lead, { title: "Car", body: "b", goal: goal.id, assignee: "dev-a" });
+  const task = board.createTask(lead, { summary: "s", title: "Car", body: "b", goal: goal.id, assignee: "dev-a" });
   const path = "projects/game/notes.md";
   assert.throws(() => board.saveFile(a, { path, base64 }), /You can write/);
   board.update(a, { id: task.id, action: "claim" });
@@ -820,10 +820,10 @@ test("a free developer gets a task of any project, but only after the coordinato
   const { board, lead, a, pass } = setup();
   board.saveProject(LEADER, { name: "One", target: "https://github.com/me/one" });
   board.saveProject(LEADER, { name: "Two", target: "https://github.com/me/two" });
-  const first = board.createTask(lead, { title: "First", body: "b", project: "One", paths: ["src"], assignee: "dev-a" });
+  const first = board.createTask(lead, { summary: "s", title: "First", body: "b", project: "One", paths: ["src"], assignee: "dev-a" });
   board.update(a, { id: first.id, action: "claim" });
-  const second = board.createTask(lead, { title: "Second", body: "b", project: "Two", paths: ["src"] });
-  const third = board.createTask(lead, { title: "Third", body: "b", project: "Two", depends_on: [second.id] });
+  const second = board.createTask(lead, { summary: "s", title: "Second", body: "b", project: "Two", paths: ["src"] });
+  const third = board.createTask(lead, { summary: "s", title: "Third", body: "b", project: "Two", depends_on: [second.id] });
   board.offerTasks();
   assert.equal(board.showTask(2).assignee, null);
   pass(6);
@@ -848,11 +848,11 @@ test("a deleted agent leaves its work and its words behind", () => {
   board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" });
   board.editChannel(LEADER, { name: "help", writers: ["dev-a", "dev-b"] });
   const { id: words } = board.post(a, { to: "lead", text: "hello" });
-  board.createTask(lead, { title: "Handed in", body: "x", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Handed in", body: "x", assignee: "dev-a" });
   board.update(a, { id: "T-1", action: "claim" });
   board.save(a, { id: "T-1", done: "all", next: "none" });
   board.update(a, { id: "T-1", action: "submit", note: "tested" });
-  board.createTask(lead, { title: "Half", body: "x", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Half", body: "x", assignee: "dev-a" });
   board.update(a, { id: "T-2", action: "claim" });
   assert.throws(() => board.removeSeat(lead, { name: "dev-a" }), /Only the leader/);
   board.removeSeat(LEADER, { name: "dev-a" });
@@ -939,9 +939,9 @@ test("notes go into a history by month, and old ones are to be summed up once a 
 
 test("a task that nobody has to work on is closed with a reason, and can come back", () => {
   const { board, lead, a, b } = setup();
-  board.createTask(lead, { title: "Proof", body: "x" });
-  board.createTask(lead, { title: "Next", body: "x", depends_on: ["T-1"] });
-  board.createTask(lead, { title: "Last", body: "x", depends_on: ["T-2"] });
+  board.createTask(lead, { summary: "s", title: "Proof", body: "x" });
+  board.createTask(lead, { summary: "s", title: "Next", body: "x", depends_on: ["T-1"] });
+  board.createTask(lead, { summary: "s", title: "Last", body: "x", depends_on: ["T-2"] });
   board.update(lead, { id: "T-1", action: "block", as: "problem", note: "Already on main" });
   assert.throws(() => board.update(a, { id: "T-1", action: "close", as: "already-done", note: "x" }));
   assert.throws(() => board.update(lead, { id: "T-1", action: "close", note: "x" }), /how it ends/);
@@ -963,18 +963,18 @@ test("a task that nobody has to work on is closed with a reason, and can come ba
 
 test("work that was closed as done or impossible is not made again by accident", () => {
   const { board, lead, a } = setup();
-  board.createTask(lead, { title: "Prove R2.H1", body: "x", paths: ["proofs/a.lean"] });
-  board.createTask(lead, { title: "Paint the red car", body: "x" });
-  board.createTask(lead, { title: "Write the manual", body: "x" });
+  board.createTask(lead, { summary: "s", title: "Prove R2.H1", body: "x", paths: ["proofs/a.lean"] });
+  board.createTask(lead, { summary: "s", title: "Paint the red car", body: "x" });
+  board.createTask(lead, { summary: "s", title: "Write the manual", body: "x" });
   board.update(lead, { id: "T-1", action: "close", as: "already-done", note: "proofs/a.lean is on main" });
   board.update(lead, { id: "T-2", action: "close", as: "not-possible", note: "100% no paint" });
   board.update(lead, { id: "T-3", action: "cancel", note: "later" });
-  assert.throws(() => board.createTask(lead, { title: "Look into R2.H1 again", body: "x" }), /T-1 "Prove R2\.H1" was closed as already done: proofs\/a\.lean is on main.*--anyway/);
-  assert.throws(() => board.createTask(lead, { title: "Paint a red car", body: "x" }), /not possible/);
-  assert.throws(() => board.createTask(lead, { title: "Prove it", body: "x", paths: ["proofs/a.lean"] }), /T-1/);
-  board.createTask(lead, { title: "Paint the house", body: "x" });
-  board.createTask(lead, { title: "Write the manual", body: "x" });
-  board.createTask(lead, { title: "Clean up R2.H1", body: "x", anyway: true });
+  assert.throws(() => board.createTask(lead, { summary: "s", title: "Look into R2.H1 again", body: "x" }), /T-1 "Prove R2\.H1" was closed as already done: proofs\/a\.lean is on main.*--anyway/);
+  assert.throws(() => board.createTask(lead, { summary: "s", title: "Paint a red car", body: "x" }), /not possible/);
+  assert.throws(() => board.createTask(lead, { summary: "s", title: "Prove it", body: "x", paths: ["proofs/a.lean"] }), /T-1/);
+  board.createTask(lead, { summary: "s", title: "Paint the house", body: "x" });
+  board.createTask(lead, { summary: "s", title: "Write the manual", body: "x" });
+  board.createTask(lead, { summary: "s", title: "Clean up R2.H1", body: "x", anyway: true });
   board.createTask(LEADER, { title: "Prove R2.H1", body: "x" });
   assert.deepEqual(board.finished({}).map((t) => t.id).sort(), ["T-1", "T-2", "T-3"]);
   assert.deepEqual(board.finished({ text: "r2.h1 MAIN" }).map((t) => [t.id, t.ended, t.why, t.by]), [["T-1", "already done", "proofs/a.lean is on main", "lead"]]);
@@ -1001,7 +1001,7 @@ test("the leader sees that agents said something new to each other", () => {
 
 test("what is said about a task in other chats is found with the task", () => {
   const { board, lead, a } = setup();
-  for (let i = 0; i < 12; i++) board.createTask(lead, { title: `Job number${i}`, body: "x" });
+  for (let i = 0; i < 12; i++) board.createTask(lead, { summary: "s", title: `Job number${i}`, body: "x" });
   board.post(LEADER, { to: "general", text: "T-1 comes first" });
   const { id } = board.post(LEADER, { to: "dev-a", text: "how is t-1?" });
   board.post(a, { to: id, text: "Nearly there" });
@@ -1020,7 +1020,7 @@ test("what is said about a task in other chats is found with the task", () => {
 
 test("what a task needs first is apart from what blocks it", () => {
   const { board, lead, a, b } = setup();
-  board.createTask(lead, { title: "Proof", body: "x", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Proof", body: "x", assignee: "dev-a" });
   const run = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-1", action, ...more });
   assert.throws(() => run(lead, "block", { note: "It waits" }), /need T-1.*already-done/);
   assert.throws(() => run(a, "block", { note: "x", as: "stopped" }), /what kind/);
@@ -1031,7 +1031,7 @@ test("what a task needs first is apart from what blocks it", () => {
   assert.equal(board.showTask(1).blocked, null, "waiting is no block");
   assert.deepEqual(board.showTask(1).needs.map((n) => n.met), [true, false]);
   assert.equal(board.ready("dev-a"), undefined);
-  assert.throws(() => run(a, "claim"), /N-2 must be there first: The library is out/);
+  assert.throws(() => run(a, "claim"), /The library is out \(N-2\) must be there first/);
   assert.throws(() => board.meetNeed(a, { id: need }), /where you saw/);
   assert.deepEqual(board.meetNeed(a, { id: need, note: "It is on the site" }).waits_for, []);
   run(a, "claim");
@@ -1044,7 +1044,7 @@ test("what a task needs first is apart from what blocks it", () => {
 
 test("agents write short on a task, and a change says what changed", () => {
   const { board, lead, a } = setup();
-  board.createTask(lead, { title: "Car", body: "Build it. Paint it red.", assignee: "dev-a" });
+  board.createTask(lead, { summary: "s", title: "Car", body: "Build it. Paint it red.", assignee: "dev-a" });
   assert.throws(() => board.post(a, { to: "T-1", text: "y".repeat(701) }), /701 characters, and 700/);
   const { id } = board.post(a, { to: "T-1", text: "Short" });
   assert.throws(() => board.post(a, { to: id, text: "y".repeat(701) }), /Too long/);
@@ -1052,8 +1052,27 @@ test("agents write short on a task, and a change says what changed", () => {
   board.post(a, { to: "lead", text: "y".repeat(3000) });
   assert.throws(() => board.update(lead, { id: "T-1", action: "block", as: "decision", note: "y".repeat(241) }), /Too long/);
   board.editTask(lead, { id: "T-1", body: "Build it. Paint it blue.", paths: ["src/a"] });
-  assert.equal(board.history("task:1").at(-1)!.text, 'T-1 was changed. What to do: Added: "Paint it blue.". Removed: "Paint it red.".\nThe files it changes: src/a (was nothing).');
+  assert.equal(board.history("task:1").at(-1)!.text, 'T-1 was changed. The details: Added: "Paint it blue.". Removed: "Paint it red.".\nThe files it changes: src/a (was nothing).');
   const before = board.history("task:1").length;
   board.editTask(lead, { id: "T-1", paths: ["src/a"] });
   assert.equal(board.history("task:1").length, before, "nothing changed, nothing said");
+});
+
+test("an agent says in plain words what a task is about, for the leader", () => {
+  const { board, lead } = setup();
+  assert.throws(() => board.createTask(lead, { title: "Car", body: "x" }), /for the leader/);
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "y".repeat(401), body: "x" }), /Too long/);
+  board.createTask(lead, { title: "Car", summary: "A red car.", body: "x" });
+  assert.equal(board.showTask(1).summary, "A red car.");
+  board.editTask(lead, { id: "T-1", summary: "A blue car." });
+  assert.throws(() => board.editTask(lead, { id: "T-1", summary: "" }), /for the leader/);
+  assert.match(board.history("task:1").at(-1)!.text, /In short: Added: "A blue car\."/);
+  assert.equal(board.createTask(LEADER, { title: "House", body: "x" }).summary, "");
+});
+
+test("the page can show how a message starts instead of its number", () => {
+  const { board, a } = setup();
+  const { id } = board.post(a, { to: "lead", text: `Hello ${"x".repeat(900)}` });
+  const [one, ...rest] = board.glimpses({ ids: [id, "M-999"] });
+  assert.deepEqual([one!.id, one!.from, one!.text.length, rest.length], [id, "dev-a", 400, 0]);
 });

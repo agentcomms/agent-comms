@@ -41,11 +41,12 @@ PR author:
   pr T-3 --link URL         the pull request is open
   done T-3                  it is merged
 Coordinator:
-  task "title" --body "..." [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
+  task "title" --summary "for the leader, in plain words" --body "details for the agents"
+       [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
        [--repo LINK]       its repository, if not that of the goal or project
        [--upstream LINK]   where pull requests go, if the repository is a fork
-  edit T-3 [--title "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
   done T-3 --note "..."     close a task you created
@@ -76,6 +77,7 @@ const options = {
   note: { type: "string" },
   link: { type: "string" },
   body: { type: "string" },
+  summary: { type: "string" },
   to: { type: "string" },
   role: { type: "string" },
   under: { type: "string" },
@@ -212,6 +214,7 @@ async function run(): Promise<unknown> {
     case "task":
       return act("task_create", {
         title: first,
+        summary: words(flags.summary),
         body: words(flags.body),
         goal: flags.goal, project: flags.project,
         target: flags.repo,
@@ -229,6 +232,7 @@ async function run(): Promise<unknown> {
       return act("task_edit", {
         id: first,
         title: flags.title,
+        summary: words(flags.summary),
         body: words(flags.body),
         checks: words(flags.check),
         goal: flags.goal, project: flags.project,
