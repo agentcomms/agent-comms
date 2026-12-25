@@ -140,7 +140,7 @@ const historyFolder = (name: string) => `agents/${name}/history`;
 const TIDY = { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
 const QUIET_MS = 45 * 60_000;
 /** How long developers may stand still before the coordinator is asked for work: the first time, the second, and from then on. */
-const IDLE = [2, 15, 60].map((minutes) => minutes * 60_000);
+const IDLE = [0.3, 15, 60].map((minutes) => minutes * 60_000);
 
 function text(value: unknown, field: string, max = 20_000): string {
   if (typeof value !== "string" || value.trim() === "") throw new BoardError(`\`${field}\` is required.`);
@@ -1036,7 +1036,7 @@ export class Board {
     for (const { name } of seats.filter((s) => s.role === "coordinator")) {
       const free = seats.filter((s) => s.role === "dev" && this.bosses(s.name).includes(name)).map((s) => s.name);
       if (!free.length) continue;
-      const changed = Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks")!.at ?? 0,
+      const changed = Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks WHERE status <> 'claimed'")!.at ?? 0,
         this.get<{ at: number | null }>("SELECT max(created_at) at FROM messages WHERE sender = 'leader'")!.at ?? 0);
       const asked = this.get<{ n: number; at: number | null }>("SELECT count(*) n, max(at) at FROM events WHERE kind = 'work.wanted' AND at > ? AND json_extract(detail, '$.seat') = ?", changed, name)!;
       if (this.now() - Math.max(changed, asked.at ?? 0) < IDLE[Math.min(asked.n, IDLE.length - 1)]!) continue;
