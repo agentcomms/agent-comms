@@ -358,8 +358,17 @@ const web = (href, words) => el("a", { href, target: "_blank", rel: "noopener no
 const showMessage = (id) => act(async () => {
   const { message: found } = await call("read", { id });
   const place = found.place.startsWith("T-") ? `task:${found.place.slice(2)}` : found.place;
-  if (chat.place !== place) await openPlace(place)();
-  const node = [...document.querySelectorAll("[data-message]")].find((n) => n.dataset.message === id && n.offsetParent);
+  await openPlace(place)();
+  pointAt([...document.querySelectorAll("[data-message]")].find((n) => n.dataset.message === id && n.offsetParent), found);
+});
+/** Shows what was said in a chat about a task, where it was said. */
+const showMention = (m) => act(async () => {
+  openTask?.node.close();
+  if (m.id) return void await showMessage(m.id)();
+  await openPlace(m.place)();
+  pointAt([...document.querySelectorAll("[data-rows]")].find((n) => n.dataset.rows.split(" ").includes(String(m.row)) && n.offsetParent), m);
+});
+function pointAt(node, found) {
   if (!node) {
     const box = dialog("", el("div", { className: "row spread nowrap" }, el("h1", { textContent: `${you(found.from)}, ${time(found.at)}` }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => box.close() }, icon("close"))), formatted(found.text, links));
@@ -369,7 +378,7 @@ const showMessage = (id) => act(async () => {
   node.classList.remove("found");
   void node.offsetWidth;
   node.classList.add("found");
-});
+}
 /** What a message is called in a text: who wrote it and when, as far as the page knows. */
 function messageName(id) {
   const m = chat.history.find((m) => m.id === id);
@@ -544,8 +553,8 @@ function underIt(name, at, text, id = null) {
     el("span", { textContent: time(at), title: id ?? "" }));
 }
 /** One bubble with the picture of who says it. */
-function said(name, { id, first = true, kind = "" }, ...content) {
-  return el("article", { className: `message ${first ? "first" : ""} ${name === "leader" ? "mine" : ""} ${kind}`, ...(id ? { "data-message": id } : {}) },
+function said(name, { id, rows, first = true, kind = "" }, ...content) {
+  return el("article", { className: `message ${first ? "first" : ""} ${name === "leader" ? "mine" : ""} ${kind}`, ...(id ? { "data-message": id } : {}), ...(rows ? { "data-rows": rows } : {}) },
     first ? avatar(name) : null, el("div", { className: "bubble", "data-from": name }, first ? saidBy(name) : null, ...content));
 }
 const message = (m, first) => said(m.from, { id: m.id, first },
@@ -824,16 +833,16 @@ let openTask = null;
 function showTask(id) {
   if (!taskOf(id)) return say(`There is no task ${id}.`);
   openTask?.node.close();
-  openTask = { id, log: [], comments: [], node: dialog("wide-dialog", el("div", { className: "task" })) };
+  openTask = { id, log: [], comments: [], mentions: [], tab: "comments", node: dialog("wide-dialog", el("div", { className: "task" })) };
   openTask.node.addEventListener("close", () => { openTask = null; });
   act(async () => { await loadLog(); drawTask(); })();
 }
 async function loadLog() {
   const { id } = openTask;
   const place = `task:${id.slice(2)}`;
-  const [log, comments] = await Promise.all([call("task_log", { id }), call("history", { place })]);
+  const [log, comments, mentions] = await Promise.all([call("task_log", { id }), call("history", { place }), call("task_mentions", { id })]);
   if (openTask?.id !== id) return;
-  Object.assign(openTask, { log, comments });
+  Object.assign(openTask, { log, comments, mentions });
   if (document.visibilityState === "visible" && unreadIn(place)) {
     await call("seen", { place });
     for (const n of state.notifications) if (n.place === place) n.unread = false;
@@ -883,11 +892,15 @@ function taskParts(t) {
   const canStep = ["open", "claimed", "blocked"].includes(t.status);
   const free = attachable().filter(([path]) => !t.attached.includes(path));
   const people = state.seats.map((s) => s.name);
+  const tab = (name, title, all) => el("button", { id: `t-${name}`, "aria-pressed": openTask.tab === name, onclick: () => { openTask.tab = name; drawTask(); } }, title, count(all.length));
+  const comment = (m, where = null) => el("article", { className: "comment" }, avatar(m.from),
+    el("div", {}, el("p", {}, el("strong", { textContent: m.from === "board" ? "Board" : you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) }), where ? [" ", where] : null), text(m.text)));
   const send = act(async () => {
     const words = $("t-note").value.trim();
     if (!words) return void $("t-note").focus();
     await call("post", { to: t.id, text: words });
     clear("t-note");
+    if (openTask) openTask.tab = "comments";
     await refresh();
     openTask?.node.querySelector(".comment:last-of-type")?.scrollIntoView({ block: "nearest" });
   });
@@ -916,8 +929,11 @@ function taskParts(t) {
             field("input", "t-step", "", { required: true, placeholder: "Add a step", "aria-label": "New step" }), el("button", { textContent: "Add" })) : t.steps.length ? null : el("p", { className: "muted", textContent: "None" })),
         save && !isClosed ? part(`Last save, ${time(save.at)}`, text(`Done: ${save.done}\nNext: ${save.next}`)) : null,
         t.evidence ? part("How it was checked", text(t.evidence)) : null,
-        part("Comments", ...(openTask.comments.length ? openTask.comments.map((m) => el("article", { className: "comment" }, avatar(m.from),
-          el("div", {}, el("p", {}, el("strong", { textContent: m.from === "board" ? "Board" : you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) })), text(m.text)))) : [el("p", { className: "muted", textContent: "None yet" })])),
+        el("section", {},
+          el("div", { className: "sorts" }, tab("comments", "Comments", openTask.comments), tab("mentions", "Said in chat", openTask.mentions),
+            el("button", { className: "with-icon", title: `The chat about ${t.id} only`, onclick: (event) => { openTask.node.close(); openPlace(`task:${t.id.slice(2)}`)(event); } }, icon("chat"), "Open in chat")),
+          ...(openTask.tab === "comments" ? openTask.comments.map((m) => comment(m)) : openTask.mentions.map((m) => comment(m, el("button", { className: "link", title: "Show it in the chat", textContent: m.place.startsWith("dm:") ? `Chat with ${placeName(m.place)}` : placeName(m.place), onclick: showMention(m) })))),
+          openTask[openTask.tab].length ? null : el("p", { className: "muted", textContent: openTask.tab === "comments" ? "None yet" : `Nothing yet. Write ${t.id} in a message in any chat, and it shows up here.` })),
         part("History", el("ul", { className: "history" }, ...openTask.log.map((e) => el("li", {},
           el("span", { className: "muted", textContent: time(e.at) }), " ", el("strong", { textContent: you(e.actor) }), ` ${WORDS[e.kind.slice(5)] ?? e.kind} `,
           el("span", { className: "muted", textContent: [ENDS[String(e.detail.as ?? "").replaceAll("-", "_")], e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
@@ -1387,7 +1403,7 @@ function outputRow(row, seat = null) {
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
-  if (row.kind === "you") return said("leader", {}, formatted(row.text, links), underIt("leader", row.at, row.text));
+  if (row.kind === "you") return said("leader", { rows: String(row.id) }, formatted(row.text, links), underIt("leader", row.at, row.text));
   return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
@@ -1450,7 +1466,7 @@ function agentPage(seat) {
     // Nobody knows yet whether what it writes is its answer. So it stays grey, in the same place, until the agent is done.
     const thinking = parts.findLast((part) => part.own.kind === "thinking");
     const newest = parts.at(-1);
-    return said(seat.name, {}, busy && !thinking ? el("p", { className: "doing" }, ...atWork(seat)) : null, ...parts.map((part) => {
+    return said(seat.name, { rows: parts.map((part) => part.own.id).join(" ") }, busy && !thinking ? el("p", { className: "doing" }, ...atWork(seat)) : null, ...parts.map((part) => {
       const node = part.draw(part === thinking ? busy : null);
       if (busy && part === newest && part !== thinking) node.classList.add("still");
       return node;

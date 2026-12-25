@@ -1623,6 +1623,26 @@ export class Board {
     ).map((e) => ({ ...e, detail: JSON.parse(e.detail) as Record<string, string> }));
   }
 
+  /** Where a task is named in other conversations, or in an answer to that, the oldest first. For the leader only: it also looks in the chats with the agents. */
+  mentions(input: { id?: unknown }) {
+    const id = ref(input.id, "T");
+    this.task(id);
+    const like = `%T-${id}%`;
+    // T-3 is not T-30.
+    const named = new RegExp(`(?<![\\w-])T-${id}(?!\\w)`, "i");
+    const posts = this.all<MessageRow & { parent: string | null }>(
+      `SELECT m.*, p.text parent FROM messages m LEFT JOIN messages p ON p.id = m.reply_to
+         WHERE m.place != ?2 AND m.sender != 'board' AND (m.text LIKE ?1 OR p.text LIKE ?1) ORDER BY m.id DESC LIMIT 200`, like, `task:${id}`,
+    ).filter((m) => named.test(m.text) || named.test(m.parent ?? "")).map((m) => ({ id: messageRef(m.id), row: null as number | null, place: m.place, from: m.sender, text: m.text, at: m.created_at }));
+    // Of what an agent writes only its answers count: the last words before it is spoken to again.
+    const said = this.all<OutputRow & { seat: string }>(
+      `SELECT * FROM output o WHERE text LIKE ?1 AND (kind = 'you' OR (kind = 'agent' AND NOT EXISTS (
+         SELECT 1 FROM output n WHERE n.seat = o.seat AND n.id > o.id AND n.kind IN ('agent', 'thought', 'tool')
+           AND n.id < coalesce((SELECT min(id) FROM output y WHERE y.seat = o.seat AND y.id > o.id AND y.kind IN ('you', 'board')), 9e15)))) ORDER BY id DESC LIMIT 200`, like,
+    ).filter((o) => named.test(o.text)).map((o) => ({ id: null as string | null, row: o.id, place: `dm:${[o.seat, "leader"].sort().join("+")}`, from: o.kind === "you" ? "leader" : o.seat, text: o.text, at: o.at }));
+    return [...posts, ...said].sort((a, b) => a.at - b.at).slice(-100).map((m) => ({ ...m, at: new Date(m.at).toISOString() }));
+  }
+
   private set(id: number, status: TaskStatus, more: Record<string, SQLInputValue> = {}): void {
     const fields = { status, updated_at: this.now(), ...more };
     const keys = Object.keys(fields);

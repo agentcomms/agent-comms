@@ -998,3 +998,22 @@ test("the leader sees that agents said something new to each other", () => {
   board.post(LEADER, { to: id, text: "Hello" });
   assert.equal(unread("dm:dev-a+lead"), 0, "what the leader says is not new to the leader");
 });
+
+test("what is said about a task in other chats is found with the task", () => {
+  const { board, lead, a } = setup();
+  for (let i = 0; i < 12; i++) board.createTask(lead, { title: `Job number${i}`, body: "x" });
+  board.post(LEADER, { to: "general", text: "T-1 comes first" });
+  const { id } = board.post(LEADER, { to: "dev-a", text: "how is t-1?" });
+  board.post(a, { to: id, text: "Nearly there" });
+  board.post(a, { to: "T-1", text: "T-1 has its own comments" });
+  board.post(LEADER, { to: "general", text: "T-12 and NOT-1 are others" });
+  const say = (kind: "you" | "agent" | "tool", text: string) => board.addOutput("dev-a", { kind, key: null, text });
+  say("you", "Look at T-1");
+  say("agent", "I open T-1 now");
+  say("tool", "T-1");
+  say("agent", "T-1 is fine");
+  say("you", "Thanks");
+  assert.deepEqual(texts(board.mentions({ id: "T-1" })).sort(), ["Look at T-1", "Nearly there", "T-1 comes first", "T-1 is fine", "how is t-1?"]);
+  assert.deepEqual(texts(board.mentions({ id: "T-12" })), ["T-12 and NOT-1 are others"]);
+  assert.throws(() => board.mentions({ id: "T-99" }));
+});

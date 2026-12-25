@@ -531,3 +531,7 @@ dialog > * + * { margin-top: 14px; }
 .task > footer .write { margin: 0; }
 .task > footer .write textarea { min-height: 34px; max-height: 38vh; }
 .comment { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: start; padding: 6px 0; overflow-wrap: anywhere; }
+.sorts { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.sorts button { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); }
+.sorts button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); font-weight: 600; }
+.sorts .with-icon { margin-left: auto; }

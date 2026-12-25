@@ -53,6 +53,7 @@ function shared(board: Board, { cli, agents, keeper }: ServerOptions): Record<st
     task_update: (actor, input) => board.update(actor, input),
     task_edit: (actor, input) => board.editTask(actor, input),
     task_log: (_, input) => board.taskLog(input),
+    task_mentions: (_, input) => board.mentions(input),
     step: (actor, input) => board.addStep(actor, input),
     tick: (actor, input) => board.tick(actor, input),
     roles: () => board.roles(),
