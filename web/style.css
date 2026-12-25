@@ -125,7 +125,13 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .dragging { cursor: grabbing; }
 .dragging .pane-body { pointer-events: none; }
 .drop { position: fixed; z-index: 5; border: 2px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 22%, transparent); pointer-events: none; }
-.pane-body { flex: 1; display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 0; }
+.pane-body { --l: min(var(--list, 218px), 60cqw); position: relative; flex: 1; display: grid; grid-template-columns: var(--l) minmax(0, 1fr); min-height: 0; }
+.split { position: absolute; z-index: 2; top: 0; bottom: 0; left: calc(var(--l) - 4px); width: 8px; cursor: col-resize; touch-action: none; }
+.split.right { left: auto; right: calc(var(--r) - 4px); }
+.split::after { content: ""; position: absolute; inset: 0 3px; background: var(--accent); opacity: 0; transition: opacity 0.15s; }
+.split:hover::after, .splitting .split:hover::after { opacity: 1; }
+.splitting { cursor: col-resize; user-select: none; }
+.pane-body:has(> .side:empty) > .split { display: none; }
 .side { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--side); border-right: 1px solid var(--line); }
 .makers { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 10px 4px; }
 .makers button { flex: 1 1 auto; padding: 4px 8px; font-size: 13.5px; white-space: nowrap; }
@@ -280,6 +286,7 @@ dialog > * + * { margin-top: 14px; }
 /* A narrow pane turns its list into a strip above the content. */
 @container (max-width: 560px) {
   .pane-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .split { display: none; }
   .side { flex-direction: row; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); }
   .makers { flex-wrap: nowrap; padding: 6px 0 6px 8px; }
   .list { display: flex; align-items: center; overflow: auto hidden; padding: 6px; }
@@ -303,7 +310,7 @@ dialog > * + * { margin-top: 14px; }
 
 /* An agent: its conversation, and a panel beside it. */
 .talk { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
-.talk.with-panel { grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); }
+.talk.with-panel { --r: min(var(--beside, 340px), 60cqw); position: relative; grid-template-columns: minmax(0, 1fr) var(--r); }
 .beside { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; padding: 12px 14px 20px; border-left: 1px solid var(--line); background: var(--side); }
 .beside > * { flex: none; }
 .beside h3 { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -331,6 +338,7 @@ dialog > * + * { margin-top: 14px; }
 .item .from { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
 @container (max-width: 860px) {
   .talk.with-panel { grid-template-columns: minmax(0, 1fr); }
+  .split.right { display: none; }
   .talk.with-panel > .main-part { display: none; }
   .beside { border-left: 0; }
 }

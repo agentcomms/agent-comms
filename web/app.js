@@ -12,6 +12,41 @@ const VIEWS = {
   vms: { title: "VMs", icon: "vm", side: () => [], main: machinesPage, subject: () => `vms ${machine.open}` },
   setup: { title: "Settings", icon: "sliders", side: setupSide, main: setupMain, subject: () => team.page },
 };
+/** The line between two parts, to drag. The page can draw it again during a drag, so the document listens. */
+const splitter = (name) => el("div", { className: `split ${name === "beside" ? "right" : ""}`, title: "Drag to resize. Double-click for the usual width", "data-width": name });
+/** Gives a part the width that was chosen for it, if any. */
+function showWidth(name, root = document.documentElement) {
+  const width = localStorage.getItem(`width-${name}`);
+  const key = name === "beside" ? "--beside" : "--list";
+  if (width) root.style.setProperty(key, `${width}px`);
+  else root.style.removeProperty(key);
+}
+const widthRoot = (name) => (name === "beside" ? document.documentElement : panes[name.slice(5)].root);
+document.addEventListener("pointerdown", (down) => {
+  const node = down.target.closest?.(".split");
+  if (!node || down.button) return;
+  down.preventDefault();
+  const name = node.dataset.width;
+  const right = name === "beside";
+  const edge = node.parentElement.getBoundingClientRect();
+  const stop = new AbortController();
+  document.body.classList.add("splitting");
+  const end = () => { stop.abort(); document.body.classList.remove("splitting"); };
+  document.addEventListener("pointermove", (event) => {
+    if (!event.buttons) return end();
+    const width = right ? edge.right - event.clientX : event.clientX - edge.left;
+    localStorage.setItem(`width-${name}`, String(Math.round(Math.max(right ? 220 : 150, Math.min(width, edge.width * 0.6)))));
+    showWidth(name, widthRoot(name));
+  }, { signal: stop.signal });
+  for (const kind of ["pointerup", "pointercancel"]) document.addEventListener(kind, end, { signal: stop.signal });
+});
+document.addEventListener("dblclick", (event) => {
+  const name = event.target.closest?.(".split")?.dataset.width;
+  if (!name) return;
+  localStorage.removeItem(`width-${name}`);
+  showWidth(name, widthRoot(name));
+});
+showWidth("beside");
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
 const chat = { place: "#general", history: [], replyTo: null, panel: "" };
 const board = { filter: "all", who: "", edit: false };
@@ -64,7 +99,8 @@ const panes = Object.fromEntries(Object.entries(VIEWS).map(([view, { title }]) =
     tool("to-dock", "dock", "Dock at the side", () => space.dock(view)),
     tool("", "out", "Move to a separate browser window", () => popOut(view)),
     tool("", "close", "Close", () => space.hide(view))));
-  parts.root = el("section", { className: "pane", "aria-label": title, "data-view": view }, parts.bar, el("div", { className: "pane-body" }, parts.side, parts.main));
+  parts.root = el("section", { className: "pane", "aria-label": title, "data-view": view }, parts.bar, el("div", { className: "pane-body" }, parts.side, parts.main, splitter(`list-${view}`)));
+  showWidth(`list-${view}`, parts.root);
   parts.root.addEventListener("pointerdown", () => space.used(view), true);
   return [view, parts];
 }));
@@ -346,7 +382,7 @@ function chatMain() {
   ];
   if (!channel || chat.panel !== "settings") return talk;
   const [top, ...rest] = talk;
-  return [top, el("div", { className: "talk with-panel" }, el("div", { className: "main-part" }, ...rest), channelSettings(channel))];
+  return [top, el("div", { className: "talk with-panel" }, el("div", { className: "main-part" }, ...rest), channelSettings(channel), splitter("beside"))];
 }
 /** The box to write in. `tools` are the choices at its left, `extra` goes beside Send. */
 function composer(hint, deliver, tools = [], extra = null) {
@@ -1212,7 +1248,7 @@ function agentPage(seat) {
         now.word === "Working" || now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
-      chat.panel === "activity" ? activityPanel(seat) : null)];
+      ...(chat.panel === "activity" ? [activityPanel(seat), splitter("beside")] : []))];
 }
 const startButton = (seat) => el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") });
 const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),
