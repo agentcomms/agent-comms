@@ -397,6 +397,15 @@ function projectPage(project) {
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
     await show(project?.id ?? "all")();
   });
+  const archive = act(async () => {
+    const typed = edited(panes.tasks.main) ? " What you typed here and did not save is lost." : "";
+    if (!project.closed && !confirm(`Archive ${project.name}? Nothing is deleted. It moves to Archived in the list on the left, and you can bring it back from there.${typed}`)) return;
+    await call("project_save", { id: project.id, closed: !project.closed });
+    say(project.closed ? `${project.name} is back.` : `${project.name} is archived. You find it on the left, under Archived.`);
+    if (project.closed) return void (await refresh());
+    for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
+    await show("all")();
+  });
   const saved = state.project_versions.filter((v) => v.project === project?.id);
   const versions = saved.length > 1 ? select("j-version", saved.map((v) => String(v.version)), Object.fromEntries(saved.map((v) => [v.version, `Version ${v.version}, ${you(v.by)}, ${time(v.at)}`]))) : null;
   if (versions) {
@@ -421,8 +430,8 @@ function projectPage(project) {
         el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
         ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
         label("Add from this PC", el("input", { type: "file", multiple: true, onchange: act(async (event) => { await uploadTo(event.target.files, project.files); await refresh(); }) }))) : null,
-      el("div", { className: "row" }, el("button", { className: "main", textContent: project ? "Save" : "Create project" }),
-        project ? el("button", { type: "button", className: "plain", textContent: project.closed ? "Open it again" : "Close this project", onclick: act(async () => { await call("project_save", { id: project.id, closed: !project.closed }); await show(project.closed ? project.id : "all")(); }) }) : null))];
+      el("div", { className: "row spread" }, el("button", { className: "main", textContent: project ? "Save" : "Create project" }),
+        project ? el("button", { type: "button", className: project.closed ? "" : "plain", textContent: project.closed ? "Bring it back" : "Archive project", onclick: archive }) : null))];
 }
 
 function tasksSide() {
@@ -433,7 +442,7 @@ function tasksSide() {
     group("", [
       item("All tasks", board.filter === "all", show("all"), { after: count(work.length) }),
       item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) })]),
-    group("Projects", state.projects.filter((p) => !p.closed || p.id === board.filter).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()]),
+    group("Projects", state.projects.filter((p) => !p.closed).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()]),
     group("Goals", goals().filter((g) => g.status !== "cancelled" && (!projectOf(board.filter) || g.project?.id === board.filter)).map((g) => {
       const parts = inGoal(g.id);
       return item(g.title, board.filter === g.id, show(g.id), {
@@ -441,7 +450,8 @@ function tasksSide() {
         after: g.status === "submitted" ? el("span", { className: "count hot", textContent: "Check" })
           : el("span", { className: "count", textContent: g.status === "done" ? "Done" : `${parts.filter((t) => t.status === "done").length}/${parts.length}` }),
       });
-    })));
+    })),
+    group("Archived", state.projects.filter((p) => p.closed).map((p) => item(p.name, board.filter === p.id, show(p.id, true)))));
 }
 function tasksMain() {
   const { filter } = board;

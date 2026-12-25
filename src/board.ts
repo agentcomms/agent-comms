@@ -1263,7 +1263,7 @@ export class Board {
   private projectFor(value: unknown): number | null {
     if (value === undefined || value === null || value === "") return null;
     const row = this.project(value);
-    if (row.closed_at) throw new BoardError(`The project ${row.name} is closed.`);
+    if (row.closed_at) throw new BoardError(`The project ${row.name} is archived.`);
     return row.id;
   }
   /** The leader makes, renames and closes projects. A coordinator may fill in the rest, such as a repository that was just made. */
