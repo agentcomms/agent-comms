@@ -25,10 +25,11 @@ test("commands are told in plain words", () => {
   assert.equal(describe("bash: sleep 3").command, "sleep 3");
 });
 
-test("what an agent said is shown once, and updates are told from the answer", () => {
-  const rows = ([["you", "Go"], ["thought", "a"], ["tool", ""], ["thought", "b"], ["agent", "On it"], ["tool", ""], ["agent", "On it"], ["tool", ""], ["agent", "Done"], ["you", "Again"], ["agent", "Done"]] as const)
+test("what comes before an answer is one row with steps", () => {
+  const rows = ([["you", "Go"], ["thought", "a"], ["tool", ""], ["thought", "b"], ["agent", "On it"], ["tool", ""], ["agent", "On it"], ["thought", "c"], ["agent", "Done"], ["you", "Again"], ["agent", "Half"], ["tool", ""], ["agent", "Half"]] as const)
     .map(([kind, text], id) => ({ id, kind, text }));
-  assert.deepEqual(spoken(rows.reverse()).map((r: { kind: string; text: string; between?: boolean }) => [r.kind, r.text, !!r.between]), [
-    ["you", "Go", false], ["thought", "a\n\nb", false], ["agent", "On it", true], ["agent", "Done", false], ["you", "Again", false], ["agent", "Done", false],
+  const steps = (r: { steps?: { text: string | null; thoughts: string }[] }) => r.steps?.map((s) => [s.text, s.thoughts]);
+  assert.deepEqual(spoken(rows.reverse()).map((r: { kind: string; text: string; steps?: { text: string | null; thoughts: string }[] }) => [r.kind, steps(r) ?? r.text]), [
+    ["you", "Go"], ["thinking", [["On it", "a\n\nb"], [null, "c"]]], ["agent", "Done"], ["you", "Again"], ["thinking", [["Half", ""]]], ["agent", "Half"],
   ]);
 });

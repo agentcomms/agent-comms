@@ -256,7 +256,18 @@ legend { font-weight: 500; padding: 0 4px; }
 .output { display: flex; flex-direction: column; gap: 8px; padding-block: 12px; }
 .output > * { flex: none; }
 .out .prose { max-width: 90ch; }
-.out.between { color: var(--muted); }
+.thinking, .thinking summary { color: var(--muted); }
+.thinking summary { display: flex; align-items: baseline; gap: 8px; padding: 3px 6px; margin-left: -6px; border-radius: 6px; font-weight: 400; list-style: none; }
+.thinking summary::-webkit-details-marker { display: none; }
+.thinking summary:hover { background: var(--hover); }
+.thinking summary::before { content: "\203A"; flex: none; width: 9px; font-size: 17px; line-height: 1; transition: transform 0.12s; }
+.thinking details[open] > summary::before, .thinking[open] > summary::before { transform: rotate(90deg); }
+.thinking > summary > span:first-of-type { flex: none; font-weight: 600; }
+.thinking > summary > .cut { font-size: 13px; }
+.thinking[open] > summary > .cut { display: none; }
+.steps-in { display: grid; gap: 6px; margin: 4px 0 4px 3px; padding-left: 14px; border-left: 2px solid var(--line); }
+.steps-in > * { min-width: 0; max-width: 90ch; }
+.thoughts { max-height: 45vh; margin: 4px 0 8px 14px; padding: 10px 14px; overflow: auto; border-radius: 8px; background: var(--side); font-size: 13.5px; }
 .formatted > * + * { margin-top: 10px; }
 .formatted h3 { font-size: 17px; } .formatted h4 { font-size: 15.5px; } .formatted h5, .formatted h6 { font-size: 14px; }
 .formatted h3, .formatted h4, .formatted h5, .formatted h6 { font-weight: 650; }

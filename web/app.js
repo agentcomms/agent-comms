@@ -1169,10 +1169,19 @@ function outputRow(row) {
       command ? el("pre", { className: "box", textContent: command }) : null,
       el("pre", { className: "box", textContent: row.text || "No output" }));
   }
-  if (row.kind === "thought") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", { className: "muted", textContent: "Thinking" }), formatted(row.text, links));
+  if (row.kind === "thinking") {
+    const thoughts = (text) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
+    const updates = row.steps.filter((step) => step.text !== null);
+    // While it works, the newest update shows without opening anything.
+    const newest = row.last && updates.length ? updates.at(-1).text.replace(/[`*]/g, "").replace(/\s+/g, " ") : "";
+    return el("details", { id: `o-${row.id}`, className: "thinking" },
+      el("summary", {}, el("span", { textContent: "Thinking" }), el("span", { className: "cut", textContent: newest || (updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "") })),
+      el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => (step.text !== null && !step.thoughts ? formatted(step.text, links)
+        : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step.thoughts)))) : [thoughts(row.steps[0].thoughts)])));
+  }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
-  return el("div", { className: `out ${row.kind} ${row.between ? "between" : ""}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
+  return el("div", { className: `out ${row.kind}` }, row.kind === "you" ? el("span", { className: "muted", textContent: `You, ${time(row.at)}` }) : null, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
 const modelPicks = (seat, id = "a") => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
@@ -1216,7 +1225,7 @@ function agentPage(seat) {
   const deliver = (text) => (listens && !chat.replyTo ? call("agent_say", { seat: seat.name, text }) : call("post", { to: chat.replyTo ?? seat.name, text }));
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken([...live.rows.values()]).map((row) => [row.at, () => outputRow(row)]),
+    ...spoken([...live.rows.values()]).map((row, i, rows) => ({ ...row, last: i === rows.length - 1 })).map((row) => [row.at, () => outputRow(row)]),
     ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), formatted(m.text, links)) : message(m, true))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
   // Vibe reads a message only between two turns, so until then it stands here.

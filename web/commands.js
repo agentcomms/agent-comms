@@ -58,22 +58,34 @@ export function describe(title) {
   const lower = (text) => text[0].toLowerCase() + text.slice(1);
   return { words: !first ? "Ran a script" : rest.length ? `${first}, ${rest.length > 1 ? `and ${rest.length} more things` : `then ${lower(rest[0])}`}` : first, command };
 }
-/** What an agent says and thinks, without what it runs. All it thought between two messages is one row. */
+/**
+ * What an agent says, without what it runs. All that comes before an answer is one row of kind "thinking".
+ * Its steps are the updates it gave on the way, each with the thoughts that led to it.
+ */
 export function spoken(all) {
   const rows = [];
-  let said = null;
   const sorted = [...all].sort((a, b) => a.id - b.id);
+  let said = null;
+  const thinking = (row) => {
+    if (rows.at(-1)?.kind !== "thinking") rows.push({ kind: "thinking", id: row.id, at: row.at, steps: [] });
+    const { steps } = rows.at(-1);
+    if (!steps.length || steps.at(-1).text !== null) steps.push({ id: row.id, text: null, thoughts: "" });
+    return steps.at(-1);
+  };
   sorted.forEach((row, i) => {
     if (row.kind === "tool") return;
-    const before = rows.at(-1);
-    if (row.kind === "thought" && before?.kind === "thought") return void (rows[rows.length - 1] = { ...before, text: `${before.text}\n\n${row.text}` });
-    if (row.kind === "you" || row.kind === "board") said = null;
-    if (row.kind !== "agent") return void rows.push(row);
+    if (row.kind === "thought") {
+      const step = thinking(row);
+      step.thoughts += `${step.thoughts ? "\n\n" : ""}${row.text}`;
+      return;
+    }
+    if (row.kind !== "agent") { said = null; return void rows.push(row); }
+    // When it goes on working after this, it was an update and not its answer.
+    if (!["tool", "thought", "agent", "plan"].includes(sorted[i + 1]?.kind)) return void rows.push(row);
     // Models sometimes say the same again after each command.
     if (said === row.text.trim()) return;
     said = row.text.trim();
-    // It went on working after this, so it was an update and not its answer.
-    rows.push({ ...row, between: ["tool", "thought", "agent", "plan"].includes(sorted[i + 1]?.kind) });
+    thinking(row).text = row.text;
   });
   return rows;
 }
