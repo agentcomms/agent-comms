@@ -835,6 +835,8 @@ function showTask(id) {
   openTask?.node.close();
   openTask = { id, log: [], comments: [], mentions: [], tab: "comments", node: dialog("wide-dialog", el("div", { className: "task" })) };
   openTask.node.addEventListener("close", () => { openTask = null; });
+  // The task itself shows at once, also when its history cannot be read.
+  drawTask();
   act(async () => { await loadLog(); drawTask(); })();
 }
 async function loadLog() {
