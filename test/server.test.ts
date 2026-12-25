@@ -148,6 +148,9 @@ test("the web page is served and its link logs in", async () => {
   const link = (await ok(cli("", "open"))).trim();
   const login = await fetch(`${url}/leader/login`, { method: "POST", body: JSON.stringify({ key: link.split("#")[1] }) });
   assert.match(login.headers.get("set-cookie")!, /HttpOnly; SameSite=Strict/);
+  // A second board on this PC leaves its cookie in the same browser.
+  const own = login.headers.get("set-cookie")!.split(";")[0]!;
+  assert.equal((await leader("state", {}, { cookie: `board=other; board-1=other; ${own}` })).status, 200);
   for (const path of ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/style.css"]) assert.equal((await fetch(url + path)).status, 200);
 });
 

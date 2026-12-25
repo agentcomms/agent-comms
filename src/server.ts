@@ -287,8 +287,8 @@ export async function startServer(board: Board, options: ServerOptions) {
       return send(res, 403, { error: "Wrong origin." });
     }
     const path = new URL(req.url ?? "/", "http://board").pathname;
-    const cookie = /(?:^|; )board=([\w-]+)/.exec(req.headers.cookie ?? "")?.[1] ?? "";
-    const isLeader = same(cookie, options.leaderKey);
+    // Browsers share cookies between ports, so each board has its own name for it. Pages from before that have the plain one.
+    const isLeader = [`board-${port}`, "board"].some((name) => same(new RegExp(`(?:^|; )${name}=([\\w-]+)`).exec(req.headers.cookie ?? "")?.[1] ?? "", options.leaderKey));
 
     if (req.method === "GET") {
       const page = PAGES[path];
@@ -320,7 +320,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     if (path === "/leader/login") {
       if (!same(String(input.key ?? ""), options.leaderKey)) return send(res, 401, { error: "Wrong key." });
       return send(res, 200, { ok: true }, {
-        "set-cookie": `board=${options.leaderKey}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
+        "set-cookie": `board-${port}=${options.leaderKey}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
       });
     }
     if (scope === "leader") {
