@@ -1073,7 +1073,7 @@ function taskParts(t) {
             el("input", { type: "checkbox", checked: n.met, disabled: isClosed, onchange: (event) => change("met", { id: n.id, done: event.target.checked })() }),
             el("span", {}, ...rich(n.title), n.how ? el("span", { className: "muted" }, " ", ...rich(n.how)) : null,
               n.link ? el("span", { className: "watch muted" }, web(n.link, n.link.replace("https://github.com/", "")), n.met ? null : ` ${n.stands ?? "is being looked up"}. The board waits until it ${n.until}, and then tells the agents.`) : null),
-            el("span", { className: "muted", textContent: n.met ? "There" : "Not there yet" }))),
+            el("span", { className: "muted state", textContent: n.met ? "Done" : "Waiting" }))),
           t.depends_on.length || t.needs?.length ? null : el("p", { className: "muted", textContent: "Nothing" }),
           isClosed ? null : el("form", { className: "row nowrap", onsubmit: act(async () => {
             const words = $("t-need").value;

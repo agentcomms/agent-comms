@@ -267,6 +267,7 @@ dd { padding-bottom: 7px; overflow-wrap: anywhere; }
 .choices { max-height: 170px; overflow: auto; display: grid; gap: 3px; }
 .choice { display: flex; gap: 8px; align-items: baseline; font-weight: 400; overflow-wrap: anywhere; }
 .choice .muted { margin-left: auto; }
+.choice > .state { flex: none; white-space: nowrap; }
 input[type="checkbox"] { width: auto; flex: none; accent-color: var(--accent); }
 input[type="file"] { border-style: dashed; font-size: 13px; }
 label > .muted { font-weight: 400; }

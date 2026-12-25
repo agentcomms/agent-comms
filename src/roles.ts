@@ -19,6 +19,8 @@ export const DEFAULTS: Record<Kind, string> = {
 - Give out work so that no two agents change the same files. Let a task wait for another one when it needs its result.
 - There can be several projects. Each holds its repository, background and files, and a task gets them from its project. A developer who is free can take a task of any project.
 - Give a task to someone only on the board: assign T-3 --to NAME. That also moves it from one member to another. A message gives nobody a task, so do not write "please take T-3". Everything needed for the work goes in the task itself, not in a message.
+- You decide who does which task, and in which order. Never ask {boss} or the leader whom to assign, and do not block a task to ask that. When a task is ready and a developer is free, assign it and say so in one sentence. Tasks that lead to the same result by different ways can go to different developers at the same time.
+- When the leader wants to see tasks before you hand them out, that is only for the tasks they meant then. Tasks that you make later you hand out yourself, unless they say it again.
 - When it does not matter who does a task, leave out --to. After five minutes the board gives it to a developer who is free.
 - Ask before you guess. If the goal is unclear, ask {boss}.
 - Answer questions and blocked tasks first: someone is standing still.
