@@ -527,3 +527,7 @@ dialog > * + * { margin-top: 14px; }
 /* Something new in a conversation, also when it is folded away. */
 .others.new > summary { color: var(--text); font-weight: 700; }
 .list .count.hot { background: #d93025; color: #fff; }
+/* The comments of a task, and the box to write one in. It grows with the text. */
+.task > footer .write { margin: 0; }
+.task > footer .write textarea { min-height: 34px; max-height: 38vh; }
+.comment { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 10px; align-items: start; padding: 6px 0; overflow-wrap: anywhere; }

@@ -134,6 +134,7 @@ async function refresh() {
   }
   if (shown.includes("files")) await loadFile();
   if (shown.includes("setup")) await loadSetupFile();
+  if (openTask) await loadLog();
   render();
 }
 function render() {
@@ -823,13 +824,21 @@ let openTask = null;
 function showTask(id) {
   if (!taskOf(id)) return say(`There is no task ${id}.`);
   openTask?.node.close();
-  openTask = { id, log: [], node: dialog("wide-dialog", el("div", { className: "task" })) };
+  openTask = { id, log: [], comments: [], node: dialog("wide-dialog", el("div", { className: "task" })) };
   openTask.node.addEventListener("close", () => { openTask = null; });
   act(async () => { await loadLog(); drawTask(); })();
 }
 async function loadLog() {
-  const log = await call("task_log", { id: openTask.id });
-  if (openTask) openTask.log = log;
+  const { id } = openTask;
+  const place = `task:${id.slice(2)}`;
+  const [log, comments] = await Promise.all([call("task_log", { id }), call("history", { place })]);
+  if (openTask?.id !== id) return;
+  Object.assign(openTask, { log, comments });
+  if (document.visibilityState === "visible" && unreadIn(place)) {
+    await call("seen", { place });
+    for (const n of state.notifications) if (n.place === place) n.unread = false;
+    state.places.find((p) => p.place === place).unread = 0;
+  }
 }
 function drawTask() {
   if (!openTask || !taskOf(openTask.id)) return;
@@ -874,6 +883,14 @@ function taskParts(t) {
   const canStep = ["open", "claimed", "blocked"].includes(t.status);
   const free = attachable().filter(([path]) => !t.attached.includes(path));
   const people = state.seats.map((s) => s.name);
+  const send = act(async () => {
+    const words = $("t-note").value.trim();
+    if (!words) return void $("t-note").focus();
+    await call("post", { to: t.id, text: words });
+    clear("t-note");
+    await refresh();
+    openTask?.node.querySelector(".comment:last-of-type")?.scrollIntoView({ block: "nearest" });
+  });
   return [
     el("header", { className: "row spread" },
       el("div", { className: "grow" }, el("h1", { textContent: t.title }),
@@ -887,7 +904,7 @@ function taskParts(t) {
       el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? "Blocked" : TRACK[key] }))),
     t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" }, el("strong", { textContent: `Blocked by ${t.blocked.by === "leader" ? "you" : t.blocked.by}` }), el("p", {}, ...rich(t.blocked.why || "No reason given"))), move("unblock", "Unblock", true)) : null,
     t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
-    el("div", { className: "task-body" },
+    el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
       el("div", { className: "stack" },
         part("What to do", text(t.body)),
         t.checks ? part("Done when", text(t.checks)) : null,
@@ -899,6 +916,8 @@ function taskParts(t) {
             field("input", "t-step", "", { required: true, placeholder: "Add a step", "aria-label": "New step" }), el("button", { textContent: "Add" })) : t.steps.length ? null : el("p", { className: "muted", textContent: "None" })),
         save && !isClosed ? part(`Last save, ${time(save.at)}`, text(`Done: ${save.done}\nNext: ${save.next}`)) : null,
         t.evidence ? part("How it was checked", text(t.evidence)) : null,
+        part("Comments", ...(openTask.comments.length ? openTask.comments.map((m) => el("article", { className: "comment" }, avatar(m.from),
+          el("div", {}, el("p", {}, el("strong", { textContent: m.from === "board" ? "Board" : you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) })), text(m.text)))) : [el("p", { className: "muted", textContent: "None yet" })])),
         part("History", el("ul", { className: "history" }, ...openTask.log.map((e) => el("li", {},
           el("span", { className: "muted", textContent: time(e.at) }), " ", el("strong", { textContent: you(e.actor) }), ` ${WORDS[e.kind.slice(5)] ?? e.kind} `,
           el("span", { className: "muted", textContent: [ENDS[String(e.detail.as ?? "").replaceAll("-", "_")], e.detail.to, e.detail.title, e.detail.path, e.detail.branch, e.detail.link, e.detail.done, e.detail.note].filter((v) => typeof v === "string").join(", ") })))))),
@@ -924,7 +943,11 @@ function taskParts(t) {
         t.paths.length ? part("Changes only", el("pre", { textContent: t.paths.join("\n") })) : null,
         t.depends_on.length ? part("Starts after", el("div", { className: "row" }, ...rich(t.depends_on.join(" ")))) : null)),
     el("footer", { className: "stack" },
-      isClosed ? null : field("textarea", "t-note", "", { "aria-label": "Note", placeholder: t.status === "submitted" ? "What you checked, or what should change" : "Note for the team (optional)", rows: 2 }),
+      el("form", { className: "write", onsubmit: send },
+        field("textarea", "t-note", "", { "aria-label": "Comment", placeholder: t.status === "submitted" ? "Write what you checked, or what should change" : "Write a comment", rows: 1, onkeydown: (event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
+        } }),
+        el("div", { className: "row spread nowrap" }, el("span", { className: "muted", textContent: "Shift+Enter for a new line" }), el("button", { className: "main", textContent: "Send" }))),
       el("div", { className: "row" },
         goal && !isClosed ? move("done", "Close goal", t.status === "submitted") : null,
         t.status === "submitted" && !goal ? move("approve", "Approve", true) : null,
@@ -936,7 +959,6 @@ function taskParts(t) {
           $("t-note").focus();
         } }) : null,
         t.owner && !isClosed ? move("reclaim", "Take back") : null,
-        el("button", { textContent: "Discuss", onclick: (event) => { openTask.node.close(); openPlace(`task:${t.id.slice(2)}`)(event); } }),
         isClosed ? null : goal ? move("cancel", "Cancel goal") : closeAs(t))),
   ];
 }
