@@ -804,3 +804,34 @@ test("a member gets its memory back, also a new agent in its place", () => {
   save("x".repeat(20_000), 1);
   assert.ok(board.briefing("dev-a").your_memory.length < 12_200);
 });
+
+test("notes go into a history by month, and old ones are to be summed up once a week", () => {
+  const { board, pass } = housed();
+  const dev = { name: "dev-a", role: "dev" as const };
+  const { path } = board.note(dev, { text: "Port 80\nis taken" });
+  board.note(dev, { text: "x".repeat(900) });
+  board.note(dev, { text: "y".repeat(900) });
+  assert.match(path, /^agents\/dev-a\/history\/\d{4}-\d\d\.md$/);
+  const read = () => Buffer.from(board.readFile({ path }).base64, "base64").toString();
+  assert.match(read(), /^# \d{4}-\d\d\n\n- \d{4}-\d\d-\d\d: Port 80 is taken\n- /);
+  assert.deepEqual(board.briefing("dev-a").your_history, [path]);
+  const clear = () => { board.inbox(dev); board.inbox(dev); };
+  clear();
+  board.askToTidy();
+  assert.equal(board.waiting("dev-a"), 0, "this month is still open");
+  pass(65 * 24 * 60);
+  board.askToTidy();
+  board.askToTidy();
+  assert.equal(board.waiting("dev-a"), 1);
+  assert.match(texts(board.inbox(dev).messages).join(), /Sum up these old months/);
+  clear();
+  pass(8 * 24 * 60);
+  board.askToTidy();
+  assert.equal(board.waiting("dev-a"), 1, "asked again, because it did nothing");
+  clear();
+  board.saveFile(dev, { path, base: 3, base64: Buffer.from(`# Summary of it\n${"z".repeat(2000)}`).toString("base64") });
+  pass(8 * 24 * 60);
+  board.askToTidy();
+  assert.equal(board.waiting("dev-a"), 0);
+  assert.equal(board.readFile({ path, version: 3 }).version, 3, "the full month can still be read");
+});

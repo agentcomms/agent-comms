@@ -107,6 +107,9 @@ const QUIET = 2 * 60_000;
 const JUST_SAVED = 15 * 60_000;
 const MAX_MEMORY = 12_000;
 const memoryFile = (name: string) => `agents/${name}/memory.md`;
+const historyFolder = (name: string) => `agents/${name}/history`;
+/** From here on an agent is asked to tidy its memory, well before a part of it is left out. */
+const TIDY = { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
 const QUIET_MS = 45 * 60_000;
 
 function text(value: unknown, field: string, max = 20_000): string {
@@ -877,6 +880,45 @@ export class Board {
     if (all.length <= MAX_MEMORY) return all || `Nothing yet. Keep it in ${memoryFile(name)}.`;
     return `${all.slice(0, MAX_MEMORY)}\n\n[The rest is left out. Shorten ${memoryFile(name)} to ${MAX_MEMORY} characters.]`;
   }
+  /** Adds a dated line to the member's history of this month. Nobody gets that by itself, so it may grow. */
+  note(actor: Actor, input: { text?: unknown }) {
+    const words = text(input.text, "text", 1000).replace(/\s+/g, " ");
+    const task = this.current(actor.name);
+    const project = task && this.projectOf(task);
+    const about = [task && taskRef(task.id), project?.name].filter(Boolean).join(", ");
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    const path = `${historyFolder(actor.name)}/${day.slice(0, 7)}.md`;
+    const old = this.fileRows().find((f) => f.path === path);
+    const before = old ? this.fileText(path).trimEnd() : `# ${day.slice(0, 7)}\n`;
+    const { version } = this.saveFile(actor, { path, base: old?.version, base64: Buffer.from(`${before}\n- ${day}${about ? ` (${about})` : ""}: ${words}\n`).toString("base64") });
+    return { path, version };
+  }
+  /** Asks a member with nothing to do to shorten its memory, or to sum up an old month. The full text stays as an earlier version of the file. */
+  askToTidy(): void {
+    for (const seat of this.seats()) {
+      const { name } = seat;
+      if (!seat.vm || !seat.thread_id || seat.duty === "off" || seat.alert || this.current(name) || this.waiting(name) || this.ready(name)) continue;
+      const asked = this.get<{ at: number | null }>("SELECT max(at) at FROM events WHERE kind = 'memory.tidy' AND json_extract(detail, '$.seat') = ?", name)?.at ?? 0;
+      if (this.now() - asked < TIDY.every) continue;
+      const old = this.fileRows().filter((f) => {
+        const month = within(f.path, historyFolder(name)) && /\/(\d{4})-(\d\d)\.md$/.exec(f.path);
+        // The first day of the next month: Date counts months from 0.
+        if (!month || this.now() - Date.UTC(Number(month[1]), Number(month[2]), 1) < TIDY.age) return false;
+        const words = this.fileText(f.path);
+        return words.length > TIDY.month && !words.startsWith("# Summary");
+      }).map((f) => f.path);
+      const long = this.fileText(memoryFile(name)).length > TIDY.memory;
+      if (!long && !old.length) continue;
+      const jobs = [
+        ...(long ? [`${memoryFile(name)} is getting long. Merge lines that say the same, delete what is no longer true, and move what you rarely need to your history with note. Aim for half its size.`] : []),
+        ...(old.length ? [`Sum up these old months: ${old.join(", ")}. Move what still matters to your memory. Then replace each file with a summary of at most 20 lines that starts with "# Summary of" and the month.`] : []),
+      ];
+      this.change(() => {
+        this.log("board", "memory.tidy", { seat: name });
+        this.store(BOARD, `dm:${["leader", name].sort().join("+")}`, `Time to tidy your memory. ${jobs.join(" ")} Get the files with: pull agents/${name} - and put them back when you are done. The board keeps the old versions.`, [name]);
+      });
+    }
+  }
   /** What an agent needs to start, or to take over from another agent. */
   briefing(name: string) {
     const seat = this.seat(name);
@@ -894,6 +936,7 @@ export class Board {
       role_instructions: this.roleText(name),
       your_instructions: seat.instructions,
       your_memory: this.memoryOf(name),
+      your_history: this.fileRows().filter((f) => within(f.path, historyFolder(name))).map((f) => f.path),
       team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
       current_task: task ? this.showTask(task.id, true) : null,
       takeover: task?.saved_at

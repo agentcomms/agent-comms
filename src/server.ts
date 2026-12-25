@@ -137,6 +137,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     inbox: (actor) => board.inbox(actor),
     save: (actor, input) => board.save(actor, input),
     pull: (actor, input) => board.pull(actor, input),
+    note: (actor, input) => board.note(actor, input),
   };
   const leader: typeof common = {
     ...common,

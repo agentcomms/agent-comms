@@ -19,6 +19,7 @@ const HELP = `Agents:
   claim T-3
   clone T-3                 get the repository of this task, in ~/src/<repo>
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
+  note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
   tick S-4 [--undo]         tick a step off, or open it again
   submit T-3 --note "how you checked it" [--branch NAME --commit ID]
@@ -179,6 +180,8 @@ async function run(): Promise<unknown> {
       return act("post", { to: first, text: words(second), urgent: flags.urgent, key: randomUUID() });
     case "save":
       return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
+    case "note":
+      return act("note", { text: words(first) });
     case "claim":
     case "submit":
     case "release":

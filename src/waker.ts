@@ -72,6 +72,7 @@ export async function wakeRound(board: Board, runner: Runner, options: WakerOpti
   board.raiseQuietTasks();
   board.offerTasks();
   board.remindChecks();
+  board.askToTidy();
   for (const seat of board.seats()) {
     try {
       await visit(board, runner, seat, options);
