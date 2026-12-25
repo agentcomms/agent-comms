@@ -327,6 +327,8 @@ dialog > * + * { margin-top: 14px; }
 .adds { display: flex; align-items: center; justify-content: space-between; }
 .others { margin-top: 10px; }
 .others summary { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 13px; cursor: pointer; }
+.others summary .label { flex: 1; }
+.item .from { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
 @container (max-width: 860px) {
   .talk.with-panel { grid-template-columns: minmax(0, 1fr); }
   .talk.with-panel > .main-part { display: none; }

@@ -1218,8 +1218,8 @@ export class Board {
     ).map((row) => ({ ...this.showMessage(row), text: row.text.slice(0, 300), place: row.place, unread: row.read_at === null }));
   }
   places() {
-    return this.all<{ place: string; last: number; unread: number }>(
-      `SELECT place, max(id) last, (SELECT count(*) FROM inbox i JOIN messages u ON u.id = i.message_id
+    return this.all<{ place: string; last: number; sender: string; at: number; unread: number }>(
+      `SELECT place, max(id) last, sender, created_at at, (SELECT count(*) FROM inbox i JOIN messages u ON u.id = i.message_id
          WHERE i.recipient = 'leader' AND i.read_at IS NULL AND u.place = messages.place) unread
        FROM messages GROUP BY place ORDER BY last DESC LIMIT 200`,
     );

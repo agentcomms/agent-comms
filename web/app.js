@@ -260,6 +260,20 @@ function chatSide() {
   };
   const named = new Set([...state.channels.map((c) => `#${c.name}`), ...state.seats.map((s) => directPlace(s.name)), "#alerts"]);
   const others = state.places.map((p) => p.place).filter((id) => !named.has(id));
+  /** A conversation with who wrote last in it, and when. */
+  const lastFrom = (id) => {
+    const task = taskOf(placeName(id));
+    const node = talk(id, task ? `${task.id} ${task.title}` : placeName(id));
+    const last = state.places.find((p) => p.place === id);
+    node.querySelector(".label").append(el("span", { className: "from", textContent: `${last.sender === "board" ? "Board" : you(last.sender)}, ${time(last.at)}` }));
+    return node;
+  };
+  // What is said about a task stands under its project, until the task is closed.
+  const about = others.filter((id) => id.startsWith("task:") && (id === chat.place || unreadIn(id) || !closed(taskOf(placeName(id)) ?? { status: "done" })));
+  const within = (project) => about.filter((id) => (taskOf(placeName(id))?.project?.id ?? null) === project);
+  const hint = "What the team says about each task. Tasks that are done leave this list";
+  const folded = [...state.projects.map((p) => [`about-${p.id}`, `${p.name} tasks`, hint, within(p.id)]), ["about-none", state.projects.length ? "Tasks without a project" : "Tasks", hint, within(null)],
+    ["others", "Between agents", "What agents say to each other", others.filter((id) => !id.startsWith("task:"))]];
   return list("chat", [],
     group("Agents", tree().map(({ seat: s, depth }) => {
       const unread = unreadIn(directPlace(s.name));
@@ -271,9 +285,9 @@ function chatSide() {
     }), ["Add an agent", () => addMember(!state.seats.length)]),
     group("Channels", [...state.channels.map((c) => talk(`#${c.name}`, `# ${c.name}`)),
       ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])], ["New channel", newChannel]),
-    ...[["about-tasks", "About tasks", "What was said about a task. Discuss in a task opens this", others.filter((id) => id.startsWith("task:"))], ["others", "Between agents", "What agents say to each other", others.filter((id) => !id.startsWith("task:"))]]
-      .map(([id, title, hint, places]) => (places.length ? el("details", { id, className: "others", open: places.includes(chat.place) }, el("summary", { title: hint }, title, count(places.reduce((sum, place) => sum + unreadIn(place), 0), true)),
-        ...places.slice(0, 24).map((place) => talk(place, place.startsWith("task:") ? `${placeName(place)} ${taskOf(placeName(place))?.title ?? ""}` : placeName(place)))) : null)));
+    ...folded.map(([id, title, hint, places]) => (places.length ? el("details", { id, className: "others", open: id !== "others" || places.includes(chat.place) },
+      el("summary", { title: hint }, el("span", { className: "label", textContent: title }), count(places.reduce((sum, place) => sum + unreadIn(place), 0), true)),
+      ...places.slice(0, 24).map(lastFrom)) : null)));
 }
 function newChannel() {
   const name = el("input", { required: true, maxLength: 30, placeholder: "design" });
@@ -316,7 +330,7 @@ function chatMain() {
   const channel = state.channels.find((c) => `#${c.name}` === place);
   const open = (names) => names.includes("everyone");
   const access = channel && [open(channel.writers) ? "" : `Only ${whoMay(channel.writers)} can write`, open(channel.readers) || open(channel.writers) ? "" : `Only ${whoMay([...new Set([...channel.writers, ...channel.readers])])} can read`];
-  const note = (channel && [channel.topic, ...access].filter(Boolean).join(". ")) ?? task?.title
+  const note = (channel && [channel.topic, ...access].filter(Boolean).join(". ")) ?? (task && [task.project?.name, statusName(task)].filter(Boolean).join(", "))
     ?? (pair ? "You can read this and join in" : place === "#alerts" ? "Problems the board noticed" : "");
   const day = (m) => new Date(m.at).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const items = history.flatMap((m, index) => {
@@ -326,7 +340,7 @@ function chatMain() {
       message(m, newDay || before.from !== m.from || new Date(m.at) - new Date(before.at) > 300_000)];
   });
   const talk = [
-    heading(placeName(place), note, channel ? el("button", { className: "with-icon", "aria-pressed": chat.panel === "settings", onclick: () => { chat.panel = chat.panel === "settings" ? "" : "settings"; render(); } }, icon("sliders"), "Settings") : task ? el("button", { textContent: "Open task", onclick: () => showTask(task.id) }) : null),
+    heading(task ? `${task.id} ${task.title}` : placeName(place), note, channel ? el("button", { className: "with-icon", "aria-pressed": chat.panel === "settings", onclick: () => { chat.panel = chat.panel === "settings" ? "" : "settings"; render(); } }, icon("sliders"), "Settings") : task ? el("button", { textContent: "Open task", onclick: () => showTask(task.id) }) : null),
     el("div", { className: "messages", tabIndex: 0, "data-scroll": "messages" }, ...(items.length ? items : [empty("No messages yet", "What the team says here appears here.")])),
     place === "#alerts" ? null : composer(`Message ${placeName(place)}${place.startsWith("#") ? ". Use @name to notify someone" : ""}`, (text) => call("post", { to, text })),
   ];
