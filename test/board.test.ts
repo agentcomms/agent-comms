@@ -1190,3 +1190,20 @@ test("a long sleep of an agent is ended, and nothing else", async () => {
   await wakeRound(board, runs, options);
   assert.deepEqual(ended, ["agent-2"]);
 });
+
+test("everybody has the text of the project, and hears when it changes", () => {
+  const { board, pass } = housed();
+  const lead = { name: "lead", role: "coordinator" as const };
+  board.saveProject(LEADER, { name: "Shop", about: "Goal: sell cars.\n\nRules: be kind." });
+  assert.equal(board.briefing("dev-a").projects[0]!.about, "Goal: sell cars.\n\nRules: be kind.");
+  board.inbox(lead);
+  pass(1);
+  board.askForWork();
+  const words = texts(board.inbox(lead).messages).join();
+  assert.match(words, /Shop: Goal: sell cars\.\n\nOnly what those texts ask for is work/);
+  const before = board.waiting("dev-a");
+  board.saveProject(LEADER, { id: "P-1", about: "Goal: sell bikes." });
+  assert.equal(board.waiting("dev-a"), before + 1);
+  board.saveProject(LEADER, { id: "P-1", about: "Goal: sell bikes." });
+  assert.equal(board.waiting("dev-a"), before + 1, "nothing changed");
+});

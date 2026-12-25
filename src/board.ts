@@ -1064,6 +1064,12 @@ export class Board {
       return this.store(actor, `dm:${["leader", actor.name].sort().join("+")}`, `${input.as === "complete" ? "The work is complete" : "Everything is blocked"}: ${why}${looked ? `\n\nLooked for other work: ${looked}` : ""}`, ["leader"]);
     });
   }
+  /** What the leader wants, in the words of the leader: how each project starts, and the open goals. */
+  private aims(): string[] {
+    const first = (about: string) => { const start = about.trim().split(/\n\s*\n/)[0]!; return start.length > 600 ? `${start.slice(0, 600)}...` : start; };
+    return [...this.projects().filter((p) => !p.closed && p.about.trim()).map((p) => `${p.name}: ${first(p.about)}`),
+      ...this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id").map((t) => `Goal ${taskRef(t.id)}: ${t.title}`)];
+  }
   /** The developers of a coordinator that have nothing to do, and get none of the tasks that wait for anybody. */
   private standingStill(name: string): string[] {
     const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL").filter((t) => !this.obstacles(t).length);
@@ -1105,6 +1111,8 @@ export class Board {
         this.log("board", "work.wanted", { seat: name, free: free.length });
         this.store(BOARD, `dm:${["leader", name].sort().join("+")}`, [
           free.length ? `${free.join(" and ")} ${free.length > 1 ? "have" : "has"} no assigned work.` : `${lined.length || "No"} ${lined.length === 1 ? "task is" : "tasks are"} lined up for ${team.length} developer${team.length > 1 ? "s" : ""}.`,
+          ...this.aims(),
+          "Only what those texts ask for is work. Tools, tests or upkeep around it are not, unless they ask for that. The full text: projects.",
           `Line up at least ${team.length} tasks that bring the goal or project closer and can start now. Leave out --to: the board gives each one to the next developer who is free. Only new work counts. Reviewing what others made, or what is already checked, does not.`,
           over.length ? `${list(over)} is approved and has no code, so finish it with done.` : "",
           blocked.length ? `You blocked ${list(blocked)}. Decide yourself what you can. If somebody else is already doing the same work, let the task wait for theirs instead of asking: unblock it, then need T-3 --link URL --until rejected.` : "",
@@ -1153,6 +1161,7 @@ export class Board {
       your_team: fill.members,
       duty: seat.duty,
       theme: this.setting("theme"),
+      projects: this.projects().filter((p) => !p.closed).map((p) => ({ id: p.id, name: p.name, about: p.about })),
       rules_for_everyone: this.fileText(RULES_FILE),
       packages: this.fileText(PACKAGES_FILE),
       role_instructions: this.roleText(name),
@@ -1487,6 +1496,8 @@ export class Board {
       this.run(`UPDATE projects SET ${Object.keys(next).map((key) => `${key} = ?`).join(", ")} WHERE id = ?`, ...Object.values(next), id);
       if (next.about !== undefined && next.about !== (old?.about ?? "")) {
         this.run("INSERT INTO project_texts SELECT ?1, coalesce(max(version), 0) + 1, ?2, ?3, ?4 FROM project_texts WHERE project_id = ?1", id, next.about, actor.name, this.now());
+        // Everybody reads it with: me. Nobody would look again by itself.
+        if (old) this.tellChange(actor, this.seats().map((s) => s.name).filter((n) => n !== actor.name));
       }
       this.log(actor.name, old ? "project.changed" : "project.created", { project: `P-${id}`, name });
       return this.showProject(this.project(`P-${id}`));

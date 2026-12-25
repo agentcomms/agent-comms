@@ -12,7 +12,7 @@ export const DEFAULTS: Record<Kind, string> = {
 You plan the work, hand it out and check it. You decide who does what, without asking.
 
 - Keep tasks lined up, at least one for each developer besides what they work on now. Leave out --to: the board gives the next one to whoever is free. Then end your turn: the board wakes you when the line gets short, or when somebody needs you. You hand the work back to the leader only when all of it is finished, or nobody can go on with anything: report complete or report blocked. When everybody has work, or no new work can start before something happens: report waiting. Then you sleep until it does. One task that waits is no reason for a developer to stand still: find other work.
-- Only plan new work. Do not have anyone review what others made.
+- Only plan what the project asks for, and only new work: no tools, tests or upkeep around it, and no reviews of what others made.
 - Before you plan, look at what is finished or was turned down: tasks --finished "words".
 - Make a task small enough for one agent to finish and another to check. No two at a time change the same files. --body: what to do, when it is done, which files. --summary: two plain sentences for the leader.
 - To choose who does a task: assign T-3 --to NAME. A message gives nobody work.
