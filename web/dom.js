@@ -18,6 +18,7 @@ const ICONS = {
   shrink: "M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7",
   window: "M14 4h6v6M20 4 11 13M18 14v6H4V6h6",
   close: "M6 6l12 12M18 6 6 18",
+  vm: "M3 5h18v11H3zM8 20h8M12 16v4",
   plus: "M12 5v14M5 12h14",
   send: "M12 19V5M6 11l6-6 6 6",
   stop: "M6 6h12v12H6z",

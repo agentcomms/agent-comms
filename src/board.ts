@@ -441,6 +441,10 @@ export class Board {
   vms() {
     return this.all<Vm>("SELECT * FROM vms ORDER BY name").map((vm) => ({ ...vm, seat: this.memberIn(vm.name) }));
   }
+  /** Whether a VM was never ready: it is still being set up for the first time. */
+  isFresh(vm: { name: string; state: Vm["state"] }): boolean {
+    return vm.state !== "ready" && !this.get("SELECT 1 FROM events WHERE kind = 'vm.ready' AND json_extract(detail, '$.vm') = ? LIMIT 1", vm.name);
+  }
   memberIn(vm: string): string | null {
     return this.get<{ name: string }>("SELECT name FROM seats WHERE vm = ?", vm)?.name ?? null;
   }

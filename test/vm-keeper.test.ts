@@ -57,11 +57,29 @@ test("a VM stays off when its member is off duty or it has none", async () => {
   const { board, did, pass } = setup();
   board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
   board.addVm(LEADER, { name: "agent-3", address: "10.87.0.13" });
+  for (const vm of ["agent-1", "agent-3"]) {
+    board.noteVm(vm, "ready");
+    board.noteVm(vm, "offline", "Shut down.");
+  }
   await pass(30);
   assert.deepEqual(did, []);
   board.setDuty(LEADER, { seat: "dev-a", duty: "on" });
   await pass(1);
   assert.deepEqual(did, ["start agent-1"]);
+});
+
+test("a new VM without a member is watched until it was ready once", async () => {
+  const { board, did, pass, vm } = setup();
+  board.setVm(LEADER, { seat: "dev-a", vm: "" });
+  await pass(1);
+  await pass(5);
+  await pass(5);
+  assert.deepEqual(did, ["start agent-1", "stop agent-1", "start agent-1"]);
+  assert.match(vm().problem!, /does not answer/);
+  assert.equal(board.isFresh(vm()), true);
+  board.noteVm("agent-1", "ready");
+  board.noteVm("agent-1", "offline");
+  assert.equal(board.isFresh(vm()), false);
 });
 
 test("a coordinator moves a member out of a broken VM, once a day", async () => {

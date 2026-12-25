@@ -12,7 +12,7 @@ It needs Node 24 or newer. It has no runtime dependencies and runs on this PC on
 
 ## The page
 
-Chat, Kanban and Files are shown one at a time, each with its own list on the left. The button beside the open one puts it in its own window. "Arrange" shows several side by side, or goes back to one at a time. Chat lists your agents. Open one to talk to it, choose its model and effort beside Send, and open its Activity or Settings beside the conversation. A right click on its name does the same. Setup holds the project, roles, rules, keys and machines. With several on the page, drag a pane by its title to an edge of another pane, or to its middle to swap them. Drag the gap between panes to resize them. The bell shows what needs you.
+Chat, Kanban, Files and VMs are shown one at a time, each with its own list on the left. The icon on each tab opens it in its own window. "Arrange" shows several side by side, or goes back to one at a time. Chat lists your agents. Open one to talk to it, choose its model and effort beside Send, and open its Activity or Settings beside the conversation. A right click on its name does the same. VMs shows every VM and how a new one is coming along. Setup holds the project, roles, rules and keys. With several on the page, drag a pane by its title to an edge of another pane, or to its middle to swap them. Drag the gap between panes to resize them. The bell shows what needs you.
 
 Without the file: `npm start`, then `node src/cli.ts open` prints your link. It holds your key, so do not share it. `node src/cli.ts help` lists every command.
 
@@ -44,7 +44,7 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 
 ## VMs
 
-- `vm/helper.ps1` adds, starts and stops the VMs. It needs administrator rights once: `vm/install-helper.ps1 -User <SID of your account>` installs it as a scheduled task that the board may start. After that, "Add VM" on the Machines page works without a Windows prompt.
+- `vm/helper.ps1` adds, starts and stops the VMs. It needs administrator rights once: `vm/install-helper.ps1 -User <SID of your account>` installs it as a scheduled task that the board may start. After that, "Add VM" on the VMs tab works without a Windows prompt.
 - The helper expects a disk with Ubuntu 24.04 at `E:\AgentVMs\images\noble-base.vhdx`: the official cloud image, enlarged to 60 GB and converted with `qemu-img convert -O vhdx -o subformat=dynamic`.
 - `vm/setup.sh` runs inside each VM and installs Node, Git, gh and Vibe. When it changes, the board runs it again at the next connection.
 

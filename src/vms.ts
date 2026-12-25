@@ -23,7 +23,7 @@ const login = (vm: Vm) => [
 const target = (vm: Vm) => `agent@${vm.address}`;
 
 /** Runs one shell command in the VM. Input goes through stdin, so no secret shows up in a list of processes. */
-export function inVm(vm: Vm, command: string, input = "", seconds = 30): Promise<string> {
+export function inVm(vm: Vm, command: string, input = "", seconds = 30, onOutput?: (all: string) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(SSH, ["-F", "none", ...login(vm), target(vm), command], { windowsHide: true });
     const timer = setTimeout(() => {
@@ -32,7 +32,10 @@ export function inVm(vm: Vm, command: string, input = "", seconds = 30): Promise
     }, seconds * 1000);
     let out = "";
     let err = "";
-    child.stdout.on("data", (data) => (out += data));
+    child.stdout.on("data", (data) => {
+      out += data;
+      onOutput?.(out);
+    });
     child.stderr.on("data", (data) => (err += data));
     child.on("error", (error) => (clearTimeout(timer), reject(error)));
     child.on("close", (code) => {
@@ -48,11 +51,16 @@ export function inVm(vm: Vm, command: string, input = "", seconds = 30): Promise
 const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 /** Installs or updates the software in the VM, when this copy of the board has a newer list of it. */
-async function setUp(vm: Vm): Promise<void> {
+async function setUp(vm: Vm, note: (what: string) => void): Promise<void> {
   const script = readFileSync(SETUP, "utf8").replaceAll("\r\n", "\n");
   const mark = digest(script);
   if ((await inVm(vm, "cat ~/.agent-comms/setup 2>/dev/null || true")).trim() !== mark) {
-    await inVm(vm, `cat > ~/setup.sh && bash ~/setup.sh > ~/setup.log 2>&1 || { tail -n 4 ~/setup.log >&2; exit 1; }; echo ${mark} > ~/.agent-comms/setup`, script, 1500);
+    note("Git and build tools");
+    await inVm(vm, `set -o pipefail; cat > ~/setup.sh && bash ~/setup.sh 2>&1 | tee ~/setup.log || { tail -n 4 ~/setup.log >&2; exit 1; }; echo ${mark} > ~/.agent-comms/setup`, script, 1500, (all) => {
+      // setup.sh says when each part is done.
+      if (/^node v/m.test(all)) note(/^vibe /m.test(all) ? "the board's command" : "Vibe");
+      else if (/^tools done$/m.test(all)) note("Node.js");
+    });
   }
   const files = TOOL.map((name) => `base64 -d > /opt/agent-comms/src/${name} <<'END'\n${readFileSync(join(import.meta.dirname, name)).toString("base64")}\nEND\n`);
   await inVm(vm, "sudo sh", `set -e\nmkdir -p /opt/agent-comms/src\necho '{"type":"module"}' > /opt/agent-comms/package.json\n${files.join("")}`);
@@ -121,7 +129,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
       try {
         await inVm(vm, "true");
         if (board.vms().find((v) => v.name === vm.name)?.state === "offline") board.noteVm(vm.name, "offline", GETTING_READY);
-        await setUp(vm);
+        await setUp(vm, (what) => board.noteVm(vm.name, "offline", `${GETTING_READY} ${what}`));
         link = connect(vm, port);
         let over = "";
         void link.closed.then((why) => (over = why));

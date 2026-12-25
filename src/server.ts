@@ -6,12 +6,13 @@ import { BoardError, keyValue, LEADER } from "./board.ts";
 import type { Actor, Board } from "./board.ts";
 import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
+import type { Job } from "./machines.ts";
 import { seal } from "./secret.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
 
 type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
-export type Machines = { installed(): boolean; act(input: Input): Promise<unknown> };
+export type Machines = { installed(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; onChange(listener: () => void): void };
 export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper };
 
 const PAGES: Record<string, [file: string, type: string]> = {
@@ -163,16 +164,20 @@ export async function startServer(board: Board, options: ServerOptions) {
       theme: board.setting("theme"),
       roles: board.roles(),
       keys: board.keys(),
-      vms: board.vms(),
+      // `fresh` until it was ready for the first time.
+      vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
+      vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
       events: board.events(100),
     }),
   };
 
   const streams = new Set<http.ServerResponse>();
-  const stopListening = board.onChange(() => {
+  const changed = () => {
     for (const stream of streams) stream.write("data: changed\n\n");
-  });
+  };
+  const stopListening = board.onChange(changed);
+  options.machines?.onChange(changed);
   const stopOutput = agents?.onOutput((seat) => {
     for (const stream of streams) stream.write(`event: agent\ndata: ${JSON.stringify({ seat, ...glance(seat) })}\n\n`);
   });

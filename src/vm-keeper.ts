@@ -10,7 +10,8 @@ const BLINK = 15_000;
 /** How long a VM gets to answer after it was started. */
 const PATIENCE = 4 * MINUTE;
 const RETRY = 5 * MINUTE;
-export const GETTING_READY = "Getting it ready. The first time takes a few minutes.";
+/** What the note of a VM starts with while its programs are installed. */
+export const GETTING_READY = "Installing";
 
 /** Starts, stops or adds a VM. Null without the helper, or on a system without Hyper-V. */
 export type Act = (action: "add" | "start" | "stop", name?: string) => Promise<{ vm?: string }>;
@@ -44,14 +45,15 @@ export class VmKeeper {
       if (seat && this.board.seat(seat).duty === "on") this.agents?.resume(seat);
       return;
     }
-    if (!seat || this.board.seat(seat).duty === "off") return void this.outages.delete(name);
+    // A new VM is watched until it was ready once, also without a member.
+    if (!this.board.isFresh(vm) && (!seat || this.board.seat(seat).duty === "off")) return void this.outages.delete(name);
     const now = this.board.now();
     const outage = this.outages.get(name) ?? { step: "new", at: now };
     this.outages.set(name, outage);
     const waited = now - outage.at;
     if (outage.step === "new" ? waited < BLINK : outage.step === "problem" ? waited < RETRY : waited < PATIENCE) return;
     // It answers already, and installs its programs.
-    if (vm.note === GETTING_READY) return;
+    if (vm.note.startsWith(GETTING_READY)) return;
     const broken = (why: string) => {
       this.outages.set(name, { step: "problem", at: this.board.now() });
       this.board.vmProblem(name, why);

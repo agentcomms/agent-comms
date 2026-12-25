@@ -306,4 +306,26 @@ dialog.setup-dialog[open] { display: flex; }
 }
 /* One view at a time needs no title: the top bar shows which one it is. */
 .single .pane-bar { display: none; }
-#pop-out { align-self: center; }
+.tab { display: inline-flex; align-items: center; border: 1px solid transparent; border-radius: 9px; }
+.tab.open { background: var(--bg); border-color: var(--line); }
+.views .tab button { border: 0; background: none; }
+.views .tab > button:first-child { padding-right: 4px; }
+.views .tab .tool { padding: 6px 8px 6px 4px; opacity: .55; }
+.views .tab .tool:hover { opacity: 1; background: none; }
+.views .tab .tool .icon { width: 13px; height: 13px; }
+.pane-body:has(> .side:empty) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.side:empty { display: none; }
+.spinner { flex: none; display: inline-block; width: 13px; height: 13px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 4s; } }
+.status { padding-left: 10px; }
+.status .mark { margin-left: -4px; }
+.status.wait { color: var(--accent); }
+.status.bad { color: var(--bad); }
+.vm-steps { display: grid; gap: 7px; padding: 0; list-style: none; }
+.vm-steps li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: center; color: var(--muted); }
+.vm-steps .now { color: var(--text); font-weight: 600; }
+.vm-steps .now .muted { font-weight: 400; }
+.vm-steps .past { color: var(--text); }
+.vm-steps .past .tick { color: var(--good); }
+.vm-steps .tick { text-align: center; }

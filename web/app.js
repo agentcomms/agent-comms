@@ -7,6 +7,7 @@ const VIEWS = {
   chat: { title: "Chat", icon: "chat", side: chatSide, main: chatMain, subject: () => `${chat.place} ${chat.panel}` },
   tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => board.filter },
   files: { title: "Files", icon: "folder", side: filesSide, main: filesMain, subject: () => `${files.path} ${files.version}` },
+  vms: { title: "VMs", icon: "vm", side: () => [], main: machinesPage, subject: () => "vms" },
 };
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
 const chat = { place: "#general", history: [], replyTo: null, panel: "" };
@@ -17,7 +18,7 @@ const team = { page: "project", node: null, file: null };
 const live = { seat: null, rev: 0, rows: new Map(), agent: null, events: [] };
 const files = { path: null, version: null, open: null };
 /** What is selected in each view. The browser keeps it, so the page opens where you left it. */
-const SELECTED = { chat: [[chat, "place"], [chat, "panel"]], tasks: [[board, "filter"], [board, "who"]], files: [[files, "path"]] };
+const SELECTED = { chat: [[chat, "place"], [chat, "panel"]], tasks: [[board, "filter"], [board, "who"]], files: [[files, "path"]], vms: [] };
 const selected = (view, key) => (["place", "filter", "path"].includes(key) ? `selected-${view}` : `selected-${view}-${key}`);
 for (const [view, all] of Object.entries(SELECTED)) for (const [holder, key] of all) holder[key] = localStorage.getItem(selected(view, key)) ?? holder[key];
 // The Kanban had one list of goals and people before.
@@ -63,7 +64,9 @@ const space = workspace($("space"), {
 if (!alone) for (const [view, { bar }] of Object.entries(panes)) space.draggable(bar, view);
 
 async function refresh() {
+  const before = state;
   state = await call("state");
+  for (const vm of state.vms) if (vm.state === "ready" && before?.vms.some((old) => old.name === vm.name && old.fresh)) say(`${vm.name} is ready.`);
   const shown = space.shown();
   if (shown.includes("chat")) {
     await loadAgent();
@@ -110,11 +113,12 @@ function drawBar() {
   document.title = unread ? `(${unread}) agent-comms` : "agent-comms";
   redraw($("bar"), "bar", () => [
     el("div", { className: "brand" }, el("img", { src: "/icon.svg", alt: "" }), el("span", { textContent: "agent-comms" })),
-    alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).flatMap(([view, { title, icon: picture }]) => [el("button", {
-      id: `v-${view}`, "aria-pressed": shown.includes(view), title: shown.includes(view) && !space.isAlone() ? `Close ${title}` : `Show ${title}`,
-      onclick: () => (space.isAlone() || !shown.includes(view) ? space.reveal(view) : shown.length > 1 ? space.hide(view) : null),
-    }, icon(picture), title),
-      space.isAlone() && shown[0] === view ? el("button", { id: "pop-out", className: "tool", title: `Open ${title} in its own window`, "aria-label": `Open ${title} in its own window`, onclick: () => popOut(view) }, icon("window")) : null])),
+    alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).map(([view, { title, icon: picture }]) => el("span", { className: `tab ${shown.includes(view) ? "open" : ""}` },
+      el("button", {
+        id: `v-${view}`, "aria-pressed": shown.includes(view), title: shown.includes(view) && !space.isAlone() ? `Close ${title}` : `Show ${title}`,
+        onclick: () => (space.isAlone() || !shown.includes(view) ? space.reveal(view) : shown.length > 1 ? space.hide(view) : null),
+      }, icon(picture), title, view === "vms" ? vmBadge() : null),
+      el("button", { className: "tool", title: `Open ${title} in its own window`, "aria-label": `Open ${title} in its own window`, onclick: () => popOut(view) }, icon("window"))))),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
@@ -622,6 +626,11 @@ function overview() {
     .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", word === "Working"),
       `${seats.length} ${word === "VM problem" ? "with a VM problem" : word.toLowerCase()}`));
 }
+function historyWindow() {
+  const node = dialog("",
+    el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Everything that happened" }),
+      el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))), timeline(state.events));
+}
 function statusGuide() {
   const everyone = (duty) => act(async () => { for (const s of state.seats) await call("duty", { seat: s.name, duty }); await refresh(); node.close(); });
   const node = dialog("",
@@ -631,7 +640,8 @@ function statusGuide() {
       const now = membersWho(word).map((seat) => seat.name).join(", ");
       return el("li", {}, mark(picture), el("div", {}, el("strong", { textContent: word }), now ? el("span", { className: "now", textContent: `Now: ${now}` }) : null, el("p", { className: "muted", textContent: meaning })));
     })),
-    el("div", { className: "row" }, el("button", { textContent: "Start everyone", onclick: everyone("on") }), el("button", { textContent: "Stop everyone", onclick: everyone("off") })));
+    el("div", { className: "row" }, el("button", { textContent: "Start everyone", onclick: everyone("on") }), el("button", { textContent: "Stop everyone", onclick: everyone("off") }),
+      el("button", { className: "plain", textContent: "Everything that happened", onclick: () => { node.close(); historyWindow(); } })));
 }
 
 /** Whether the open page of Setup may close. What was typed there is then forgotten, so it cannot end up on the next page. */
@@ -749,30 +759,65 @@ function keysPage() {
           el("tbody", {}, ...state.seats.map(keyRow)))),
       el("p", { className: "muted", textContent: "An agent can read the key that works in its own VM, so give each key only the access that member needs." }))];
 }
-const vmDot = (vm) => el("span", { className: `dot ${vm.state === "ready" ? "on" : ""}`, "aria-hidden": "true" });
+const VM_STEPS = ["Make the VM", "Start Ubuntu", "Install programs", "Connect to the board"];
+const jobOn = (vm) => state.vm_jobs.find((job) => job.name === vm.name && !job.error);
+/** VMs that are being made or set up, or that have a problem, on the tab. */
+function vmBadge() {
+  const wrong = state.vms.filter((vm) => vm.problem && (vm.seat || vm.fresh)).length + state.vm_jobs.filter((job) => job.error).length;
+  if (wrong) return count(wrong, true);
+  return state.vm_jobs.length || state.vms.some((vm) => vm.fresh) ? el("span", { className: "spinner", title: "A VM is being set up" }) : null;
+}
+const clock = (since) => {
+  const seconds = Math.max(0, Math.round((Date.now() - since) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+};
+setInterval(() => { for (const node of document.querySelectorAll("[data-since]")) node.textContent = clock(Number(node.dataset.since)); }, 1000);
+/** The way of a new VM, with a clock, so it is clear that something happens. */
+const vmSteps = (now, detail, since, stuck = false) => [
+  el("ol", { className: "vm-steps" }, ...VM_STEPS.map((step, i) => el("li", { className: i < now ? "past" : i === now ? "now" : "" },
+    i < now ? el("span", { className: "tick", textContent: "\u2713" }) : i === now && !stuck ? el("span", { className: "spinner" }) : el("span", { className: "tick", textContent: i === now ? "!" : "" }),
+    el("span", {}, step, i === now && detail ? el("span", { className: "muted", textContent: ` ${detail}` }) : null)))),
+  stuck ? null : el("p", { className: "muted" }, el("span", { "data-since": String(since), textContent: clock(since) }), " so far. It usually takes one to three minutes.")];
+function vmCard(vm) {
+  const run = (action) => act(async () => { await call("vm", { action, name: vm.name }); await refresh(); });
+  const job = jobOn(vm);
+  const seat = state.seats.find((s) => s.name === vm.seat);
+  const installing = vm.note.startsWith("Installing");
+  const [word, look] = vm.problem ? ["Problem", "bad"] : job?.action === "stop" ? ["Shutting down", "wait"] : vm.fresh ? ["Setting up", "wait"]
+    : vm.state === "ready" ? ["Running", "good"] : job || installing || seat?.duty === "on" ? ["Starting", "wait"] : ["Off", ""];
+  return el("section", { className: `panel vm ${vm.problem ? "bad-edge" : ""}` },
+    el("div", { className: "row spread nowrap" }, el("h2", { textContent: vm.name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
+    ...(vm.fresh ? vmSteps(installing ? 2 : 1, installing ? vm.note.slice(11) : "", vm.since, !!vm.problem) : []),
+    vm.problem || (word === "Starting" && installing) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
+    seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }), el("span", { className: "muted", textContent: condition(seat).word }))
+      : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it in Hyper-V Manager when you need nothing from its disk." : "No agent lives here yet." }),
+    state.vm_helper && !job ? el("div", { className: "row" },
+      !seat && !vm.problem && !vm.fresh ? el("button", { className: "main", textContent: "Add an agent here", onclick: () => addMember(!state.seats.length, vm.name) }) : null,
+      vm.problem ? el("button", { textContent: "Try again", onclick: run("retry") }) : null,
+      vm.problem && seat ? moveButton(seat, vm) : null,
+      vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if (confirm(`Shut down ${vm.name}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop")(); }) })
+        : word === "Off" ? el("button", { textContent: "Start", onclick: run("start") }) : null) : null);
+}
+/** A VM that Windows is still making, or could not make. */
+const jobCard = (job) => el("section", { className: `panel vm ${job.error ? "bad-edge" : ""}` },
+  el("div", { className: "row spread nowrap" }, el("h2", { textContent: job.name ?? "New VM" }), el("span", { className: `status ${job.error ? "bad" : "wait"}` }, job.error ? null : el("span", { className: "spinner" }), job.error ? "Not made" : "Setting up")),
+  ...vmSteps(0, "", job.since, !!job.error),
+  job.error ? el("p", { textContent: job.error }) : null,
+  job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: addVm }),
+    el("button", { textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: job.id }); await refresh(); }) })) : null);
+/** Not awaited: the card shows how it goes, also what goes wrong. */
+const addVm = act(async () => {
+  space.reveal("vms");
+  call("vm", { action: "add" }).catch(() => update());
+});
 function machinesPage() {
-  const run = (action, name) => act(async (event) => {
-    event.target.disabled = true;
-    try { await call("vm", { action, name }); } finally { event.target.disabled = false; }
-    await refresh();
-  });
-  return [heading("Machines", "Each VM holds one member, who has full access inside it. The board runs the agent itself",
-      state.vm_helper ? el("button", { className: "main", textContent: "Add VM", onclick: act(async (event) => {
-        await run("add")(event);
-        if (!$("status").textContent) say("The VM is made. It sets itself up now, which takes a few minutes.");
-      }) }) : null),
-    el("div", { className: "body stack", "data-scroll": "setup" },
-      state.vms.length ? null : el("p", { textContent: "There are no VMs yet. All members run on this PC." }),
+  const making = state.vm_jobs.filter((job) => job.action === "add" && !state.vms.some((vm) => vm.name === job.name));
+  return [heading("VMs", "Each agent has a VM to itself, with full access inside it",
+      state.vm_helper ? el("button", { className: "main", textContent: "Add VM", disabled: making.some((job) => !job.error), onclick: addVm }) : null),
+    el("div", { className: "body stack", "data-scroll": "vms" },
       state.vm_helper ? null : el("p", { className: "muted", textContent: "To add, start and stop VMs from here, the VM helper must be installed once. Until then, use Hyper-V Manager to start and stop them." }),
-      el("div", { className: "seats" }, ...state.vms.map((vm) => el("section", { className: "panel" },
-        el("h2", { textContent: vm.name }),
-        el("p", { className: "condition" }, vmDot(vm), el("span", { textContent: vm.state === "ready" ? "Connected" : vm.problem ? "Has a problem" : vm.seat && state.seats.find((s) => s.name === vm.seat).duty === "on" ? "Starting" : "Off" })),
-        vm.problem || (vm.note && vm.seat) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
-        el("p", {}, vm.seat ? el("button", { className: "link", textContent: vm.seat, onclick: agentPanel(vm.seat, "settings") }) : vm.problem ? "Not used any more. You can delete it in Hyper-V Manager when you need nothing from its disk." : "Free. Add a member and choose this VM."),
-        state.vm_helper ? el("div", { className: "row" }, vm.state === "ready"
-          ? el("button", { textContent: "Shut down", onclick: act(async (event) => { if (confirm(`Shut down ${vm.name}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop", vm.name)(event); }) })
-          : el("button", { textContent: "Start", onclick: run("start", vm.name) })) : null))),
-      el("p", { className: "muted", textContent: "The board starts the VM of every member on duty by itself. A VM uses up to 4 processor threads and 6 GB of memory, and this PC's own work goes first." }))];
+      state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press Add VM to make one." }),
+      el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. A VM uses up to 4 processor threads and 6 GB of memory, and this PC's own work goes first." }))];
 }
 async function loadAgent() {
   const seat = state.seats.find((s) => directPlace(s.name) === chat.place);
@@ -825,10 +870,13 @@ function vmProblem(seat) {
   return el("div", { className: "notice" }, el("p", { textContent: `${vm.name}: ${vm.problem}` }),
     state.vm_helper ? el("div", { className: "row" },
       el("button", { textContent: "Try again now", onclick: run("vm", { action: "retry", name: vm.name }) }),
-      el("button", { textContent: "Move to a new VM", onclick: act(async (event) => {
-        if (confirm(`Move ${seat.name} to a new VM? A new agent goes on there from its last save. What was not saved or pushed stays behind on the disk of ${vm.name}.`)) await run("new_vm", { seat: seat.name })(event);
-      }) })) : null);
+      moveButton(seat, vm)) : null);
 }
+const moveButton = (seat, vm) => el("button", { textContent: "Move to a new VM", onclick: act(async () => {
+  if (!confirm(`Move ${seat.name} to a new VM? A new agent goes on there from its last save. What was not saved or pushed stays behind on the disk of ${vm.name}.`)) return;
+  await call("new_vm", { seat: seat.name });
+  await refresh();
+}) });
 function agentPage(seat) {
   const agent = live.agent ?? { state: "off", waiting: 0, options: [], used: 0, size: 0 };
   const full = agent.size ? Math.round((agent.used / agent.size) * 100) : 0;
@@ -921,8 +969,7 @@ function setupSide() {
   return list("setup-list", [el("h1", { textContent: "Setup" })],
     group("For everyone", [page("project", "Project"), page("rules", "Rules"), page("packages", "Packages to install")]),
     group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]),
-    group("Access", [page("keys", "Keys"), page("machines", "Machines", { after: count(state.vms.filter((vm) => vm.seat && vm.problem).length, true) })]),
-    group("History", [page("log", "Everything that happened")]));
+    group("Access", [page("keys", "Keys")]));
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
@@ -930,13 +977,13 @@ const bossField = (id, seat) => {
   return select(id, ["", ...options], { "": "You, the leader" }, seat ? seat.reports_to ?? "" : options[0] ?? "");
 };
 const roleField = (id, chosen) => select(id, state.roles.map((r) => String(r.id)), Object.fromEntries(state.roles.map((r) => [r.id, r.name])), String(chosen));
-function addMember(first = false) {
+function addMember(first = false, vm = "") {
   const name = el("input", { required: true, maxLength: 31, placeholder: "dev-a" });
   const role = roleField("s-role", first ? 1 : 2);
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
   const free = state.vms.filter((vm) => !vm.seat && !vm.problem).map((vm) => vm.name);
-  const place = select("s-vm", [...free, ""], { "": "This PC, through T3 Code" });
+  const place = select("s-vm", [...free, ""], { "": "This PC, through T3 Code" }, vm || free[0] || "");
   let opened;
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
     opened = await call("seat", { name: name.value.trim(), role: role.value, reports_to: boss.value });
@@ -949,7 +996,7 @@ function addMember(first = false) {
   },
     el("p", { className: "muted", textContent: "A coordinator can add devs to its own team too. Just ask it." }),
     label("Name", name), label("Role", role, "Make your own with New role."), label("Reports to", boss),
-    label("Runs in", place, free.length ? "In a VM the agent starts by itself." : "No VM is free. You can add one in Setup, under Machines."))
+    label("Runs in", place, free.length ? "In a VM the agent starts by itself." : "No VM is free. You can add one under VMs."))
     .addEventListener("close", () => { if (opened) showBrief(opened); });
 }
 function newRole(from = state.roles[0].id) {
@@ -995,8 +1042,6 @@ function rolePage(role) {
 }
 function setupMain() {
   if (team.page === "keys") return keysPage();
-  if (team.page === "machines") return machinesPage();
-  if (team.page === "log") return [heading("Everything that happened", "Newest first"), el("div", { className: "body", "data-scroll": "log" }, timeline(state.events))];
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (role) return rolePage(role);
   const shared = SETUP_FILES[team.page];
