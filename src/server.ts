@@ -12,6 +12,7 @@ export type ServerOptions = { port: number; leaderKey: string; cli: string };
 const PAGES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html"],
   "/app.js": ["app.js", "text/javascript"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
   "/style.css": ["style.css", "text/css"],
 };
 const MAX_BODY = 200_000;
