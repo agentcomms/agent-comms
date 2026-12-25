@@ -103,6 +103,7 @@ const messageRef = (id: number) => `M-${id}`;
 /** When an agent counts as hanging: checks without a sign of life, over this time, with a restart that did not help. */
 const HANGS = { checks: 3, time: 10 * 60_000 };
 const REMIND = 5 * 60_000;
+const QUIET = 2 * 60_000;
 const JUST_SAVED = 15 * 60_000;
 const QUIET_MS = 45 * 60_000;
 
@@ -634,8 +635,9 @@ export class Board {
   private silence(name: string): { checks: number; since: number; restarted: boolean } {
     const said = this.get<{ at: number | null }>("SELECT max(at) at FROM output WHERE seat = ? AND kind IN ('agent', 'thought', 'tool', 'plan')", name)?.at ?? 0;
     const life = Math.max(this.seat(name).last_seen ?? 0, said);
-    const count = (kind: string) => this.get<{ n: number; first: number | null }>("SELECT count(*) n, min(at) first FROM events WHERE kind = ? AND at > ? AND json_extract(detail, '$.seat') = ?", kind, life, name)!;
-    const checks = count("seat.checked");
+    const count = (kind: string, after = life) => this.get<{ n: number; first: number | null }>("SELECT count(*) n, min(at) first FROM events WHERE kind = ? AND at > ? AND json_extract(detail, '$.seat') = ?", kind, after, name)!;
+    // Moments after it did something, nobody can call it silent.
+    const checks = count("seat.checked", life + QUIET);
     return { checks: checks.n, since: checks.first ?? this.now(), restarted: count("seat.restarted").n > 0 };
   }
   /** A look at a member, for whoever directs it. The board reminds a coordinator to look again while there is no sign of life. */
@@ -659,7 +661,7 @@ export class Board {
         unread_messages: this.waiting(seat.name),
         task: task ? `${taskRef(task.id)} (${task.status}), saved ${ago(task.saved_at)}` : null,
         quiet_checks: checks,
-        advice: checks === 0 ? "It is alive." : !task && !this.waiting(seat.name) ? "It has nothing to do, so it sleeps. Send it a message or a task and it wakes." : `No sign of life since your ${checks === 1 ? "last look" : `last ${checks} looks`}. A long command, such as a build, is normal. The board reminds you to look again in ${REMIND / 60_000} minutes, so end your turn. ${
+        advice: checks === 0 ? "It is alive." : !task && !this.waiting(seat.name) && now?.state !== "busy" && now?.state !== "starting" ? "It has nothing to do, so it sleeps. Send it a message or a task and it wakes." : `No sign of life since your ${checks === 1 ? "last look" : `last ${checks} looks`}. A long command, such as a build, is normal. The board reminds you to look again in ${REMIND / 60_000} minutes, so end your turn. ${
           restarted ? `After ${HANGS.checks} quiet checks over ${HANGS.time / 60_000} minutes you may give it a clean VM: new-vm ${seat.name} --note "why"` : `If it should have answered by now: restart ${seat.name}`}.`,
       };
     });

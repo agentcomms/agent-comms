@@ -136,8 +136,10 @@ test("a coordinator gives a silent member a clean VM only after several looks an
   // A sign of life starts the count again.
   board.addOutput("dev-a", { kind: "agent", key: null, text: "Here" });
   await pass(1);
-  assert.equal(look().quiet_checks, 1);
-  assert.throws(reset, /Quiet checks so far: 1/);
+  assert.match(look().advice, /alive/);
+  assert.throws(reset, /Quiet checks so far: 0/);
+  await pass(3);
+  look();
   board.restarted(lead, { seat: "dev-a" });
   await pass(6);
   look();
