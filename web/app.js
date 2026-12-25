@@ -198,19 +198,44 @@ const maker = (label, onclick, main = false) => el("button", { className: main ?
 const empty = (title, words, ...more) => el("div", { className: "empty" }, el("h2", { textContent: title }), words ? el("p", { textContent: words }) : null, ...more);
 const web = (href, words) => el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: words });
 
-/** Text with its T-3 and M-5 references as buttons. */
+/** Shows one message: where it stands when it is on the page, or else by itself. */
+const showMessage = (id) => act(async () => {
+  const { message: found } = await call("read", { id });
+  const place = found.place.startsWith("T-") ? `task:${found.place.slice(2)}` : found.place;
+  if (chat.place !== place) await openPlace(place)();
+  const node = [...document.querySelectorAll("[data-message]")].find((n) => n.dataset.message === id && n.offsetParent);
+  if (!node) {
+    const box = dialog("", el("div", { className: "row spread nowrap" }, el("h1", { textContent: `${you(found.from)}, ${time(found.at)}` }),
+      el("button", { className: "tool", "aria-label": "Close", onclick: () => box.close() }, icon("close"))), el("p", { className: "prose" }, ...rich(found.text)));
+    return;
+  }
+  node.scrollIntoView({ block: "center" });
+  node.classList.remove("found");
+  void node.offsetWidth;
+  node.classList.add("found");
+});
+/** What a message is called in a text: who wrote it and when, as far as the page knows. */
+function messageName(id) {
+  const m = chat.history.find((m) => m.id === id);
+  return m ? `${m.from === "leader" ? "your" : `${m.from}'s`} message of ${new Date(m.at).toLocaleTimeString([], { timeStyle: "short" })}` : id;
+}
+/** Text with `code`, **bold**, links, and tasks and messages as buttons. */
 function rich(text) {
+  return text.split(/`([TM]-\d+)`/).map((part, i) => (i % 2 ? part : part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/))).flat().flatMap((part) => {
+    if (/^`[^`]+`$/.test(part)) return el("code", { textContent: part.slice(1, -1) });
+    if (/^\*\*[^*]+\*\*$/.test(part)) return el("strong", {}, ...links(part.slice(2, -2)));
+    return links(part);
+  });
+}
+function links(text) {
   return text.split(/\b([TM]-\d+)\b|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part) => {
     if (/^https:/.test(part)) return web(part, part);
     if (!/^[TM]-\d+$/.test(part)) return part;
     return el("button", {
       className: "link",
-      textContent: part,
-      onclick: act(async () => {
-        if (part.startsWith("T")) return showTask(part);
-        const { message: found } = await call("read", { id: part });
-        await openPlace(found.place.startsWith("T-") ? `task:${found.place.slice(2)}` : found.place)();
-      }),
+      textContent: part.startsWith("T") ? part : messageName(part),
+      title: part.startsWith("T") ? taskOf(part)?.title ?? "" : `Show message ${part}`,
+      onclick: part.startsWith("T") ? act(() => showTask(part)) : showMessage(part),
     });
   });
 }
@@ -322,10 +347,10 @@ function composer(hint, deliver, tools = [], extra = null) {
       el("div", { className: "row nowrap" }, extra, el("button", { className: "main round", title: "Send (Enter)", "aria-label": "Send" }, icon("send")))));
 }
 function message(m, first) {
-  return el("article", { className: `message ${first ? "first" : ""}` },
+  return el("article", { className: `message ${first ? "first" : ""}`, "data-message": m.id },
     first ? avatar(m.from) : null,
     first ? el("div", { className: "who" }, el("strong", { textContent: you(m.from) }),
-      el("span", { className: "muted", textContent: `${new Date(m.at).toLocaleTimeString([], { timeStyle: "short" })}, ${m.id}` })) : null,
+      el("span", { className: "muted", textContent: new Date(m.at).toLocaleTimeString([], { timeStyle: "short" }), title: m.id })) : null,
     el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
       m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
       m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
@@ -1059,7 +1084,7 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...[...live.rows.values()].map((row) => [row.at, () => outputRow(row)]),
-    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you" }, el("span", { className: "muted", textContent: `You, ${time(m.at)}, ${m.id}` }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
+    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out you", "data-message": m.id }, el("span", { className: "muted", textContent: `You, ${time(m.at)}`, title: m.id }), el("div", { className: "prose" }, ...rich(m.text))) : message(m, true))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).map(([, draw]) => draw());
   const now = condition(seat);
   const toggle = (panel, picture, title) => el("button", { className: "with-icon", "aria-pressed": chat.panel === panel, onclick: agentPanel(seat.name, chat.panel === panel ? "" : panel) }, icon(picture), title);
