@@ -49,7 +49,7 @@ document.addEventListener("dblclick", (event) => {
 });
 showWidth("beside");
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
-const chat = { place: "#general", history: [], replyTo: null, panel: "" };
+const chat = { place: "#general", history: [], /** What the message in the box is about: whole messages, or parts of them. */ cites: [], panel: "" };
 const board = { filter: "all", who: "", edit: false };
 /** The open page of Agents: "all", "seat dev-a" or "role 2". */
 const crew = { page: "all" };
@@ -179,18 +179,12 @@ function offerCite() {
 function cite() {
   const now = citable();
   if (!now) return;
-  // A message on the board has a number, so the answer goes to that message.
-  const id = now.bubble.closest("[data-message]")?.dataset.message;
-  const from = chat.history.find((m) => m.id === id);
-  chat.replyTo = from ? { id, name: from.from, text: from.text } : null;
-  const quote = now.text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => `> ${line}`).join("\n");
-  $("message").value = `${[$("message").value.trimEnd(), quote].filter(Boolean).join("\n\n")}\n\n`;
+  const holder = now.bubble.closest("[data-message]");
+  const text = now.text.split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
+  chat.cites.push({ id: holder?.dataset.message ?? null, name: now.bubble.dataset.from, text });
   getSelection().removeAllRanges();
   render();
-  const box = $("message");
-  box.focus();
-  box.setSelectionRange(box.value.length, box.value.length);
-  box.scrollTop = box.scrollHeight;
+  $("message").focus();
 }
 document.addEventListener("selectionchange", offerCite);
 document.addEventListener("scroll", offerCite, true);
@@ -346,7 +340,7 @@ function links(text) {
 const openPlace = (next) => go("chat", () => {
   if (chat.place !== next && $("message")) clear("message");
   chat.place = next;
-  chat.replyTo = null;
+  chat.cites = [];
 });
 function chatSide() {
   const talk = (id, label) => {
@@ -414,13 +408,13 @@ function channelSettings(channel) {
     group("readers", "Who can read", "Who can write can also read."));
 }
 function chatMain() {
-  const { place, history, replyTo } = chat;
+  const { place, history } = chat;
   const member = state.seats.find((s) => directPlace(s.name) === place);
   if (member) return agentPage(member);
   if (!ready() && place === "#general") return [heading("Set up your team", "Three steps, then the coordinator takes over"), el("div", { className: "body", "data-scroll": "setup" }, setup())];
   const pair = place.startsWith("dm:") ? place.slice(3).split("+") : null;
   // The leader joins a conversation between two agents by answering a message in it.
-  const to = replyTo?.id ?? (pair ? history.at(-1)?.id : place.startsWith("task:") ? placeName(place) : place);
+  const to = (pair ? history.at(-1)?.id : place.startsWith("task:") ? placeName(place) : place);
   const task = place.startsWith("task:") ? taskOf(placeName(place)) : null;
   const channel = state.channels.find((c) => `#${c.name}` === place);
   const open = (names) => names.includes("everyone");
@@ -437,26 +431,37 @@ function chatMain() {
   const talk = [
     heading(task ? `${task.id} ${task.title}` : placeName(place), note, channel ? el("button", { className: "with-icon", "aria-pressed": chat.panel === "settings", onclick: () => { chat.panel = chat.panel === "settings" ? "" : "settings"; render(); } }, icon("sliders"), "Settings") : task ? el("button", { textContent: "Open task", onclick: () => showTask(task.id) }) : null),
     el("div", { className: "messages", tabIndex: 0, "data-scroll": "messages" }, ...(items.length ? items : [empty("No messages yet", "What the team says here appears here.")])),
-    place === "#alerts" ? null : composer(`Message ${placeName(place)}${place.startsWith("#") ? ". Use @name to notify someone" : ""}`, (text) => call("post", { to, text })),
+    place === "#alerts" ? null : composer(`Message ${placeName(place)}${place.startsWith("#") ? ". Use @name to notify someone" : ""}`, (text, id) => call("post", { to: id ?? to, text })),
   ];
   if (!channel || chat.panel !== "settings") return talk;
   const [top, ...rest] = talk;
   return [top, el("div", { className: "talk with-panel" }, el("div", { className: "main-part" }, ...rest), channelSettings(channel), splitter("beside"))];
 }
+function dropCite(cited) {
+  chat.cites = chat.cites.filter((c) => c !== cited);
+  render();
+  $("message").focus();
+}
 /** The box to write in. `tools` are the choices at its left, `extra` goes beside Send. */
 function composer(hint, deliver, tools = [], extra = null) {
-  const { replyTo } = chat;
+  const { cites } = chat;
   const send = act(async () => {
     const text = $("message").value.trim();
     if (!text) return;
-    await deliver(text);
+    // An answer goes to the message it is about, if that has a number. The rest is quoted.
+    const id = cites.find((c) => c.id)?.id;
+    const quotes = cites.filter((c) => !c.whole || c.id !== id).map((c) => (c.whole ? short(c.text, 300) : c.text).split("\n").map((line) => `> ${line}`).join("\n"));
+    await deliver([...quotes, text].join("\n\n"), id);
     clear("message");
-    chat.replyTo = null;
+    chat.cites = [];
     await refresh();
   });
   return el("form", { className: "write", onsubmit: send },
-    replyTo ? el("div", { className: "row nowrap muted replying" }, el("span", { className: "cut" }, `Replying to ${you(replyTo.name)}: ${short(replyTo.text)}`), el("button", { type: "button", className: "link", textContent: "Cancel", onclick: () => { chat.replyTo = null; render(); } })) : null,
+    ...cites.map((c) => el("div", { className: "cited" }, el("div", { className: "grow" }, c.name ? el("strong", { textContent: `${c.whole ? "Reply to " : ""}${you(c.name)}` }) : null, el("p", { textContent: c.whole ? short(c.text) : c.text })),
+      el("button", { type: "button", className: "tool", title: "Remove", "aria-label": "Remove this citation", onclick: () => dropCite(c) }, icon("close")))),
     field("textarea", "message", "", { rows: 2, "aria-label": "Message", placeholder: hint, onkeydown: (event) => {
+      const { selectionStart: start, selectionEnd: end } = event.target;
+      if (event.key === "Backspace" && !event.repeat && !start && !end && chat.cites.length) { event.preventDefault(); return dropCite(chat.cites.at(-1)); }
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     } }),
     el("div", { className: "row spread nowrap" }, el("div", { className: "row picks" }, ...tools),
@@ -473,14 +478,14 @@ function underIt(name, at, text, id = null) {
   const tool = (picture, title, onclick) => el("button", { className: "tool", title, "aria-label": `${title}: ${you(name)}, ${time(at)}`, onclick }, icon(picture));
   return el("div", { className: "under" },
     text ? tool("copy", "Copy", act(async () => { await navigator.clipboard.writeText(text); say("Copied."); })) : null,
-    text && name !== "board" ? tool("reply", "Reply", () => { chat.replyTo = { id, name, text }; render(); $("message").focus(); }) : null,
+    text && name !== "board" ? tool("reply", "Reply", () => { chat.cites = [{ id, name, text, whole: true }, ...chat.cites.filter((c) => !c.whole)]; render(); $("message").focus(); }) : null,
     el("span", { textContent: time(at), title: id ?? "" }));
 }
 function message(m, first) {
   const mine = m.from === "leader";
   return el("article", { className: `message ${first ? "first" : ""} ${mine ? "mine" : ""}`, "data-message": m.id },
     first && !mine ? avatar(m.from) : null,
-    el("div", { className: "bubble" }, first ? saidBy(m.from) : null,
+    el("div", { className: "bubble", "data-from": m.from }, first ? saidBy(m.from) : null,
       el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
       m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
       m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
@@ -1003,7 +1008,7 @@ const deleteAgent = (seat) => act(async () => {
   const work = state.tasks.filter((t) => t.owner === seat.name && ["claimed", "blocked"].includes(t.status)).map((t) => t.id);
   if (!confirm(`Delete ${seat.name}? It stops, and the record of its work in its chat is gone for good. Its messages and shared files stay.${work.length ? ` ${work.join(", ")} goes back to To do.` : ""}${seat.vm ? ` The VM ${vmTitle(seat.vm)} stays, free for another agent.` : ""}`)) return;
   await call("seat_delete", { name: seat.name });
-  if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", replyTo: null });
+  if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", cites: [] });
   if (crew.page === `seat ${seat.name}`) crew.page = "all";
   say(`${seat.name} is deleted.`);
   await refresh();
@@ -1252,7 +1257,7 @@ function outputRow(row) {
   }
   if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
   if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `Board: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
-  if (row.kind === "you") return el("div", { className: "out bubble you" }, saidBy("leader"), formatted(row.text, links), underIt("leader", row.at, row.text));
+  if (row.kind === "you") return el("div", { className: "out bubble you", "data-from": "leader" }, saidBy("leader"), formatted(row.text, links), underIt("leader", row.at, row.text));
   return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
@@ -1294,16 +1299,12 @@ function agentPage(seat) {
   const { started } = seat;
   // An agent that cannot listen now finds the message on the board as soon as it can.
   const listens = seat.vm && started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
-  const deliver = (words) => {
-    const { id, text: quote } = chat.replyTo ?? {};
-    const text = quote && !id ? `> ${short(quote, 300)}\n\n${words}` : words;
-    return listens && !id ? call("agent_say", { seat: seat.name, text }) : call("post", { to: id ?? seat.name, text });
-  };
+  const deliver = (text, id) => (listens && !id ? call("agent_say", { seat: seat.name, text }) : call("post", { to: id ?? seat.name, text }));
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row, i, rows) => ({ ...row, last: i === rows.length - 1 })).map((row) => [row.at, () => outputRow(row), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
-    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out bubble you", "data-message": m.id }, saidBy("leader"), formatted(m.text, links), underIt("leader", m.at, m.text, m.id))
-      : el("div", { className: "out bubble", "data-message": m.id }, saidBy(m.from), formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))]),
+    ...chat.history.map((m) => [+new Date(m.at), () => (m.from === "board" ? el("p", { className: "muted out-note", textContent: `${time(m.at)}  ${m.text}` }) : m.from === "leader" ? el("div", { className: "out bubble you", "data-from": "leader", "data-message": m.id }, saidBy("leader"), formatted(m.text, links), underIt("leader", m.at, m.text, m.id))
+      : el("div", { className: "out bubble", "data-from": m.from, "data-message": m.id }, saidBy(m.from), formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own]) => {
     // Its thinking and its answer share one bubble, which grows while it writes.
     if (!own) all.push({ draw });
@@ -1313,7 +1314,7 @@ function agentPage(seat) {
   }, []).map(({ at, draw, parts }) => {
     if (!parts) return draw();
     const said = parts.map(({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text).findLast(Boolean);
-    return el("div", { className: "out bubble" }, saidBy(seat.name), ...parts.map((part) => part.draw()), underIt(seat.name, at, said));
+    return el("div", { className: "out bubble", "data-from": seat.name }, saidBy(seat.name), ...parts.map((part) => part.draw()), underIt(seat.name, at, said));
   });
   // Vibe reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
@@ -1324,7 +1325,11 @@ function agentPage(seat) {
         el("button", { textContent: "Edit", title: "Puts it back in the message box", onclick: act(async () => {
           await call("agent_unsend", { seat: seat.name, id });
           const box = $("message");
-          box.value = [box.value.trim(), text].filter(Boolean).join("\n\n");
+          // Its citations become blocks again.
+          const parts = text.split("\n\n");
+          const words = parts.findIndex((part) => !part.split("\n").every((line) => line.startsWith("> ")));
+          chat.cites.push(...parts.slice(0, Math.max(words, 0)).map((part) => ({ id: null, name: "", text: part.replace(/^> /gm, "") })));
+          box.value = [box.value.trim(), parts.slice(Math.max(words, 0)).join("\n\n")].filter(Boolean).join("\n\n");
           await refresh();
           $("message").focus();
         }) }),

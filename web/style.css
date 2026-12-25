@@ -183,8 +183,10 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 #cite:hover { background: var(--hover); }
 #cite[hidden] { display: none; }
 .bubble .who { user-select: none; }
-.replying { padding: 2px 4px 8px; }
-.replying .cut { flex: 1; min-width: 0; }
+.cited { display: flex; align-items: flex-start; gap: 8px; margin: 0 4px 6px; padding: 6px 6px 6px 12px; border-left: 3px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--text) 8%, transparent); font-size: 13.5px; }
+.cited .grow { flex: 1; min-width: 0; }
+.cited p { max-height: 6.2em; overflow: auto; margin: 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.formatted blockquote { padding: 5px 12px; border-left-color: var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--text) 7%, transparent); }
 .tag { justify-self: start; padding: 0 7px; border-radius: 6px; background: var(--bad-soft); font-size: 12px; font-weight: 600; }
 .card .why { font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .stopped { display: flex; align-items: center; gap: 16px; margin: 0 20px 14px; padding: 10px 14px; border-radius: 8px; background: var(--bad-soft); }
