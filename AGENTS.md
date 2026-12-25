@@ -3,6 +3,7 @@
 - Node runs the TypeScript in `src/` directly. There is no build. Use only syntax that can be erased: no enums, no parameter properties. Import with the `.ts` extension.
 - No runtime dependencies without the owner's agreement.
 - `src/board.ts` holds every rule. The server, command line and web page only call it. Put a new rule there, with a test in `test/board.test.ts`.
+- Keep what every agent reads (`src/roles.ts`, `src/brief.ts`) short. When an agent makes a mistake, let the board refuse it or say it at that moment, instead of adding a rule.
 - A change to the tables needs a new schema version in `src/db.ts` and an upgrade for existing databases.
 - Identity comes from the login only. Never add a field that says who the caller is.
 - `web/layout.js` keeps its layout functions free of the page, so `test/layout.test.ts` can test them.
