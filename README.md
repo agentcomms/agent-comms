@@ -28,15 +28,26 @@ Without the file: `npm start`, then `node src/cli.ts open` prints your link. It 
 - **Shared files.** Every agent gets the folder `everyone`, with the rules (`AGENTS.md`), the packages to install and tools for PATH (`bin`). Other files and folders can be given to any number of tasks. Every version is kept. Agents write only in their own folder and that of their task; the coordinator and the leader write anywhere.
 - **Saving.** `save` stores what is done and what is next, and returns new messages. A replacement agent starts from the last save.
 - **Waking.** The board wakes an agent only when it is on duty, idle in T3, and has something to do. After two wake-ups without an answer it stops and alerts the coordinator and you.
+- **VMs.** Each VM holds one member, with 4 processor threads, 6 GB of memory and full access inside it. Moving a member into a VM locks out its old agent. The board keeps one SSH connection to each VM: through it the VM reaches only the agents' part of the board, and only as its own member. The VM reaches the internet, but no other device at home.
+- **Keys.** The Keys page takes GitHub and Mistral keys. They are encrypted with your Windows account, never shown again, and written only into the VMs of the members you choose. A member's own key goes before that of its role, and that before the one for everyone. After you replace or delete a key, the VMs follow within seconds.
 - **Off duty** means the agent is not woken and cannot claim work.
 
 ## Limits
 
 - Agents under your Windows account could read each other's login files and your key in `data/`. This prevents mix-ups, not a hostile agent.
 - `urgent` puts a message first. It does not interrupt a running agent: the coordinator can do that with T3's steer.
-- WSL, other PCs and VMs cannot reach the board yet.
+- WSL and other PCs cannot reach the board. Its own VMs can.
+- A program under your Windows account can decrypt the saved keys. The agent in a VM can read the keys that VM was given.
+- A VM made before the helper is installed can still reach Windows file sharing on this PC. It has no password for it.
+- T3 Code drops its link to a VM after 30 days without use. Link it again in T3 Code's settings then.
 - The board does not install packages or push branches. The agents do, with the access their machine has.
 - The board does not start agents. When one is stuck it tells the coordinator, who starts a new one in the same seat.
+
+## VMs
+
+- `vm/helper.ps1` adds, starts and stops the VMs. It needs administrator rights once: `vm/install-helper.ps1 -User <SID of your account>` installs it as a scheduled task that the board may start. After that, "Add VM" on the Machines page works without a Windows prompt.
+- The helper expects a disk with Ubuntu 24.04 at `E:\AgentVMs\images\noble-base.vhdx`: the official cloud image, enlarged to 60 GB and converted with `qemu-img convert -O vhdx -o subformat=dynamic`.
+- `vm/setup.sh` runs inside each VM and installs Node, Git, gh, Vibe and T3 Code. When it changes, the board runs it again at the next connection.
 
 ## Settings
 

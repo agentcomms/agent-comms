@@ -163,6 +163,35 @@ UPDATE seats SET role_id = (SELECT id FROM roles WHERE builtin = 1 AND kind = se
 ALTER TABLE tasks ADD COLUMN upstream_repo TEXT;
 ALTER TABLE tasks ADD COLUMN upstream_branch TEXT;
 `,
+  `
+-- state changes only when the connection to the VM comes or goes, and since says when.
+CREATE TABLE vms (
+  name TEXT PRIMARY KEY,
+  address TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'offline' CHECK (state IN ('offline', 'ready')),
+  note TEXT NOT NULL DEFAULT '',
+  since INTEGER NOT NULL
+) STRICT;
+ALTER TABLE seats ADD COLUMN vm TEXT REFERENCES vms (name);
+CREATE UNIQUE INDEX seats_vm ON seats (vm) WHERE vm IS NOT NULL;
+-- The secret is encrypted before it gets here, and never leaves in an answer.
+CREATE TABLE keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  kind TEXT NOT NULL CHECK (kind IN ('github', 'mistral')),
+  sealed TEXT NOT NULL,
+  changed_at INTEGER NOT NULL
+) STRICT;
+-- Who gets which key. A member's own choice goes before that of its role, and that before everyone's.
+-- No key_id means: none, whatever the role or everyone has.
+CREATE TABLE key_uses (
+  scope TEXT NOT NULL CHECK (scope IN ('everyone', 'role', 'seat')),
+  target TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  key_id INTEGER REFERENCES keys (id),
+  PRIMARY KEY (scope, target, kind)
+) STRICT, WITHOUT ROWID;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

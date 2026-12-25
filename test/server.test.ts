@@ -5,7 +5,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import { Board, LEADER } from "../src/board.ts";
+import { openDatabase } from "../src/db.ts";
+import { unseal } from "../src/secret.ts";
+import { startServer } from "../src/server.ts";
 
 const home = mkdtempSync(join(tmpdir(), "agent-comms-"));
 const source = join(import.meta.dirname, "..", "src");
@@ -143,4 +148,42 @@ test("the web page is served and its link logs in", async () => {
   const login = await fetch(`${url}/leader/login`, { method: "POST", body: JSON.stringify({ key: link.split("#")[1] }) });
   assert.match(login.headers.get("set-cookie")!, /HttpOnly; SameSite=Strict/);
   for (const path of ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/style.css"]) assert.equal((await fetch(url + path)).status, 200);
+});
+
+test("a pasted key is stored encrypted and never comes back", { skip: process.platform !== "win32" }, async () => {
+  const value = `github_pat_${"Zz9".repeat(20)}`;
+  const saved = await leader("key_save", { name: "Fork", kind: "github", value });
+  assert.equal(saved.status, 200);
+  const state = await (await leader("state", {})).text();
+  assert.ok(state.includes("Fork") && !state.includes(value) && !state.includes("sealed"));
+  const db = new DatabaseSync(join(home, "board.sqlite"), { readOnly: true });
+  const { sealed } = db.prepare("SELECT sealed FROM keys").get() as { sealed: string };
+  db.close();
+  assert.ok(!sealed.includes(value) && !Buffer.from(sealed, "base64").includes(value));
+  assert.equal(await unseal(sealed), value);
+  const wrong = await leader("key_save", { name: "Bad", kind: "github", value: "secret-thing-that-is-no-key" });
+  assert.equal(wrong.status, 400);
+  assert.ok(!(await wrong.text()).includes("secret-thing"));
+});
+
+test("the door for a VM leads only to the agents' part, as that VM", async () => {
+  const board = new Board(openDatabase(":memory:"));
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  board.openSeat(LEADER, { name: "dev-a" });
+  const { code } = board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" }) as { code: string };
+  const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts" });
+  try {
+    const door = `http://127.0.0.1:${await running.openPort("agent-1")}`;
+    const post = (base: string, path: string, body: object, headers = {}) => fetch(base + path, { method: "POST", body: JSON.stringify(body), headers });
+    assert.equal((await fetch(`${door}/`)).status, 404);
+    assert.equal((await post(door, "/leader/state", {}, { cookie: "board=k" })).status, 404);
+    assert.equal((await post(door, "/leader/login", { key: "k" })).status, 404);
+    assert.equal((await post(`http://127.0.0.1:${running.port}`, "/agent/join", { code })).status, 400);
+    const { token } = await (await post(door, "/agent/join", { code })).json();
+    const headers = { authorization: `Bearer ${token}` };
+    assert.equal((await post(door, "/agent/me", {}, headers)).status, 200);
+    assert.equal((await post(`http://127.0.0.1:${running.port}`, "/agent/me", {}, headers)).status, 400);
+  } finally {
+    await running.close();
+  }
 });

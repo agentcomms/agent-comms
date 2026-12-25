@@ -1,0 +1,29 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { text } from "node:stream/consumers";
+
+/** What the board sends to a VM. A kind without a key is removed there. */
+export type Delivery = { member: string | null; github: string | null; mistral: string | null };
+
+function put(file: string, content: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(`${file}.new`, content, { mode: 0o600 });
+  renameSync(`${file}.new`, file);
+}
+
+/** Runs inside the VM and puts the keys where Git, gh and Vibe look for them. */
+export function applyKeys({ member, github, mistral }: Delivery, home = homedir()): void {
+  const own = join(home, ".agent-comms");
+  if (github) put(join(own, "github"), github);
+  else rmSync(join(own, "github"), { force: true });
+  // Commits need a name. A repository or the agent's own settings can still say another one.
+  if (member) put(join(own, "gitconfig"), `[user]\n\tname = ${member}\n\temail = ${member}@agent-comms.invalid\n`);
+
+  const env = join(home, ".vibe", ".env");
+  const lines = (existsSync(env) ? readFileSync(env, "utf8").split("\n") : []).filter((line) => line && !/^\s*(export\s+)?MISTRAL_API_KEY\s*=/.test(line));
+  if (mistral) lines.push(`MISTRAL_API_KEY=${mistral}`);
+  if (lines.length || existsSync(env)) put(env, lines.map((line) => `${line}\n`).join(""));
+}
+
+if (import.meta.main) applyKeys(JSON.parse(await text(process.stdin)));

@@ -1,4 +1,5 @@
 import type { Board, Seat } from "./board.ts";
+import { command } from "./brief.ts";
 import type { Runner } from "./runner-t3.ts";
 
 const SECOND = 1000;
@@ -13,6 +14,8 @@ const MAX_WORK = 4;
 const BUSY_TOO_LONG = 45 * MINUTE;
 /** These pass by themselves, for example when the leader approves. The others need a new agent. */
 const NEEDS_APPROVAL = "it is waiting for an approval or an answer in T3";
+const VM_GONE = "its VM does not answer";
+const VM_PATIENCE = 5 * MINUTE;
 const LONG_BUSY = "it is busy but has not used the board for 45 minutes";
 const RECLAIM = "Give its seat to a new agent: seat NAME, then start an agent with the brief it prints.";
 
@@ -20,7 +23,7 @@ export type WakerOptions = { browseMinutes: number; cli: string };
 
 /** Why this seat should be awake now, or null to leave it asleep. */
 function reason(board: Board, seat: Seat, options: WakerOptions): { words: string; forWork: boolean } | null {
-  const run = `node "${options.cli}"`;
+  const run = command(options.cli, seat.vm);
   const waiting = board.waiting(seat.name);
   if (waiting) return { words: `You have ${waiting} new board item${waiting === 1 ? "" : "s"}. Run: ${run} inbox - and act on it.`, forWork: false };
   const task = board.current(seat.name);
@@ -39,13 +42,19 @@ function reason(board: Board, seat: Seat, options: WakerOptions): { words: strin
 async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOptions): Promise<void> {
   const now = board.now();
   if (seat.duty === "off" || !seat.thread_id || now < seat.next_check) return;
-  if (seat.alert && seat.alert !== NEEDS_APPROVAL && seat.alert !== LONG_BUSY) return;
+  if (seat.alert && seat.alert !== NEEDS_APPROVAL && seat.alert !== LONG_BUSY && seat.alert !== VM_GONE) return;
   if (now - (seat.last_seen ?? 0) < AWAKE) return;
   const why = reason(board, seat, options);
   if (!why) return;
   board.checkAgain(seat.name, now + RECHECK);
 
-  const state = await runner.state(seat.thread_id);
+  const vm = board.vms().find((v) => v.name === seat.vm);
+  if (vm && vm.state !== "ready") {
+    if (now - vm.since > VM_PATIENCE) board.raise(seat.name, VM_GONE, "Look at Machines on the Team page.");
+    return;
+  }
+
+  const state = await runner.state(seat.thread_id, seat.vm);
   // Anything may have changed during that wait: look again before acting on it.
   const fresh = board.seat(seat.name);
   if (fresh.duty === "off" || fresh.thread_id !== seat.thread_id || fresh.last_seen !== seat.last_seen) return;
@@ -58,7 +67,7 @@ async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOpt
   if (fresh.silent_wakes >= MAX_SILENT) return board.raise(seat.name, "it does not react to wake-ups", RECLAIM);
   if (why.forWork && fresh.work_wakes >= MAX_WORK) return board.raise(seat.name, "it keeps stopping without saving progress", RECLAIM);
   board.noteWake(seat.name, why.forWork);
-  await runner.send(seat.thread_id, `[agent-comms board] You are ${seat.name}. ${why.words} All commands: node "${options.cli}" help`);
+  await runner.send(seat.thread_id, `[agent-comms board] You are ${seat.name}. ${why.words} All commands: ${command(options.cli, seat.vm)} help`, seat.vm);
 }
 
 /** One round over all seats. One seat's failure does not stop the others. */

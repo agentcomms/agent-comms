@@ -557,6 +557,123 @@ function tree() {
   const below = (name, depth) => state.seats.filter((s) => boss(s) === name).flatMap((s) => [{ seat: s, depth, boss: boss(s) }, ...below(s.name, depth + 1)]);
   return below(null, 0);
 }
+const keysOf = (kind) => state.keys.list.filter((k) => k.kind === kind);
+const KINDS = { github: "GitHub", mistral: "Mistral" };
+const useOf = (scope, target, kind) => state.keys.uses.find((u) => u.scope === scope && u.target === String(target) && u.kind === kind);
+const keyName = (id) => state.keys.list.find((k) => k.id === id)?.name ?? "no key";
+/** The key someone gets when nothing is chosen for them. */
+function inherited(scope, target, kind) {
+  const role = scope === "seat" ? useOf("role", state.seats.find((s) => s.name === target).role_id, kind) : null;
+  const use = role ?? useOf("everyone", "", kind);
+  return use ? keyName(use.key) : "no key";
+}
+/** A list to choose a key from. It saves at once. */
+function keyChoice(scope, target, kind) {
+  const use = useOf(scope, target, kind);
+  const now = use ? String(use.key ?? "none") : "";
+  const first = scope === "everyone" ? "No key" : `Same as ${scope === "role" ? "everyone" : "its role"} (${inherited(scope, target, kind)})`;
+  const node = select(`k-${scope}-${target}-${kind}`, ["", ...(scope === "everyone" ? [] : ["none"]), ...keysOf(kind).map((k) => String(k.id))],
+    { "": first, none: "No key", ...Object.fromEntries(keysOf(kind).map((k) => [k.id, k.name])) }, now);
+  node.onchange = act(async () => {
+    const key = node.value;
+    node.dataset.original = key;
+    await call("key_use", { scope, target: String(target), kind, key });
+    say("Saved. VMs get it within a few seconds.");
+    await refresh();
+  });
+  return label(scope === "everyone" ? "Key for everyone" : `${KINDS[kind]} key`, node);
+}
+function keyForm(kind, old) {
+  const name = el("input", { required: true, maxLength: 60, placeholder: kind === "github" ? "Fork, write" : "Agents" });
+  // A password field is not shown, and its value never comes back from the board.
+  const value = el("input", { type: "password", required: true, autocomplete: "off", spellcheck: false });
+  form(old ? `Replace ${old.name}` : `Add a ${KINDS[kind]} key`, old ? "Replace key" : "Save key",
+    async () => {
+      await call("key_save", old ? { id: old.id, kind, value: value.value } : { name: name.value, kind, value: value.value });
+      value.value = "";
+      say(old ? "Replaced. VMs get the new key within a few seconds." : "Saved. Now choose who gets it.");
+    },
+    el("p", { className: "muted", textContent: "Paste it here only. The board encrypts it and never shows it again." }),
+    old ? null : label("Name", name, "So you can tell your keys apart."), label("Key", value));
+}
+function whoHas(id) {
+  return state.keys.uses.filter((u) => u.key === id).map((u) => (u.scope === "everyone" ? "everyone" : u.scope === "role" ? `role ${state.roles.find((r) => String(r.id) === u.target)?.name}` : u.target));
+}
+/** What one member gets of each kind. */
+function keyRow(seat) {
+  const got = (kind) => {
+    const use = useOf("seat", seat.name, kind);
+    return el("td", { textContent: !seat.vm ? "-" : use ? keyName(use.key) : inherited("seat", seat.name, kind) });
+  };
+  return el("tr", {}, el("td", {}, el("button", { className: "link", textContent: seat.name, onclick: teamPage(seat.name) })), el("td", { textContent: seat.vm ?? "this PC" }), got("github"), got("mistral"));
+}
+function keysPage() {
+  const table = (kind) => el("section", { className: "panel" },
+    el("div", { className: "row spread" }, el("h2", { textContent: `${KINDS[kind]} keys` }), el("button", { className: keysOf(kind).length ? "" : "main", textContent: "Add key", onclick: () => keyForm(kind) })),
+    el("p", { className: "muted", textContent: kind === "github" ? "Lets a member clone, push and open pull requests." : "Lets the agent use Mistral. Give it a spending limit in the Mistral console." }),
+    ...keysOf(kind).map((k) => el("div", { className: "row spread key" },
+      el("div", {}, el("strong", { textContent: k.name }), el("p", { className: "muted", textContent: `${whoHas(k.id).length ? `For ${whoHas(k.id).join(", ")}` : "Nobody has it yet"}. Saved ${time(k.changed_at)}` })),
+      el("div", { className: "row" }, el("button", { textContent: "Replace", onclick: () => keyForm(kind, k) }),
+        el("button", { className: "plain", textContent: "Delete", onclick: act(async () => {
+          if (!confirm(`Delete ${k.name}? It is removed from the VMs that have it. To cut it off for certain, also delete it at ${KINDS[kind]}.`)) return;
+          await call("key_delete", { id: k.id });
+          await refresh();
+        }) })))),
+    keyChoice("everyone", "", kind));
+  return [heading("Keys", "Paste a key once, then choose who gets it", el("button", { textContent: "How to make a GitHub key", onclick: githubGuide })),
+    el("div", { className: "body stack", "data-scroll": "team" }, table("github"), table("mistral"),
+      el("section", { className: "panel" }, el("h2", { textContent: "Who gets what" }),
+        el("p", { className: "muted", textContent: "A key for everyone goes to every member in a VM. A role or a member can have a different one. Members on this PC get none: they use the logins saved here." }),
+        el("table", {}, el("thead", {}, el("tr", {}, ...["Member", "Runs in", "GitHub", "Mistral"].map((t) => el("th", { textContent: t })))),
+          el("tbody", {}, ...state.seats.map(keyRow)))),
+      el("p", { className: "muted", textContent: "An agent can read the key that works in its own VM, so give each key only the access that member needs." }))];
+}
+const vmDot = (vm) => el("span", { className: `dot ${vm.state === "ready" ? "on" : ""}`, "aria-hidden": "true" });
+function machinesPage() {
+  const run = (action, name) => act(async (event) => {
+    event.target.disabled = true;
+    try { await call("vm", { action, name }); } finally { event.target.disabled = false; }
+    await refresh();
+  });
+  return [heading("Machines", "Each VM holds one member, who has full access inside it",
+      state.vm_helper ? el("button", { className: "main", textContent: "Add VM", onclick: run("add") }) : null),
+    el("div", { className: "body stack", "data-scroll": "team" },
+      state.vms.length ? null : el("p", { textContent: "There are no VMs yet. All members run on this PC." }),
+      state.vm_helper ? null : el("p", { className: "muted", textContent: "To add, start and stop VMs from here, the VM helper must be installed once. Until then, use Hyper-V Manager to start and stop them." }),
+      el("div", { className: "seats" }, ...state.vms.map((vm) => el("section", { className: "panel" },
+        el("h2", { textContent: vm.name }),
+        el("p", { className: "condition" }, vmDot(vm), el("span", { textContent: vm.state === "ready" ? "Connected" : `Not connected since ${time(vm.since)}` })),
+        vm.note ? el("p", { className: "muted", textContent: vm.note }) : null,
+        el("p", {}, vm.seat ? el("button", { className: "link", textContent: vm.seat, onclick: teamPage(vm.seat) }) : "Free. Open a member and choose this VM under Runs in."),
+        vm.state === "ready" ? el("div", {}, el("button", { textContent: "Show in T3 Code", onclick: act(() => showPair(vm.name)) })) : null,
+        state.vm_helper ? el("div", { className: "row" }, vm.state === "ready"
+          ? el("button", { textContent: "Shut down", onclick: act(async (event) => { if (confirm(`Shut down ${vm.name}? Its agent stops.`)) await run("stop", vm.name)(event); }) })
+          : el("button", { textContent: "Start", onclick: run("start", vm.name) })) : null))),
+      el("p", { className: "muted", textContent: "A VM uses up to 4 processor threads and 6 GB of memory, and this PC's own work goes first." }))];
+}
+async function showPair(name) {
+  const { link } = await call("vm", { action: "pair", name });
+  const node = dialog("", el("h1", { textContent: `Show ${name} in T3 Code` }),
+    el("p", { textContent: "You do this once for each VM. After that you can open chats in it like on this PC." }),
+    el("ol", { className: "guide" }, ...["Press **Copy link**.", "In T3 Code, open **Settings**, then **Environments**, then **Add environment**.", "Paste the link and confirm."].map((line) => el("li", {}, ...bold(line)))),
+    el("p", { className: "muted", textContent: "The link works once, for ten minutes. It opens the VM, so do not share it." }),
+    el("div", { className: "row" },
+      el("button", { className: "main", textContent: "Copy link", onclick: act(async (event) => { await navigator.clipboard.writeText(link); event.target.textContent = "Copied"; }) }),
+      el("button", { textContent: "Close", onclick: () => node.close() })));
+}
+function placeForm(seat) {
+  const free = state.vms.filter((vm) => !vm.seat || vm.seat === seat.name).map((vm) => vm.name);
+  const place = select("m-vm", ["", ...free], { "": "This PC" }, seat.vm ?? "");
+  return el("form", { className: "panel", onsubmit: act(async () => {
+    if (place.value === (seat.vm ?? "")) return;
+    if (seat.last_seen && !confirm(`Move ${seat.name} to ${place.value || "this PC"}? The agent it has now is locked out, and you start a new one there. Its tasks and saves stay.`)) return;
+    place.dataset.original = place.value;
+    const moved = await call("seat_vm", { seat: seat.name, vm: place.value });
+    await refresh();
+    if (moved.brief) showBrief(moved);
+  }) }, label("Runs in", place, free.length ? "" : "No VM is free."), el("div", {}, el("button", { textContent: "Move" })),
+  ...(seat.vm ? [keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")] : []));
+}
 function teamSide() {
   return list("team",
     [maker("Add member", addMember, ready()), maker("New role", () => newRole())],
@@ -568,7 +685,8 @@ function teamSide() {
       })]),
     group("Roles", state.roles.map((r) => item(r.name, team.page === `role ${r.id}`, teamPage(`role ${r.id}`), { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))),
     group("For everyone", [item("Project", team.page === "project", teamPage("project")), item("Rules", false, openFile(RULES)), item("Packages to install", false, openFile(PACKAGES))]),
-    group("Help", [item("GitHub access", false, githubGuide)]));
+    group("Access", [item("Keys", team.page === "keys", teamPage("keys")),
+      item("Machines", team.page === "machines", teamPage("machines"), { after: count(state.vms.filter((vm) => vm.seat && vm.state !== "ready").length, true) })]));
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
@@ -610,6 +728,7 @@ function rolePage(role) {
     el("form", { className: "body editor", onsubmit: save },
       role.builtin ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
       field("textarea", "r-text", role.text, { "aria-label": "Instructions", required: true, className: "words" }),
+      el("div", { className: "keys" }, keyChoice("role", role.id, "github"), keyChoice("role", role.id, "mistral")),
       el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member." }),
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
         el("button", { type: "button", textContent: "Copy to a new role", onclick: () => newRole(role.id) }),
@@ -628,6 +747,8 @@ function rolePage(role) {
 }
 function teamMain() {
   if (team.page === "project") return [heading(PROJECT[0], "Agents get this when they join."), instructions("project", PROJECT[1], state.theme, (text) => call("instructions", { key: "theme", text }))];
+  if (team.page === "keys") return keysPage();
+  if (team.page === "machines") return machinesPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (role) return rolePage(role);
   const seat = state.seats.find((s) => s.name === team.page);
@@ -638,6 +759,7 @@ function teamMain() {
       say("Saved.");
       await refresh();
     }) }, label("Role", roleField("m-role", seat.role_id)), label("Reports to", bossField("m-boss", seat)), el("div", {}, el("button", { textContent: "Save" }))),
+    placeForm(seat),
     el("h2", { textContent: `Extra instructions only for ${seat.name}` }), instructions(`i-${seat.name}`, "What this member is good at, and what to look out for", seat.instructions, (text) => call("instructions", { seat: seat.name, text })))];
   if (!ready()) return [heading("Set up your team", "Three steps, then the coordinator takes over"), el("div", { className: "body", "data-scroll": "team" }, setup())];
   const everyone = (duty) => act(async () => { for (const s of state.seats) await call("duty", { seat: s.name, duty }); });
@@ -660,7 +782,7 @@ function seatCard(seat, boss = seat.reports_to) {
     el("div", {},
       el("p", { className: `condition ${seat.alert ? "bad" : ""}` }, dot(seat), el("span", {}, ...rich(condition(seat)))),
       el("p", { className: "muted", textContent: seat.last_seen ? `Last seen ${time(seat.last_seen)}${seat.unread ? `, ${seat.unread} unread` : ""}` : "Start an agent with its text" }),
-      seat.machine ? el("p", { className: "muted", textContent: `Runs on ${seat.machine}` }) : null),
+      seat.vm || seat.machine ? el("p", { className: "muted", textContent: seat.vm ? `Runs in the VM ${seat.vm}` : `Runs on ${seat.machine}` }) : null),
     el("div", { className: "row" },
       el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", onclick: act(() => call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" })) }),
       el("button", { textContent: "Message", onclick: openPlace(directPlace(seat.name)) }),
@@ -687,7 +809,9 @@ function setup() {
 function showBrief(opened) {
   const node = dialog("",
     el("div", {}, el("h1", { textContent: `Text for ${opened.seat}` }),
-      el("p", { className: "muted", textContent: "Copy it, paste it into a new T3 Code chat, and send it. The code in it works once." })),
+      el("p", { className: "muted", textContent: opened.vm || state.seats.find((s) => s.name === opened.seat)?.vm
+        ? `Copy it, paste it into a new T3 Code chat on the machine ${opened.vm || state.seats.find((s) => s.name === opened.seat).vm}, and send it. The code works once, and only there.`
+        : "Copy it, paste it into a new T3 Code chat, and send it. The code in it works once." })),
     el("div", { className: "row" },
       el("button", { className: "main", textContent: "Copy", onclick: act(async (event) => { await navigator.clipboard.writeText(opened.brief); event.target.textContent = "Copied"; }) }),
       el("button", { textContent: "Close", onclick: () => node.close() })),
@@ -704,8 +828,7 @@ function githubGuide() {
   const node = dialog("guide-dialog",
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Give agents access to GitHub" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
-    words("Agents that run on this PC under your Windows account use the GitHub login saved here, so they need no key. An agent on another machine or in a VM needs one."),
-    el("p", { className: "notice flat", textContent: "You do not need a key yet. The board cannot store keys or give them to agents until agents can run in their own VMs." }),
+    words("Agents that run on this PC under your Windows account use the GitHub login saved here, so they need no key. An agent in a VM needs one."),
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "PR author, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
@@ -717,14 +840,14 @@ function githubGuide() {
       "Under **Repository access**, choose **Only select repositories** and pick the repository. With \"Public repositories\" the key cannot write.",
       "Under **Permissions**, click **Add permissions** and tick **Contents**. For the PR author, also tick **Pull requests**.",
       "On each of those lines, change **Access: Read-only** to **Read and write**.",
-      "Click **Generate token** and copy it. GitHub shows it only once."),
+      "Click **Generate token** and copy it. GitHub shows it only once. Then press **Add key** on the Keys page and paste it."),
       web("https://github.com/settings/personal-access-tokens/new", "Open this page on GitHub")),
     part("Make a classic key", steps(
       "Go to **Settings**, **Developer settings**, **Personal access tokens**, **Tokens (classic)**.",
       "Click **Generate new token (classic)**. Give it a name and an end date.",
       "Tick **public_repo** if both repositories are public. Tick **repo** if one of them is private.",
       "Tick **workflow** too if pull requests will change files in .github/workflows.",
-      "Click **Generate token** and copy it."),
+      "Click **Generate token** and copy it. Then press **Add key** on the Keys page and paste it."),
       web("https://github.com/settings/tokens/new", "Open this page on GitHub")),
     part("Keep it safe", el("ul", { className: "guide" }, ...[
       "**Never paste a key into the chat, a task or a shared file.** Every agent can read those.",

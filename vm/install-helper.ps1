@@ -1,0 +1,38 @@
+#Requires -RunAsAdministrator
+# Installs helper.ps1 where only administrators can change it, and lets one Windows account start it.
+param([Parameter(Mandatory)][ValidatePattern('^S-1-5-21-[\d-]+$')][string]$User, [ValidatePattern('^[A-Z]:\\[\w\\-]+$')][string]$Root = 'E:\AgentVMs')
+$ErrorActionPreference = 'Stop'
+$program = Join-Path $env:ProgramFiles 'agent-comms'
+$exchange = Join-Path $env:ProgramData 'agent-comms'
+$task = 'agent-comms VMs'
+function Set-Rights([string]$path, [string[]]$grants) {
+  icacls $path /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+  icacls $path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' @grants /Q | Out-Null
+  if ($LASTEXITCODE) { throw "Could not set the rights of $path." }
+}
+$log = 'nothing done yet'
+try {
+  New-Item -ItemType Directory -Force $program, "$exchange\requests", "$exchange\results" | Out-Null
+  Set-Rights $program @('*S-1-5-32-545:(OI)(CI)RX')
+  Set-Rights $exchange @("*${User}:(OI)(CI)RX")
+  Set-Rights "$exchange\requests" @("*${User}:(OI)(CI)M")
+  Set-Rights "$exchange\results" @("*${User}:(OI)(CI)RX")
+  # Only administrators change the VMs' files, so a request cannot be led to another place on the disk.
+  Set-Rights $Root @("*${User}:(OI)(CI)RX", '*S-1-5-83-0:(OI)(CI)RX')
+  Set-Rights "$Root\images" @("*${User}:(OI)(CI)RX", '*S-1-5-83-0:(OI)(CI)RX')
+  Get-ChildItem "$Root\images" -File | ForEach-Object { icacls $_.FullName /setowner '*S-1-5-32-544' /Q | Out-Null; icacls $_.FullName /reset /Q | Out-Null }
+  Set-ItemProperty "$Root\images\noble-base.vhdx" IsReadOnly $true
+  $log = 'folders'
+
+  Copy-Item (Join-Path $PSScriptRoot 'helper.ps1') "$program\helper.ps1" -Force
+  @{ root = $Root; exchange = $exchange } | ConvertTo-Json | Set-Content "$program\config.json" -Encoding utf8
+  $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$program\helper.ps1`""
+  $settings = New-ScheduledTaskSettingsSet -MultipleInstances Queue -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+  $as = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+  Register-ScheduledTask -TaskName $task -Action $action -Settings $settings -Principal $as -Description 'Adds, starts and stops the VMs of agent-comms' -Force | Out-Null
+  $scheduler = New-Object -ComObject Schedule.Service
+  $scheduler.Connect()
+  $scheduler.GetFolder('\').GetTask($task).SetSecurityDescriptor("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;$User)", 0)
+  $log = 'ok'
+} catch { $log = "failed after ${log}: $_ $($_.ScriptStackTrace)" }
+Set-Content "$exchange\results\install.txt" $log -Encoding utf8

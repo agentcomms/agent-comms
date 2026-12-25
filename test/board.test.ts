@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { Board, LEADER } from "../src/board.ts";
+import { Board, keyValue, LEADER } from "../src/board.ts";
 import type { Actor } from "../src/board.ts";
 import { openDatabase, UPGRADES } from "../src/db.ts";
 import { overlaps } from "../src/paths.ts";
 import { clone, parseTarget } from "../src/repo.ts";
 import type { ThreadState } from "../src/runner-t3.ts";
+import { applyKeys } from "../src/vm-keys.ts";
 import { wakeRound } from "../src/waker.ts";
 
 function setup() {
@@ -514,4 +515,104 @@ test("a team coordinator directs its own team only, and hears only about it", ()
   assert.deepEqual([board.waiting("red"), board.waiting("lead")], [2, 1]);
   assert.equal(board.setDuty(lead, { seat: "red-1", duty: "off" }).duty, "off");
   assert.equal(board.openSeat(lead, { name: "red" }).replaced, true);
+});
+
+test("a member's own key goes before that of its role, and that before everyone's", () => {
+  const { board, a, lead } = setup();
+  const add = (name: string, kind = "github") => board.saveKey(LEADER, { name, kind, sealed: `sealed ${name}` }).id;
+  const [all, dev, own, mistral] = [add("all"), add("dev"), add("own"), add("m", "mistral")];
+  const role = board.seat("dev-a").role_id;
+  const use = (scope: string, target: unknown, key: unknown, kind = "github") => board.useKey(LEADER, { scope, target, kind, key });
+  const github = () => board.sealedKeys("dev-a").github;
+  assert.equal(github(), null);
+  use("everyone", "", all);
+  assert.equal(github(), "sealed all");
+  use("role", role, dev);
+  assert.equal(github(), "sealed dev");
+  assert.equal(board.sealedKeys("lead").github, "sealed all");
+  use("seat", "dev-a", own);
+  assert.equal(github(), "sealed own");
+  use("seat", "dev-a", "none");
+  assert.equal(github(), null);
+  use("seat", "dev-a", "");
+  assert.equal(github(), "sealed dev");
+  board.saveKey(LEADER, { id: dev, kind: "github", sealed: "new" });
+  assert.equal(github(), "new");
+  board.deleteKey(LEADER, { id: dev });
+  assert.equal(github(), "sealed all");
+  assert.equal(board.sealedKeys("dev-a").mistral, null);
+  assert.throws(() => use("everyone", "", mistral), /mistral key/);
+  for (const who of [a, lead]) {
+    assert.throws(() => board.saveKey(who, { name: "x", kind: "github", sealed: "x" }), /Only the leader/);
+    assert.throws(() => board.useKey(who, { scope: "everyone", kind: "github", key: own }), /Only the leader/);
+    assert.throws(() => board.deleteKey(who, { id: own }), /Only the leader/);
+  }
+  assert.ok(!JSON.stringify([board.keys(), board.events()]).includes("sealed"));
+});
+
+test("only something that looks like a key is accepted", () => {
+  const good = `github_pat_${"a".repeat(40)}`;
+  assert.equal(keyValue("github", ` ${good}\n`), good);
+  assert.throws(() => keyValue("mistral", good), /GitHub key/);
+  assert.throws(() => keyValue("github", "x".repeat(32)), /starts with/);
+  assert.throws(() => keyValue("mistral", `${"x".repeat(32)}\nPATH=/tmp`), /look like a key/);
+  assert.throws(() => keyValue("other", good), /for GitHub or/);
+});
+
+test("keys land in the VM's own files and leave them again", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-comms-vm-"));
+  const read = (...path: string[]) => readFileSync(join(home, ...path), "utf8");
+  try {
+    mkdirSync(join(home, ".vibe"));
+    writeFileSync(join(home, ".vibe", ".env"), "OTHER=1\nMISTRAL_API_KEY=old\n");
+    applyKeys({ member: "dev-a", github: "g", mistral: "m" }, home);
+    assert.equal(read(".agent-comms", "github"), "g");
+    assert.equal(read(".vibe", ".env"), "OTHER=1\nMISTRAL_API_KEY=m\n");
+    assert.match(read(".agent-comms", "gitconfig"), /name = dev-a/);
+    applyKeys({ member: null, github: null, mistral: null }, home);
+    assert.equal(read(".vibe", ".env"), "OTHER=1\n");
+    assert.equal(existsSync(join(home, ".agent-comms", "github")), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a member of a VM is only itself there", async () => {
+  const { board, a, lead } = setup();
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  assert.throws(() => board.addVm(LEADER, { name: "agent-2", address: "192.168.1.1" }), /address/);
+  assert.throws(() => board.addVm(LEADER, { name: "agent-2", address: "10.87.0.11" }), /already/);
+  assert.throws(() => board.setVm(lead, { seat: "dev-a", vm: "agent-1" }), /Only the leader/);
+  const moved = board.setVm(LEADER, { seat: a.name, vm: "agent-1" }) as { code: string };
+  assert.equal(board.seat("dev-a").thread_id, null);
+  assert.throws(() => board.setVm(LEADER, { seat: "dev-b", vm: "agent-1" }), /dev-a already lives/);
+  assert.throws(() => board.join({ code: moved.code }), /belongs in the VM/);
+  const { token } = board.join({ code: moved.code, thread: "t" }, "agent-1");
+  assert.throws(() => board.login(token), /belongs in the VM/);
+  assert.throws(() => board.login(token, "agent-2"), /belongs in the VM/);
+  assert.equal(board.login(token, "agent-1").name, "dev-a");
+  const { code } = board.openSeat(LEADER, { name: "dev-b" });
+  assert.throws(() => board.join({ code }, "agent-1"), /does not belong/);
+});
+
+test("an agent in a VM is woken there, and only while the VM answers", async () => {
+  const { board, a, pass } = setup();
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  const { code } = board.setVm(LEADER, { seat: a.name, vm: "agent-1" }) as { code: string };
+  board.join({ code, thread: "t" }, "agent-1");
+  board.post(LEADER, { to: "dev-a", text: "hi" });
+  const sent: [string, string | null][] = [];
+  const runner = { state: async (): Promise<ThreadState> => "idle", send: async (_: string, words: string, vm: string | null) => { if (words.includes("You are dev-a")) sent.push([words, vm]); } };
+  const round = () => wakeRound(board, runner, { browseMinutes: 0, cli: "C:/cli.ts" });
+  pass(1);
+  await round();
+  assert.equal(sent.length, 0);
+  pass(10);
+  await round();
+  assert.match(board.seat("dev-a").alert!, /VM does not answer/);
+  board.noteVm("agent-1", "ready");
+  pass(2);
+  await round();
+  assert.equal(sent[0]![1], "agent-1");
+  assert.match(sent[0]![0], /Run: board inbox/);
 });

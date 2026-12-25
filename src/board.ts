@@ -26,6 +26,8 @@ export type Seat = {
   thread_id: string | null;
   cwd: string | null;
   machine: string | null;
+  /** The VM it lives in. Without one it runs on this PC. */
+  vm: string | null;
   last_seen: number | null;
   last_wake: number | null;
   next_check: number;
@@ -61,6 +63,11 @@ type TaskRow = {
   link: string | null;
   updated_at: number;
 };
+export type Vm = { name: string; address: string; state: "offline" | "ready"; note: string; since: number };
+export type KeyKind = "github" | "mistral";
+const KEY_KINDS: KeyKind[] = ["github", "mistral"];
+type KeyRow = { id: number; name: string; kind: KeyKind; sealed: string; changed_at: number };
+type KeyUse = { scope: "everyone" | "role" | "seat"; target: string; kind: KeyKind; key_id: number | null };
 type RoleRow = { id: number; name: string; kind: Kind; builtin: number; text: string | null };
 type StepRow = { id: number; task_id: number; title: string; created_by: string; done_by: string | null; done_at: number | null };
 type FileRow = { id: number; path: string; version: number; saved_by: string; saved_at: number; size: number };
@@ -97,6 +104,15 @@ function webLink(value: unknown): string | null {
   const link = optional(value, "link");
   if (link && !/^https?:\/\/\S+$/i.test(link)) throw new BoardError("`link` must start with https://");
   return link;
+}
+/** Checks a pasted key before it is encrypted. The strict form also makes it safe to write into a settings file. */
+export function keyValue(kind: unknown, value: unknown): string {
+  const key = String(value ?? "").trim();
+  if (!KEY_KINDS.includes(kind as KeyKind)) throw new BoardError("A key is for GitHub or for Mistral.");
+  if (!/^[\w.-]{20,400}$/.test(key)) throw new BoardError("This does not look like a key. Copy the whole key, without spaces or line breaks.");
+  if (kind === "github" && !/^(github_pat_|gh[a-z]_)/.test(key)) throw new BoardError("A GitHub key starts with github_pat_ or ghp_.");
+  if (kind === "mistral" && /^(github_pat_|gh[a-z]_)/.test(key)) throw new BoardError("This is a GitHub key, not a Mistral key.");
+  return key;
 }
 function list(value: unknown, field: string): string[] {
   if (value === undefined || value === null) return [];
@@ -171,7 +187,7 @@ export class Board {
   }
   seat(name: string): Seat {
     const seat = this.get<Seat>(
-      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.instructions, s.duty, s.thread_id, s.cwd, s.machine,
+      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?`,
       name,
@@ -302,6 +318,7 @@ export class Board {
       if (role.builtin) throw new BoardError("A built-in role stays. You can change its text.");
       const users = this.seats().filter((s) => s.role_id === role.id).map((s) => s.name);
       if (users.length) throw new BoardError(`${users.join(", ")} still has this role. Give them another one first.`);
+      this.run("DELETE FROM key_uses WHERE scope = 'role' AND target = ?", String(role.id));
       this.run("DELETE FROM roles WHERE id = ?", role.id);
       this.log(actor.name, "role.deleted", { role: role.name });
       return { deleted: role.name };
@@ -380,11 +397,13 @@ export class Board {
     });
   }
 
-  join(input: { code?: unknown; thread?: unknown; cwd?: unknown; machine?: unknown }) {
+  /** `from` is the VM whose connection the call came through, or null for this PC. */
+  join(input: { code?: unknown; thread?: unknown; cwd?: unknown; machine?: unknown }, from: string | null = null) {
     const code = String(input.code ?? "").trim().toUpperCase();
     return this.change(() => {
       const found = this.get<{ name: string }>("SELECT name FROM seats WHERE code_hash = ?", hash(code));
       if (!found) throw new BoardError("This code is unknown or was already used. Ask the coordinator for a new one.");
+      this.mustComeFrom(found.name, from);
       const token = randomBytes(32).toString("base64url");
       this.run(
         "UPDATE seats SET code_hash = NULL, token_hash = ?, thread_id = ?, cwd = ?, machine = ?, last_seen = ? WHERE name = ?",
@@ -400,13 +419,140 @@ export class Board {
     });
   }
 
+  /** A member of a VM is only itself there, so a login or code copied to another machine is useless. */
+  private mustComeFrom(name: string, from: string | null): void {
+    const { vm } = this.seat(name);
+    if (vm !== from) throw new BoardError(vm ? `${name} belongs in the VM ${vm}. Start its agent there.` : `${name} does not belong in the VM ${from}.`);
+  }
+
   /** The seat a login belongs to. Every contact also counts as a sign of life. */
-  login(token: string): Actor {
+  login(token: string, from: string | null = null): Actor {
     const seat = token && this.get<Actor>("SELECT name, role FROM seats WHERE token_hash = ?", hash(token));
     if (!seat) throw new BoardError("You are not joined, or this seat was given to a new agent. If you have a code, run: join CODE. If not, stop work.");
+    this.mustComeFrom(seat.name, from);
     this.run("UPDATE seats SET last_seen = ?, silent_wakes = 0, alert = NULL WHERE name = ?", this.now(), seat.name);
     return { name: seat.name, role: seat.role };
   }
+
+  // ---- VMs ----
+
+  vms() {
+    return this.all<Vm>("SELECT * FROM vms ORDER BY name").map((vm) => ({ ...vm, seat: this.memberIn(vm.name) }));
+  }
+  memberIn(vm: string): string | null {
+    return this.get<{ name: string }>("SELECT name FROM seats WHERE vm = ?", vm)?.name ?? null;
+  }
+  addVm(actor: Actor, input: { name?: unknown; address?: unknown }) {
+    this.leader(actor);
+    const [name, address] = [String(input.name), String(input.address)];
+    // This range is the private network that vm/create-vm.ps1 makes.
+    if (!/^[a-z][a-z0-9-]{0,14}$/.test(name) || !/^10\.87\.0\.(1[1-9]|[2-9]\d|1\d\d|2[0-4]\d|250)$/.test(address)) throw new BoardError("Give a VM name and its address, 10.87.0.11 to 10.87.0.250.");
+    if (this.vms().some((vm) => vm.name === name || vm.address === address)) throw new BoardError("There is already a VM with this name or address.");
+    return this.change(() => {
+      this.run("INSERT INTO vms (name, address, since) VALUES (?, ?, ?)", name, address, this.now());
+      this.log(actor.name, "vm.added", { vm: name });
+      return { vm: name };
+    });
+  }
+  /** Moves a member into a VM, or back to this PC. The agent it had is locked out: a new one starts there. */
+  setVm(actor: Actor, input: { seat?: unknown; vm?: unknown }) {
+    this.leader(actor);
+    const seat = this.seat(String(input.seat));
+    const name = optional(input.vm, "vm");
+    if (name && !this.vms().some((vm) => vm.name === name)) throw new BoardError(`There is no VM named "${name}".`);
+    const other = name && this.memberIn(name);
+    if (other && other !== seat.name) throw new BoardError(`${other} already lives in ${name}. Each VM holds one member.`);
+    if (name === seat.vm) return { seat: seat.name, vm: name };
+    this.change(() => {
+      this.run("UPDATE seats SET vm = ? WHERE name = ?", name, seat.name);
+      this.log(actor.name, "seat.moved", { seat: seat.name, to: name ?? "this PC" });
+    });
+    return { ...this.openSeat(actor, { name: seat.name }), vm: name };
+  }
+  noteVm(name: string, state: Vm["state"], note = ""): void {
+    const vm = this.vms().find((v) => v.name === name);
+    if (!vm || (vm.state === state && vm.note === note)) return;
+    this.change(() => {
+      this.run("UPDATE vms SET state = ?, note = ?, since = ? WHERE name = ?", state, note, vm.state === state ? vm.since : this.now(), name);
+      if (vm.state !== state) this.log("board", `vm.${state}`, { vm: name });
+    });
+  }
+
+  // ---- keys ----
+
+  /** Everything about the keys but their value. */
+  keys() {
+    const uses = this.all<KeyUse>("SELECT * FROM key_uses");
+    return {
+      list: this.all<Omit<KeyRow, "sealed">>("SELECT id, name, kind, changed_at FROM keys ORDER BY kind, name"),
+      uses: uses.map((u) => ({ scope: u.scope, target: u.target, kind: u.kind, key: u.key_id })),
+    };
+  }
+  private key(id: unknown): KeyRow {
+    const key = this.get<KeyRow>("SELECT * FROM keys WHERE id = ?", Number(id) || 0);
+    if (!key) throw new BoardError("There is no such key.");
+    return key;
+  }
+  /** Adds a key, or replaces the value of one. `sealed` is the encrypted value. */
+  saveKey(actor: Actor, input: { id?: unknown; name?: unknown; kind?: unknown; sealed: string }) {
+    this.leader(actor);
+    return this.change(() => {
+      const now = this.now();
+      if (input.id !== undefined) {
+        const key = this.key(input.id);
+        if (input.kind !== key.kind) throw new BoardError(`${key.name} is a ${key.kind} key. Add a new key instead.`);
+        this.run("UPDATE keys SET sealed = ?, changed_at = ? WHERE id = ?", input.sealed, now, key.id);
+        this.log(actor.name, "key.replaced", { key: key.name });
+        return { id: key.id };
+      }
+      const name = text(input.name, "name", 60);
+      if (this.get("SELECT 1 FROM keys WHERE name = ?", name)) throw new BoardError("Another key has this name. Pick a different one, or replace that key.");
+      const added = this.get<{ id: number }>("INSERT INTO keys (name, kind, sealed, changed_at) VALUES (?, ?, ?, ?) RETURNING id", name, String(input.kind), input.sealed, now)!;
+      this.log(actor.name, "key.added", { key: name });
+      return added;
+    });
+  }
+  deleteKey(actor: Actor, input: { id?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const key = this.key(input.id);
+      this.run("DELETE FROM key_uses WHERE key_id = ?", key.id);
+      this.run("DELETE FROM keys WHERE id = ?", key.id);
+      this.log(actor.name, "key.deleted", { key: key.name });
+      return { deleted: key.name };
+    });
+  }
+  /** Gives a key to everyone, a role or a member. `key` is its id, "none", or empty to follow the wider choice. */
+  useKey(actor: Actor, input: { scope?: unknown; target?: unknown; kind?: unknown; key?: unknown }) {
+    this.leader(actor);
+    const { scope } = input;
+    const kind = KEY_KINDS.find((k) => k === input.kind);
+    if (!kind || (scope !== "everyone" && scope !== "role" && scope !== "seat")) throw new BoardError("Say who gets the key, and which kind it is.");
+    const target = scope === "everyone" ? "" : scope === "role" ? String(this.role(input.target).id) : this.seat(String(input.target)).name;
+    const choice = input.key === undefined || input.key === null ? "" : String(input.key);
+    return this.change(() => {
+      const key = choice === "" || choice === "none" ? null : this.key(choice);
+      if (key && key.kind !== kind) throw new BoardError(`${key.name} is a ${key.kind} key.`);
+      if (choice === "") this.run("DELETE FROM key_uses WHERE scope = ? AND target = ? AND kind = ?", scope, target, kind);
+      else this.run("INSERT INTO key_uses VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET key_id = excluded.key_id", scope, target, kind, key?.id ?? null);
+      this.log(actor.name, "key.given", { to: scope === "everyone" ? "everyone" : scope === "role" ? this.role(target).name : target, kind, key: key?.name ?? (choice || "default") });
+      return { saved: true };
+    });
+  }
+  /** The encrypted keys of a member. Only the part of the board that fills the VMs may call this. */
+  sealedKeys(name: string): Record<KeyKind, string | null> {
+    const seat = this.seat(name);
+    const found = (kind: KeyKind) => {
+      for (const [scope, target] of [["seat", seat.name], ["role", String(seat.role_id)], ["everyone", ""]] as const) {
+        const use = this.get<KeyUse>("SELECT * FROM key_uses WHERE scope = ? AND target = ? AND kind = ?", scope, target, kind);
+        if (use) return use.key_id === null ? null : this.key(use.key_id).sealed;
+      }
+      return null;
+    };
+    return { github: found("github"), mistral: found("mistral") };
+  }
+
+  // ---- duty and instructions ----
 
   setDuty(actor: Actor, input: { seat?: unknown; duty?: unknown }) {
     this.lead(actor);

@@ -2,12 +2,15 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { BoardError, LEADER } from "./board.ts";
+import { BoardError, keyValue, LEADER } from "./board.ts";
 import type { Actor, Board } from "./board.ts";
 import { brief } from "./brief.ts";
+import { seal } from "./secret.ts";
 
 type Input = Record<string, unknown>;
-export type ServerOptions = { port: number; leaderKey: string; cli: string };
+/** What needs more rights than the board has: making, starting and stopping VMs. */
+export type Machines = { installed(): boolean; act(input: Input): Promise<unknown> };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines };
 
 const PAGES: Record<string, [file: string, type: string]> = {
   "/": ["index.html", "text/html"],
@@ -50,9 +53,23 @@ function shared(board: Board, cli: string): Record<string, (actor: Actor, input:
     duty: (actor, input) => board.setDuty(actor, input),
     seat(actor, input) {
       const opened = board.openSeat(actor, input);
-      return { ...opened, brief: brief(cli, opened.seat, opened.code) };
+      return { ...opened, brief: brief(cli, opened.seat, opened.code, board.seat(opened.seat).vm) };
     },
   };
+}
+
+/** The JSON object in a request, or null when it is too long. */
+async function readInput(req: http.IncomingMessage, action: string): Promise<Input | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > (action === "file_save" ? MAX_FILE_BODY : MAX_BODY)) return null;
+    chunks.push(chunk);
+  }
+  const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new BoardError("Send a JSON object.");
+  return parsed as Input;
 }
 
 export async function startServer(board: Board, options: ServerOptions) {
@@ -71,6 +88,17 @@ export async function startServer(board: Board, options: ServerOptions) {
     role_edit: (actor, input) => board.editRole(actor, input),
     role_delete: (actor, input) => board.deleteRole(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
+    seat_vm(actor, input) {
+      const moved = board.setVm(actor, input);
+      return "code" in moved ? { ...moved, brief: brief(options.cli, moved.seat, moved.code, moved.vm) } : moved;
+    },
+    vm: (_, input) => {
+      if (!options.machines) throw new BoardError("This board cannot manage VMs.");
+      return options.machines.act(input);
+    },
+    key_save: async (actor, input) => board.saveKey(actor, { id: input.id, name: input.name, kind: input.kind, sealed: await seal(keyValue(input.kind, input.value)) }),
+    key_delete: (actor, input) => board.deleteKey(actor, input),
+    key_use: (actor, input) => board.useKey(actor, input),
     history: (_, input) => board.history(String(input.place)),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
@@ -82,6 +110,9 @@ export async function startServer(board: Board, options: ServerOptions) {
       notifications: board.notifications(),
       theme: board.setting("theme"),
       roles: board.roles(),
+      keys: board.keys(),
+      vms: board.vms(),
+      vm_helper: options.machines?.installed() ?? false,
       events: board.events(100),
     }),
   };
@@ -94,14 +125,16 @@ export async function startServer(board: Board, options: ServerOptions) {
     for (const stream of streams) stream.write(": still here\n\n");
   }, 25_000);
 
-  const server = http.createServer((req, res) => {
-    handle(req, res).catch((error) => {
+  const listen = (work: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>) => http.createServer((req, res) => {
+    work(req, res).catch((error) => {
       const mistake = error instanceof BoardError || error instanceof SyntaxError;
       if (!mistake) console.error(error);
       if (res.headersSent) return res.destroy();
       send(res, mistake ? 400 : 500, { error: mistake ? error.message : "The board had an internal error. See its log." });
     });
   });
+  const server = listen(handle);
+  const doors = new Map<string, http.Server>();
   const send = (res: http.ServerResponse, status: number, body: unknown, headers = {}) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
     res.end(JSON.stringify(body));
@@ -142,17 +175,9 @@ export async function startServer(board: Board, options: ServerOptions) {
     }
     if (req.method !== "POST") return send(res, 405, { error: "Use POST." });
 
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req as AsyncIterable<Buffer>) {
-      size += chunk.length;
-      if (size > (path.endsWith("/file_save") ? MAX_FILE_BODY : MAX_BODY)) return send(res, 413, { error: "Too long." });
-      chunks.push(chunk);
-    }
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new BoardError("Send a JSON object.");
-    const input = parsed as Input;
     const [, scope, action = ""] = path.split("/");
+    const input = await readInput(req, action);
+    if (!input) return send(res, 413, { error: "Too long." });
 
     if (path === "/leader/login") {
       if (!same(String(input.key ?? ""), options.leaderKey)) return send(res, 401, { error: "Wrong key." });
@@ -163,32 +188,56 @@ export async function startServer(board: Board, options: ServerOptions) {
     if (scope === "leader") {
       if (!isLeader) return send(res, 401, { error: "Open the board with the link that `node src/cli.ts open` prints." });
       if (!Object.hasOwn(leader, action)) return send(res, 404, { error: "Unknown action." });
-      return send(res, 200, leader[action]!(LEADER, input) ?? {});
+      return send(res, 200, (await leader[action]!(LEADER, input)) ?? {});
     }
     if (scope === "agent") {
-      if (action === "join") return send(res, 200, board.join(input));
-      if (!Object.hasOwn(agent, action)) return send(res, 404, { error: "Unknown action." });
-      const actor = board.login(/^Bearer ([\w-]+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "");
-      const result = agent[action]!(actor, input);
-      // Every answer says whether something is waiting, so a busy agent finds out early.
-      const waiting = board.waiting(actor.name);
-      return send(res, 200, waiting ? { result, notice: `You have ${waiting} new board item(s). Run inbox.` } : { result });
+      const { status, body } = forAgent(action, input, req, null);
+      return send(res, status, body);
     }
     return send(res, 404, { error: "Not found." });
   }
+  /** `from` is the VM the call came from, or null for this PC. */
+  function forAgent(action: string, input: Input, req: http.IncomingMessage, from: string | null): { status: number; body: unknown } {
+    if (action === "join") return { status: 200, body: board.join(input, from) };
+    if (!Object.hasOwn(agent, action)) return { status: 404, body: { error: "Unknown action." } };
+    const actor = board.login(/^Bearer ([\w-]+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "", from);
+    const result = agent[action]!(actor, input);
+    // Every answer says whether something is waiting, so a busy agent finds out early.
+    const waiting = board.waiting(actor.name);
+    return { status: 200, body: waiting ? { result, notice: `You have ${waiting} new board item(s). Run inbox.` } : { result } };
+  }
+  /** What a VM sees of the board: the agents' actions, and nothing of the leader's. */
+  async function handleVm(req: http.IncomingMessage, res: http.ServerResponse, vm: string) {
+    const [, scope, action = ""] = (req.url ?? "").split("/");
+    if (req.method !== "POST" || scope !== "agent" || req.headers.origin) return send(res, 404, { error: "Not found." });
+    const input = await readInput(req, action);
+    if (!input) return send(res, 413, { error: "Too long." });
+    const { status, body } = forAgent(action, input, req, vm);
+    return send(res, status, body);
+  }
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.port, "127.0.0.1", resolve);
+  const open = (at: http.Server, port: number) => new Promise<number>((resolve, reject) => {
+    at.once("error", reject);
+    at.listen(port, "127.0.0.1", () => resolve((at.address() as AddressInfo).port));
   });
   return {
-    port: (server.address() as AddressInfo).port,
+    port: await open(server, options.port),
+    /** The door for one VM. Its port is what tells that VM's calls apart from all others. */
+    async openPort(vm: string): Promise<number> {
+      const known = doors.get(vm);
+      if (known) return (known.address() as AddressInfo).port;
+      const door = listen((req, res) => handleVm(req, res, vm));
+      doors.set(vm, door);
+      return open(door, 0);
+    },
     async close() {
       stopListening();
       clearInterval(heartbeat);
       for (const stream of streams) stream.end();
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
+      await Promise.all([server, ...doors.values()].map((one) => {
+        one.closeAllConnections();
+        return new Promise((resolve) => one.close(resolve));
+      }));
     },
   };
 }

@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { Board } from "./board.ts";
 import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
-import { t3Runner } from "./runner-t3.ts";
+import { machines } from "./machines.ts";
+import { t3, t3Runner } from "./runner-t3.ts";
 import { startServer } from "./server.ts";
+import { startVms, t3InVm } from "./vms.ts";
 import { startWaker } from "./waker.ts";
 
 /** With --open, for the double-click file: show the page in the browser. */
@@ -28,6 +30,7 @@ const server = await startServer(board, {
   port: Number(process.env.AGENT_COMMS_PORT ?? DEFAULT_PORT),
   leaderKey,
   cli,
+  machines: machines(board),
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
   console.log("The board is already running, so this copy closes.");
@@ -38,13 +41,18 @@ writeFileSync(SERVER_FILE, JSON.stringify({ port: server.port, leaderKey }), { m
 
 // Outside a T3 terminal the variable is missing, but T3 keeps its command in a fixed place.
 const usual = join(homedir(), ".t3", "bin", process.platform === "win32" ? "t3.cmd" : "t3");
-const t3 = process.env.T3CODE_CLI_PATH ?? (existsSync(usual) ? usual : "");
+const t3Path = process.env.T3CODE_CLI_PATH ?? (existsSync(usual) ? usual : "");
 const browseMinutes = Number(process.env.AGENT_COMMS_BROWSE_MINUTES ?? 30);
-const stopWaker = t3 ? startWaker(board, t3Runner(t3), { browseMinutes, cli }) : () => {};
+const inVm = (name: string, args: string[], input: string) => {
+  const vm = board.vms().find((v) => v.name === name);
+  return vm ? t3InVm(vm, args, input) : Promise.reject(new Error(`There is no VM ${name}.`));
+};
+const stopWaker = t3Path ? startWaker(board, t3Runner(t3Path, inVm), { browseMinutes, cli }) : () => {};
+const stopVms = startVms(board, { openPort: server.openPort, link: t3Path ? (lines) => t3(t3Path, ["environment", "link", "--from", "-", "--access", "full-access"], lines) : undefined });
 showPage(server.port, leaderKey);
 console.log(`agent-comms is running on http://127.0.0.1:${server.port}`);
 console.log("Your link: node src/cli.ts open");
-if (!t3) console.log("The T3 Code command was not found, so agents are not woken. Open T3 Code once, then start the board again.");
+if (!t3Path) console.log("The T3 Code command was not found, so agents are not woken. Open T3 Code once, then start the board again.");
 
 let closing = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -52,6 +60,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     if (closing) return;
     closing = true;
     stopWaker();
+    stopVms();
     await server.close();
     db.close();
     process.exit(0);

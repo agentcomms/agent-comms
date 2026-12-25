@@ -1,6 +1,9 @@
+/** The board's command, as the agent types it. Each VM has a short one. */
+export const command = (cli: string, vm: string | null) => (vm ? "board" : `node "${cli}"`);
+
 /** The text that starts an agent in a seat. The coordinator passes it to delegate_task as it is. */
-export function brief(cli: string, seat: string, code: string): string {
-  const run = `node "${cli}"`;
+export function brief(cli: string, seat: string, code: string, vm: string | null = null): string {
+  const run = command(cli, vm);
   return `You are ${seat}, a member of an agent team that works through a shared board.
 
 Join first, once, in the shell: ${run} join ${code}
@@ -19,7 +22,9 @@ The answer holds your instructions, your team and your current task. Then use:
 Rules:
 - Work only on a task you have claimed, inside its paths, in your own worktree if you have one.
 - Follow role_instructions, your_instructions and rules_for_everyone from the answer to join. Run pull before you start a task, and read the files it lists.
-- Install only what packages.md lists, and only on a machine of your own. Ask in help if you need more.
+${vm
+    ? `- This VM is yours alone, and you have full access to it. Install what your work needs, starting with packages.md. Git and gh already have the access you were given.`
+    : `- Install only what packages.md lists, and only on a machine of your own. Ask in help if you need more.`}
 - Work on branches of your own and never push to the main branch. Hand in one pushed branch per task: the PR author opens the pull request from it.
 - Save after every step. If a message changes the plan, follow it. The leader is the human who owns this work, and their messages come first. A coordinator is the agent that runs the team for them.
 - Point to earlier messages by id instead of repeating them. Do not reply only to say thanks.
