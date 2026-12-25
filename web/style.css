@@ -104,6 +104,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 /* A window that floats over the docked panes. Its grips reach a little outside it. */
 .float { position: absolute; display: flex; border-radius: 10px; box-shadow: 0 6px 22px rgb(0 0 0 / 28%); }
 .float.front { box-shadow: 0 14px 44px rgb(0 0 0 / 45%); }
+.dragging > .float.front { will-change: translate; }
 .float > .pane { flex: 1; }
 .float .pane-bar { background: var(--raised); }
 .float.front .pane-bar h2 { color: var(--text); }
@@ -136,7 +137,6 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .drop { position: fixed; z-index: 5; border: 2px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 22%, transparent); pointer-events: none; }
 .pane-body { --l: min(var(--list, 218px), 60cqw); position: relative; flex: 1; display: grid; grid-template-columns: var(--l) minmax(0, 1fr); min-height: 0; }
 .split { position: absolute; z-index: 2; top: 0; bottom: 0; left: calc(var(--l) - 4px); width: 8px; cursor: col-resize; touch-action: none; }
-.split.right { left: auto; right: calc(var(--r) - 4px); }
 .split::after { content: ""; position: absolute; inset: 0 3px; background: var(--accent); opacity: 0; transition: opacity 0.15s; }
 .split:hover::after, .splitting .split:hover::after { opacity: 1; }
 .splitting { cursor: col-resize; user-select: none; }
@@ -175,6 +175,9 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 
 /* Chat */
 .messages { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px; }
+/* While something is resized, the browser lays out only the messages in sight. All of them at every step would make it lag. */
+.messages > * { contain-intrinsic-size: auto 160px; }
+.resizing .messages > * { content-visibility: auto; }
 .day { display: flex; align-items: center; gap: 12px; margin: 14px 0 6px; color: var(--muted); font-size: 12.5px; }
 .day::before, .day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .bubble { width: fit-content; min-width: 0; max-width: min(92%, 94ch); padding: 8px 14px 10px; border: 1px solid var(--line); border-radius: 4px 14px 14px; background: var(--raised); }
@@ -397,9 +400,12 @@ dialog > * + * { margin-top: 14px; }
 .status.good { color: var(--good); }
 .doing { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 18px 0; color: var(--muted); font-size: 13px; }
 
+/* Only .talk uses it, so a change does not reach every message in it. */
+@property --beside { syntax: "<length>"; inherits: false; initial-value: 340px; }
 /* An agent: its conversation, and a panel beside it. */
 .talk { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
-.talk.with-panel { /* The conversation always keeps 340px. Squeezed to a few letters a line it is useless, and so tall that resizing lags. */ --r: min(var(--beside, 340px), 100% - 340px); position: relative; grid-template-columns: minmax(0, 1fr) var(--r); }
+.talk.with-panel { /* The conversation always keeps 340px. Squeezed to a few letters a line it is useless, and so tall that resizing lags. */ position: relative; grid-template-columns: minmax(340px, 1fr) minmax(0, var(--beside, 340px)); }
+.talk > .split.right { grid-column: 2; left: -4px; right: auto; }
 .beside { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; padding: 12px 14px 20px; border-left: 1px solid var(--line); background: var(--side); }
 .beside > * { flex: none; }
 .beside h3 { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -431,10 +437,11 @@ dialog > * + * { margin-top: 14px; }
 .others summary .label { flex: 1; }
 .item .from { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
 @container (max-width: 640px) {
+  /* The panel covers the conversation, which stays as it is behind it. Taking it away and back would make resizing lag. */
   .talk.with-panel { grid-template-columns: minmax(0, 1fr); }
+  .talk.with-panel > * { grid-area: 1 / 1; }
   .split.right { display: none; }
-  .talk.with-panel > .main-part { display: none; }
-  .beside { border-left: 0; }
+  .beside { z-index: 1; border-left: 0; }
 }
 @container (max-width: 560px) {
   .list .adds { display: flex; }

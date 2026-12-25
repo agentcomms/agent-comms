@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, reuse, say, select, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, select, time } from "./dom.js";
 import { describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
@@ -17,13 +17,32 @@ const VIEWS = {
 /** The line between two parts, to drag. The page can draw it again during a drag, so the document listens. */
 const splitter = (name) => el("div", { className: `split ${name === "beside" ? "right" : ""}`, title: "Drag to resize. Double-click for the usual width", "data-width": name });
 /** Gives a part the width that was chosen for it, if any. */
-function showWidth(name, root = document.documentElement) {
+function showWidth(name, root = panes[name.slice(5)]?.root) {
   const width = localStorage.getItem(`width-${name}`);
-  const key = name === "beside" ? "--beside" : "--list";
-  if (width) root.style.setProperty(key, `${width}px`);
-  else root.style.removeProperty(key);
+  if (name === "beside") {
+    beside = Number(width) || 340;
+    for (const node of document.querySelectorAll(".talk.with-panel")) node.style.setProperty("--beside", `${beside}px`);
+    return;
+  }
+  const { style } = root;
+  if (width) style.setProperty("--list", `${width}px`);
+  else style.removeProperty("--list");
 }
-const widthRoot = (name) => (name === "beside" ? document.documentElement : panes[name.slice(5)].root);
+/** How wide the panel beside a conversation is. */
+let beside = Number(localStorage.getItem("width-beside")) || 340;
+/** Once a small window took width from the panel, it stays that narrow. So a window that grows gives the room to the conversation. */
+const giving = new ResizeObserver(([{ target }]) => {
+  const width = target.querySelector(":scope > .beside")?.offsetWidth;
+  if (!width || target.offsetWidth <= 640 || width >= beside) return;
+  beside = Math.max(220, width);
+  target.style.setProperty("--beside", `${beside}px`);
+});
+/** A conversation, and the panel beside it if one is open. */
+function talkWith(main, panel) {
+  const node = el("div", { className: `talk ${panel ? "with-panel" : ""}` }, main, ...(panel ? [panel, splitter("beside")] : []));
+  if (panel) node.style.setProperty("--beside", `${beside}px`);
+  return node;
+}
 document.addEventListener("pointerdown", (down) => {
   const node = down.target.closest?.(".split");
   if (!node || down.button) return;
@@ -36,9 +55,10 @@ document.addEventListener("pointerdown", (down) => {
   const end = () => { stop.abort(); document.body.classList.remove("splitting"); };
   document.addEventListener("pointermove", (event) => {
     if (!event.buttons) return end();
+    resizing();
     const width = right ? edge.right - event.clientX : event.clientX - edge.left;
     localStorage.setItem(`width-${name}`, String(Math.round(right ? Math.max(220, Math.min(width, edge.width - 340)) : Math.max(150, Math.min(width, edge.width * 0.6)))));
-    showWidth(name, widthRoot(name));
+    showWidth(name);
   }, { signal: stop.signal });
   for (const kind of ["pointerup", "pointercancel"]) document.addEventListener(kind, end, { signal: stop.signal });
 });
@@ -46,9 +66,8 @@ document.addEventListener("dblclick", (event) => {
   const name = event.target.closest?.(".split")?.dataset.width;
   if (!name) return;
   localStorage.removeItem(`width-${name}`);
-  showWidth(name, widthRoot(name));
+  showWidth(name);
 });
-showWidth("beside");
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
 const chat = { place: "#general", history: [], /** What the message in the box is about: whole messages, or parts of them. */ cites: [], panel: "" };
 const board = { filter: "all", who: "", edit: false };
@@ -112,6 +131,7 @@ const space = workspace($("space"), {
   key: alone ? null : "layout",
   pane: (view) => panes[view].root,
   changed: () => { if (state) act(refresh)(); },
+  onresize: resizing,
 });
 if (!alone) for (const [view, { bar }] of Object.entries(panes)) space.draggable(bar, view);
 
@@ -148,6 +168,10 @@ function render() {
     held = view === "chat" && main.dataset.subject === VIEWS.chat.subject() && (pressing || Boolean(citable()));
     if (held) continue;
     redraw(main, VIEWS[view].subject(), VIEWS[view].main);
+    for (const node of main.querySelectorAll(".talk.with-panel")) {
+      node.style.setProperty("--beside", `${beside}px`);
+      giving.observe(node);
+    }
   }
   drawTask();
 }
@@ -600,7 +624,7 @@ function chatMain() {
   ];
   if (!channel || chat.panel !== "settings") return talk;
   const [top, ...rest] = talk;
-  return [top, el("div", { className: "talk with-panel" }, el("div", { className: "main-part" }, ...rest), channelSettings(channel), splitter("beside"))];
+  return [top, talkWith(el("div", { className: "main-part" }, ...rest), channelSettings(channel))];
 }
 function dropCite(cited) {
   chat.cites = chat.cites.filter((c) => c !== cited);
@@ -1701,7 +1725,7 @@ function agentPage(seat) {
         el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
         el("p", { className: "muted", title: full ? "How much of its room for this conversation is used. When that is full, the agent sums up the older part by itself and goes on. Its memory file is not part of this." : "", textContent: `${seat.role_name}${full ? ` \u00B7 conversation ${full}% full` : ""}` })),
       el("div", { className: "row" }, toggle("commands", "code", "Commands"), toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
-    el("div", { className: `talk ${["activity", "commands"].includes(chat.panel) ? "with-panel" : ""}` },
+    talkWith(
       el("div", { className: "main-part" },
         needsVm(seat),
         vmProblem(seat),
@@ -1712,7 +1736,7 @@ function agentPage(seat) {
         now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
-      ...(chat.panel === "activity" ? [activityPanel(seat), splitter("beside")] : chat.panel === "commands" ? [commandsPanel(seat), splitter("beside")] : []))];
+      chat.panel === "activity" ? activityPanel(seat) : chat.panel === "commands" ? commandsPanel(seat) : null)];
 }
 const startButton = (seat) => el("button", { className: "main", textContent: "Start", onclick: agentRun(seat, "agent_start") });
 const panelHead = (title) => el("div", { className: "row spread nowrap" }, el("h2", { textContent: title }),

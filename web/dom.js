@@ -185,6 +185,22 @@ function patch(root, drawn) {
     else root.insertBefore(node, at);
   }
 }
+let settled = null;
+/** Call this at every step of a resize. A conversation that was at its newest message is there again afterwards. */
+export function resizing() {
+  if (settled) clearTimeout(settled.timer);
+  else {
+    settled = { ends: [...document.querySelectorAll(".messages")].filter((s) => s.clientHeight && spotOf(s).end) };
+    document.body.classList.add("resizing");
+  }
+  settled.timer = setTimeout(() => {
+    const { ends } = settled;
+    settled = null;
+    document.body.classList.remove("resizing");
+    for (const s of ends) s.scrollTop = s.scrollHeight;
+  }, 200);
+}
+addEventListener("resize", resizing);
 export function redraw(root, subject, build) {
   const same = root.dataset.subject === subject;
   // Nothing moves under someone who is typing in the editor.

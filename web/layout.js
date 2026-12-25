@@ -74,9 +74,9 @@ export function restored(stored, known) {
 
 /**
  * Shows views in `root`: docked side by side, or in windows that float over them.
- * `pane(view)` gives the element of a view, always the same one.
+ * `pane(view)` gives the element of a view, always the same one. `onresize` hears of every step while a view is made larger or smaller.
  */
-export function workspace(root, { known, start, pane, changed, key }) {
+export function workspace(root, { known, start, pane, changed, key, onresize = () => {} }) {
   const narrow = matchMedia("(max-width: 760px)");
   /** The docked views, or null when every open view floats. */
   let tree = start;
@@ -99,6 +99,8 @@ export function workspace(root, { known, start, pane, changed, key }) {
   docked.className = "docked";
   root.append(docked);
   const frames = new Map();
+  /** Where each window was last put. */
+  const places = new WeakMap();
 
   const inTree = () => (tree ? viewsIn(tree) : []);
   const floating = (view) => floats.find((f) => f.view === view);
@@ -129,6 +131,7 @@ export function workspace(root, { known, start, pane, changed, key }) {
       event.preventDefault();
       bar.setPointerCapture(event.pointerId);
       bar.onpointermove = (move) => {
+        onresize();
         const area = box.getBoundingClientRect();
         size(node.dir === "row" ? (move.clientX - area.left) / area.width : (move.clientY - area.top) / area.height);
       };
@@ -144,7 +147,7 @@ export function workspace(root, { known, start, pane, changed, key }) {
   }
   function draw() {
     // An element that moves in the page loses its scroll position. What is folded away has none, and takes the browser long to measure.
-    const scrolled = [...root.querySelectorAll("[data-scroll]")].filter((node) => !node.closest("details:not([open])")).map((node) => [node, node.scrollTop, node.scrollLeft]);
+    const scrolled = [...root.querySelectorAll("[data-scroll]")].filter((node) => !node.closest("details:not([open])")).map((node) => [node, node.scrollTop, node.scrollLeft, node.matches(".messages, .follow") && node.clientHeight > 0 && node.scrollHeight - node.scrollTop - node.clientHeight < 60]);
     const view = narrow.matches ? shown()[0] : tree;
     if (view) docked.replaceChildren(build(view));
     else {
@@ -158,20 +161,25 @@ export function workspace(root, { known, start, pane, changed, key }) {
     for (const [name, node] of frames) if (narrow.matches || !floating(name)) { node.remove(); frames.delete(name); }
     if (!narrow.matches) for (const f of floats) if (!frames.has(f.view)) root.append(frame(f.view));
     put();
-    for (const [node, top, left] of scrolled) Object.assign(node, { scrollTop: top, scrollLeft: left });
+    // What stood at its newest does so again, also when its new width makes it longer.
+    for (const [node, top, left, end] of scrolled) Object.assign(node, { scrollTop: end ? node.scrollHeight : top, scrollLeft: left });
     // A conversation that was not visible before opens at its end.
     const seen = new Set(scrolled.map(([node]) => node));
     for (const node of root.querySelectorAll(".messages")) if (!seen.has(node) && !node.dataset.shown) node.scrollTop = node.scrollHeight;
     changed();
   }
   /** Puts the windows in their places. A window that a smaller page pushed aside goes back when there is room. */
-  function put() {
+  function put(moving = false) {
     const all = area();
     floats.forEach((f, i) => {
       const node = frames.get(f.view);
       if (!node) return;
       const box = f.full ? { x: 0, y: 0, ...all } : fit(f, all);
-      Object.assign(node.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px`, zIndex: String(i + 1) });
+      // While it is dragged only its picture moves. A new place would have the browser paint all of it again at each step.
+      const was = moving && i === floats.length - 1 ? places.get(node) : null;
+      if (was?.w === box.w && was.h === box.h) return void (node.style.translate = `${box.x - was.x}px ${box.y - was.y}px`);
+      places.set(node, box);
+      Object.assign(node.style, { translate: "", left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px`, zIndex: String(i + 1) });
       node.classList.toggle("front", i === floats.length - 1);
     });
   }
@@ -190,7 +198,7 @@ export function workspace(root, { known, start, pane, changed, key }) {
         const from = fit(f, area());
         front(view);
         follow(down, {
-          move: (event) => { Object.assign(f, resized(from, sides, event.clientX - down.clientX, event.clientY - down.clientY, area())); put(); },
+          move: (event) => { onresize(); Object.assign(f, resized(from, sides, event.clientX - down.clientX, event.clientY - down.clientY, area())); put(); },
           done: save,
           undo: () => { Object.assign(f, from); put(); },
         });
@@ -267,15 +275,22 @@ export function workspace(root, { known, start, pane, changed, key }) {
   function follow(down, { move, done, undo }) {
     down.preventDefault();
     root.classList.add("dragging");
+    // A mouse tells its place more often than the page is painted. Only the last one counts.
+    let latest = null;
+    let next = 0;
+    const step = () => { const event = latest; latest = null; next = 0; if (event) move(event); };
+    const moved = (event) => { latest = event; next ||= requestAnimationFrame(step); };
     const end = (event) => {
-      for (const [name, work] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) removeEventListener(name, work);
+      cancelAnimationFrame(next);
+      if (event?.type === "pointerup") step();
+      for (const [name, work] of [["pointermove", moved], ["pointerup", end], ["pointercancel", end]]) removeEventListener(name, work);
       removeEventListener("keydown", stop);
       root.classList.remove("dragging");
       mark.remove();
       if (event?.type === "pointerup") done(event); else undo();
     };
     const stop = (event) => { if (event.key === "Escape") end(); };
-    for (const [name, work] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) addEventListener(name, work);
+    for (const [name, work] of [["pointermove", moved], ["pointerup", end], ["pointercancel", end]]) addEventListener(name, work);
     addEventListener("keydown", stop);
   }
   const mark = document.createElement("div");
@@ -312,10 +327,11 @@ export function workspace(root, { known, start, pane, changed, key }) {
         move: (event) => {
           if (!began(event)) return;
           Object.assign(f, fit({ ...from, x: from.x + event.clientX - down.clientX, y: from.y + event.clientY - down.clientY }, area()), { full: false });
-          put();
+          put(true);
           show(goal = rim(event.clientX, event.clientY, 0));
         },
         done: () => {
+          put();
           if (!goal) return save();
           // The window opens where it was before it was dragged to the side.
           Object.assign(f, old);
@@ -351,7 +367,7 @@ export function workspace(root, { known, start, pane, changed, key }) {
     return { target: over.dataset.view, edge, box: half(box, edge) };
   }
   narrow.addEventListener("change", draw);
-  new ResizeObserver(put).observe(root);
+  new ResizeObserver(() => put()).observe(root);
 
   return {
     draw,
