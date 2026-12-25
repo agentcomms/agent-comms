@@ -421,7 +421,8 @@ function links(text) {
   // "T-3 is assigned to dev: its name" would say the name twice, now that the name stands there.
   for (const [ref] of text.matchAll(/\bT-\d+\b/g)) if (taskOf(ref)) text = text.replace(`: ${taskOf(ref).title}`, "");
   return text.split(/\b([TM]-\d+)\b|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part, i, all) => {
-    if (/^https:/.test(part)) return web(part, part);
+    // Older messages hold links that were cut off. Those lead nowhere.
+    if (/^https:/.test(part)) return (all[i + 1] ?? "").startsWith("...") ? part : web(part, part);
     // Such as an example in an instruction.
     if (/^T-\d+$/.test(part) && !taskOf(part)) return part;
     if (!/^[TM]-\d+$/.test(part)) {
@@ -620,7 +621,11 @@ function composer(hint, deliver, tools = [], extra = null) {
 /** The start of a message on one line. */
 const short = (text, length = 200) => {
   const line = text.replace(/\s+/g, " ").trim();
-  return line.length > length ? `${line.slice(0, length)}...` : line;
+  if (line.length <= length) return line;
+  // A link stays whole, because half a link leads nowhere.
+  const from = line.lastIndexOf(" ", length) + 1;
+  const link = /^\S*https?:\/\/\S+/.exec(line.slice(from))?.[0];
+  return link ? `${line.slice(0, from + link.length)}${from + link.length < line.length ? " ..." : ""}` : `${line.slice(0, length)}...`;
 };
 /** What stands above and below the words in a bubble. What an agent says in its own chat has no number, so a reply to that quotes it. */
 const saidBy = (name) => el("div", { className: "who" }, el("strong", { textContent: you(name) }));

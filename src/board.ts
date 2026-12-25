@@ -154,12 +154,20 @@ function paragraphs(actor: Actor, words: string): void {
   if (actor.role === "leader" || !words.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).some((part) => part.length > 250)) return;
   throw new BoardError("Hard to read: one paragraph is over 250 characters. Two short sentences are enough for one. Put an empty line between two thoughts, and use a list for three or more things. Send it from a file or with - to keep the lines.");
 }
+/** The start of a text. It ends after a whole word, and a link stays whole, because half a link leads nowhere. */
+function start(words: string, max: number): string {
+  if (words.length <= max) return words;
+  const from = words.lastIndexOf(" ", max) + 1;
+  const link = /^\S*https?:\/\/\S+/.exec(words.slice(from))?.[0];
+  const kept = link ? words.slice(0, from + link.length) : words.slice(0, from || max).trimEnd();
+  return kept.length < words.length ? `${kept} ...` : kept;
+}
 /** What was added to and removed from a text, by sentence. */
 function difference(before: string, after: string): string {
   const parts = (value: string) => value.split(/(?<=[.!?])\s+|\n+/).map((part) => part.trim()).filter(Boolean);
   const [old, now] = [parts(before), parts(after)];
   const show = (words: string, all: string[]) => (all.length
-    ? ` ${words}: ${all.slice(0, 3).map((part) => `"${part.length > 160 ? `${part.slice(0, 160)}...` : part}"`).join(" ")}${all.length > 3 ? ` and ${all.length - 3} more` : ""}.` : "");
+    ? ` ${words}: ${all.slice(0, 3).map((part) => `"${start(part, 160)}"`).join(" ")}${all.length > 3 ? ` and ${all.length - 3} more` : ""}.` : "");
   return `${show("Added", now.filter((part) => !old.includes(part)))}${show("Removed", old.filter((part) => !now.includes(part)))}` || " Only the order or the spacing.";
 }
 function ref(value: unknown, letter: "T" | "M" | "S" | "N"): number {

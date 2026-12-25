@@ -1108,3 +1108,13 @@ test("a task moves between agents on the board, and a message gives nobody a tas
   give("nobody");
   assert.equal(board.showTask(1).assignee, null);
 });
+
+test("a change that is told never cuts a link in two", () => {
+  const { board, lead } = setup();
+  const link = `https://github.com/o/r/blob/main/${"long/".repeat(40)}file.lean`;
+  board.createTask(lead, { title: "Proof", summary: "s", body: "x" });
+  board.editTask(lead, { id: "T-1", body: `The statement is in ${link} and more words follow it here` });
+  assert.ok(board.history("task:1").at(-1)!.text.includes(`"The statement is in ${link} ..."`));
+  board.editTask(lead, { id: "T-1", body: "word ".repeat(60) });
+  assert.match(board.history("task:1").at(-1)!.text, /Added: "(word )+\.\.\."/);
+});
