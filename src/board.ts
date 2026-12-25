@@ -1202,6 +1202,8 @@ export class Board {
       your_history: this.fileRows().filter((f) => within(f.path, historyFolder(name))).map((f) => f.path),
       team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
       current_task: task ? this.showTask(task.id, true) : null,
+      // Otherwise it starts on a goal by itself, and asks the leader for work.
+      ...(!task && seat.role !== "coordinator" && !this.ready(name) ? { now: "You have no task yet. End your turn: the board wakes you when there is one. Do not start on a goal, and ask nobody for work." } : {}),
       takeover: task?.saved_at
         ? "This task was already started. Compare the last checkpoint with the real files before you continue, and do not redo finished steps."
         : null,
@@ -2121,7 +2123,7 @@ export class Board {
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
           const authors = code ? this.prFor(task.owner) : [];
-          const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL.${where(task)}${goesInto(this.target(task))}` : "";
+          const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL.${this.target(task)?.upstream ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...coordinators()]);
           // Only for those who do it. Others would look into it as well.
           if (pr) this.tell(BOARD, id, pr, authors);
@@ -2215,6 +2217,7 @@ export class Board {
         this.set(goal.id, "open");
         return this.tell(actor, goal.id, `The goal ${name} is not reached yet: ${note}`, []);
       default:
+        if (actor.role !== "leader" && actor.role !== "coordinator") throw new BoardError(`${name} is a goal, and the coordinator splits it into tasks. End your turn: the board wakes you when you get one.`);
         throw new BoardError(`${name} is a goal. Split it into tasks: task "title" --goal ${name} --body "..."`);
     }
   }

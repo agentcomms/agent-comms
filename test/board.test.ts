@@ -1221,3 +1221,29 @@ test("everybody has the text of the project, and hears when it changes", () => {
   board.saveProject(LEADER, { id: "P-1", about: "Goal: sell bikes." });
   assert.equal(board.waiting("dev-a"), before + 1, "nothing changed");
 });
+
+test("a member without a task is told to wait for one, and not to start on a goal", () => {
+  const { board, lead, a } = setup();
+  const goal = board.createTask(LEADER, { kind: "goal", title: "Game", summary: "s", body: "x" });
+  assert.match(board.briefing("dev-a").now!, /End your turn/);
+  assert.equal(board.briefing("lead").now, undefined);
+  assert.throws(() => board.update(a, { id: goal.id, action: "claim" }), /the coordinator splits it/);
+  assert.throws(() => board.update(lead, { id: goal.id, action: "claim" }), /Split it into tasks/);
+  board.createTask(lead, { title: "Rules", summary: "s", body: "x", goal: goal.id, assignee: "dev-a" });
+  assert.equal(board.briefing("dev-a").now, undefined);
+});
+
+test("the PR author merges what was approved, but not in somebody else's repository", () => {
+  const { board, enter, lead, a } = setup();
+  const pr = enter("pr", "pr");
+  const approve = (upstream?: string) => {
+    const { id } = board.createTask(lead, { title: `Part ${upstream ?? "own"}`, summary: "s", body: "x", assignee: "dev-a", target: "https://github.com/me/game", upstream });
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "it", next: "nothing" });
+    board.update(a, { id, action: "submit", note: "tests pass", branch: "part", commit: "abc1234", pushed: true });
+    board.update(lead, { id, action: "approve", note: "good" });
+    return texts(board.inbox(pr).messages).find((text) => text.includes("Open its pull request"))!;
+  };
+  assert.match(approve(), /merge it, unless the project says otherwise, and run: done/);
+  assert.doesNotMatch(approve("https://github.com/them/game"), /merge it/);
+});

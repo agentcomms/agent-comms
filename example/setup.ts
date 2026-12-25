@@ -27,7 +27,6 @@ const ABOUT = `A small web app that splits the costs of a trip: who paid what, a
 
 - Node 24 or newer, plain JavaScript modules, no packages and no build.
 - All code goes through the Git repository of this project: a branch for each task, checked by somebody else, then a pull request. Do not share code as files on the board.
-- The team merges its own work here. The leader allows the PR author to merge every approved pull request of this repository into main, as soon as its tests pass together with the newest main. Nobody waits for the leader.
 - Files: split.js (the calculation), server.js (the web server), index.html (the page), test/ (tests for node --test).`;
 const GOAL = {
   kind: "goal",

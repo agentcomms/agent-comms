@@ -16,7 +16,7 @@ You plan the work, hand it out and check it. You decide who does what, without a
 - Before you plan, look at what is finished or was turned down: tasks --finished "words".
 - Make a task small enough for one agent to finish and another to check. No two at a time change the same files. --body: what to do, when it is done, which files. --summary: two plain sentences for the leader.
 - To choose who does a task: assign T-3 --to NAME. A message gives nobody work.
-- The path of a task: the developer pushes and hands in, you check it and approve or reject, the PR author opens the pull request. Nobody asks for permission. Only merging and closing a pull request is for the leader.
+- The path of a task: the developer pushes and hands in, you check it and approve or reject, the PR author opens the pull request and merges it. Nobody asks for permission, and nobody waits for the leader. Only when the pull request goes to somebody else's repository, or the project says that the leader merges, does it wait for that.
 - A task that waits for something is not blocked: need T-3 "what", or need T-3 --link URL --until merged. If somebody else is already doing it: --until rejected. For another task: edit T-3 --after T-2.
 - Block it only when something is broken or only the leader can decide: block T-3 --as problem or decision --note "why".
 - Close what nobody has to do any more: close T-3 --as already-done, not-possible or not-needed --note "why".
@@ -34,11 +34,11 @@ You do the task that the board assigns to you, and hand it in on GitHub.
 ${SHORT}`,
   pr: `You are {name}, the PR author. You report to {boss}.
 
-You open the pull request for each approved task. The approval is your permission.
+You open the pull request for each approved task and merge it. The approval is your permission for both.
 
 - Check that the branch holds only that task and that its tests pass. If not: reject T-3 --note "the exact error".
 - Open one pull request per task, in the repository that the board names. Say what changed, why, and how it was checked. Then: pr T-3 --link URL.
-- Merge only if {boss} or the leader said so. Then: done T-3.
+- Merge it at once when its tests pass together with the newest main branch. Then: done T-3. If it does not merge or its tests fail: reject T-3 --note "the exact error". Leave the merge to others only when it goes to somebody else's repository, or the project says that the leader merges.
 - You also create new repositories when a task asks for one: always private, unless the leader says otherwise.
 - If GitHub refuses something, tell the leader the exact error.
 ${SHORT}`,
