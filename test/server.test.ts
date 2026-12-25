@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+
+const home = mkdtempSync(join(tmpdir(), "agent-comms-"));
+const source = join(import.meta.dirname, "..", "src");
+const env = { ...process.env, AGENT_COMMS_HOME: home, AGENT_COMMS_PORT: "0", T3CODE_CLI_PATH: "" };
+let server: ChildProcess;
+let url = "";
+let key = "";
+
+async function start() {
+  server = spawn(process.execPath, [join(source, "main.ts")], { env, stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise<void>((resolve, reject) => {
+    server.stdout!.on("data", (data) => String(data).includes("running") && resolve());
+    server.once("exit", () => reject(new Error("The board did not start.")));
+  });
+  const file = JSON.parse(readFileSync(join(home, "server.json"), "utf8"));
+  url = `http://127.0.0.1:${file.port}`;
+  key = file.leaderKey;
+}
+const stop = () => new Promise((resolve) => (server.once("exit", resolve), server.kill()));
+before(start);
+after(async () => {
+  await stop();
+  rmSync(home, { recursive: true, force: true });
+});
+
+function cli(thread: string, ...args: string[]): Promise<{ code: number | null; out: string; err: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [join(source, "cli.ts"), ...args], { env: { ...env, T3CODE_THREAD_ID: thread } });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("close", (code) => resolve({ code, out, err }));
+  });
+}
+const codeIn = (brief: string) => /join ([0-9A-F]{10})/.exec(brief)![1]!;
+const leader = (action: string, input: object, headers: Record<string, string> = {}) =>
+  fetch(`${url}/leader/${action}`, { method: "POST", headers: { cookie: `board=${key}`, ...headers }, body: JSON.stringify(input) });
+const ok = async (run: Promise<{ code: number | null; out: string; err: string }>) => {
+  const { code, out, err } = await run;
+  assert.equal(code, 0, err);
+  return out;
+};
+
+test("a coordinator builds a team and a dev finishes a task, across a restart", async () => {
+  const lead = "thread:lead%3A1";
+  const dev = "thread:dev%3A1";
+  const joined = await ok(cli(lead, "join", codeIn(await ok(cli("", "start-team")))));
+  assert.ok(!joined.includes("token"));
+  await ok(cli(dev, "join", codeIn(await ok(cli(lead, "seat", "dev-a")))));
+  await ok(cli(lead, "task", "Export", "--body", "Add it", "--path", "src/export", "--to", "dev-a"));
+  assert.match(await ok(cli(dev, "claim", "T-1")), /"status": "claimed"/);
+  await stop();
+  assert.match((await cli(dev, "inbox")).err, /does not answer/);
+  await start();
+  assert.equal((await leader("post", { to: "dev-a", text: "use semicolons" })).status, 200);
+  assert.match(await ok(cli(dev, "tasks")), /new board item/);
+  assert.match(await ok(cli(dev, "save", "T-1", "--done", "one", "--next", "two")), /use semicolons/);
+  await ok(cli(dev, "submit", "T-1", "--note", "tests pass"));
+  assert.match((await cli(dev, "approve", "T-1", "--note", "x")).err, /other than the author/);
+  await ok(cli(lead, "approve", "T-1", "--note", "read it"));
+  const wrong = await cli("thread:stranger", "inbox");
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.err, /not joined/);
+  assert.match((await cli(dev, "save", "--nope")).err, /^board: /);
+});
+
+test("20 agents that claim at once give one owner", async () => {
+  const seat = (name: string) => leader("seat", { name }).then((r) => r.json()).then((s) => s.code as string);
+  const tokens: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    const response = await fetch(`${url}/agent/join`, { method: "POST", body: JSON.stringify({ code: await seat(`w-${i}`) }) });
+    tokens.push((await response.json()).token);
+  }
+  const { id } = await (await leader("task_create", { title: "One", body: "x" })).json();
+  const claims = await Promise.all(
+    tokens.map((token) =>
+      fetch(`${url}/agent/task_update`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ id, action: "claim" }),
+      }),
+    ),
+  );
+  assert.equal(claims.filter((c) => c.ok).length, 1);
+});
+
+test("other websites, other hosts and agents cannot act as the leader", async () => {
+  assert.equal((await leader("state", {}, { origin: "http://evil.test" })).status, 403);
+  assert.equal((await leader("state", {}, { cookie: "board=wrong" })).status, 401);
+  assert.equal((await fetch(`${url}/leader/events`)).status, 401);
+  assert.equal((await leader("constructor", {})).status, 404);
+  assert.equal((await leader("post", { to: "general", text: "x".repeat(250_000) })).status, 413);
+  const status = await new Promise((resolve) =>
+    http.get(url, { headers: { host: "evil.test" } }, (r) => (r.resume(), resolve(r.statusCode))),
+  );
+  assert.equal(status, 403);
+  const state = await (await leader("state", {})).text();
+  assert.ok(!/_hash|"token/.test(state));
+});
+
+test("the web page is served and its link logs in", async () => {
+  const link = (await ok(cli("", "open"))).trim();
+  const login = await fetch(`${url}/leader/login`, { method: "POST", body: JSON.stringify({ key: link.split("#")[1] }) });
+  assert.match(login.headers.get("set-cookie")!, /HttpOnly; SameSite=Strict/);
+  for (const path of ["/", "/app.js", "/style.css"]) assert.equal((await fetch(url + path)).status, 200);
+});

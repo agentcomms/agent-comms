@@ -1,0 +1,170 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { BoardError, LEADER } from "./board.ts";
+import type { Actor, Board } from "./board.ts";
+import { brief } from "./brief.ts";
+
+type Input = Record<string, unknown>;
+export type ServerOptions = { port: number; leaderKey: string; cli: string };
+
+const PAGES: Record<string, [file: string, type: string]> = {
+  "/": ["index.html", "text/html"],
+  "/app.js": ["app.js", "text/javascript"],
+  "/style.css": ["style.css", "text/css"],
+};
+const MAX_BODY = 200_000;
+
+function same(a: string, b: string): boolean {
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
+
+/** Actions open to agents and to the leader. The board checks the role on each. */
+function shared(board: Board, cli: string): Record<string, (actor: Actor, input: Input) => unknown> {
+  return {
+    post: (actor, input) => board.post(actor, input),
+    read: (_, input) => board.read(input),
+    search: (_, input) => board.search(input),
+    tasks: (_, input) => board.tasks(input),
+    task_create: (actor, input) => board.createTask(actor, input),
+    task_update: (actor, input) => board.update(actor, input),
+    channel: (actor, input) => board.addChannel(actor, input),
+    duty: (actor, input) => board.setDuty(actor, input),
+    seat(actor, input) {
+      const opened = board.openSeat(actor, input);
+      return { ...opened, brief: brief(cli, opened.seat, opened.code) };
+    },
+  };
+}
+
+export async function startServer(board: Board, options: ServerOptions) {
+  const common = shared(board, options.cli);
+  const agent: typeof common = {
+    ...common,
+    me: (actor) => board.briefing(actor.name),
+    inbox: (actor) => board.inbox(actor),
+    save: (actor, input) => board.save(actor, input),
+  };
+  const leader: typeof common = {
+    ...common,
+    instructions: (actor, input) => board.setInstructions(actor, input),
+    history: (_, input) => board.history(String(input.place)),
+    seen: (_, input) => board.markRead(String(input.place)),
+    state: () => ({
+      seats: board.seats().map((seat) => ({ ...seat, unread: board.unread(seat.name), task: board.current(seat.name)?.id ?? null })),
+      tasks: board.tasks({ all: true }),
+      channels: board.channels(),
+      places: board.places(),
+      pages: Object.fromEntries(["theme", "role:coordinator", "role:dev", "role:pr"].map((key) => [key, board.setting(key)])),
+      events: board.events(40),
+    }),
+  };
+
+  const streams = new Set<http.ServerResponse>();
+  const stopListening = board.onChange(() => {
+    for (const stream of streams) stream.write("data: changed\n\n");
+  });
+  const heartbeat = setInterval(() => {
+    for (const stream of streams) stream.write(": still here\n\n");
+  }, 25_000);
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((error) => {
+      const mistake = error instanceof BoardError || error instanceof SyntaxError;
+      if (!mistake) console.error(error);
+      if (res.headersSent) return res.destroy();
+      send(res, mistake ? 400 : 500, { error: mistake ? error.message : "The board had an internal error. See its log." });
+    });
+  });
+  const send = (res: http.ServerResponse, status: number, body: unknown, headers = {}) => {
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
+    res.end(JSON.stringify(body));
+  };
+
+  async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
+    const { port } = server.address() as AddressInfo;
+    const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+    // Other websites open in the user's browser must not be able to use the board.
+    if (!hosts.includes(req.headers.host ?? "")) return send(res, 403, { error: "Wrong host." });
+    if (req.headers.origin && !hosts.some((host) => req.headers.origin === `http://${host}`)) {
+      return send(res, 403, { error: "Wrong origin." });
+    }
+    const path = new URL(req.url ?? "/", "http://board").pathname;
+    const cookie = /(?:^|; )board=([\w-]+)/.exec(req.headers.cookie ?? "")?.[1] ?? "";
+    const isLeader = same(cookie, options.leaderKey);
+
+    if (req.method === "GET") {
+      const page = PAGES[path];
+      if (page) {
+        const body = await readFile(new URL(`../web/${page[0]}`, import.meta.url));
+        res.writeHead(200, {
+          "content-type": `${page[1]}; charset=utf-8`,
+          "cache-control": "no-store",
+          "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+          "x-content-type-options": "nosniff",
+        });
+        return res.end(body);
+      }
+      if (path === "/leader/events" && isLeader) {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+        res.write("data: changed\n\n");
+        streams.add(res);
+        res.on("close", () => streams.delete(res));
+        return;
+      }
+      return send(res, path === "/leader/events" ? 401 : 404, { error: "Not found." });
+    }
+    if (req.method !== "POST") return send(res, 405, { error: "Use POST." });
+
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > MAX_BODY) return send(res, 413, { error: "Too long." });
+      chunks.push(chunk);
+    }
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new BoardError("Send a JSON object.");
+    const input = parsed as Input;
+    const [, scope, action = ""] = path.split("/");
+
+    if (path === "/leader/login") {
+      if (!same(String(input.key ?? ""), options.leaderKey)) return send(res, 401, { error: "Wrong key." });
+      return send(res, 200, { ok: true }, {
+        "set-cookie": `board=${options.leaderKey}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
+      });
+    }
+    if (scope === "leader") {
+      if (!isLeader) return send(res, 401, { error: "Open the board with the link that `node src/cli.ts open` prints." });
+      if (!Object.hasOwn(leader, action)) return send(res, 404, { error: "Unknown action." });
+      return send(res, 200, leader[action]!(LEADER, input) ?? {});
+    }
+    if (scope === "agent") {
+      if (action === "join") return send(res, 200, board.join(input));
+      if (!Object.hasOwn(agent, action)) return send(res, 404, { error: "Unknown action." });
+      const actor = board.login(/^Bearer ([\w-]+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "");
+      const result = agent[action]!(actor, input);
+      // Every answer says whether something is waiting, so a busy agent finds out early.
+      const waiting = board.waiting(actor.name);
+      return send(res, 200, waiting ? { result, notice: `You have ${waiting} new board item(s). Run inbox.` } : { result });
+    }
+    return send(res, 404, { error: "Not found." });
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, "127.0.0.1", resolve);
+  });
+  return {
+    port: (server.address() as AddressInfo).port,
+    async close() {
+      stopListening();
+      clearInterval(heartbeat);
+      for (const stream of streams) stream.end();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}

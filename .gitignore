@@ -1,0 +1,5 @@
+node_modules/
+data/
+phase0/run/
+# Local notes: they name private paths on this PC.
+research_notes/

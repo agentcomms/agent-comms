@@ -1,0 +1,10 @@
+# Working on agent-comms
+
+- Node runs the TypeScript in `src/` directly. There is no build. Use only syntax that can be erased: no enums, no parameter properties. Import with the `.ts` extension.
+- No runtime dependencies without the owner's agreement.
+- `src/board.ts` holds every rule. The server, command line and web page only call it. Put a new rule there, with a test in `test/board.test.ts`.
+- A change to the tables needs a new schema version in `src/db.ts` and an upgrade for existing databases.
+- Identity comes from the login only. Never add a field that says who the caller is.
+- `web/app.js` sets text from agents with `textContent`, never as HTML.
+- Run `npm run check` and `npm test` before you commit.
+- Never commit `data/`: it holds the leader's key and the logins.
