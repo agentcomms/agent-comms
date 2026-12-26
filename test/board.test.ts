@@ -15,12 +15,13 @@ import { wakeRound } from "../src/waker.ts";
 
 function setup() {
   let clock = 1_000_000_000_000;
-  const board = new Board(openDatabase(":memory:"), () => clock);
+  const db = openDatabase(":memory:");
+  const board = new Board(db, () => clock);
   const enter = (name: string, role = "dev"): Actor => {
     const { code } = board.openSeat(LEADER, { name, role });
     return board.login(board.join({ code, thread: `thread:${name}` }).token);
   };
-  return { board, enter, lead: enter("lead", "coordinator"), a: enter("dev-a"), b: enter("dev-b"), pass: (minutes: number) => (clock += minutes * 60_000) };
+  return { db, board, enter, lead: enter("lead", "coordinator"), a: enter("dev-a"), b: enter("dev-b"), pass: (minutes: number) => (clock += minutes * 60_000) };
 }
 const texts = (messages: { text: string }[]) => messages.map((m) => m.text);
 
@@ -1096,6 +1097,44 @@ test("a free developer gets a task of any project, but only after the coordinato
   assert.equal(board.showTask(3).assignee, null, third.id);
 });
 
+test("a reviewer with nothing to do takes a task that waits, and what it approved gets merged", () => {
+  const { board, lead, a, b, pass } = housed();
+  for (const [n, name] of ["rev-a", "rev-b", "rev-c"].entries()) {
+    board.openSeat(LEADER, { name, role: "pr", reports_to: "lead" });
+    board.addVm(LEADER, { name: `agent-${n + 20}`, address: `10.87.0.${n + 20}` });
+    board.join({ code: (board.setVm(LEADER, { seat: name, vm: `agent-${n + 20}` }) as { code: string }).code, thread: "vibe" }, `agent-${n + 20}`);
+    board.noteVm(`agent-${n + 20}`, "ready");
+  }
+  board.saveProject(LEADER, { name: "One", target: "https://github.com/me/one" });
+  const add = (title: string, assignee?: string) => board.createTask(lead, { summary: "s", title, body: "x", project: "One", assignee, allow_overlap: true }).id;
+  const first = add("One", "dev-a");
+  for (const [who, id] of [[a, first], [b, add("Two", "dev-b")]] as const) board.update(who, { id, action: "claim" });
+  board.save(a, { id: first, done: "all", next: "hand in" });
+  board.update(a, { id: first, action: "submit", note: "ran it", branch: "b-1", pushed: true, odd: "nothing" });
+  const reviewer = board.showTask(1).reviewer!;
+  const rev: Actor = { name: reviewer, role: "pr" };
+  board.update(rev, { id: first, action: "pr", link: "https://github.com/me/one/pull/1", note: "used it" });
+  board.inbox(rev);
+  add("Three", "dev-a");
+  const waits = add("Four");
+  const roles = () => board.seats().filter((s) => s.role === "pr").map((s) => s.name);
+  pass(2);
+  assert.match(board.idle(reviewer)!.why, /approved T-1 and still has to merge it/);
+  board.remindMerges();
+  assert.match(texts(board.inbox(rev).messages).join(), /you approved T-1, and it is not merged yet/);
+  board.remindMerges();
+  assert.equal(board.inbox(rev).messages.length, 0, "it says so once");
+  board.offerTasks();
+  const taken = board.showTask(4).assignee!;
+  assert.ok(taken.startsWith("rev-") && taken !== reviewer, waits);
+  assert.equal(board.seat(taken).role, "dev");
+  const later = add("Five");
+  pass(1);
+  board.offerTasks();
+  assert.equal(board.showTask(5).assignee, null, `${later}: two stay reviewers for more than three developers`);
+  assert.equal(roles().length, 2);
+});
+
 test("the leader sees the text of a role as the member gets it", () => {
   const { board } = setup();
   assert.match(board.roleText("dev-a"), /You are dev-a, a developer\. You report to lead\./);
@@ -1687,14 +1726,62 @@ test("the coordinator asks what a short brief leaves open, before anybody starts
   const goal = board.answer(LEADER, { id, answers: ["From behind the car", "Two minutes"] });
   assert.match(goal.body, /Make a car game\.[^]*Seen from where\? From behind the car\n- How long is a race\? Two minutes/);
   assert.equal(goal.questions!.answered, true);
-  assert.match(texts(board.inbox(lead).messages).join(), /My answers/);
-  board.ask(lead, { id, questions: ["Opponents? | Three"] });
-  board.answer(LEADER, { id, answers: ["Three"] });
+  assert.match(texts(board.inbox(lead).messages).join(), /My answers[^]*Before you plan it, ask what they leave open[^]*--none/);
+  // The first answer was not the suggestion, so the coordinator has to look at it before it plans.
+  assert.match(texts(board.inbox(LEADER).messages).join(), /Before I plan T-1/);
+  assert.throws(plan, /First look at what the leader answered[^]*--question[^]*--none/);
+  assert.throws(() => board.ask(lead, { id, questions: ["how long is a race | One hour"] }), /answered "How long is a race\?" already: "Two minutes"/);
+  board.ask(lead, { id, questions: ["Opponents? | Three", "Does the camera turn? | Yes, slowly"] });
+  assert.equal(board.showTask(1).questions!.round, 2);
+  assert.match(texts(board.inbox(LEADER).messages).join(), /2 more questions about T-1/);
+  assert.throws(plan, /has not answered/);
+  const second = board.answer(LEADER, { id, answers: ["Three", "Never"] });
+  assert.match(second.body, /Seen from where\? From behind the car[^]*follow-up questions:\n- Opponents\? Three\n- Does the camera turn\? Never/);
+  assert.throws(() => board.ask(lead, { id, questions: ["Seen from where? | From above"] }), /already/, "the first round is not forgotten");
+  assert.throws(plan, /First look/);
+  assert.throws(() => board.ask(lead, { id, none: "All clear." }), /how you understood/);
+  const words = "Three opponents, seen from behind the car with a camera that never turns.";
+  assert.equal(board.ask(lead, { id, none: words }).questions!.understood, words);
+  assert.match(JSON.stringify(board.taskLog({ id })), /never turns/);
   plan();
   assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /over/);
   const clear = board.createTask(LEADER, { kind: "goal", title: "Clear", body: "Every detail. ".repeat(20), ask: true });
   board.ask(lead, { id: clear.id, none: "It names all of it." });
   board.createTask(lead, { title: "Part", summary: "s", body: "x", goal: clear.id });
+});
+
+test("suggestions taken over as they stand need no second look, and neither do goals from before that rule", () => {
+  const { board, lead, db } = setup();
+  const goal = () => {
+    const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "Make a game.", ask: true });
+    board.ask(lead, { id, questions: ["Music? | None"] });
+    return id;
+  };
+  const plan = (id: string) => board.createTask(lead, { title: `Part of ${id}`, summary: "s", body: "x", goal: id, anyway: true });
+  const same = goal();
+  board.answer(LEADER, { id: same, answers: ["None"] });
+  assert.match(texts(board.inbox(lead).messages).join(), /so plan it/);
+  plan(same);
+  const old = goal();
+  board.answer(LEADER, { id: old, answers: ["Loud"] });
+  assert.throws(() => plan(old), /First look/);
+  db.prepare("UPDATE tasks SET questions = json_remove(questions, '$.decided', '$.before') WHERE id = ?").run(Number(old.slice(2)));
+  plan(old);
+});
+
+test("after five rounds the coordinator says how it understood the leader, and plans", () => {
+  const { board, lead } = setup();
+  const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "Make a game.", ask: true });
+  // A task of the leader's own does not end the time for questions.
+  board.createTask(LEADER, { title: "Logo", body: "x", goal: id });
+  for (let round = 1; round <= 5; round++) {
+    board.ask(lead, { id, questions: [`Level ${round}? | A forest`] });
+    board.answer(LEADER, { id, answers: ["Something else"] });
+  }
+  assert.throws(() => board.ask(lead, { id, questions: ["Level 6? | A forest"] }), /over[^]*--none/);
+  assert.throws(() => board.createTask(lead, { title: "Track", summary: "s", body: "x", goal: id }), /asked 5 times/);
+  board.ask(lead, { id, none: "Five levels, and none of them is a forest." });
+  board.createTask(lead, { title: "Track", summary: "s", body: "x", goal: id });
 });
 
 test("a new VM gets a name that no other board has", () => {
@@ -1771,6 +1858,7 @@ test("the leader sees why a member does nothing", () => {
   assert.equal(board.idle("dev-a"), null);
   assert.deepEqual(board.idle("dev-b"), { waits: true, why: "T-2, T-3 cannot start before T-1 (dev-a works on it)." });
   assert.match(why("lead")!, /works on T-1/);
+  assert.equal(board.idle("lead")!.waits, false, "it handed out everything, so there is nothing it waits for");
   board.save({ name: "dev-a", role: "dev" }, { id: "T-1", done: "x", next: "y" });
   board.update({ name: "dev-a", role: "dev" }, { id: "T-1", action: "submit", note: "ok" });
   assert.match(why("dev-a")!, /cannot start before T-1.* It handed in T-1/);

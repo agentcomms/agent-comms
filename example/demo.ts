@@ -41,7 +41,9 @@ board.ask(as("atlas"), {
 });
 pass(3);
 board.answer(LEADER, { id: "T-1", answers: ["It asks the phone for its place, and offers a list of cities when that is refused.", "Its lines light up, with its name and a short story. Read it aloud too!", "Yes, after it was opened once."] });
-pass(2);
+pass(1);
+board.ask(as("atlas"), { id: "T-1", none: "Every constellation has a short story, and the phone reads it aloud when a child taps it." });
+pass(1);
 enter("nova", "dev", 1);
 enter("comet", "dev", 2);
 enter("luna", "reviewer", 3);

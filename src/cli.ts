@@ -48,8 +48,8 @@ Reviewer (checks what is handed in; reject sends it back):
                                  it is good, and this is its pull request
   done T-3 [--note "what you checked"]    it is merged
 Coordinator:
-  ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5
-                            or --none "why it is clear"
+  ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5.
+                            After the answers: ask what they leave open, or --none "how you understood them"
   task "title" --summary "for the leader, in plain words" --body "details for the agents"
        [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]

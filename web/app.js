@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, select, ticked, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
 import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
@@ -267,7 +267,7 @@ function pauseButton() {
   if (state.paused === undefined || !state.seats.some((s) => s.vm)) return null;
   const busy = busyNow().length;
   const words = !state.paused ? "Pause work" : busy ? `Pausing, ${busy} still ${busy === 1 ? "works" : "work"}` : state.paused.leaving ? "Shutting down" : "Paused";
-  return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), state.paused ? el("span", { textContent: busy ? `Pausing (${busy})` : words }) : null);
+  return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), el("span", { className: state.paused ? "" : "wide-only", textContent: state.paused && busy ? `Pausing (${busy})` : words }));
 }
 function pauseWindow() {
   const node = dialog("", el("div", { id: "pausing", className: "stack" }));
@@ -385,7 +385,7 @@ function pictureForm(name) {
     if (file.files[0]) await use("picture", ((picture) => () => ({ name, picture }))(await smallPicture(file.files[0])))();
   }) });
   const from = (id, title, hint, type, action, key) => {
-    const box = field("input", id, "", { type, placeholder: hint, spellcheck: false, autocomplete: "off" });
+    const box = field("input", id, "", { type, placeholder: hint, spellcheck: false });
     return el("form", { onsubmit: act(async () => { await call(action, { [key]: box.value }); clear(id); say("Saved."); await refresh(); }) },
       label(title, el("span", { className: "row nowrap" }, box, el("button", { textContent: "Use" }))));
   };
@@ -1146,7 +1146,7 @@ function editTask(kind, old) {
     old?.summary || (old && old.created_by !== "leader") ? label("In short", about, "What it is about, in plain words") : null,
     label("What to do", body),
     goal ? label("Size", size, "How much work it deserves. The coordinator takes on the developers it needs, each in its own VM.") : null,
-    goal && !old ? el("label", { className: "check" }, ask, "Ask me first what is still open. After that the team works alone") : null,
+    goal && !old ? el("label", { className: "check" }, ask, "Ask me first what is still open, and again if my answers leave something open. After that the team works alone") : null,
     label("Done when", checks, "How anyone can check it. Optional."),
     goal ? null : label("Part of goal", under),
     state.projects.length ? label("Project", project) : null,
@@ -1195,7 +1195,7 @@ function drawTask() {
 }
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
-  asked: "asked what is open", clear: "found the brief clear", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
+  asked: "asked what is open", clear: "understood it like this:", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
   step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "closed it", close: "closed it", reopen: "opened it again",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
@@ -1323,6 +1323,7 @@ function taskParts(t) {
           el("div", { className: "answer" }, field("textarea", "t-answer", "", { rows: 1, "aria-label": "Message with the unblock", placeholder: t.blocked.as === "decision" ? "Your answer" : "Message to the agents (optional)" }),
             // What stands in the comment box goes along too, so that nothing typed is lost.
             move("unblock", "Unblock", true, () => ({ note: [$("t-answer").value.trim(), $("t-note").value.trim()].filter(Boolean).join("\n\n") }))))) : el("p", { className: "muted", textContent: "Nothing" })),
+        t.questions?.understood ? part("How the coordinator understood it", text(t.questions.understood), isClosed ? null : el("p", { className: "muted", textContent: "Not what you meant? Write a comment, and the coordinator changes the plan." })) : null,
         goal ? part("Tasks", inGoal(t.id).length ? el("div", {}, ...inGoal(t.id).reverse().map((c) => item(`${c.id} ${c.title}`, false, () => showTask(c.id), { after: el("span", { className: "muted", textContent: statusName(c) }) }))) : el("p", { className: "muted", textContent: "The coordinator has not split it yet." })) : null,
         goal ? null : part("Needed first",
           ...t.depends_on.map((id) => { const done = taskOf(id)?.status === "done"; return el("div", { className: "choice", title: "The board ticks this when that task is done" },
@@ -1428,8 +1429,8 @@ const STATUSES = {
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
-  Waiting: ["\u23F3", "Cannot go on until somebody else is done. The board wakes it then."],
-  Sleeping: ["\u{1F4A4}", "Has nothing to do. The board wakes it when something comes up."],
+  Waiting: ["\u23F3", "It has work that cannot start before somebody else is done. The board wakes it then."],
+  Sleeping: ["\u{1F4A4}", "Has nothing to do now. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
   "Not started": ["\u{1F195}", "Has a VM, but was not started yet. Open it and press Start."],
 };
@@ -1457,7 +1458,7 @@ function condition(seat) {
   if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
   const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter(asks) : [];
-  if (asking.length) return say("Waits for you", `Answer the questions about ${asking.map((g) => g.title).join(" and ")}.`);
+  if (asking.length) return say("Waits for you", `Answer the ${asking.every((g) => g.questions.round > 1) ? "follow-up " : ""}questions about ${asking.map((g) => g.title).join(" and ")}.`);
   if (state.paused) return say("Sleeping", "You paused all work.");
   if (seat.idle) return say(seat.idle.waits ? "Waiting" : "Sleeping", seat.idle.why);
   if (seat.resting) return say("Sleeping", `Until something opens up: ${named(seat.resting)}`);
@@ -1562,8 +1563,8 @@ function keyChoice(scope, target, kind) {
 }
 function keyForm(kind, old) {
   const name = el("input", { required: true, maxLength: 60, placeholder: kind === "github" ? "Fork, write" : "Agents" });
-  // A password field is not shown, and its value never comes back from the board.
-  const value = el("input", { type: "password", required: true, autocomplete: "off", spellcheck: false });
+  // Its value never comes back from the board.
+  const value = secret({ required: true });
   form(old ? `Replace ${old.name}` : `Add a ${KINDS[kind]} key`, old ? "Replace key" : "Save key",
     async () => {
       await call("key_save", old ? { id: old.id, kind, value: value.value } : { name: name.value, kind, value: value.value });
@@ -1647,6 +1648,7 @@ function addExisting(movers, vm) {
 function questionsPart(goal, where) {
   const { questions } = goal;
   if (!questions || questions.answered) return null;
+  const [count, again] = [questions.list.length, questions.round > 1];
   const fields = questions.list.map((q, i) => {
     const field = el("textarea", { id: `q-${where}-${goal.id}-${goal.updated}-${i}`, rows: 1, placeholder: q.choice, required: true, onkeydown: (event) => {
       // Tab takes over the suggestion once. With something in the field it moves on, as everywhere.
@@ -1665,7 +1667,8 @@ function questionsPart(goal, where) {
     await refresh();
     if (openTask) drawTask();
   }) },
-    el("strong", { textContent: `${goal.title}: ${questions.list.length === 1 ? "one question" : `${questions.list.length} questions`} before anybody starts` }),
+    el("strong", { textContent: again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts` }),
+    again ? el("p", { className: "muted", textContent: "Your answers left this open. Nobody starts before it is clear." }) : null,
     ...questions.list.map((q, i) => label(q.question, fields[i])),
     el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => questions.list.forEach((q, i) => {
@@ -2330,7 +2333,7 @@ function instructionsForm(old) {
 }
 /** Adds or changes an MCP server. One box takes whatever the page of the server offers, and fills in the rest. */
 function mcpForm(old) {
-  const input = (value, more) => el("input", { value: value ?? "", spellcheck: false, autocomplete: "off", ...more });
+  const input = (value, more) => el("input", { value: value ?? "", spellcheck: false, ...more });
   const area = (value, rows, more) => el("textarea", { value: value ?? "", rows, spellcheck: false, ...more });
   const name = input(old?.name, { required: Boolean(old), maxLength: 40, pattern: "[a-z0-9_\\-]+", title: "Small letters, digits, - and _" });
   const run = input(old?.run, { required: Boolean(old), placeholder: "npx -y some-server@1.2.0, or https://..." });
@@ -2660,7 +2663,7 @@ function happened(e) {
   const d = JSON.parse(e.detail);
   if (HAPPENED[e.kind]) return HAPPENED[e.kind](d);
   const [about, what] = e.kind.split(".");
-  if (about === "task") return `${d.id}: ${WORDS[what] ?? what}${[d.to, d.title, d.path].filter(Boolean).map((part) => ` ${part}`).join("")}`;
+  if (about === "task" || about === "goal") return `${d.id}: ${WORDS[what] ?? what}${[d.to, d.title, d.path, about === "goal" ? d.note : null].filter(Boolean).map((part) => ` ${part}`).join("")}`;
   return `${e.kind} ${Object.values(d).filter((v) => typeof v === "string").join(", ")}`;
 }
 /** Events, newest first. The name is left out for the agent whose list it is. */
