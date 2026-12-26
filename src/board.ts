@@ -162,6 +162,7 @@ const QUIET_MS = 45 * 60_000;
 /** How long too few tasks may be lined up before the coordinator is asked for more, how long after that it is asked again, and how often in all. Each time costs a run, so after that only a change wakes it. */
 const IDLE = { first: 20_000, again: 5 * 60_000, most: 2 };
 
+const ODD = "\n\nOdd, or not tried: ";
 /** Whether a message asked something of somebody. */
 const LOUD = "NOT EXISTS (SELECT 1 FROM inbox WHERE message_id = messages.id AND quiet = 1)";
 
@@ -1367,7 +1368,9 @@ export class Board {
         paragraphs(actor, body);
         const task = this.task(ref(to, "T"));
         const told = [task.owner ?? task.assignee, ...this.leadersOf(task, actor.role === "leader" ? undefined : actor.name)].filter((n) => n !== null);
-        return this.store(actor, `task:${task.id}`, body, told, extra);
+        // Whoever has it handed in tells more about it. That is news, unless it asks something.
+        const news = actor.role === "dev" && task.owner === actor.name && ["submitted", "approved"].includes(task.status) && !body.includes("?");
+        return this.store(actor, `task:${task.id}`, body, told, news ? { ...extra, quiet: told } : extra);
       }
       const name = to.replace(/^@/, "");
       if (name !== "leader") this.seat(name);
@@ -2177,16 +2180,22 @@ export class Board {
 
   /** Whether this is a reviewer who takes handed-in work on, which says that it is good. */
   private passes(actor: Actor, task: TaskRow): boolean {
-    if (actor.role !== "pr" || task.status !== "submitted" || task.owner === actor.name) return false;
+    if (actor.role !== "pr" || task.owner === actor.name || !(task.status === "submitted" || this.sentBackBy(actor, task))) return false;
     const waits = this.waitsFor(task);
     if (waits.length) throw new BoardError(`${taskRef(task.id)} still waits: ${waits.join(". ")}. Mark that with met first, or send the task back.`);
     return true;
   }
 
+  /** Whether this reviewer sent it back and nothing happened to it since, so that they can still change their mind. */
+  private sentBackBy(actor: Actor, task: TaskRow): boolean {
+    const last = task.status === "claimed" && this.get<{ actor: string; kind: string }>("SELECT actor, kind FROM events WHERE kind LIKE 'task.%' AND json_extract(detail, '$.id') = ? ORDER BY seq DESC LIMIT 1", taskRef(task.id));
+    return !!last && last.kind === "task.reject" && last.actor === actor.name;
+  }
+
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
   update(
     actor: Actor,
-    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown; odd?: unknown },
+    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown; odd?: unknown; short?: unknown },
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
@@ -2196,7 +2205,7 @@ export class Board {
       const name = taskRef(id);
       const coordinators = () => this.leadersOf(task, actor.role === "leader" ? undefined : actor.name);
       if (task.kind === "goal") {
-        this.moveGoal(actor, task, input.action, note);
+        this.moveGoal(actor, task, input.action, note, optional(input.short, "short"));
         this.log(actor.name, `task.${String(input.action)}`, { id: name, ...(note ? { note } : {}) });
         return this.showTask(id);
       }
@@ -2271,14 +2280,14 @@ export class Board {
           if (repo && actor.role === "dev" && !input.no_code && !odd) throw new BoardError("Say what looked odd to you, what you left as it is and why, and what you did not try, also when you think it is fine: --odd \"...\". The reviewer decides about it. Only if there was really nothing: --odd nothing.");
           const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
-          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: odd ? `${note}\n\nOdd, or not tried: ${odd}` : note, reviewer: null, ...FREE });
+          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: odd ? `${note}${ODD}${odd}` : note, reviewer: null, ...FREE });
           // One member checks it and merges it. The coordinator only does that when there is nobody for it.
           const reviewers = this.prFor(actor.name).filter((n) => n !== actor.name && this.seat(n).duty === "on");
           const code = !input.no_code && !!branch;
           const next = !reviewers.length ? "" : code
             ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.target(task)?.upstream ? "" : ` Then merge it, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
             : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
-          this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${odd ? `\n\nOdd, or not tried: ${odd}` : ""}${next}`, reviewers.length ? reviewers : coordinators());
+          this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${odd ? `${ODD}${odd}` : ""}${next}`, reviewers.length ? reviewers : coordinators());
           break;
         }
         case "approve":
@@ -2374,7 +2383,7 @@ export class Board {
   }
 
   /** The coordinator says when a goal is reached. Only the leader closes it. */
-  private moveGoal(actor: Actor, goal: TaskRow, action: unknown, note: string | null): void {
+  private moveGoal(actor: Actor, goal: TaskRow, action: unknown, note: string | null, short: string | null): void {
     const name = taskRef(goal.id);
     if (["done", "cancelled"].includes(goal.status)) throw new BoardError(`${name} is ${goal.status}.`);
     const open = this.all<{ id: number }>("SELECT id FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", goal.id);
@@ -2387,8 +2396,15 @@ export class Board {
         if (actor.role === "coordinator" && this.seat(actor.name).reports_to) throw new BoardError(`Tell ${this.seat(actor.name).reports_to}: they report on goals to the leader.`);
         finished();
         if (!note) throw new BoardError("Say what was reached and how you checked it: --note \"...\".");
-        this.set(goal.id, "submitted", { evidence: note });
-        return this.tell(actor, goal.id, `The goal ${name} looks reached. Please check and close it. ${note}`, ["leader"]);
+        if (actor.role === "coordinator" && !short) {
+          const odd = this.all<TaskRow>("SELECT * FROM tasks WHERE goal_id = ? AND status = 'done' ORDER BY id", goal.id)
+            .flatMap((t) => { const said = t.evidence?.split(ODD)[1]?.trim(); return said && !/^(nothing|none)\b.{0,3}$/i.test(said) ? [`${taskRef(t.id)}: ${said}`] : []; });
+          throw new BoardError(`Measure it first by what the leader wrote here and answered to your questions (read ${name}), not by your plan:\n\n${goal.body}${odd.length ? `\n\nThe team said that this is odd, or was not tried:\n${odd.join("\n")}` : ""}\n\nWhat would bother the person who uses it gets a task now. "It is not in the plan" is no reason to leave it. Then hand it in with --short "what is missing or different from what the leader asked, and what stays odd", or --short nothing.`);
+        }
+        brief(actor, short, BRIEF.evidence);
+        const falls = short && !/^(nothing|none)\b.{0,3}$/i.test(short) ? `\n\nMissing, different or odd: ${short}` : "";
+        this.set(goal.id, "submitted", { evidence: `${note}${falls}` });
+        return this.tell(actor, goal.id, `The goal ${name} looks reached. Please check and close it. ${note}${falls}`, ["leader"]);
       case "done":
       case "cancel":
         if (actor.role !== "leader") throw new BoardError(`Only the leader closes a goal. Tell them it is ready: submit ${name} --note "..."`);

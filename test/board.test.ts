@@ -377,7 +377,7 @@ test("each level is closed by the one who set it", () => {
   assert.equal(board.update(lead, { id: "T-2", action: "done", note: "I read it" }).status, "done");
   assert.throws(() => board.update(lead, { id: "T-1", action: "done" }), /Only the leader/);
   assert.throws(() => board.update(lead, { id: "T-1", action: "cancel" }), /Only the leader/);
-  board.update(lead, { id: "T-1", action: "submit", note: "drives" });
+  board.update(lead, { id: "T-1", action: "submit", note: "drives", short: "nothing" });
   assert.match(board.notifications()[0]!.text, /T-1 looks reached/);
   board.update(LEADER, { id: "T-1", action: "reject", note: "no sound" });
   assert.equal(board.update(LEADER, { id: "T-1", action: "done" }).status, "done");
@@ -390,7 +390,7 @@ test("the coordinator cannot close its own unreviewed work or that of the leader
   board.createTask(LEADER, { title: "his", body: "x" });
   board.update(lead, { id: "T-1", action: "claim" });
   board.save(lead, { id: "T-1", done: "x", next: "y" });
-  board.update(lead, { id: "T-1", action: "submit", note: "ok" });
+  board.update(lead, { id: "T-1", action: "submit", note: "ok", short: "nothing" });
   assert.throws(() => board.update(lead, { id: "T-1", action: "done", note: "ok" }), /approved first/);
   assert.throws(() => board.update(lead, { id: "T-2", action: "done", note: "ok" }), /approved first/);
 });
@@ -1224,7 +1224,7 @@ test("nobody is woken while the leader has something to answer, and the answer w
   board.update(LEADER, { id: task.id, action: "done" });
   assert.equal(board.waiting("dev-a"), 1, "it was given the task");
   everybody();
-  board.update(lead, { id, action: "submit", note: "It sells." });
+  board.update(lead, { id, action: "submit", note: "It sells.", short: "nothing" });
   board.report(lead, { as: "complete", note: "It sells." });
   board.update(LEADER, { id, action: "done" });
   for (let hour = 0; hour < 7 * 24; hour++) {
@@ -1333,6 +1333,7 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   board.update(reviewer, { id, action: "reject", note: "the car leaves the road" });
   assert.equal(board.waiting("lead"), 0);
   board.save(a, { id, done: "it", next: "nothing" });
+  assert.throws(() => board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "I was wrong." }), /is claimed/, "the author works on it again");
   board.update(a, { id, action: "submit", note: "fixed", odd: "nothing", branch: "track", commit: "abc1235", pushed: true });
   assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "Drove three laps, and into each wall. The horn is quiet." }).status, "approved");
   assert.equal(board.waiting("lead"), 0);
@@ -1347,6 +1348,36 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   const plain = handIn("Look it up", { no_code: true });
   assert.throws(() => board.update(reviewer, { id: plain, action: "done" }), /what you checked/);
   assert.equal(board.update(reviewer, { id: plain, action: "done", note: "read it" }).status, "done");
+});
+
+test("a reviewer can take a rejection back while nothing happened since", () => {
+  const { board, enter, lead, a } = setup();
+  const reviewer = enter("rev", "reviewer");
+  const { id } = board.createTask(lead, { title: "Page", summary: "s", body: "x", assignee: "dev-a", target: "https://github.com/me/game" });
+  board.update(a, { id, action: "claim" });
+  board.save(a, { id, done: "it", next: "nothing" });
+  board.update(a, { id, action: "submit", note: "ok", odd: "nothing", branch: "page", commit: "abc1234", pushed: true });
+  board.inbox(lead);
+  board.post(a, { to: id, text: "Checked it against the plan, it matches." });
+  assert.equal(board.waiting("lead"), 0, "that asks nothing of anybody");
+  board.post(a, { to: id, text: "Is one row enough?" });
+  assert.equal(board.waiting("lead"), 1);
+  board.update(reviewer, { id, action: "reject", note: "the stub is wrong" });
+  assert.throws(() => board.update(enter("rev-b", "reviewer"), { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "fine" }), /is claimed/);
+  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "The stub goes anyway." }).status, "approved");
+});
+
+test("a goal is measured by the words of the leader before it is handed in", () => {
+  const { board, lead, a } = setup();
+  const { id: goal } = board.createTask(LEADER, { kind: "goal", title: "Meals", body: "A week of dinners we like." });
+  const { id } = board.createTask(lead, { goal, title: "Page", summary: "s", body: "x", assignee: "dev-a" });
+  board.update(a, { id, action: "claim" });
+  board.save(a, { id, done: "it", next: "nothing" });
+  board.update(a, { id, action: "submit", note: "ok", odd: "The same dinner every day. It is not in the plan." });
+  board.update(lead, { id, action: "approve", note: "ok" });
+  assert.throws(() => board.update(lead, { id: goal, action: "submit", note: "Open it." }), /A week of dinners we like[^]*T-2: The same dinner every day/);
+  assert.match(board.update(lead, { id: goal, action: "submit", note: "Open it.", short: "No search on the internet." })!.evidence!, /Missing, different or odd: No search on the internet/);
+  assert.match(board.history("task:1").at(-1)!.text, /No search on the internet/);
 });
 
 test("the coordinator asks what a short brief leaves open, before anybody starts", () => {

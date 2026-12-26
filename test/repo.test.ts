@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { push, pushed, startOf } from "../src/repo.ts";
+import { boardWords, push, pushed, startOf } from "../src/repo.ts";
 
 test("a branch that was not pushed, or not to its newest commit, is not handed in", async () => {
   const root = mkdtempSync(join(tmpdir(), "board-repo-"));
@@ -56,4 +56,9 @@ test("a light copy knows where its work started, so a push sends only what is ne
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+test("finds what speaks of the board in what an agent adds", () => {
+  const diff = ["--- a/app.js", "+++ b/app.js", "@@ -1 +1,3 @@", "-// T-1 old", "+// T-25 repair: show ingredients", "+const model = 'GT-40';", "+// asked on agent-comms"].join("\n");
+  assert.deepEqual(boardWords(diff), ["app.js: // T-25 repair: show ingredients", "app.js: // asked on agent-comms"]);
 });

@@ -55,6 +55,17 @@ export async function pushed(repo: string, branch: string, commit?: string): Pro
   return there;
 }
 
+/** The added lines of a diff that speak of this board or of a task on it, each with its file. */
+export function boardWords(diff: string): string[] {
+  const found: string[] = [];
+  let file = "";
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "").trim();
+    else if (line.startsWith("+") && line.length < 2000 && /(?<![\w-])T-\d+\b|\bagent-comms\b/.test(line)) found.push(`${file}: ${line.slice(1).trim().slice(0, 160)}`);
+  }
+  return found;
+}
+
 /** OWNER/NAME of a repository on GitHub. */
 const onGitHub = (repo: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(repo)?.[1] ?? null;
 const gh = async (...args: string[]) => (await promisify(execFile)("gh", args, { timeout: 60_000 })).stdout.trim();

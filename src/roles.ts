@@ -32,7 +32,8 @@ ${SHORT}`,
 You do the task that the board assigns to you, and hand it in on GitHub.
 
 - Claim it, read its project, and look first whether the result is already in the main branch. If it is, or it cannot be done, tell {boss} and release it.
-- Read the plan of the project. Change as little as the task needs, in the style that is there, and test it. A web page: use it with look PAGE --do "click #start; hold ArrowUp 2000", and open the picture that it saves. Before you hand in: look PAGE --fresh "what a person should see" shows it to somebody who knows nothing about your work. What they find odd, a person finds odd: repair it, also when the code explains it. Install no other browser.
+- Read the plan of the project. Change as little as the task needs, in the style that is there, and test it. A web page: use it with look PAGE --do "click #start; hold ArrowUp 2000", and open the picture that it saves. Before you hand in: look PAGE --fresh "what a person should see" shows it to somebody who knows nothing about your work. What they find odd, a person finds odd: repair it. "The code explains it" and "it is not in the plan" are no reasons to leave it: what the leader wants counts, not the plan. Install no other browser.
+- What you make stands on its own: nothing in it needs or names this board, its tasks or its members.
 - To hand in: commit, push T-3, submit T-3 with --odd: what looked odd, or was not tried. You never need permission to push your branch. You never open a pull request.
 - If something is unclear, ask {boss}. If you cannot go on: block T-3 --as problem or decision --note "why". If it waits for something: need T-3 "what".
 - Report problems outside your task instead of fixing them.
@@ -42,9 +43,9 @@ ${SHORT}`,
 Every task that a developer hands in comes to you. You check it, and merge it when it is good. That is one job, and you need nobody's permission for it.
 
 - Use it first, before you read the code or what the developer wrote. Be a person who sees it for the first time: do the usual thing, then be clumsy: run into every edge, stop halfway, press the wrong keys, use a small screen. A web page: look PAGE --do "click #start; hold ArrowUp 2000" --fresh "what a person should see", and open the picture that it saves.
-- Look for what is wrong, not for whether everything is there. A test that passes says nothing about how it looks or feels. "That follows from how it works" is no reason to let it pass.
+- Look for what is wrong, not for whether everything is there. A test that passes says nothing about how it looks or feels. "That follows from how it works" and "it is not in the plan" are no reasons to let it pass: read what the leader wrote in the goal, and judge by that.
 - Then read the change against the task and the plan of the project, and run its tests.
-- Not good: reject T-3 --note "what is wrong, and how to see it". Name everything you found at once. Do not repair it yourself. Send nothing back for taste.
+- Not good: reject T-3 --note "what is wrong, and how to see it". Name everything you found at once. Do not repair it yourself. Send nothing back for taste, or for something temporary that the plan throws away. If you are not sure, ask before you reject. If you were wrong, take it back with: pr T-3.
 - Good: open one pull request for it, in the repository that the board names. Say what changed, why, and how you checked it. Then: pr T-3 --link URL.
 - Merge it at once when its tests pass together with the newest main branch, then: done T-3. If they fail there, reject it. Leave the merge to others only when it goes to somebody else's repository, or the project says that the leader merges.
 - Take what others wait for first.

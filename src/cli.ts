@@ -1,10 +1,11 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
-import { clone, push, pushed } from "./repo.ts";
+import { boardWords, clone, push, pushed } from "./repo.ts";
 import { noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -55,7 +56,8 @@ Coordinator:
        [--upstream LINK]   where pull requests go, if the repository is a fork
   edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
-  submit T-1 --note "..."   tell the leader that a goal is reached; only the leader closes goals
+  submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
+                            tell the leader that a goal is reached; only the leader closes goals
   report complete "..."     pass the work back to the leader: all of it is finished
   report blocked "..."      or nobody can go on with anything: what stops it, and what you need
   report waiting "..."      or there is new work only after something: what. The board wakes you when it happens
@@ -91,6 +93,7 @@ const options = {
   note: { type: "string" },
   looked: { type: "string" },
   odd: { type: "string" },
+  short: { type: "string" },
   none: { type: "string" },
   question: { type: "string", multiple: true },
   link: { type: "string" },
@@ -174,6 +177,20 @@ function token(): string {
   }
 }
 const act = (action: string, input: object = {}) => call(`agent/${action}`, input, { authorization: `Bearer ${token()}` });
+/** What the team makes must not speak of the board: whoever gets it does not know what T-3 is. */
+function standsAlone(base: string | null): void {
+  let added: string;
+  try {
+    const from = execFileSync("git", ["merge-base", "HEAD", `origin/${base ?? "HEAD"}`], { encoding: "utf8", stdio: "pipe" }).trim();
+    // A project that already speaks of the board is about the board.
+    if (spawnSync("git", ["grep", "-qi", "agent-comms", from]).status === 0) return;
+    added = execFileSync("git", ["diff", "--unified=0", from, "HEAD"], { encoding: "utf8", stdio: "pipe", maxBuffer: 50_000_000 });
+  } catch {
+    return; // Not in the clone. The reviewer looks too.
+  }
+  const found = boardWords(added);
+  if (found.length) throw new Error(`What you made must stand on its own, but it names this board or its tasks:\n${found.slice(0, 8).join("\n")}\nSay what the code does and why, without them. Commit, push, and hand in again. If these words belong there, add --anyway.`);
+}
 const move = (action: string) =>
   act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as });
 
@@ -223,7 +240,8 @@ async function run(): Promise<unknown> {
       const branch = flags.branch ?? task?.branch;
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
-      return act("task_update", { id: first, action: "submit", note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd) });
+      if (commit && !flags.anyway) standsAlone(task.target.branch);
+      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd) });
     }
     case "ask":
       return act("ask", { id: first, questions: flags.question, none: words(flags.none) });

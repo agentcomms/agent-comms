@@ -15,7 +15,7 @@ const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720
         with real keys, and gives back what you watch every 100 ms, so do not write that yourself:
         (async () => { const way = await person("hold ArrowUp 2000; hold ArrowDown 800", () => [car.x, car.y]); return way.at(-1); })()
   --fresh "a car race seen from above, built of toy bricks"
-        shows the picture to somebody who knows nothing about your work, and prints what looks wrong to them. Takes half a minute.
+        lets somebody read and see the page who knows nothing about your work, and prints what would bother them. Takes half a minute.
         Say in one line what a person should see there. Do not say what you worry about.`;
 
 /** Whoever made a page sees what they meant to make. So this one gets only the picture, in a new conversation. */
@@ -25,7 +25,15 @@ It is ${part ? `the ${part.replace("-", " ")} quarter, enlarged, of ` : ""}a pic
 
 Do not confirm that things are there. For each kind of thing in it, ask: is it drawn the way the real thing is? Does it point the right way? Is it in the right place, and the right size? Do its pieces join up, without gaps or overlaps? Does anything float, get cut off, or cover something else?
 
-Answer only with what is wrong, the worst first, at most ${part ? "three" : "five"}, one line each: what, where, and how it should be. No praise. If nothing is wrong, say: nothing.`;
+Do not name what a picture cannot show, such as how it moves. Answer only with what is wrong, the worst first, at most ${part ? "three" : "five"}, one line each: what, where, and how it should be. No praise. If nothing is wrong, say: nothing.`;
+
+/** What a page says is the same everywhere only shows in all of its text, not in a part of its picture. */
+export const readerPrompt = (about: string, words: string) => `Below is the text of a page that somebody else made. The page should show: ${about}. You are the person it was made for, and you see it for the first time. There is nothing to open or to run.
+
+Do not confirm that things are there. What would bother you, look wrong, or make you ask for something else? Think of what you would really do with it. Answer only with that, the worst first, at most five, one line each. No praise. If nothing is wrong, say: nothing.
+
+---
+${words}`;
 
 type Page = {
   goto(url: string, options: object): Promise<unknown>; on(event: string, listener: (it: never) => void): void;
@@ -90,14 +98,18 @@ function chromium(): Chromium {
 }
 
 const PARTS = ["top-left", "top-right", "bottom-left", "bottom-right"];
-/** Asks about the whole picture and about each quarter, all at the same time. */
-async function fresh(folder: string, about: string): Promise<string> {
-  const ask = (part: string | null) => new Promise<string>((done) => {
-    execFile(join(homedir(), ".local", "bin", "vibe"), ["--workdir", folder, "--trust", "--auto-approve", "--enabled-tools", "read_file", "--thinking", "low", "--time-limit", "80", "-p", freshPrompt(about, part)], { encoding: "utf8", timeout: 90_000 }, (error, out) =>
-      done(error ? "" : `${part ? `The ${part.replace("-", " ")}, enlarged` : "The whole picture"}:\n${out.trim()}`)).stdin?.end();
+/** Asks about the text, the whole picture, and each quarter of a drawn one, all at the same time. */
+async function fresh(folder: string, about: string, words: string, parts: string[]): Promise<string> {
+  const ask = (title: string, prompt: string) => new Promise<string>((done) => {
+    execFile(join(homedir(), ".local", "bin", "vibe"), ["--workdir", folder, "--trust", "--auto-approve", "--enabled-tools", "read_file", "--thinking", "low", "--time-limit", "80", "-p", prompt], { encoding: "utf8", timeout: 90_000 }, (error, out) =>
+      done(error ? "" : `${title}:\n${out.trim()}`)).stdin?.end();
   });
   try {
-    const answers = (await Promise.all([null, ...PARTS].map(ask))).filter(Boolean);
+    const answers = (await Promise.all([
+      ...(words.length > 80 ? [ask("Somebody who reads it", readerPrompt(about, words))] : []),
+      ask("Somebody who sees it", freshPrompt(about, null)),
+      ...parts.map((part) => ask(`The ${part.replace("-", " ")}, enlarged`, freshPrompt(about, part))),
+    ])).filter(Boolean);
     return answers.join("\n") || "(Nobody answered. Do it yourself, as if you had never seen it.)";
   } finally {
     rmSync(folder, { recursive: true, force: true });
@@ -120,11 +132,13 @@ async function look(): Promise<void> {
     await page.waitForTimeout(700);
     await use(page, wanted.do);
     await page.screenshot({ path: picture });
+    // In a drawn picture, such as a game, small faults need enlarging. A page of text only gets misread that way.
+    const drawn = await page.evaluate("[...document.querySelectorAll('canvas, svg')].some((n) => { const r = n.getBoundingClientRect(); return r.width * r.height > innerWidth * innerHeight / 4; })") === true;
     const parts = wanted.fresh ? mkdtempSync(join(tmpdir(), "look-")) : null;
     if (parts) {
-      await page.screenshot({ path: join(parts, "page.png") });
+      await page.screenshot({ path: join(parts, "page.png"), fullPage: !drawn });
       const [w, h] = [Math.floor(width! / 2), Math.floor(height! / 2)];
-      for (const [i, name] of PARTS.entries()) await page.screenshot({ path: join(parts, `${name}.png`), clip: { x: (i % 2) * w, y: i > 1 ? h : 0, width: w, height: h } });
+      if (drawn) for (const [i, name] of PARTS.entries()) await page.screenshot({ path: join(parts, `${name}.png`), clip: { x: (i % 2) * w, y: i > 1 ? h : 0, width: w, height: h } });
     }
     console.log(wrong.length ? `Errors of the page:\n${[...new Set(wrong)].slice(0, 15).join("\n")}` : "The page has no errors.");
     console.log(`Text: ${String(await page.evaluate("document.body.innerText")).replace(/\s+/g, " ").trim().slice(0, 800) || "none"}`);
@@ -135,7 +149,7 @@ async function look(): Promise<void> {
     }
     console.log(`Picture: ${resolve(picture)}`);
     if (wrong.length) process.exitCode = 1;
-    if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!)}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works.`);
+    if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!, String(await page.evaluate("document.body.innerText")).trim().slice(0, 12_000), drawn ? PARTS : [])}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works or the plan does not name it.`);
   } finally {
     await browser.close();
   }
