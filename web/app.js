@@ -1725,10 +1725,10 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null, null,
-      // It only says that there is a message. Directly under that message it says nothing new.
-      row.kind === "board" && / new board items?\. /.test(row.text)]),
-    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: "System: " }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", {}, el("span", { className: "more", textContent: "Show all" })), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))), null, m.from === seat.name ? m : null, false, m.from === "board"]),
-  ].sort((a, b) => a[0] - b[0]).filter(([, , , , nudge], i, all) => !(nudge && all[i - 1]?.[5])).slice(-400).reduce((all, [at, draw, own, sent]) => {
+      // How many messages it is about. When all of them stand directly above it, it says nothing new.
+      row.kind === "board" ? Number(/You have (\d+) new board items?\. /.exec(row.text)?.[1] ?? 0) : 0]),
+    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: "System: " }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", {}, el("span", { className: "more", textContent: "Show all" })), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))), null, m.from === seat.name ? m : null, 0, m.from === "board"]),
+  ].sort((a, b) => a[0] - b[0]).filter(([, , , , nudge], i, all) => !(nudge && all.slice(Math.max(0, i - nudge), i).filter((one) => one[5]).length === nudge)).slice(-400).reduce((all, [at, draw, own, sent]) => {
     // Its thinking, what it sent over the board meanwhile, and its answer share one bubble, which grows while it writes.
     if (sent && all.at(-1)?.parts) all.at(-1).parts.push({ own: { ...sent, kind: "sent" }, draw: () => el("div", { className: "sent", "data-message": sent.id },
       // It may have stood in a bubble of its own before, with its time. So the time comes along.
