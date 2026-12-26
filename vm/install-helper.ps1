@@ -16,6 +16,17 @@ try {
   if ($HelperOnly) {
     if (-not (Test-Path "$program\config.json")) { throw 'The helper was never installed.' }
     Copy-Item (Join-Path $PSScriptRoot 'helper.ps1') "$program\helper.ps1" -Force
+    # Older ones had 15 minutes, too short for Windows from a slow disk. The rights stay as they are.
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $folder = $scheduler.GetFolder('\')
+    $now = $folder.GetTask($task)
+    if ($now.Definition.Settings.ExecutionTimeLimit -ne 'PT45M') {
+      $rights = $now.GetSecurityDescriptor(4)
+      $definition = $now.Definition
+      $definition.Settings.ExecutionTimeLimit = 'PT45M'
+      $folder.RegisterTaskDefinition($task, $definition, 4, 'S-1-5-18', $null, 5, $rights) | Out-Null
+    }
     Set-Content "$exchange\results\install.txt" 'ok' -Encoding utf8
     return
   }
@@ -43,7 +54,7 @@ try {
   Copy-Item (Join-Path $PSScriptRoot 'helper.ps1') "$program\helper.ps1" -Force
   @{ root = $Root; exchange = $exchange } | ConvertTo-Json | Set-Content "$program\config.json" -Encoding utf8
   $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$program\helper.ps1`""
-  $settings = New-ScheduledTaskSettingsSet -MultipleInstances Queue -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+  $settings = New-ScheduledTaskSettingsSet -MultipleInstances Queue -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
   $as = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
   Register-ScheduledTask -TaskName $task -Action $action -Settings $settings -Principal $as -Description 'Adds, starts and stops the VMs of agent-comms' -Force | Out-Null
   $scheduler = New-Object -ComObject Schedule.Service

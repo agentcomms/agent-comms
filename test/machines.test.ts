@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { VmHost } from "../src/machines.ts";
+import type { Viewer, ViewerWatch } from "../src/viewer.ts";
 
 // The board reads its folder when it starts, so it must be set before.
 const home = mkdtempSync(join(tmpdir(), "machines-"));
@@ -28,6 +29,10 @@ test("the board makes and deletes VMs through any host", async () => {
       return { address: `10.87.0.${number}`, hostKey: "ssh-ed25519 BBBB" };
     },
     change: note("change"), start: note("start"), stop: note("stop"), delete: note("delete"),
+    viewer: {
+      system: "windows", cards: async () => [{ id: "PCI\\1", name: "Card", memory: 24 }],
+      add: async ({ sshKey: _, ...order }) => { did.push(JSON.stringify(order).replace(/agent-3d-\w+/, "NAME")); return { address: `10.87.0.${order.number}`, hostKey: "ssh-ed25519 CCCC" }; },
+    },
   };
   const board = new Board(openDatabase(":memory:"));
   const vms = machines(board, host);
@@ -40,6 +45,32 @@ test("the board makes and deletes VMs through any host", async () => {
   assert.deepEqual(board.vms(), []);
   assert.equal(readFileSync(join(home, "vms", "known_hosts"), "utf8"), "");
   await assert.rejects(() => vms.act({ action: "start", name: "one" }), /no such VM/);
+
+  // The 3D machine. Nobody lives in it, so it is not among the VMs.
+  did.length = 0;
+  let machine: Viewer | null = null;
+  const threeD = { machine: () => machine, set: (next: Viewer | null) => { machine = next; } } as ViewerWatch;
+  const with3d = machines(board, host, threeD);
+  const iso = join(home, "Windows.iso");
+  const add = (more: object) => with3d.act({ action: "add-3d", card: "PCI\\1", iso, share: 25, ...more });
+  await assert.rejects(() => add({ card: "other" }), /graphics card/);
+  await assert.rejects(() => add({ share: 90 }), process.platform === "win32" ? /no file|percent/ : /path/);
+  if (process.platform !== "win32") return;
+  writeFileSync(iso, "");
+  await add({ iso: `"${iso}"` });
+  while (with3d.jobs().length) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(JSON.parse(did[0]!), { name: "NAME", number: 11, card: "PCI\\1", iso, share: 25 });
+  assert.equal(machine!.about, "Windows, 8 GB of memory, about 6 GB of the Card");
+  assert.deepEqual(board.vms(), []);
+  await assert.rejects(() => add({}), /already/);
+  // Its address is taken, so the next VM gets another one.
+  await with3d.act({ action: "add", name: "two", memory: 2 });
+  assert.equal(board.vms()[0]!.address, "10.87.0.12");
+  await with3d.act({ action: "stop-3d" });
+  assert.equal(machine!.off, true);
+  await with3d.act({ action: "delete-3d" });
+  assert.equal(machine, null);
+  assert.match(did.at(-1)!, /^delete agent-3d-/);
 });
 
 test("a sealed key opens again, and shows when it was changed", async () => {
