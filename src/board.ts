@@ -2285,7 +2285,7 @@ export class Board {
           const reviewers = this.prFor(actor.name).filter((n) => n !== actor.name && this.seat(n).duty === "on");
           const code = !input.no_code && !!branch;
           const next = !reviewers.length ? "" : code
-            ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.target(task)?.upstream ? "" : ` Then merge it, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
+            ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.target(task)?.upstream ? "" : ` Then merge it, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
             : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
           this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${odd ? `${ODD}${odd}` : ""}${next}`, reviewers.length ? reviewers : coordinators());
           break;
