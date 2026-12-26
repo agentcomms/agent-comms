@@ -1,3 +1,4 @@
+import { SILENT } from "./board.ts";
 import type { Board, Seat } from "./board.ts";
 import { command } from "./brief.ts";
 
@@ -7,6 +8,8 @@ export type Runner = {
   send(seat: string, message: string): Promise<void>;
   /** Whether its last turn broke off before the end. */
   cutOff?(seat: string): boolean;
+  /** Ends its process and opens the same conversation again. */
+  restart?(seat: string): Promise<void>;
   /** What it runs right now. */
   doing?(seat: string): string;
   /** Ends the sleep commands in its VM that run longer than a minute. What follows them goes on. */
@@ -79,7 +82,11 @@ async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOpt
     if (now - (seat.last_seen ?? 0) > BUSY_TOO_LONG) board.raise(seat.name, LONG_BUSY, "Look with: check NAME. A long command is normal. The leader can open the member in Chat.");
     return;
   }
-  if (fresh.silent_wakes >= MAX_SILENT) return board.raise(seat.name, "it does not react to wake-ups", RECLAIM);
+  if (fresh.silent_wakes >= MAX_SILENT) {
+    // A fresh process in the same conversation helps most of the time. Only when it does not is it something for others.
+    if (runner.restart && board.revive(seat.name)) return runner.restart(seat.name);
+    return board.raise(seat.name, SILENT, RECLAIM);
+  }
   if (why.forWork && fresh.work_wakes >= MAX_WORK) return board.raise(seat.name, "it keeps stopping without saving progress", RECLAIM);
   board.noteWake(seat.name, why.forWork);
   await runner.send(seat.name, `[agent-comms board] You are ${seat.name}. ${why.words} All commands: ${command(options.cli, seat.vm)} help`);

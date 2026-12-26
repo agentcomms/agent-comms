@@ -93,6 +93,7 @@ const BOARD: Actor = { name: "board", role: "leader" };
 const NEWS = "#announcements";
 /** How long a coordinator has to give a task to someone, before the board gives it to a developer who is free. */
 const UNCLAIMED_MS = 15_000;
+export const SILENT = "it does not react to wake-ups";
 const KEY_KINDS: KeyKind[] = ["github", "mistral"];
 type KeyRow = { id: number; name: string; kind: KeyKind; sealed: string; changed_at: number };
 type KeyUse = { scope: "everyone" | "role" | "seat"; target: string; kind: KeyKind; key_id: number | null };
@@ -2757,7 +2758,18 @@ export class Board {
   }
   /** The board starts again. A wake-up that its stop cut off says nothing about the agent. */
   forgetWakes(): void {
+    this.run("UPDATE seats SET alert = NULL WHERE alert = ?", SILENT);
     this.run("UPDATE seats SET silent_wakes = 0, work_wakes = 0");
+  }
+  /** Whether the board may restart a silent agent by itself now: once in half an hour. More often would not help. */
+  revive(name: string): boolean {
+    const last = this.get<{ at: number | null }>("SELECT max(at) at FROM events WHERE kind = 'agent.revived' AND json_extract(detail, '$.seat') = ?", name)?.at ?? 0;
+    if (this.now() - last < 30 * 60_000) return false;
+    this.change(() => {
+      this.run("UPDATE seats SET silent_wakes = 0, next_check = 0 WHERE name = ?", name);
+      this.log("board", "agent.revived", { seat: name });
+    });
+    return true;
   }
   noteWake(name: string, forWork: boolean): void {
     this.change(() => {

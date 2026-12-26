@@ -2385,6 +2385,7 @@ const HAPPENED = {
   "project.created": (d) => `made the project ${d.name}`,
   "project.changed": (d) => `changed the project ${d.name}`,
   "channel.changed": (d) => `changed the settings of ${d.channel}`,
+  "agent.revived": (d) => `restarted ${d.seat}, because it did not react`,
   "review.shared": (d) => `gave the review of ${d.id} to ${d.to}`,
   "review.returned": (d) => `gave the review of ${d.id} back to ${d.to}`,
   "instructions.changed": (d) => `changed the instructions of ${d.page === "theme" ? "the project" : d.page}`,

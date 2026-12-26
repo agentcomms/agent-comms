@@ -236,6 +236,20 @@ test("an agent that never answers is reported once, not woken for ever", async (
   assert.equal(board.waiting("leader"), 1);
 });
 
+test("a silent agent is restarted by the board first, and reported only when that does not help", async () => {
+  const { board, a, pass } = housed();
+  const restarted: string[] = [];
+  const runs = { ...runner({ lead: "busy" }), restart: async (seat: string) => void restarted.push(seat) };
+  board.post(a, { to: "dev-b", text: "hi" });
+  for (let i = 0; i < 3; i++) { pass(2); await wakeRound(board, runs, options); }
+  assert.deepEqual([restarted, runs.sent.length, board.seat("dev-b").alert], [["dev-b"], 2, null]);
+  for (let i = 0; i < 6; i++) { pass(2); await wakeRound(board, runs, options); }
+  assert.deepEqual([restarted.length, runs.sent.length], [1, 4]);
+  assert.match(board.seat("dev-b").alert!, /does not react/);
+  board.forgetWakes();
+  assert.equal(board.seat("dev-b").alert, null);
+});
+
 test("a claimed task is continued, but not without progress for ever", async () => {
   const { board, lead, a, pass } = housed();
   const runs = runner({ lead: "busy" });
