@@ -247,7 +247,7 @@ function drawBar() {
       el("button", { className: "tool", title: `Open ${title} in a window`, "aria-label": `Open ${title} in a window`, "aria-pressed": space.isFloating(view), onclick: () => space.float(view) }, icon("window"))))),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
-      el("button", { id: "search", className: "with-icon", title: "Search everything (Ctrl+K)", "aria-label": "Search", onclick: openSearch }, icon("search"), el("span", { className: "wide-only", textContent: "Search" })),
+      el("button", { id: "search", className: "with-icon", title: "Search (Ctrl+K)", "aria-label": "Search", onclick: openSearch }, icon("search"), el("span", { className: "wide-only", textContent: "Search" })),
       state.page !== opened ? el("button", { id: "newer", className: "main", title: "This page has changed since you opened it", textContent: "Update page", onclick: () => location.reload() }) : null,
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
@@ -395,38 +395,82 @@ const showMessage = (id) => act(async () => {
 });
 /** Shows what was said in a chat about a task, where it was said. */
 let finding = null;
-/** Searches everything, or only the conversation that is open. */
+/** Where a search can look: first the page that was used last, then the other pages that show, each agent, and everything. */
+function searchScopes() {
+  const member = (name) => [`by ${name}`, `By ${name}`, { by: name }];
+  const open = chat.place && state.seats.find((s) => directPlace(s.name) === chat.place);
+  const seat = state.seats.find((s) => crew.page === `seat ${s.name}`);
+  const of = {
+    chat: chat.place ? ["chat", `This chat: ${placeName(chat.place)}`, { place: chat.place }] : null,
+    tasks: ["tasks", "Kanban", { only: "tasks" }],
+    files: ["files", "Files", { only: "files" }],
+    agents: seat ? member(seat.name) : null,
+  };
+  const now = space.current();
+  const list = [now, ...space.shown().filter((view) => view !== now)].map((view) => of[view]).filter(Boolean);
+  const all = ["", "Everything", {}];
+  // A page that has nothing of its own to search, such as VMs, starts with everything.
+  if (!of[now]) list.unshift(all);
+  const names = [...(open ? [open] : []), ...state.seats.filter((s) => s !== open)].map((s) => member(s.name));
+  return [...new Map([...list, ...names, all].map((one) => [one[0], one])).values()];
+}
+/** Searches the page that is open, or what was chosen instead. The button grows into the search box, and what it finds drops down from it. */
 function openSearch() {
-  if (finding) return;
+  if (finding) return void finding.querySelector("input").focus();
   let turn = 0;
   let timer;
-  const here = space.shown().includes("chat") ? chat.place : null;
+  const scopes = searchScopes();
   const hits = el("div", { className: "hits", role: "region", "aria-label": "Found", "aria-live": "polite" });
-  const only = here ? select("find-in", ["", here], { "": "Everything", [here]: `Only ${placeName(here)}` }) : null;
-  const box = el("input", { id: "find", type: "search", placeholder: "Search messages, tasks and files", "aria-label": "Search" });
-  const hit = (title, note, words, onclick) => el("button", { className: "hit", onclick: () => { node.close(); onclick(); } },
+  const only = select("find-in", scopes.map(([id]) => id), Object.fromEntries(scopes.map(([id, words]) => [id, words])), scopes[0][0]);
+  only.setAttribute("aria-label", "Where to search");
+  const box = el("input", { id: "find", type: "search", placeholder: "Search", "aria-label": "Search" });
+  const hit = (title, note, words, onclick) => el("button", { className: "hit", onclick: () => { close(); onclick(); } },
     el("span", { className: "row spread nowrap" }, el("strong", { className: "cut", textContent: title }), el("span", { className: "muted", textContent: note })),
     words ? el("span", { className: "cut-3" }, ...marked(words, box.value.trim())) : null);
   const group = (title, all) => (all.length ? [el("h2", { textContent: title }), ...all] : []);
   const look = act(async () => {
     const mine = ++turn;
     const text = box.value.trim();
-    if (text.length < 2) return void hits.replaceChildren();
-    const { talk, tasks, files: found } = await call("find", { text, place: only?.value || undefined });
+    if (text.length < 2) return void node.classList.remove("found-some");
+    const { talk, tasks, files: found } = await call("find", { text, ...scopes.find(([id]) => id === only.value)[2] });
     // A slower answer to fewer letters must not take the place of a newer one.
     if (mine !== turn) return;
     const all = [
-      ...group("Tasks", tasks.map((t) => hit(t.title, t.id, t.text, () => showTask(t.id)))),
+      ...group("Tasks", tasks.map((t) => hit(`${t.id} ${t.title}`, "", t.text, () => showTask(t.id)))),
       ...group("Messages", talk.map((m) => hit(you(m.from), `${placeName(m.place)}, ${time(m.at)}`, m.text, m.kind === "said" ? showMention({ ...m, text: m.whole }) : showMessage(m.id)))),
       ...group("Files", found.map((f) => hit(f.path, "", f.text, openFile(f.path))))];
-    hits.replaceChildren(...(all.length ? all : [el("p", { className: "muted", textContent: "Nothing found." })]));
+    const wider = only.value ? el("button", { className: "link", textContent: "Search everything", onclick: () => { only.value = ""; look(); box.focus(); } }) : null;
+    hits.replaceChildren(...(all.length ? all : [el("p", { className: "muted" }, "Nothing found. ", wider)]));
+    hits.scrollTop = 0;
+    node.classList.add("found-some");
   });
   box.oninput = () => { clearTimeout(timer); timer = setTimeout(look, 200); };
-  if (only) only.onchange = look;
-  const node = dialog("search", el("div", { className: "row nowrap" }, box, only, el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))), hits);
+  only.onchange = look;
+  const node = el("search", { className: "finder" }, el("div", { className: "row nowrap" }, icon("search"), box, only, el("button", { className: "tool", "aria-label": "Close", onclick: () => close() }, icon("close"))), el("div", { className: "drop-down" }, hits));
+  const from = $("search").getBoundingClientRect();
+  const wide = Math.min(640, innerWidth - 24);
+  Object.assign(node.style, { top: `${from.top}px`, right: `${Math.min(innerWidth - from.right, innerWidth - 12 - wide)}px`, width: `${from.width}px`, minHeight: `${from.height}px` });
+  const outside = ({ target }) => { if (!node.contains(target) && !target.closest?.("#search")) close(); };
+  function close() {
+    if (finding !== node) return;
+    clearTimeout(timer);
+    turn++;
+    finding = null;
+    removeEventListener("pointerdown", outside, true);
+    node.classList.remove("open", "found-some");
+    node.inert = true;
+    node.style.width = `${from.width}px`;
+    setTimeout(() => node.remove(), 200);
+  }
+  node.onkeydown = (event) => { if (event.key === "Escape") { event.preventDefault(); close(); $("search")?.focus(); } };
+  addEventListener("pointerdown", outside, true);
+  document.body.append(node);
   finding = node;
-  node.addEventListener("close", () => { clearTimeout(timer); turn++; finding = null; });
-  box.focus();
+  // It must have its first size before it can grow from it.
+  void node.offsetWidth;
+  node.classList.add("open");
+  node.style.width = `${wide}px`;
+  box.focus({ preventScroll: true });
 }
 /** A text with the searched words marked in it. */
 function marked(text, words) {

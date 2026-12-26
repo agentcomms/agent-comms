@@ -378,6 +378,8 @@ export function workspace(root, { known, start, pane, changed, key, onresize = (
     dock,
     isFloating: (view) => !!floating(view),
     used: (view) => { last = view; front(view); },
+    /** The view that was used last, of those that show. */
+    current: () => (shown().includes(last) ? last : shown()[0]),
     /** Docks the views of an arrangement, or only the last used one, and closes the rest. */
     arrange(next) {
       const one = open().includes(last) ? last : open()[0];

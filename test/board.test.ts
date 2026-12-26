@@ -1383,6 +1383,14 @@ test("the leader searches everything, or one conversation", () => {
   assert.deepEqual([all.tasks.length, all.talk.length, all.files.map((f) => f.path)], [1, all.talk.length, ["agents/dev-a/notes.md"]]);
   assert.ok(all.talk.some((m) => m.text === "I slowed the Windmill down.") && all.talk.some((m) => m.text === "The windmill turns too fast.") && !all.talk.some((m) => m.text.includes("hm")));
   assert.deepEqual(board.find({ text: "windmill", place: "dm:dev-a+leader" }).talk.map((m) => m.from), ["dev-a"]);
+  board.post(lead, { to: "T-1", text: "Is the windmill red?" });
+  const by = board.find({ text: "windmill", by: "dev-a" });
+  assert.deepEqual([by.tasks.length, by.talk.map((m) => m.from), by.files.length], [0, ["dev-a"], 1]);
+  const tasks = board.find({ text: "windmill", only: "tasks" });
+  assert.deepEqual([tasks.tasks.length, tasks.talk.map((m) => m.place), tasks.files.length], [1, ["task:1"], 0]);
+  assert.equal(board.find({ text: "t-1", only: "tasks" }).tasks[0]!.id, "T-1");
+  const files = board.find({ text: "windmill", only: "files" });
+  assert.deepEqual([files.tasks.length, files.talk.length, files.files.length], [0, 0, 1]);
   assert.equal(board.find({ text: "100%" }).files.length, 1);
   assert.equal(board.find({ text: "1%0" }).files.length, 0);
 });

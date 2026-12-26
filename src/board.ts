@@ -1568,30 +1568,32 @@ export class Board {
     };
   }
 
-  /** Searches all that the leader can see, or one conversation. Every hit is a piece of the text around the words. */
-  find(input: { text?: unknown; place?: unknown }) {
+  /** Searches all that the leader can see, one conversation, what one member wrote or worked on, the tasks with their comments, or the files. Every hit is a piece of the text around the words. */
+  find(input: { text?: unknown; place?: unknown; by?: unknown; only?: unknown }) {
     const words = text(input.text, "text", 200);
     const like = `%${words.replace(/[\\%_]/g, "\\$&")}%`;
     const place = optional(input.place, "place");
-    const seat = place && this.seats().find((s) => place === `dm:${[s.name, "leader"].sort().join("+")}`)?.name;
+    const by = input.by ? this.seat(String(input.by)).name : null;
+    const only = input.only === "tasks" || input.only === "files" ? input.only : null;
+    const seat = by ?? (place && this.seats().find((s) => place === `dm:${[s.name, "leader"].sort().join("+")}`)?.name);
     const around = (whole: string) => {
       const at = Math.max(0, whole.toLowerCase().indexOf(words.toLowerCase()));
       const from = at < 60 ? 0 : at - 50;
       return `${from ? "..." : ""}${whole.slice(from, at + words.length + 140).replace(/\s+/g, " ").trim()}${whole.length > at + words.length + 140 ? "..." : ""}`;
     };
-    const messages = this.all<MessageRow>("SELECT * FROM messages WHERE text LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR place = ?2) ORDER BY id DESC LIMIT 40", like, place)
+    const messages = only === "files" ? [] : this.all<MessageRow>("SELECT * FROM messages WHERE text LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR place = ?2) AND (?3 IS NULL OR sender = ?3) AND (?4 = 0 OR place LIKE 'task:%') ORDER BY id DESC LIMIT 40", like, place, by, only ? 1 : 0)
       .map((m) => ({ kind: "message", id: messageRef(m.id), place: m.place, from: m.sender, at: m.created_at, text: around(m.text) }));
     // What an agent only thought or printed is not what it said.
-    const said = place && !seat ? [] : this.all<OutputRow & { seat: string }>("SELECT * FROM output WHERE kind IN ('agent', 'you') AND text LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR seat = ?2) ORDER BY id DESC LIMIT 40", like, seat ?? null)
+    const said = only || (place && !seat) ? [] : this.all<OutputRow & { seat: string }>("SELECT * FROM output WHERE (kind = 'agent' OR (kind = 'you' AND ?3 = 0)) AND text LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR seat = ?2) ORDER BY id DESC LIMIT 40", like, seat ?? null, by ? 1 : 0)
       .map((o) => ({ kind: "said", row: o.id, place: `dm:${[o.seat, "leader"].sort().join("+")}`, from: o.kind === "you" ? "leader" : o.seat, at: o.at, text: around(o.text), whole: o.text.slice(0, 20_000) }));
     const talk = [...messages, ...said].sort((a, b) => b.at - a.at).slice(0, 40);
     if (place) return { talk, tasks: [], files: [] };
-    const tasks = this.all<TaskRow>("SELECT * FROM tasks WHERE title LIKE ?1 ESCAPE '\\' OR summary LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' OR evidence LIKE ?1 ESCAPE '\\' ORDER BY title LIKE ?1 ESCAPE '\\' DESC, id DESC LIMIT 20", like)
+    const tasks = only === "files" ? [] : this.all<TaskRow>("SELECT * FROM tasks WHERE (?2 IS NULL OR coalesce(owner, assignee) = ?2) AND ('T-' || id = upper(?3) OR title LIKE ?1 ESCAPE '\\' OR summary LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' OR evidence LIKE ?1 ESCAPE '\\') ORDER BY 'T-' || id = upper(?3) DESC, title LIKE ?1 ESCAPE '\\' DESC, id DESC LIMIT 20", like, by, words)
       .map((t) => ({ id: taskRef(t.id), title: t.title, text: around([t.summary, t.body, t.evidence].find((part) => part?.toLowerCase().includes(words.toLowerCase())) ?? t.summary) }));
-    const files = this.all<{ path: string; content: string | null }>(
+    const files = only === "tasks" ? [] : this.all<{ path: string; content: string | null }>(
       `SELECT f.path, CASE WHEN length(v.content) < 300000 AND instr(v.content, x'00') = 0 THEN CAST(v.content AS TEXT) END content
          FROM files f JOIN file_versions v ON v.file_id = f.id AND v.version = f.version
-         WHERE f.deleted_at IS NULL AND (f.path LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\') ORDER BY f.path LIKE ?1 ESCAPE '\\' DESC, v.saved_at DESC LIMIT 20`, like)
+         WHERE f.deleted_at IS NULL AND (?2 IS NULL OR v.saved_by = ?2) AND (f.path LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\') ORDER BY f.path LIKE ?1 ESCAPE '\\' DESC, v.saved_at DESC LIMIT 20`, like, by)
       .map((f) => ({ path: f.path, text: f.content?.toLowerCase().includes(words.toLowerCase()) ? around(f.content) : "" }));
     return { talk, tasks, files };
   }
