@@ -79,7 +79,7 @@ export function spoken(all) {
   sorted.forEach((row, i) => {
     if (row.kind === "tool") {
       // While it happens, the status says so.
-      if (COMPACTS.test(row.title ?? "") && ["completed", "failed", "stopped"].includes(row.status)) rows.push({ ...row, kind: "compacted", text: row.status === "completed" ? "Compacted" : "Compacting did not work" });
+      if (COMPACTS.test(row.title ?? "") && ["completed", "failed", "stopped"].includes(row.status)) rows.push({ id: row.id, at: row.at, kind: "compacted", worked: row.status === "completed" });
       return;
     }
     if (row.kind === "thought") {

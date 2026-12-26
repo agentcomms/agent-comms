@@ -53,7 +53,7 @@ test("numbers of pull requests and issues are found in a text", () => {
 test("a conversation that is made shorter shows as a line of its own", () => {
   const rows = spoken([
     { id: 1, kind: "agent", text: "First this." }, { id: 2, kind: "tool", title: "bash: ls", status: "completed" },
-    { id: 3, kind: "tool", title: "Context compacted", status: "completed" }, { id: 4, kind: "agent", text: "Going on." }] as never) as { kind: string; text?: string }[];
+    { id: 3, kind: "tool", title: "Context compacted", status: "completed" }, { id: 4, kind: "agent", text: "Going on." }] as never) as { kind: string; worked?: boolean }[];
   assert.deepEqual(rows.map((r) => r.kind), ["thinking", "compacted", "agent"]);
-  assert.equal(rows[1]!.text, "Compacted");
+  assert.equal(rows[1]!.worked, true);
 });
