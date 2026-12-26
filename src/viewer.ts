@@ -69,7 +69,7 @@ async function prepare(machine: Viewer, host: ViewerHost, note: (words: string) 
   if (/^driver wanted\s*$/m.test(await run())) {
     note("Copying the driver of the graphics card");
     // A copy that broke off must not leave half a driver behind.
-    await inVm(vm, 'if exist C:\\viewer\\driver rmdir /s /q C:\\viewer\\driver & mkdir C:\\viewer\\driver');
+    await inVm(vm, '(if exist C:\\viewer\\driver rmdir /s /q C:\\viewer\\driver) & mkdir C:\\viewer\\driver');
     await inVm(vm, "tar -xf - -C C:\\viewer\\driver", await host.driver!.pack(machine.card!), 1800);
     await run(" -NewDriver");
     return null;
