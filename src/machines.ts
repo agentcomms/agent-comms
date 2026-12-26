@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { LEADER } from "./board.ts";
@@ -7,6 +7,7 @@ import type { Board } from "./board.ts";
 import { BoardError } from "./error.ts";
 import { HOME } from "./home.ts";
 import { hyperV } from "./hyperv.ts";
+import { kvm } from "./kvm.ts";
 import type { Machines } from "./server.ts";
 import { design, freeNumber } from "./vm-design.ts";
 import type { Design } from "./vm-design.ts";
@@ -31,12 +32,13 @@ export type VmHost = {
 };
 export type Sizes = Omit<Design, "programs">;
 
-/** The key that opens the VMs. Only this Windows account may read it, or SSH refuses to use it. */
+/** The key that opens the VMs. Only this account may read it, or SSH refuses to use it. */
 async function sshKey(): Promise<string> {
   const file = join(KEYS, "id_ed25519");
   if (!existsSync(file)) {
     mkdirSync(KEYS, { recursive: true });
-    await run("icacls", [KEYS, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:(OI)(CI)F`, "SYSTEM:(OI)(CI)F"], { windowsHide: true });
+    if (process.platform !== "win32") chmodSync(KEYS, 0o700);
+    else await run("icacls", [KEYS, "/inheritance:r", "/grant:r", `${process.env.USERNAME}:(OI)(CI)F`, "SYSTEM:(OI)(CI)F"], { windowsHide: true });
     await run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "agent-comms", "-f", file], { windowsHide: true });
   }
   return readFileSync(`${file}.pub`, "utf8").trim().split(" ").slice(0, 2).join(" ");
@@ -46,7 +48,7 @@ async function sshKey(): Promise<string> {
 export type Job = { id: number; action: string; name: string | null; since: number; error: string | null; /** Who moves into a new one. */ seat: string | null };
 
 /** Adds, changes, starts, stops and deletes VMs, one at a time, and shows how far each one is. */
-export function machines(board: Board, host: VmHost = hyperV): Machines {
+export function machines(board: Board, host: VmHost = process.platform === "linux" ? kvm : hyperV): Machines {
   let last: Promise<unknown> = Promise.resolve();
   let jobs: Job[] = [];
   let count = 0;

@@ -58,7 +58,7 @@ export class VmKeeper {
       this.outages.set(name, { step: "problem", at: this.board.now() });
       this.board.vmProblem(name, why);
     };
-    if (!this.act) return broken("It does not answer. Start it in Hyper-V Manager.");
+    if (!this.act) return broken("It does not answer. Start it with the program that runs your VMs.");
     if (outage.step === "restarted") return broken(`It runs, but does not answer, also after a restart. ${vm.note}`.trim());
     this.busy.add(name);
     try {

@@ -1,3 +1,4 @@
 # Windows reads these wrongly with other line ends, also from a ZIP.
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+*.sh text eol=lf

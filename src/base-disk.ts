@@ -108,10 +108,10 @@ async function sha256(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function make(folder: string): Promise<void> {
+/** Downloads Ubuntu into a folder, unless the newest is there, and checks it. */
+export async function download(folder: string): Promise<string> {
   mkdirSync(folder, { recursive: true });
-  const [image, disk] = [join(folder, IMAGE), join(folder, "noble-base.vhd")];
-  if (existsSync(join(folder, "noble-base.vhdx"))) return console.log("The disk for the VMs is already there.");
+  const image = join(folder, IMAGE);
   const wanted = (await (await get(`${FROM}SHA256SUMS`)).text()).split("\n").find((line) => line.endsWith(`*${IMAGE}`))?.slice(0, 64);
   if (!wanted) throw new Error("Ubuntu's list of checksums does not name the image.");
   if (!existsSync(image) || (await sha256(image)) !== wanted) {
@@ -125,6 +125,13 @@ async function make(folder: string): Promise<void> {
     }
     renameSync(`${image}.part`, image);
   }
+  return image;
+}
+
+async function make(folder: string): Promise<void> {
+  const disk = join(folder, "noble-base.vhd");
+  if (existsSync(join(folder, "noble-base.vhdx"))) return console.log("The disk for the VMs is already there.");
+  const image = await download(folder);
   console.log("Making the disk...");
   toVhd(image, `${disk}.part`);
   renameSync(`${disk}.part`, disk);

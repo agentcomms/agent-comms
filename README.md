@@ -18,7 +18,7 @@ You describe what you want in your own words. A coordinator asks what your brief
 
 ## What you need
 
-- Windows 10 or 11 Pro, Enterprise or Education, because the VMs run in Hyper-V
+- Windows 10 or 11 Pro, Enterprise or Education, where the VMs run in Hyper-V. Or Linux with KVM, which is new and tried on Ubuntu 24.04
 - [Node](https://nodejs.org) 24 or newer
 - 32 GB of memory or more for a team of four, and 80 GB of free disk space
 - A [Mistral](https://chat.mistral.ai) key: the agents are [Mistral Vibe](https://github.com/mistralai/mistral-vibe). A plan works, you do not have to pay for each call
@@ -32,6 +32,8 @@ Other agent programs are planned.
 2. Double-click `Set up VMs.cmd`, once. It turns on Hyper-V if needed, downloads Ubuntu, and installs the small helper that makes the VMs. Windows asks for your approval.
 3. Double-click `Start board.cmd`. The board runs in the system tray and opens its page. Follow the steps in Chat: add your keys and the coordinator.
 4. Under Kanban, press **New goal** and write your brief.
+
+On Linux, run `sh "Set up VMs.sh"` once. It says what to install. Then `npm start`, and `node src/cli.ts open` prints the link to your page.
 
 The [wiki](../../wiki) explains each step, with pictures. Only want to look around? `npm run demo` shows a board with an invented team, without VMs or keys.
 
