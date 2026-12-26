@@ -162,6 +162,8 @@ const historyFolder = (name: string) => `agents/${name}/history`;
 /** From here on an agent is asked to tidy its memory, well before a part of it is left out. */
 const TIDY = { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
 const QUIET_MS = 45 * 60_000;
+/** An agent whose last step is this recent is at work. */
+const WORKING_MS = 10 * 60_000;
 /** How long too few tasks may be lined up before the coordinator is asked for more, how long after that it is asked again, and how often in all. Each time costs a run, so after that only a change wakes it. */
 const IDLE = { first: 20_000, again: 5 * 60_000, most: 2 };
 
@@ -2772,6 +2774,10 @@ export class Board {
       this.store({ name: "board", role: "leader" }, "#alerts", `${name}: ${alert}. ${advice}`, to);
     });
   }
+  /** When this agent last wrote, thought or ran something. */
+  lastOutput(name: string): number {
+    return this.get<{ at: number }>("SELECT at FROM output WHERE seat = ? ORDER BY rev DESC LIMIT 1", name)?.at ?? 0;
+  }
   /** Tells the coordinator about claimed work with no saved progress for a long time. */
   raiseQuietTasks(): void {
     const limit = this.now() - QUIET_MS;
@@ -2780,9 +2786,13 @@ export class Board {
       limit,
     );
     for (const task of quiet) {
+      // Whoever goes on step by step is not stuck. Only much too long is still a reason to look.
+      const working = task.owner && this.now() - this.lastOutput(task.owner) < WORKING_MS;
+      const waited = Math.round((this.now() - Math.max(task.claimed_at ?? 0, task.saved_at ?? 0)) / 60_000);
+      if (working && waited < 2 * QUIET_MS / 60_000) continue;
       this.change(() => {
         this.run("UPDATE tasks SET quiet_alert = 1 WHERE id = ?", task.id);
-        this.store({ name: "board", role: "leader" }, "#alerts", `${taskRef(task.id)} (${task.owner}) has no saved progress for 45 minutes.`, [
+        this.store({ name: "board", role: "leader" }, "#alerts", `${taskRef(task.id)} (${task.owner}) has no saved progress for ${waited} minutes.`, [
           "leader",
           ...this.leadersOf(task),
         ]);

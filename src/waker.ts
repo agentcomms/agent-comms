@@ -27,7 +27,7 @@ const MAX_SILENT = 2;
 const MAX_WORK = 4;
 const BUSY_TOO_LONG = 45 * MINUTE;
 /** This passes by itself. The others need a new agent. */
-const LONG_BUSY = "it is busy but has not used the board for 45 minutes";
+const LONG_BUSY = "it is busy but nothing came from it for 45 minutes";
 const RECLAIM = "Look with: check NAME. Then restart NAME, or give its seat to a new agent: seat NAME. The leader can also press Restart or Start over on its page.";
 
 export type WakerOptions = { browseMinutes: number; cli: string };
@@ -79,7 +79,7 @@ async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOpt
   if (state === "busy") {
     // It may only be starting, so look again in the next round.
     board.checkAgain(seat.name, now);
-    if (now - (seat.last_seen ?? 0) > BUSY_TOO_LONG) board.raise(seat.name, LONG_BUSY, "Look with: check NAME. A long command is normal. The leader can open the member in Chat.");
+    if (now - Math.max(seat.last_seen ?? 0, board.lastOutput(seat.name)) > BUSY_TOO_LONG) board.raise(seat.name, LONG_BUSY, "Look with: check NAME. A long command is normal. The leader can open the member in Chat.");
     return;
   }
   if (fresh.silent_wakes >= MAX_SILENT) {

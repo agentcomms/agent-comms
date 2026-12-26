@@ -380,6 +380,26 @@ test("work that waits for another task is not handed in", () => {
   assert.equal(board.update(a, { id, action: "submit", note: "ran it" }).status, "submitted");
 });
 
+test("an agent that goes on step by step raises no alarm, unless it takes much too long", () => {
+  const { board, lead, a, pass } = housed();
+  const { id } = board.createTask(lead, { summary: "s", title: "Camera", body: "x", assignee: "dev-a" });
+  board.update(a, { id, action: "claim" });
+  const alarms = () => { board.raiseQuietTasks(); return board.history("#alerts").filter((m) => /no saved progress/.test(m.text)).length; };
+  const step = () => board.addOutput("dev-a", { kind: "tool", key: String(board.now()), title: "bash: ls", text: "" });
+  pass(46);
+  step();
+  assert.equal(alarms(), 0);
+  pass(11);
+  assert.equal(alarms(), 1, "it went silent");
+  const other = housed();
+  const { id: next } = other.board.createTask(other.lead, { summary: "s", title: "Camera", body: "x", assignee: "dev-a" });
+  other.board.update(other.a, { id: next, action: "claim" });
+  other.pass(91);
+  other.board.addOutput("dev-a", { kind: "tool", key: "k", title: "bash: ls", text: "" });
+  other.board.raiseQuietTasks();
+  assert.match(other.board.history("#alerts").at(-1)!.text, /for 91 minutes/);
+});
+
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy", "dev-a": "busy" });
