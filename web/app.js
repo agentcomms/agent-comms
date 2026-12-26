@@ -2204,13 +2204,12 @@ const SETUP_WORDS = { waits: "Waits", asked: "Working on it", done: "Done", fail
 function setupForm(old) {
   const name = el("input", { required: true, maxLength: 60, value: old?.name ?? "", placeholder: "freeCG" });
   const area = (value, more) => el("textarea", { value: value ?? "", rows: 4, ...more });
-  const text = area(old?.text, { required: true, rows: 14, placeholder: "Paste the instructions, as you would give them to an agent yourself." });
-  const answers = area(old?.answers, { placeholder: "Use it for all projects. Yes to every download." });
+  const text = area(old?.text, { required: true, rows: 14, placeholder: "Install ... from ..., then check that ... works." });
   const rule = area(old?.rule, { placeholder: "To find code, ask freeCG first." });
   form(old ? `Change ${old.name}` : "New setup", "Save", async () => {
-    await call("setup_save", { ...(old ? { id: old.id } : {}), name: name.value, text: text.value, answers: answers.value, rule: rule.value });
+    await call("setup_save", { ...(old ? { id: old.id } : {}), name: name.value, text: text.value, rule: rule.value });
     say("Saved. One agent tries it first, as soon as it has nothing to do.");
-  }, label("Name", name), label("What the agent should do", text), label("Your answers", answers, "For what the instructions ask you. If something is missing, the first agent asks you here."),
+  }, label("Name", name), label("What the agent should do", text, "Say everything it needs to know. Nobody is there to answer questions."),
   label("What agents must know afterwards", rule, "Goes into the instructions of every agent that has it."));
 }
 function setupsPage() {

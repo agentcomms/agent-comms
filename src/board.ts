@@ -145,7 +145,7 @@ function scale(value: unknown): string {
   if (!Object.hasOwn(SCALES, wanted)) throw new BoardError(`Choose how much work the goal deserves: ${Object.keys(SCALES).join(", ")}.`);
   return wanted;
 }
-type SetupRow = { id: number; name: string; text: string; answers: string; rule: string; version: number };
+type SetupRow = { id: number; name: string; text: string; rule: string; version: number };
 type VmSetupRow = { setup_id: number; vm: string; state: "asked" | "done" | "failed"; note: string; at: number };
 /** How long an agent may take to set something up before the board takes it as failed. */
 const SETUP_TIME = 45 * 60_000;
@@ -1282,7 +1282,7 @@ export class Board {
     const vms = this.vms().filter((vm) => vm.seat);
     return this.all<SetupRow>("SELECT * FROM setups ORDER BY id").map((s) => {
       const rows = this.setupRows(s);
-      return { id: `U-${s.id}`, name: s.name, text: s.text, answers: s.answers, rule: s.rule,
+      return { id: `U-${s.id}`, name: s.name, text: s.text, rule: s.rule,
         vms: vms.map((vm) => { const row = rows.find((r) => r.vm === vm.name); return { vm: vm.name, seat: vm.seat, state: row?.state ?? "waits", note: row?.note ?? "", at: row?.at ?? null }; }) };
     });
   }
@@ -1294,19 +1294,19 @@ export class Board {
     if (!row) throw new BoardError(`There is no ${String(id)}.`);
     return row;
   }
-  saveSetup(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; answers?: unknown; rule?: unknown }) {
+  saveSetup(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; rule?: unknown }) {
     this.leader(actor);
     const [name, words] = [text(input.name, "name", 60), text(input.text, "text")];
-    const [answers, rule] = [optional(input.answers, "answers") ?? "", optional(input.rule, "rule") ?? ""];
+    const rule = optional(input.rule, "rule") ?? "";
     return this.change(() => {
       if (!input.id) {
-        const { id } = this.get<{ id: number }>("INSERT INTO setups (name, text, answers, rule, version, created_at) VALUES (?, ?, ?, ?, 1, ?) RETURNING id", name, words, answers, rule, this.now())!;
+        const { id } = this.get<{ id: number }>("INSERT INTO setups (name, text, rule, version, created_at) VALUES (?, ?, ?, 1, ?) RETURNING id", name, words, rule, this.now())!;
         this.log(actor.name, "setup.added", { id: `U-${id}`, title: name });
         return { id: `U-${id}` };
       }
       const old = this.setupOf(input.id);
-      const again = old.text !== words || old.answers !== answers;
-      this.run("UPDATE setups SET name = ?, text = ?, answers = ?, rule = ?, version = ? WHERE id = ?", name, words, answers, rule, old.version + Number(again), old.id);
+      const again = old.text !== words;
+      this.run("UPDATE setups SET name = ?, text = ?, rule = ?, version = ? WHERE id = ?", name, words, rule, old.version + Number(again), old.id);
       this.log(actor.name, "setup.changed", { id: `U-${old.id}`, title: name });
       return { id: `U-${old.id}`, again };
     });
@@ -1340,7 +1340,7 @@ export class Board {
   private finishSetup(setup: SetupRow, vm: string, seat: string, state: "done" | "failed", note: string): void {
     this.run("UPDATE vm_setups SET state = ?, note = ?, at = ? WHERE setup_id = ? AND vm = ?", state, note, this.now(), setup.id, vm);
     this.log(seat, `setup.${state}`, { id: `U-${setup.id}`, title: setup.name, note });
-    if (state === "failed") this.store(BOARD, "#alerts", `${seat} could not set up ${setup.name}: ${note}\n\nAnswer it in Settings, under Setups. ${this.setupRows(setup).some((r) => r.state === "done") ? "" : "The other agents wait for that."}`.trim(), ["leader"]);
+    if (state === "failed") this.store(BOARD, "#alerts", `${seat} could not set up ${setup.name}: ${note}\n\nChange its text in Settings, under Setups, or try again there. ${this.setupRows(setup).some((r) => r.state === "done") ? "" : "The other agents wait for that."}`.trim(), ["leader"]);
   }
   /** Gives each member with nothing to do the setups that its VM does not have yet. One tries a new one first, so that a question or a mistake comes once and not from everybody. */
   askToSetUp(): void {
@@ -1366,11 +1366,10 @@ export class Board {
         this.store(BOARD, `dm:${["leader", name].sort().join("+")}`, [
           `Set this up in your VM: ${next.name}. The leader wants it, and allows the downloads and changes it names. Nobody sits next to you, so do not wait for a yes.`,
           `---\n${next.text}\n---`,
-          next.answers ? `What the leader answers where it asks something:\n${next.answers}` : "",
-          `If only the leader can answer something else that it asks: setup ${id} --failed "the question, and what you would choose". Choose small things yourself.`,
+          `If it leaves something open, choose it yourself. Only when nobody but the leader can know it: setup ${id} --failed "the question, and what you would choose".`,
           "Do not change ~/src/AGENTS.md: the board writes it, and adds what belongs there. Tell nobody else to do this, the board asks them.",
           `When it works, and you tried it: setup ${id} --done "what works now". If it cannot work: setup ${id} --failed "why".`,
-        ].filter(Boolean).join("\n\n"), [name]);
+        ].join("\n\n"), [name]);
       });
     }
   }

@@ -899,12 +899,12 @@ test("one agent tries a setup first, and the others follow when it works", () =>
   board.reportSetup(first, { id, failed: "First or as needed? I would choose first." });
   board.askToSetUp();
   assert.deepEqual(states(), ["failed", "waits", "waits"]);
-  // An answer makes a new version, and that is tried again. Another rule does not.
-  assert.equal(board.saveSetup(LEADER, { id, name: "Graph", text: "Install graph. Ask me how to use it.", answers: "First.", rule: "Ask graph first." }).again, true);
+  // Other words make a new version, and that is tried again. Another rule does not.
+  assert.equal(board.saveSetup(LEADER, { id, name: "Graph", text: "Install graph. Use it first.", rule: "Ask graph first." }).again, true);
   board.askToSetUp();
   assert.deepEqual(states(), ["asked", "waits", "waits"]);
   const again = who();
-  assert.ok(texts(board.inbox(again).messages).some((t) => t.includes("First.")));
+  assert.ok(texts(board.inbox(again).messages).some((t) => t.includes("Use it first.")));
   assert.doesNotMatch(board.guide(again.name)["AGENTS.md"]!, /Ask graph first/);
   board.reportSetup(again, { id, done: "It answers" });
   assert.match(board.guide(again.name)["AGENTS.md"]!, /Ask graph first/);
