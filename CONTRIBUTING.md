@@ -12,7 +12,7 @@ npm run check
 npm test
 ```
 
-The tests need no VMs, no agents and no keys. To try the page by itself, run `npm start` and open the link that `node src/cli.ts open` prints. To see agents work, you need Windows with Hyper-V: see the wiki.
+The tests need no VMs, no agents and no keys. To try the page by itself, run `npm start` and open the link that `node src/cli.ts open` prints. To see agents work, you need Windows with Hyper-V or Linux with KVM: see the wiki.
 
 ## Rules of the code
 

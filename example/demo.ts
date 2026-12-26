@@ -115,6 +115,11 @@ say("comet", "tool", "stories.js changed", "edit stories.js");
 
 board.saveMcp(LEADER, { name: "star-chart", run: "npx -y star-chart-mcp@3.1.0", rule: "To check where a star is, ask star-chart before you look it up anywhere else." });
 for (const { name } of board.vms()) { const server = board.startMcp(name); if (server) board.endMcp(server, name, { ready: true, note: "Version 3.1.0, 6 tools" }); }
+board.saveSetup(LEADER, { name: "Night photos", text: "1. Install ImageMagick from Ubuntu.\n2. Check that `convert -version` prints a version.\n3. Nothing else is needed: do not change any settings.", rule: "To make a small version of a photo, use ImageMagick." });
+for (let i = 0; i < board.vms().length; i++) {
+  board.askToSetUp();
+  for (const { seat, state } of board.setups()[0]!.vms) if (state === "asked") board.reportSetup(as(seat as Name), { id: "U-1", done: "ImageMagick 6.9.12 from Ubuntu, at /usr/bin/convert" });
+}
 for (const [name, kind] of [["Mistral of the club", "mistral"], ["Only star-map", "github"]] as const) {
   const { id } = board.saveKey(LEADER, { name, kind, sealed: "demo" });
   board.useKey(LEADER, { scope: "everyone", kind, key: id });
