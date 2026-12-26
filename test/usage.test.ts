@@ -30,6 +30,11 @@ test("keeps the last answer while Mistral is away, and never gives the key away"
   await usage.round(board, open, answers({ vibe_budget: { windows: [week] } }));
   assert.equal(usage.list()[0]!.windows[0]!.percent, 12.7);
   await usage.round(board, open, answers({}, 500));
-  assert.equal(usage.list()[0]!.key, "Team");
+  assert.equal(usage.list()[0]!.keys[0], "Team");
+  const other = board.saveKey(LEADER, { name: "Second", kind: "mistral", sealed: "SEALED2" }) as { id: number };
+  board.openSeat(LEADER, { name: "dev-a", role: "dev" });
+  board.useKey(LEADER, { kind: "mistral", scope: "seat", target: "dev-a", key: other.id });
+  await usage.round(board, open, answers({ vibe_budget: { windows: [{ ...week, resets_at: "2027-01-01T07:53:51Z" }] } }));
+  assert.deepEqual(usage.list().map((u) => u.keys), [["Second", "Team"]], "one plan, two keys");
   assert.doesNotMatch(JSON.stringify(usage.list()), /secret|SEALED/);
 });

@@ -5,7 +5,8 @@ const API = "https://api.mistral.ai/v1/billing/";
 
 /** One part of what a plan includes, such as the week or the month, and how much of it is gone. */
 export type Window = { name: string; percent: number; resets_at: string | null };
-export type Usage = { key: string; plan: string | null; windows: Window[]; at: number };
+/** One plan of one account, with the keys that use it. */
+export type Usage = { provider: "mistral"; keys: string[]; plan: string | null; windows: Window[]; at: number };
 
 const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : null);
 const words = (value: unknown) => (typeof value === "string" && value ? value.slice(0, 60) : null);
@@ -44,11 +45,16 @@ export class UsageWatch {
     for (const { name, sealed } of board.usedKeys("mistral")) {
       try {
         const found = await readMistral(await unseal(sealed), load);
-        if (found) next.push({ key: name, ...found, at: Date.now() });
+        if (!found) continue;
+        // Two keys of one account share its plan. Their windows then end at the same second.
+        const ends = (windows: Window[]) => JSON.stringify(windows.map((w) => [w.name, w.resets_at]));
+        const same = next.find((u) => u.plan === found.plan && ends(u.windows) === ends(found.windows) && found.windows.some((w) => w.resets_at && w.name !== "month"));
+        if (same) same.keys.push(name);
+        else next.push({ provider: "mistral", keys: [name], ...found, at: Date.now() });
       } catch {
         // Mistral or the network is away. The last answer stays, with its time.
-        const old = this.known.find((u) => u.key === name);
-        if (old) next.push(old);
+        const old = this.known.find((u) => u.keys.includes(name));
+        if (old && !next.some((u) => u.keys.includes(name))) next.push(old);
       }
     }
     this.known = next;

@@ -234,6 +234,7 @@ const go = (view, change = () => {}) => act(async () => {
   await refresh();
 });
 
+const PROVIDERS = { mistral: ["Mistral Vibe", "/mistral.svg"] };
 const WINDOWS = { day: "Today", week: "This week", month: "This month" };
 const percent = (n) => (n > 0 && n < 1 ? "under 1%" : `${Math.round(n)}%`);
 const meter = ({ percent: used }) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }));
@@ -248,10 +249,11 @@ function usageButton() {
 function usageCard({ currentTarget: button }) {
   const day = (at) => new Date(at).toLocaleString([], { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
   const card = el("div", { className: "menu usage-card", popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
-    ...state.usage.map((plan) => el("section", {}, el("div", { className: "row spread" }, el("strong", { textContent: "Mistral Vibe" }), el("span", { className: "muted", textContent: [plan.plan && `${plan.plan} plan`, `key ${plan.key}`].filter(Boolean).join(", ") })),
+    ...state.usage.map((plan) => el("section", {}, el("div", { className: "plan-name" }, el("img", { src: PROVIDERS[plan.provider][1], alt: "" }), el("strong", { textContent: PROVIDERS[plan.provider][0] }), plan.plan ? el("span", { className: "tag", textContent: plan.plan }) : null,
+      el("span", { className: "muted cut", textContent: `${plan.keys.length > 1 ? "Keys" : "Key"} ${plan.keys.join(", ")}` })),
       ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
-        el("p", { className: "muted", textContent: w.resets_at ? `Starts again ${day(w.resets_at)}` : "Starts with the next message" }))),
-      el("p", { className: "muted", textContent: `Everything on this account counts, also what you use yourself. Looked at ${time(plan.at)}.` }))));
+        el("p", { className: "muted", textContent: w.resets_at ? `Starts again ${day(w.resets_at)}` : "Starts with the next message" }))))),
+    el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }));
   document.body.append(card);
   card.showPopover();
   const box = button.getBoundingClientRect();

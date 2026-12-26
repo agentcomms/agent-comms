@@ -31,6 +31,7 @@ const PAGES: Record<string, [file: string, type: string]> = {
   "/layout.js": ["layout.js", "text/javascript"],
   "/markdown.js": ["markdown.js", "text/javascript"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
+  "/mistral.svg": ["mistral.svg", "image/svg+xml"],
   "/style.css": ["style.css", "text/css"],
 };
 const MAX_BODY = 200_000;
