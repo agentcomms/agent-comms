@@ -193,7 +193,7 @@ A board with an invented team. It needs only Node and the program folder, and ke
 npm run demo
 ```
 
-The person opens http://127.0.0.1:47780/#demo. This link holds no key. To use another port, set `AGENT_COMMS_PORT`. Stop it when they have seen enough.
+The person opens http://127.0.0.1:47780/#demo. This link holds no key. To use another port, set `AGENT_COMMS_PORT`. Stop it when they have seen enough, and check that the port no longer answers: `npm` and tools such as nvm start the real process as a child, which can live on.
 
 ## Update
 
