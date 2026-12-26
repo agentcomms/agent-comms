@@ -1644,7 +1644,7 @@ function outputRow(row, seat = null) {
       el("pre", { className: "box", "data-scroll": `result-${row.id}`, textContent: row.text === "client interrupt" ? "It was stopped before it was done." : row.text || "No output" }));
   }
   if (row.kind === "thinking") {
-    const thoughts = ({ id, thoughts: text }) => { const node = formatted(text, links); node.classList.add("thoughts", "follow"); node.dataset.scroll = `thoughts-${id}`; return node; };
+    const thoughts = ({ thoughts: text }) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
     const updates = row.steps.filter((step) => step.text !== null);
     // The first thoughts take the place of an empty fold, open or not.
     return el("details", { id: `o-${row.id}`, className: "thinking", open: Boolean(seat && $("o-work")?.open) },
