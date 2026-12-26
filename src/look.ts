@@ -1,16 +1,29 @@
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 /** Runs inside a VM as `look`: opens a page as a person would, uses it, and says what went wrong. */
-const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720]
+const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720] [--fresh "what it is"]
   PAGE is a link or a file. It prints the errors of the page and its text, and saves a picture.
   --do  what a person does, in order: "click #start; hold ArrowUp 3000; press Space; type #name Ann; wait 500; shot turn.png"
         hold keeps several keys down together: hold ArrowUp+ArrowLeft 800
-  --js  prints the value of this expression at the end, such as "game.speed"`;
+  --js  prints the value of this expression at the end, such as "game.speed"
+  --fresh "a car race seen from above, built of toy bricks"
+        shows the picture to somebody who knows nothing about your work, and prints what looks wrong to them. Takes half a minute.
+        Say in one line what a person should see there. Do not say what you worry about.`;
+
+/** Whoever made a page sees what they meant to make. So this one gets only the picture, in a new conversation. */
+export const freshPrompt = (about: string, part: string | null) => `Open the picture ${part ?? "page"}.png with your tool for reading files. That is the only thing to open, once, and there is nothing to run: judge it as you see it.
+
+It is ${part ? `the ${part.replace("-", " ")} quarter, enlarged, of ` : ""}a picture of a page that somebody else made. The page should show: ${about}.${part ? " What the edges of the picture cut off is fine." : ""}
+
+Do not confirm that things are there. For each kind of thing in it, ask: is it drawn the way the real thing is? Does it point the right way? Is it in the right place, and the right size? Do its pieces join up, without gaps or overlaps? Does anything float, get cut off, or cover something else?
+
+Answer only with what is wrong, the worst first, at most ${part ? "three" : "five"}, one line each: what, where, and how it should be. No praise. If nothing is wrong, say: nothing.`;
 
 type Page = {
   goto(url: string, options: object): Promise<unknown>; on(event: string, listener: (it: never) => void): void;
@@ -41,8 +54,23 @@ function chromium(): Chromium {
   }
 }
 
+const PARTS = ["top-left", "top-right", "bottom-left", "bottom-right"];
+/** Asks about the whole picture and about each quarter, all at the same time. */
+async function fresh(folder: string, about: string): Promise<string> {
+  const ask = (part: string | null) => new Promise<string>((done) => {
+    execFile(join(homedir(), ".local", "bin", "vibe"), ["--workdir", folder, "--trust", "--auto-approve", "--enabled-tools", "read_file", "--thinking", "low", "--time-limit", "80", "-p", freshPrompt(about, part)], { encoding: "utf8", timeout: 90_000 }, (error, out) =>
+      done(error ? "" : `${part ? `The ${part.replace("-", " ")}, enlarged` : "The whole picture"}:\n${out.trim()}`)).stdin?.end();
+  });
+  try {
+    const answers = (await Promise.all([null, ...PARTS].map(ask))).filter(Boolean);
+    return answers.join("\n") || "(Nobody answered. Do it yourself, as if you had never seen it.)";
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 async function look(): Promise<void> {
-  const { values: wanted, positionals: [place, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, help: { type: "boolean" } } });
+  const { values: wanted, positionals: [place, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, fresh: { type: "string" }, help: { type: "boolean" } } });
   if (!place || wanted.help) return console.log(HELP);
   const todo = steps(wanted.do);
   const [width, height] = wanted.size.split("x").map(Number);
@@ -69,11 +97,18 @@ async function look(): Promise<void> {
       }
     }
     await page.screenshot({ path: picture });
+    const parts = wanted.fresh ? mkdtempSync(join(tmpdir(), "look-")) : null;
+    if (parts) {
+      await page.screenshot({ path: join(parts, "page.png") });
+      const [w, h] = [Math.floor(width! / 2), Math.floor(height! / 2)];
+      for (const [i, name] of PARTS.entries()) await page.screenshot({ path: join(parts, `${name}.png`), clip: { x: (i % 2) * w, y: i > 1 ? h : 0, width: w, height: h } });
+    }
     console.log(wrong.length ? `Errors of the page:\n${[...new Set(wrong)].slice(0, 15).join("\n")}` : "The page has no errors.");
     console.log(`Text: ${String(await page.evaluate("document.body.innerText")).replace(/\s+/g, " ").trim().slice(0, 800) || "none"}`);
     if (wanted.js) console.log(`Value: ${JSON.stringify(await page.evaluate(wanted.js))}`);
     console.log(`Picture: ${resolve(picture)}`);
     if (wrong.length) process.exitCode = 1;
+    if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!)}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works.`);
   } finally {
     await browser.close();
   }

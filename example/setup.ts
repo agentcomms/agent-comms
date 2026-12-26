@@ -39,6 +39,6 @@ for (const [kind, file] of [["mistral", given.mistral], ["github", given.github]
   await leader("key_use", { scope: "everyone", kind, key });
 }
 const { id: project } = (now.projects.find((p) => p.name === name) ?? (await leader("project_save", { name, about: brief, target: repo }))) as { id: string };
-await leader("task_create", { kind: "goal", title: name, body: brief, scale: given.size, project });
+await leader("task_create", { kind: "goal", title: name, body: brief, scale: given.size, ask: true, project });
 if (!lead.vm) await leader("vm", { action: "add", seat: lead.name });
 console.log(`${lead.name} has the brief. Follow it on the page of the board.`);

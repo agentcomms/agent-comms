@@ -324,6 +324,10 @@ ALTER TABLE tasks ADD COLUMN scale TEXT NOT NULL DEFAULT '';
 -- One member checks the work and merges it. Its kind stays 'pr'. A role that the leader made with this name keeps it.
 UPDATE roles SET name = 'Reviewer' WHERE builtin = 1 AND kind = 'pr' AND NOT EXISTS (SELECT 1 FROM roles WHERE name = 'Reviewer');
 `,
+  `
+-- What the coordinator asks the leader before it plans a goal, with what it would choose itself and the answers. Empty when nobody asks.
+ALTER TABLE tasks ADD COLUMN questions TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

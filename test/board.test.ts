@@ -334,7 +334,7 @@ test("work in a fork goes to the upstream repository", () => {
   board.update(a, { id: "T-2", action: "claim" });
   board.save(a, { id: "T-2", done: "x", next: "y", branch: "car" });
   assert.throws(() => board.update(a, { id: "T-2", action: "submit", note: "ok" }), /must be on GitHub first/);
-  board.update(a, { id: "T-2", action: "submit", note: "ok", pushed: true });
+  board.update(a, { id: "T-2", action: "submit", note: "ok", odd: "nothing", pushed: true });
   board.update(lead, { id: "T-2", action: "approve", note: "ok" });
   assert.match(board.inbox(pr).messages.at(-1)!.text, /goes to https:\/\/github\.com\/them\/game, dev/);
 });
@@ -667,7 +667,7 @@ test("a VM keeps its design, and a deleted one leaves its member on the team", (
   const small = { processors: 2, memory: 4, dynamic: false, disk: 60, programs: ["docker"] };
   board.setUsualDesign(LEADER, small);
   assert.deepEqual(board.usualDesign(), small);
-  assert.equal(board.nameForVm(undefined), "agent-1");
+  assert.match(board.nameForVm(undefined), /^agent-[a-z2-9]{5}$/);
   board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11", design: small });
   assert.equal(board.vms()[0]!.memory, 4);
   assert.equal(board.vms()[0]!.dynamic, false);
@@ -1247,7 +1247,7 @@ test("the PR author merges what was approved, but not in somebody else's reposit
     const { id } = board.createTask(lead, { title: `Part ${upstream ?? "own"}`, summary: "s", body: "x", assignee: "dev-a", target: "https://github.com/me/game", upstream });
     board.update(a, { id, action: "claim" });
     board.save(a, { id, done: "it", next: "nothing" });
-    board.update(a, { id, action: "submit", note: "tests pass", branch: "part", commit: "abc1234", pushed: true });
+    board.update(a, { id, action: "submit", note: "tests pass", odd: "nothing", branch: "part", commit: "abc1234", pushed: true });
     board.update(lead, { id, action: "approve", note: "good" });
     return texts(board.inbox(pr).messages).find((text) => text.includes("Open its pull request"))!;
   };
@@ -1265,19 +1265,19 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
     board.save(a, { id, done: "it", next: "nothing" });
     board.inbox(lead);
     board.inbox(reviewer);
-    board.update(a, { id, action: "submit", note: "tests pass", ...more });
+    board.update(a, { id, action: "submit", note: "tests pass", odd: "The car sticks to walls.", ...more });
     return id;
   };
   const id = handIn("Track", { branch: "track", commit: "abc1234", pushed: true });
-  assert.match(texts(board.inbox(reviewer).messages)[0]!, /ready for review[^]*reject T-1[^]*pr T-1 --link URL\. Then merge it/);
+  assert.match(texts(board.inbox(reviewer).messages)[0]!, /ready for review[^]*The car sticks to walls[^]*reject T-1[^]*pr T-1 --link URL --note [^]*Then merge it/);
   assert.equal(board.waiting("lead"), 0, "the coordinator does not review it too");
   assert.throws(() => board.createTask(lead, { title: `Merge ${id}`, summary: "s", body: "x", assignee: "rev" }), /No task is needed/);
   assert.throws(() => board.update(a, { id, action: "pr", link: "https://github.com/me/game/pull/1" }), /The reviewer/);
   board.update(reviewer, { id, action: "reject", note: "the car leaves the road" });
   assert.equal(board.waiting("lead"), 0);
   board.save(a, { id, done: "it", next: "nothing" });
-  board.update(a, { id, action: "submit", note: "fixed", branch: "track", commit: "abc1235", pushed: true });
-  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1" }).status, "approved");
+  board.update(a, { id, action: "submit", note: "fixed", odd: "nothing", branch: "track", commit: "abc1235", pushed: true });
+  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "Drove three laps, and into each wall. The horn is quiet." }).status, "approved");
   assert.equal(board.waiting("lead"), 0);
   const done = board.update(reviewer, { id, action: "done" });
   assert.deepEqual([done.status, done.reviewer], ["done", "rev"]);
@@ -1290,6 +1290,40 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   const plain = handIn("Look it up", { no_code: true });
   assert.throws(() => board.update(reviewer, { id: plain, action: "done" }), /what you checked/);
   assert.equal(board.update(reviewer, { id: plain, action: "done", note: "read it" }).status, "done");
+});
+
+test("the coordinator asks what a short brief leaves open, before anybody starts", () => {
+  const { board, lead } = setup();
+  const brief = "Make a car game.";
+  const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: brief, ask: true });
+  const plan = () => board.createTask(lead, { title: "Track", summary: "s", body: "x", goal: id });
+  assert.throws(plan, /Ask the leader first/);
+  assert.throws(() => board.ask(lead, { id, none: "All clear." }), /too short to be clear/);
+  assert.throws(() => board.ask(lead, { id, questions: ["How long is a race?"] }), /what you would choose/);
+  board.ask(lead, { id, questions: ["Seen from where? | From above", "How long is a race? | Two minutes"] });
+  assert.throws(plan, /has not answered/);
+  assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /has not answered/);
+  assert.throws(() => board.answer(lead, { id, answers: [] }), /leader/);
+  const goal = board.answer(LEADER, { id, answers: ["From behind the car", ""] });
+  assert.match(goal.body, /Make a car game\.[^]*Seen from where\? From behind the car\n- How long is a race\? Two minutes/);
+  assert.equal(goal.questions!.answered, true);
+  assert.match(texts(board.inbox(lead).messages).join(), /My answers/);
+  board.ask(lead, { id, questions: ["Opponents? | Three"] });
+  board.answer(LEADER, { id });
+  plan();
+  assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /over/);
+  const clear = board.createTask(LEADER, { kind: "goal", title: "Clear", body: "Every detail. ".repeat(20), ask: true });
+  board.ask(lead, { id: clear.id, none: "It names all of it." });
+  board.createTask(lead, { title: "Part", summary: "s", body: "x", goal: clear.id });
+});
+
+test("a new VM gets a name that no other board has", () => {
+  const { board } = setup();
+  const name = board.nameForVm("", "dev-a");
+  assert.match(name, /^dev-a-[a-z2-9]{5}$/);
+  assert.notEqual(board.nameForVm("", "dev-a"), name);
+  assert.match(board.nameForVm("", "a-very-long-name"), /^[a-z][a-z0-9-]{0,14}$/);
+  assert.match(board.nameForVm(undefined, "9lives"), /^agent-/);
 });
 
 test("the size of a goal says how many developers the coordinator may take on", () => {

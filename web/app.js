@@ -936,6 +936,7 @@ function editTask(kind, old) {
   const paths = el("textarea", { rows: 2, value: old?.paths.join("\n") ?? "", placeholder: "src/cars" });
   const size = select("n-size", ["quick", "normal", "thorough"], { quick: "Quick: a first version soon, 1 developer", normal: "Normal: all of it, up to 3 developers", thorough: "Thorough: with detail and polish, up to 5 developers" }, old?.scale || "normal");
   const openGoals = goals().filter((g) => !closed(g) || g.id === old?.goal);
+  const ask = el("input", { type: "checkbox", checked: true });
   const under = select("n-goal", ["", ...openGoals.map((g) => g.id)], { "": "None", ...Object.fromEntries(openGoals.map((g) => [g.id, g.title])) },
     old ? old.goal ?? "" : taskOf(board.filter)?.kind === "goal" ? board.filter : openGoals.find((g) => !projectHere() || g.project?.id === projectHere())?.id ?? "");
   const project = projectChoice("n-project", old ? old.project?.id ?? "" : projectHere());
@@ -950,6 +951,7 @@ function editTask(kind, old) {
   form(old ? `Change ${old.id}` : goal ? "New goal" : "New task", old ? "Save" : goal ? "Set goal" : "Create task", async () => {
     const input = { kind, title: title.value, summary: about.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
     if (goal) input.scale = size.value;
+    if (goal && !old) input.ask = ask.checked;
     if (goal || !under.value) input.project = project.value;
     if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: after.value() });
     if (old) return void await call("task_edit", { id: old.id, ...input });
@@ -962,6 +964,7 @@ function editTask(kind, old) {
     old?.summary || (old && old.created_by !== "leader") ? label("In short", about, "What it is about, in plain words") : null,
     label("What to do", body),
     goal ? label("Size", size, "How much work it deserves. The coordinator takes on the developers it needs, each in its own VM.") : null,
+    goal && !old ? el("label", { className: "check" }, ask, "Ask me first what is still open. After that the team works alone") : null,
     label("Done when", checks, "How anyone can check it. Optional."),
     goal ? null : label("Part of goal", under),
     state.projects.length ? label("Project", project) : null,
@@ -1010,7 +1013,7 @@ function drawTask() {
 }
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
-  created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
+  asked: "asked what is open", clear: "found the brief clear", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
   step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "closed it", close: "closed it", reopen: "opened it again",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
@@ -1107,6 +1110,7 @@ function taskParts(t) {
     goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
       el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? blockName(t) : index === at && waitsFor(t).length ? "Waiting" : TRACK[key] }))),
     t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
+    questionsPart(t, "task"),
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
       el("div", { className: "stack" },
         ...(t.summary ? [part("In short", text(t.summary))] : t.created_by === "leader" ? [part("What to do", text(t.body))]
@@ -1423,6 +1427,26 @@ function addExisting(movers, vm) {
   form(`Add an existing agent to ${vmTitle(vm.name)}`, "Add", () => moveIn(movers.find((s) => s.name === who.value), vm.name), label("Agent", who, "Agents on your team that have no VM. The one you add starts working right away."));
 }
 /** On the page of a member without a VM: what is missing, and the ways to fix it. */
+/** What the coordinator asks before it plans a goal. Nobody starts before the answers are there. */
+function questionsPart(goal, where) {
+  const { questions } = goal;
+  if (!questions || questions.answered) return null;
+  const fields = questions.list.map((q, i) => {
+    const field = el("textarea", { id: `q-${where}-${goal.id}-${goal.updated}-${i}`, rows: 2, placeholder: q.choice });
+    field.dataset.original = "";
+    return field;
+  });
+  return el("form", { className: "notice ask questions", onsubmit: act(async (event) => {
+    event.preventDefault();
+    await call("answer", { id: goal.id, answers: fields.map((field) => $(field.id)?.value ?? "") });
+    for (const field of fields) if ($(field.id)) clear(field.id);
+    await refresh();
+    if (openTask) drawTask();
+  }) },
+    el("strong", { textContent: `${goal.title}: ${questions.list.length === 1 ? "one question" : `${questions.list.length} questions`} before anybody starts` }),
+    ...questions.list.map((q, i) => label(q.question, fields[i])),
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }), el("span", { className: "muted", textContent: "What you leave empty goes as suggested in grey." })));
+}
 function needsVm(seat) {
   if (seat.vm || movesSoon(seat)) return null;
   const free = freeVms();
@@ -1727,6 +1751,7 @@ function agentPage(seat) {
       el("div", { className: "row" }, toggle("commands", "code", "Commands"), toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
     talkWith(
       el("div", { className: "main-part" },
+        ...(seat.role === "coordinator" && !seat.reports_to ? goals().map((goal) => questionsPart(goal, "chat")) : []),
         needsVm(seat),
         vmProblem(seat),
         seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,

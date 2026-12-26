@@ -24,7 +24,7 @@ const HELP = `Agents:
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
   tick S-4 [--undo]         tick a step off, or open it again
-  submit T-3 --note "how you checked it" [--branch NAME --commit ID]    push the branch first; --no-code if there is none
+  submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" [--branch NAME --commit ID]    push the branch first; --no-code if there is none
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
@@ -42,9 +42,12 @@ Shared files:
                             projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task
 Reviewer (checks what is handed in; reject sends it back):
-  pr T-3 --link URL         it is good, and this is its pull request
+  pr T-3 --link URL --note "what you did with it, and the worst you found"
+                                 it is good, and this is its pull request
   done T-3 [--note "what you checked"]    it is merged
 Coordinator:
+  ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5
+                            or --none "why it is clear"
   task "title" --summary "for the leader, in plain words" --body "details for the agents"
        [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
@@ -87,6 +90,9 @@ const options = {
   commit: { type: "string" },
   note: { type: "string" },
   looked: { type: "string" },
+  odd: { type: "string" },
+  none: { type: "string" },
+  question: { type: "string", multiple: true },
   link: { type: "string" },
   until: { type: "string" },
   body: { type: "string" },
@@ -217,8 +223,10 @@ async function run(): Promise<unknown> {
       const branch = flags.branch ?? task?.branch;
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
-      return act("task_update", { id: first, action: "submit", note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"] });
+      return act("task_update", { id: first, action: "submit", note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd) });
     }
+    case "ask":
+      return act("ask", { id: first, questions: flags.question, none: words(flags.none) });
     case "claim":
     case "release":
     case "block":

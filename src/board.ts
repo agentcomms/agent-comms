@@ -52,6 +52,7 @@ type TaskRow = {
   summary: string;
   link_standing: string;
   scale: string;
+  questions: string;
   closed_as: string;
   closed_by: string | null;
   closed_why: string;
@@ -124,6 +125,10 @@ const UNTIL: Record<string, { words: string; good: Standing[]; never: Standing[]
 const STANDS: Record<Standing, string> = { open: "is still open", failing: "fails its checks", merged: "is merged", closed: "was closed without a merge", invalid: "is marked as invalid", unseen: "cannot be found on GitHub, or the key may not see it" };
 /** How long an agent may write on a task. People read it. */
 const BRIEF = { reason: 240, summary: 400, comment: 500, evidence: 1500 };
+/** Before a goal is planned: how many questions at once, how often, and how long a brief must be to be clear without any. */
+const ASK = { most: 5, rounds: 3, clear: 200 };
+type Questions = { rounds: number; answered: boolean; list: { question: string; choice: string; answer: string }[] };
+const questionsOf = (goal: TaskRow) => (goal.questions ? (JSON.parse(goal.questions) as Questions) : null);
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 /** How much work a goal deserves, as the leader chose it, and how many developers the coordinator may take on for it. */
 const SCALES: Record<string, { developers: number; words: string }> = {
@@ -696,12 +701,14 @@ export class Board {
     this.change(() => this.run("UPDATE vms SET programs_note = ? WHERE name = ?", note.slice(0, 600), name));
   }
   /** The name of a new VM: the one asked for, or the next free one. */
-  nameForVm(wanted: unknown): string {
+  nameForVm(wanted: unknown, seat: string | null = null): string {
     const taken = new Set(this.vms().map((vm) => vm.name));
-    if (wanted === undefined || wanted === "") {
-      let number = 1;
-      while (taken.has(`agent-${number}`)) number++;
-      return `agent-${number}`;
+    if (wanted === undefined || wanted === null || wanted === "") {
+      // Other boards on this PC have VMs too, and this one cannot see their names. So a part of it is random.
+      const about = /^[a-z][a-z0-9-]*/.exec(seat ?? "")?.[0].slice(0, 9).replace(/-+$/, "") || "agent";
+      let name: string;
+      do name = `${about}-${[...randomBytes(5)].map((byte) => "abcdefghijkmnpqrstuvwxyz23456789"[byte % 32]).join("")}`; while (taken.has(name));
+      return name;
     }
     const name = String(wanted);
     if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) throw new BoardError("The name of a VM starts with a small letter and has at most 15 small letters, digits and hyphens.");
@@ -1128,6 +1135,7 @@ export class Board {
   }
   /** Wakes the coordinator when fewer tasks are lined up than it has developers. While one of them stands still, it asks until there is work or a report that there is none. */
   askForWork(): void {
+    if (this.onlyAsking()) return;
     if (!this.get("SELECT 1 FROM projects WHERE closed_at IS NULL UNION SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open'")) return;
     const seats = this.seats().filter((s) => s.vm && s.thread_id && s.duty !== "off" && !s.alert);
     const tasks = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id");
@@ -1631,6 +1639,7 @@ export class Board {
       summary: task.summary,
       body: task.body,
       ...(task.scale ? { scale: task.scale, size: SCALES[task.scale]!.words } : {}),
+      ...(questionsOf(task)?.list.length ? { questions: { answered: questionsOf(task)!.answered, list: questionsOf(task)!.list } } : {}),
       checks: task.checks,
       steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
       attached: this.attached(id),
@@ -1723,7 +1732,7 @@ export class Board {
     actor: Actor,
     input: {
       kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
-      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown; scale?: unknown;
+      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown; scale?: unknown; /** Whether the coordinator asks the leader before it plans a goal. */ ask?: unknown;
     },
   ) {
     this.lead(actor);
@@ -1737,6 +1746,7 @@ export class Board {
       const depends = kind === "goal" ? [] : [...new Set(list(input.depends_on, "depends_on").map((id) => this.task(ref(id, "T")).id))];
       const goalId = kind === "goal" ? null : this.goalFor(input.goal);
       const projectId = kind === "task" && input.goal ? null : this.projectFor(input.project);
+      if (kind === "task" && actor.role !== "leader" && goalId) this.mustBeAnswered(goalId);
       if (kind === "task" && actor.role !== "leader" && input.anyway !== true) {
         const before = this.endedLike(title, paths, goalId ? this.task(goalId).project_id : projectId);
         if (before.length) throw new BoardError(`This looks like work that was closed before. ${before.join(" ")} Read that first. If yours is something else, or that changed, add --anyway.`);
@@ -1757,7 +1767,7 @@ export class Board {
         projectId,
         about,
       )!;
-      this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream"), scale: kind === "goal" ? scale(input.scale) : "" });
+      this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream"), scale: kind === "goal" ? scale(input.scale) : "", questions: kind === "goal" && input.ask === true ? JSON.stringify({ rounds: 0, answered: false, list: [] } satisfies Questions) : "" });
       this.log(actor.name, "task.created", { id: taskRef(id) });
       if (kind === "task") for (const step of this.lines(input.steps, "steps")) this.addStepTo(actor, id, step);
       for (const path of list(input.attach, "attach")) this.attachTo(id, path);
@@ -1765,6 +1775,67 @@ export class Board {
       else if (actor.role === "leader") this.tell(actor, id, `New ${kind} ${taskRef(id)}: ${title}`, []);
       return this.showTask(id);
     });
+  }
+
+  private mustBeAnswered(id: number): void {
+    const asked = questionsOf(this.task(id));
+    if (!asked || asked.answered) return;
+    if (asked.rounds) throw new BoardError(`The leader has not answered your questions about ${taskRef(id)} yet. End your turn: the board wakes you with the answers.`);
+    throw new BoardError(`Ask the leader first what the brief of ${taskRef(id)} leaves open: ask ${taskRef(id)} --question "What? | what you would choose" - at most ${ASK.most}, all at once.`);
+  }
+  /** The coordinator asks what a brief leaves open, before anybody starts, each question with what it would choose itself. It may ask again when the answers are not enough. */
+  ask(actor: Actor, input: { id?: unknown; questions?: unknown; none?: unknown }) {
+    this.lead(actor);
+    const id = ref(input.id, "T");
+    return this.change(() => {
+      const goal = this.task(id);
+      const asked = questionsOf(goal);
+      if (goal.kind !== "goal" || goal.status !== "open") throw new BoardError("Questions are about an open goal.");
+      if (!asked) throw new BoardError(`The leader wants no questions about ${taskRef(id)}. Choose what a good maker would.`);
+      if (asked.rounds && !asked.answered) throw new BoardError("The leader has not answered yet. End your turn: the board wakes you with the answers.");
+      if (asked.rounds >= ASK.rounds || this.get("SELECT 1 FROM tasks WHERE goal_id = ?", id)) throw new BoardError("The time for questions is over. Choose the rest yourself, as a good maker would.");
+      const none = optional(input.none, "none");
+      if (none) {
+        brief(actor, none, BRIEF.reason);
+        if (!asked.rounds && goal.body.trim().length < ASK.clear) throw new BoardError("This brief is too short to be clear. Think of what the leader could mean by it in different ways, and ask that.");
+        this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true }) });
+        this.log(actor.name, "goal.clear", { id: taskRef(id), note: none });
+        return this.showTask(id);
+      }
+      const questions = this.lines(input.questions, "question").map((line) => {
+        const [question = "", ...rest] = line.split("|").map((part) => part.trim());
+        const choice = rest.join(" | ");
+        if (!question || !choice) throw new BoardError(`Give what you would choose with each question: --question "How long is a race? | three laps, about two minutes".`);
+        return { question, choice, answer: "" };
+      });
+      if (!questions.length || questions.length > ASK.most) throw new BoardError(`Ask 1 to ${ASK.most} questions: those whose answer changes most what you make.`);
+      this.set(id, goal.status, { questions: JSON.stringify({ rounds: asked.rounds + 1, answered: false, list: questions } satisfies Questions) });
+      this.log(actor.name, "goal.asked", { id: taskRef(id) });
+      this.tell(actor, id, `Before I plan ${taskRef(id)}:\n\n${questions.map((q, n) => `${n + 1}. ${q.question} I would choose: ${q.choice}`).join("\n")}\n\nAnswer them in the goal. Nobody starts before that.`, ["leader"]);
+      return this.showTask(id);
+    });
+  }
+  /** The answers of the leader become a part of the brief, so everybody who reads the goal has them. An empty one means: as you suggest. */
+  answer(actor: Actor, input: { id?: unknown; answers?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const id = ref(input.id, "T");
+      const asked = questionsOf(this.task(id));
+      if (!asked?.rounds || asked.answered) throw new BoardError("There is nothing to answer.");
+      const answers = Array.isArray(input.answers) ? input.answers.map((one) => String(one ?? "").trim().slice(0, 1000)) : [];
+      const list = asked.list.map((q, n) => ({ ...q, answer: answers[n] || q.choice }));
+      const words = list.map((q) => `- ${q.question} ${q.answer}`).join("\n");
+      const goal = this.task(id);
+      this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered:\n${words}` });
+      this.log(actor.name, "goal.answered", { id: taskRef(id) });
+      this.tell(actor, id, `My answers about ${taskRef(id)}:\n${words}\n\nThey stand in the goal now. If you know enough, plan it. If too much is still open, ask once more.`, this.top());
+      return this.showTask(id);
+    });
+  }
+  /** Whether every open goal still waits for answers, so there is nothing to plan. */
+  private onlyAsking(): boolean {
+    const goals = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'").map(questionsOf);
+    return goals.length > 0 && goals.every((asked) => asked && asked.rounds > 0 && !asked.answered);
   }
 
   /** Changes what a task says. Moving it on is `update`. */
@@ -2073,7 +2144,7 @@ export class Board {
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
   update(
     actor: Actor,
-    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown },
+    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown; odd?: unknown },
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
@@ -2152,16 +2223,20 @@ export class Board {
           const repo = this.target(task)?.repo;
           if (repo && actor.role === "dev" && !input.no_code && !(branch && input.pushed === true))
             throw new BoardError(`The work must be on GitHub first. Run in your clone: push ${name}. That sends your branch to ${repo}, which you may always do. Then hand in with --branch NAME. If this task changes no code, add --no-code.`);
+          // An author explains away what looks wrong. So somebody else gets to hear of it.
+          const odd = optional(input.odd, "odd");
+          brief(actor, odd, BRIEF.comment);
+          if (repo && actor.role === "dev" && !input.no_code && !odd) throw new BoardError("Say what looked odd to you, what you left as it is and why, and what you did not try, also when you think it is fine: --odd \"...\". The reviewer decides about it. Only if there was really nothing: --odd nothing.");
           const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
-          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: note, reviewer: null, ...FREE });
+          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: odd ? `${note}\n\nOdd, or not tried: ${odd}` : note, reviewer: null, ...FREE });
           // One member checks it and merges it. The coordinator only does that when there is nobody for it.
           const reviewers = this.prFor(actor.name).filter((n) => n !== actor.name && this.seat(n).duty === "on");
           const code = !input.no_code && !!branch;
           const next = !reviewers.length ? "" : code
-            ? `\n\nCheck it as the leader would. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL.${this.target(task)?.upstream ? "" : ` Then merge it, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
+            ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.target(task)?.upstream ? "" : ` Then merge it, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
             : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
-          this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${next}`, reviewers.length ? reviewers : coordinators());
+          this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${odd ? `\n\nOdd, or not tried: ${odd}` : ""}${next}`, reviewers.length ? reviewers : coordinators());
           break;
         }
         case "approve":
@@ -2193,6 +2268,7 @@ export class Board {
           if (actor.role === "dev") throw new BoardError("The reviewer, the coordinator or the leader adds the pull request.");
           const passed = this.passes(actor, task);
           if (task.status !== "approved" && !passed) throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
+          if (passed && !note) throw new BoardError("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
           const link = webLink(text(input.link, "link"));
           this.set(id, "approved", { link, link_standing: "", ...(passed ? { reviewer: actor.name } : {}) });
           // When the reviewer merges it next, that is the news.

@@ -51,6 +51,7 @@ function shared(board: Board, { cli, agents, keeper, machines }: ServerOptions, 
     finished: (_, input) => board.finished(input),
     task_create: (actor, input) => board.createTask(actor, input),
     task_update: (actor, input) => board.update(actor, input),
+    ask: (actor, input) => board.ask(actor, input),
     task_edit: (actor, input) => board.editTask(actor, input),
     task_log: (_, input) => board.taskLog(input),
     task_mentions: (_, input) => board.mentions(input),
@@ -170,6 +171,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     role_copy: (actor, input) => board.copyRole(actor, input),
     role_edit: (actor, input) => board.editRole(actor, input),
     role_delete: (actor, input) => board.deleteRole(actor, input),
+    answer: (actor, input) => board.answer(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
     seat_rename(actor, input) {
       const { name, to } = board.newName(actor, input);
