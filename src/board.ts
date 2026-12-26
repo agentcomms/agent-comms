@@ -1256,11 +1256,13 @@ export class Board {
       return this.store(actor, `dm:${["leader", actor.name].sort().join("+")}`, `${input.as === "complete" ? "The work is complete" : "Everything is blocked"}: ${why}${looked ? `\n\nLooked for other work: ${looked}` : ""}`, ["leader"]);
     });
   }
-  /** What the leader wants, in the words of the leader: how each project starts, and the open goals. */
+  /** What the leader still wants, in the words of the leader: the open goals. Without one, the projects that never had a goal. */
   private aims(): string[] {
-    const first = (about: string) => { const start = about.trim().split(/\n\s*\n/)[0]!; return start.length > 600 ? `${start.slice(0, 600)}...` : start; };
-    return [...this.projects().filter((p) => !p.closed && p.about.trim()).map((p) => `${p.name}: ${first(p.about)}`),
-      ...this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id").map((t) => `Goal ${taskRef(t.id)}: ${t.title}${t.scale ? `\n${SCALES[t.scale]!.words}` : ""}`)];
+    const short = (words: string) => { const start = words.trim().split(/\n\s*\n/)[0]!; return start.length > 600 ? `${start.slice(0, 600)}...` : start; };
+    const goals = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id");
+    if (goals.length) return goals.map((t) => `Goal ${taskRef(t.id)} ${t.title}: ${short(t.body)}${t.scale ? `\n${SCALES[t.scale]!.words}` : ""}`);
+    // One whose goals are all done is finished, also when nobody archived it.
+    return this.all<ProjectRow>("SELECT * FROM projects WHERE closed_at IS NULL AND trim(about) <> '' AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL) ORDER BY id").map((p) => `${p.name}: ${short(p.about)}`);
   }
   /** The developers of a coordinator that have nothing to do, and get none of the tasks that wait for anybody. */
   private standingStill(name: string): string[] {
@@ -1334,7 +1336,8 @@ export class Board {
   /** Wakes the coordinator when fewer tasks are lined up than it has developers. After its report, or when it does not react, the board waits for something to change instead of asking again. */
   askForWork(): void {
     if (this.onlyAsking()) return;
-    if (!this.get("SELECT 1 FROM projects WHERE closed_at IS NULL UNION SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open'")) return;
+    // Nothing is wanted any more: every goal is reached, or waits for the leader to look at it.
+    if (!this.get("SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' UNION SELECT 1 FROM projects WHERE closed_at IS NULL AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL)")) return;
     const seats = this.seats().filter((s) => s.vm && s.thread_id && s.duty !== "off" && !s.alert);
     const tasks = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id");
     const ready = tasks.filter((t) => t.status === "open" && !this.obstacles(t).length);

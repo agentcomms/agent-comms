@@ -1775,3 +1775,22 @@ test("the leader sees why a member does nothing", () => {
   board.update({ name: "dev-a", role: "dev" }, { id: "T-1", action: "submit", note: "ok" });
   assert.match(why("dev-a")!, /cannot start before T-1.* It handed in T-1/);
 });
+
+test("a coordinator is asked for work only for what is still open", () => {
+  const { board, pass } = housed();
+  const lead = { name: "lead", role: "coordinator" as const };
+  const clear = () => { board.inbox(lead); board.inbox(lead); };
+  const asked = () => { pass(1); board.askForWork(); const words = texts(board.inbox(lead).messages).join(); clear(); return words; };
+  board.saveProject(LEADER, { name: "Golf", about: "make a golf game" });
+  board.saveProject(LEADER, { name: "Car", about: "make a car game" });
+  const old = board.createTask(LEADER, { kind: "goal", title: "Golf", body: "make a golf game", project: "Golf" });
+  const goal = board.createTask(LEADER, { kind: "goal", title: "Car", body: "make a car game", project: "Car" });
+  board.update(LEADER, { id: old.id, action: "done" });
+  clear();
+  const words = asked();
+  assert.match(words, /make a car game/);
+  assert.doesNotMatch(words, /golf/i);
+  board.update(LEADER, { id: goal.id, action: "done" });
+  clear();
+  assert.equal(asked(), "", "everything is finished");
+});
