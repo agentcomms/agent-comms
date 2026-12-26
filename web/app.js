@@ -1834,7 +1834,12 @@ function outputRow(row, seat = null, atIt = false) {
       ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thoughts" })]), el("span", { className: "cut", textContent: [some(updates, "update"), some(ran, "command")].filter(Boolean).join(", ") }));
     const inside = el("div", { className: "steps-in" });
     // What it does shows while it works, unless the reader folded it. When it is done, it is drawn only for who opens it.
-    if (!atIt) return el("details", { id: `o-${row.id}`, className: "thinking", ontoggle: () => { if (!inside.firstChild) inside.append(...row.steps.map((step) => stepRow(step, `o-${row.id}-${step.id}`))); } }, summary, inside);
+    if (!atIt) {
+      const fill = () => { if (!inside.firstChild) inside.append(...row.steps.map((step) => stepRow(step, `o-${row.id}-${step.id}`))); };
+      // One that is open already must not be empty for a moment.
+      if ($(`o-${row.id}`)?.open) fill();
+      return el("details", { id: `o-${row.id}`, className: "thinking", ontoggle: fill }, summary, inside);
+    }
     const early = row.steps.slice(0, -STEPS);
     inside.append(...[early.length ? el("details", { id: `o-${row.id}-early` }, el("summary", {}, `${early.length} earlier step${early.length === 1 ? "" : "s"}`), el("div", { className: "steps-in" }, ...steps(early))) : null, ...steps(row.steps.slice(-STEPS))].filter(Boolean));
     // Its own id, so that the page does not keep it open when the agent is done.
@@ -1908,8 +1913,11 @@ function agentPage(seat) {
   let shown = false;
   keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
+  const rows = spoken([...live.rows.values()], working);
+  // What it works on now. A message from the board can come in meanwhile, and stands below it.
+  const going = working && !["you", "board", "note"].includes(rows.at(-1)?.kind) ? rows.at(-1) : null;
   const talk = [
-    ...spoken([...live.rows.values()], working).map((row) => (["board", "note"].includes(row.kind) ? [row.at, null, null, null, { id: `o-${row.id}`, at: row.at, text: row.text.replace("[agent-comms board] ", ""), nudge: row.kind === "board", about: row.about }]
+    ...rows.map((row) => (["board", "note"].includes(row.kind) ? [row.at, null, null, null, { id: `o-${row.id}`, at: row.at, text: row.text.replace("[agent-comms board] ", ""), nudge: row.kind === "board", about: row.about }]
       : [row.at, (busy, atIt) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy, atIt) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan", "compacted"].includes(row.kind) ? row : null])),
     ...chat.history.map((m) => (m.from === "board" ? [+new Date(m.at), null, null, null, { id: `s-${m.id}`, message: m.id, at: m.at, text: m.text }]
       : [+new Date(m.at), () => kept(m.id, m, () => said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))), null, m.from === seat.name ? m : null])),
@@ -1927,10 +1935,10 @@ function agentPage(seat) {
     else if (all.at(-1)?.parts) all.at(-1).parts.push({ own, draw });
     else all.push({ at, parts: [{ own, draw }] });
     return all;
-  }, []).map(({ at, draw, parts, system }, i, all) => {
+  }, []).map(({ at, draw, parts, system }) => {
     if (system) return systemFold(system);
     if (!parts) return draw();
-    const busy = working && i === all.length - 1 ? seat : null;
+    const busy = going && parts.some(({ own }) => own === going) ? seat : null;
     shown ||= Boolean(busy);
     const words = ({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text;
     const last = parts.findLast(words);

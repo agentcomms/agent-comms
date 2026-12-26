@@ -1233,8 +1233,8 @@ export class Board {
     const tasks = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id");
     const ready = tasks.filter((t) => t.status === "open" && !this.obstacles(t).length);
     for (const { name } of seats.filter((s) => s.role === "coordinator" && !this.waiting(s.name))) {
-      // It may be planning right now.
-      if (this.now() - (this.seat(name).last_seen ?? 0) < 30_000) continue;
+      // It may be planning right now. Thinking about a plan can take minutes.
+      if (this.now() - (this.seat(name).last_seen ?? 0) < (this.turnOpen(name) ? 10 * 60_000 : 30_000)) continue;
       const team = seats.filter((s) => s.role === "dev" && this.bosses(s.name).includes(name)).map((s) => s.name);
       const lined = ready.filter((t) => !t.assignee || team.includes(t.assignee));
       if (!team.length || lined.length >= team.length) continue;
