@@ -2156,7 +2156,7 @@ export class Board {
       const id = ref(input.id, "T");
       const task = this.canPrepare(actor, id);
       // The board knows by itself when a task is done, and nobody has to mark it.
-      const known = link || how ? undefined : (JSON.parse(task.depends_on) as number[]).map(taskRef).find((t) => new RegExp(`\\b${t}\\b`).test(title));
+      const known = link ? undefined : (JSON.parse(task.depends_on) as number[]).map(taskRef).find((t) => new RegExp(`\\b${t}\\b`).test(title));
       if (known) throw new BoardError(`${taskRef(id)} waits for ${known} already, and starts by itself when that is done.`);
       const need = `N-${this.get<{ id: number }>("INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how, link, until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         id, title, actor.name, this.now(), how ? actor.name : null, how ? this.now() : null, how ?? "", link, until)!.id}`;
