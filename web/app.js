@@ -500,7 +500,7 @@ function showPeek(link) {
     el("button", { className: "link", textContent: `${you(m.from)}, ${time(m.at)}`, title: "Show it in its chat", onclick: () => { hidePeek(); showMention({ id: m.id })(); } }),
     el("p", { className: "cut-5", textContent: short(m.text, 380) })) : el("div", { className: "peek", "data-task": t.id },
     el("button", { className: "link", textContent: t.title, title: `Open ${t.id}`, onclick: () => { hidePeek(); showTask(t.id); } }),
-    el("p", { className: "muted", textContent: [t.id, statusName(t), who ? `assigned to ${who}` : "nobody assigned", t.project?.name].filter(Boolean).join(", ") }),
+    el("p", { className: "muted", textContent: [t.id, statusName(t), checks(t) ? `made by ${who}, now with ${checks(t).names.map(you).join(" or ")}` : who ? `assigned to ${who}` : "nobody assigned", t.project?.name].filter(Boolean).join(", ") }),
     why?.why ? el("p", { className: "cut-3" }, el("strong", { textContent: `${you(why.by)}: ` }), named(why.why)) : null,
     el("p", { className: "cut-3", textContent: short(t.summary || t.body, 400) }));
   // Outside an open dialog nothing can be clicked.
@@ -828,7 +828,19 @@ function tasksMain() {
       : empty(person ? person === "nobody" ? "Every task here is assigned" : `No tasks of ${person} here` : "No tasks here yet", person ? "" : state.seats.length ? "Set a goal, and the coordinator splits it into tasks." : "Add your coordinator in Chat first. Then set a goal, and it splits it into tasks."),
   ];
 }
+/** Who has handed-in work now: the reviewers of the nearest team that has one, or the coordinator. The task stays with whoever made it, because it goes back to them if something is wrong. */
+function checks(t) {
+  if (t.kind !== "task" || !["submitted", "approved"].includes(t.status)) return null;
+  if (t.status === "approved" && t.reviewer) return { names: [t.reviewer], does: "Merges it" };
+  const seat = (name) => state.seats.find((s) => s.name === name);
+  const reviews = state.seats.filter((s) => s.role === "pr" && s.name !== t.owner);
+  let near = [];
+  for (let boss = seat(t.owner)?.reports_to; boss && !near.length; boss = seat(boss)?.reports_to) near = reviews.filter((s) => s.reports_to === boss);
+  const names = (near.length ? near : reviews).map((s) => s.name);
+  return { names: names.length ? names : [state.seats.find((s) => s.role === "coordinator")?.name ?? "leader"], does: t.status === "approved" ? "Merges it" : "Reviews it" };
+}
 function card(t) {
+  const now = checks(t);
   const who = t.owner ?? t.assignee;
   const ticked = t.steps.filter((s) => s.done).length;
   return el("button", { className: "card", onclick: () => showTask(t.id) },
@@ -840,7 +852,8 @@ function card(t) {
     waitsFor(t).length ? el("span", { className: "tag plain", textContent: "Waiting" }) : null,
     waitsFor(t).length ? el("span", { className: "why", textContent: `For ${waitsFor(t).map((one) => taskOf(one)?.title ?? one).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
-    el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${who ?? "nobody assigned"}`),
+    now ? el("span", { className: "row" }, avatar(now.names[0]), `${now.names.map(you).join(" or ")} ${now.does.toLowerCase()}`) : null,
+    el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${now ? "made by " : ""}${who ?? "nobody assigned"}`),
     t.project && !projectOf(board.filter) && state.projects.length > 1 ? el("span", { className: "muted", textContent: t.project.name }) : null);
 }
 
@@ -893,7 +906,7 @@ function finished() {
 function flow() {
   const rows = state.tasks.filter((t) => t.kind === "task" && t.branch && t.status !== "cancelled");
   const turn = (t) => {
-    const pr = state.seats.find((s) => s.role === "pr")?.name ?? "the coordinator";
+    const pr = checks(t)?.names.map(you).join(" or ") ?? "the reviewer";
     return { open: "Waits for someone to take it", claimed: `${t.owner} works on it`, blocked: `${t.owner} is blocked`, submitted: `${pr} reviews it`, approved: `${pr} opens the pull request`, pr: `${pr} merges it`, done: "Merged" }[t.status === "blocked" ? "blocked" : column(t)] + (t.blocked && t.status !== "blocked" ? ", blocked" : "");
   };
   return [heading("Branches and PRs", "Each branch, where it goes, and whose move it is"),
@@ -1047,7 +1060,7 @@ function untilPick() {
 /** Who has the task and whether they started, and a way to give it to someone else. */
 function assigneePart(t, people, move) {
   const who = t.owner ?? t.assignee;
-  const does = closed(t) ? "Had this task" : !t.owner ? "Has not started yet" : { claimed: "Works on it", blocked: "Started, and stopped for now", submitted: "Handed it in", approved: "Handed it in, and it is approved" }[t.status] ?? "";
+  const does = closed(t) ? "Had this task" : !t.owner ? "Has not started yet" : { claimed: "Works on it", blocked: "Started, and stopped for now", submitted: "Handed it in. It comes back here if something is wrong", approved: "Handed it in, and it is approved" }[t.status] ?? "";
   const choice = select("t-to", [who ?? "nobody", ...["nobody", ...people].filter((name) => name !== (who ?? "nobody"))], { nobody: "Nobody" }, who ?? "nobody");
   choice.setAttribute("aria-label", "Assign to");
   const give = move("assign", "Assign", true, () => ({ to: choice.value }));
@@ -1058,7 +1071,10 @@ function assigneePart(t, people, move) {
   };
   give.hidden = choice.value === (who ?? "nobody");
   choice.onchange = () => { give.hidden = choice.value === (who ?? "nobody"); };
-  return el("section", {}, el("h2", { textContent: "Assigned to" }),
+  const now = checks(t);
+  return el("section", {}, now ? el("h2", { textContent: "Now with" }) : null,
+    ...(now?.names ?? []).map((name) => el("div", { className: "assignee" }, avatar(name), el("div", {}, el("strong", { textContent: you(name) }), el("p", { className: "muted", textContent: now.does })))),
+    el("h2", { textContent: now ? "Made by" : "Assigned to" }),
     el("div", { className: "assignee" }, who ? avatar(who) : null, el("div", {}, el("strong", { textContent: who ?? "Nobody" }), who ? el("p", { className: "muted", textContent: does }) : null)),
     ["open", "claimed", "blocked"].includes(t.status) && people.length ? el("div", { className: "row nowrap" }, choice, give) : null);
 }
