@@ -28,6 +28,7 @@ test("the board makes and deletes VMs through any host", async () => {
       return { address: `10.87.0.${number}`, hostKey: "ssh-ed25519 BBBB" };
     },
     change: note("change"), start: note("start"), stop: note("stop"), delete: note("delete"),
+    viewer: { system: "linux", cards: async () => [], add: async () => ({ address: "", hostKey: "" }) },
   };
   const board = new Board(openDatabase(":memory:"));
   const vms = machines(board, host);

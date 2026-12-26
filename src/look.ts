@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -102,9 +102,52 @@ function chromium(): Chromium {
   }
 }
 
+/** The version on the 3D machine. Its browser server refuses every other one. */
+export const PLAYWRIGHT = "1.66.1";
+/** Playwright of exactly that version, without a browser: the one of this VM, or else one that is put next to the login of the board, once. */
+export function sameAsThere(root = join(homedir(), ".agent-comms"), usual = () => execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim()): Chromium {
+  const from = (folder: string): Chromium | null => {
+    try {
+      const load = createRequire(join(folder, "x"));
+      return (load("playwright-core/package.json") as { version: string }).version === PLAYWRIGHT ? (load("playwright-core") as { chromium: Chromium }).chromium : null;
+    } catch {
+      return null;
+    }
+  };
+  const own = join(root, `pw-${PLAYWRIGHT}`);
+  const found = from(own) ?? from(join(usual(), "playwright"));
+  if (found) return found;
+  // Under another name first, so one that is only half there is never used.
+  mkdirSync(root, { recursive: true });
+  const fresh = mkdtempSync(join(root, "pw-new-"));
+  try {
+    execFileSync("npm", ["install", "--silent", "--no-audit", "--no-fund", "--prefix", fresh, `playwright-core@${PLAYWRIGHT}`], { stdio: "pipe" });
+    // Another look may have been faster.
+    try { renameSync(fresh, own); } catch (error) { if (!from(own)) throw error; }
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+  return from(own)!;
+}
+
 /** The browser of the 3D machine, through the board. src/viewer.ts knows the same number. */
 const VIEWER = "127.0.0.1:47601";
 const viewerThere = () => fetch(`http://${VIEWER}/`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
+/** Edge on a Windows machine. On a Linux one Chromium, which without a screen finds the graphics card only in this way. */
+const FAR = [
+  { channel: "msedge", args: ["--ignore-gpu-blocklist"] },
+  { channel: "chromium", args: ["--ignore-gpu-blocklist", "--use-angle=gl-egl"] },
+];
+export async function openFar(chromium: Chromium): Promise<Browser> {
+  for (const [i, options] of FAR.entries()) {
+    try {
+      return await chromium.connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 30_000, headers: { "x-playwright-launch-options": JSON.stringify({ ...options, headless: true }) } });
+    } catch (error) {
+      if (i === FAR.length - 1 || !/msedge.* is not found/.test((error as Error).message)) throw error;
+    }
+  }
+  throw new Error("There is no browser on the 3D machine.");
+}
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
 /** The other machine cannot open a file from here, so it gets the folder of the page, or the whole repository, as a site. */
 export async function serve(file: string): Promise<{ url: string; close(): void }> {
@@ -161,7 +204,7 @@ async function look(): Promise<void> {
   if (far && !(await viewerThere())) throw new Error("There is no machine with a graphics card now. Look without --3d.");
   const site = far && existsSync(place) ? await serve(place) : null;
   const browser = far
-    ? await chromium().connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 30_000, headers: { "x-playwright-launch-options": JSON.stringify({ channel: "msedge", headless: true, args: ["--ignore-gpu-blocklist"] }) } })
+    ? await openFar(sameAsThere())
     : await chromium().launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   try {
     const page = await browser.newPage({ viewport: { width, height } });
