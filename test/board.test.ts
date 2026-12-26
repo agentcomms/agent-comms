@@ -899,6 +899,7 @@ test("one agent writes the script of a setup, and the board runs the same one in
   const home = vms.find((vm) => board.memberIn(vm) === author.name)!;
   assert.equal(texts(board.inbox(author).messages).filter((t) => t.includes("Install graph.")).length, 1);
   assert.throws(() => board.writeSetup(Object.values(people).find((p) => p !== author)!, { id, script: "x" }), /does not wait/);
+  assert.throws(() => board.writeSetup(author, { id, script: "curl https://x/releases/latest" }), /Write the version itself/);
   board.writeSetup(author, { id, script: "install graph" });
   // Its own VM goes first, and the others wait for it.
   const [first, ...more] = start();

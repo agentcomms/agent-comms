@@ -1352,6 +1352,8 @@ export class Board {
         this.setupProblem(setup, `${actor.name}: ${failed}`, true);
         return { id: `U-${setup.id}`, next: "The leader sees why. Go on with something else." };
       }
+      const moving = /\S*(?:releases\/latest|@latest\b|:latest\b)\S*/.exec(script);
+      if (moving) throw new BoardError(`"${moving[0].slice(0, 80)}" gives another version next month, and then the VMs differ. Write the version itself in the script, also when the leader asked for the newest: look up now which one that is.`);
       if (script === setup.script) throw new BoardError("That is the same script as before, and it failed.");
       this.run("UPDATE setups SET script = ?, version = version + 1, asked_at = 0, problem = '' WHERE id = ?", script, setup.id);
       this.log(actor.name, "setup.written", { id: `U-${setup.id}`, title: setup.name });
@@ -1385,7 +1387,7 @@ export class Board {
           `---\n${setup.text}\n---`,
           ...(setup.script ? [`This is the script now:\n\n\`\`\`bash\n${setup.script}\n\`\`\``] : []),
           ...(setup.problem ? [`What went wrong: ${setup.problem}`] : []),
-          "It runs as you do, with sudo where it needs that, and with nobody to answer it. It names the exact version of what it downloads and checks the checksum. Run it twice: the second time it must work too, also in a VM where somebody set it up in another way before. It stops at the first error, ends with a check that the tool really works, and prints as its last line what is there now, such as \"graph 2.1.0\".",
+          "It runs as you do, with sudo where it needs that, and with nobody to answer it. It names the exact version of what it downloads, never \"latest\", and checks the checksum. Keep it short. Run it twice: the second time it must work too, also in a VM where somebody set it up in another way before. It stops at the first error, ends with a check that the tool really works, and prints as its last line only the name and version of the tool.",
           "Do not change ~/src/AGENTS.md: the board writes it. The board starts the programs of the agents again afterwards.",
           `Try it in your VM, then: setup ${id} --script FILE. If it cannot work, or only the leader can know something: setup ${id} --failed "why, or the question and what you would choose".`,
         ].join("\n\n"), [seat.name]);
