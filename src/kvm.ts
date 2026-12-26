@@ -180,7 +180,8 @@ export function cardProblem(message: string, card: string, group: string, user: 
 }
 /**
  * Starts a tiny VM without a disk on the card, for a moment. Only that shows whether it works: libvirt says that it can
- * do this also when the packages are missing, and it gives QEMU a card of which the owner is somebody else.
+ * do this also when the packages are missing, and it usually opens the card
+ * for QEMU, so the groups of its user say nothing.
  */
 async function tryCard(name: string, card: string): Promise<void> {
   try {
