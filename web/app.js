@@ -363,7 +363,7 @@ function latest(thinking, writes = null) {
   const runs = tool ? describe(tool.title) : null;
   const line = named(short((said || thought).replace(/[`*#>]/g, ""), 300));
   // Selecting a part of it is not a click.
-  const unfold = (event) => { if (getSelection().isCollapsed) { const fold = event.currentTarget.parentElement.querySelector(".thinking"); fold.open = !fold.open; } };
+  const unfold = (event) => { if (getSelection().isCollapsed) { const fold = [...event.currentTarget.parentElement.querySelectorAll(".bubble > .thinking")].at(-1); live.folded = fold.open; fold.open = !fold.open; } };
   return [!line ? null : el("p", { className: "latest cut", title: "Show all of it", textContent: line, onclick: unfold }),
     !runs ? null : el("p", { className: "doing runs", onclick: unfold }, mark("\u{1F527}", over ? "Its last command" : "Running", !over), el("span", { className: "words", textContent: runs.words }), runs.command ? el("code", { className: "cut", textContent: runs.command.replace(/\s+/g, " ").slice(0, 200), title: runs.command.slice(0, 1000) }) : null,
       over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })))];
@@ -1761,8 +1761,24 @@ async function loadAgent() {
   }
   live.agent = agent;
 }
-/** `seat` is given for the row that its agent works on right now. */
-function outputRow(row, seat = null) {
+/** One line of what an agent did: an update, what it thought, or what it ran. A click shows the rest. */
+function stepRow(step, id) {
+  if (step.ran) {
+    const { words, command } = describe(step.ran.title);
+    const { status, text } = step.ran;
+    return el("details", { id, className: "step" }, el("summary", {}, mark("\u{1F527}"), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
+      status === "completed" ? null : status === "failed" && text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
+        : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))),
+      el("pre", { className: "box", textContent: [command, text === "client interrupt" ? "It was stopped before it was done." : text].filter(Boolean).join("\n\n") || "No output" }));
+  }
+  const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
+  if (step.text !== null) return step.thoughts ? el("details", { id }, el("summary", {}, formatted(step.text, links)), thoughts()) : formatted(step.text, links);
+  return el("details", { id, className: "step" }, el("summary", {}, mark(BRAIN), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
+}
+/** So many steps show while an agent works. The earlier ones fold away, so the message does not grow for ever. */
+const STEPS = 8;
+/** `seat` is given for the row that its agent works on right now, and `atIt` for all rows of that message. */
+function outputRow(row, seat = null, atIt = false) {
   if (row.kind === "tool") {
     const { words, command } = describe(row.title);
     // Only what is not simply finished gets a mark.
@@ -1776,13 +1792,22 @@ function outputRow(row, seat = null) {
       el("pre", { className: "box", "data-scroll": `result-${row.id}`, textContent: row.text === "client interrupt" ? "It was stopped before it was done." : row.text || "No output" }));
   }
   if (row.kind === "thinking") {
-    const thoughts = ({ thoughts: text }) => { const node = formatted(text, links); node.classList.add("thoughts"); return node; };
-    const updates = row.steps.filter((step) => step.text !== null);
-    // The first thoughts take the place of an empty fold, open or not.
-    return el("details", { id: `o-${row.id}`, className: "thinking", open: Boolean(seat && $("o-work")?.open) },
-      el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thoughts" })]), el("span", { className: "cut", textContent: updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "" })),
-      el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => kept(`step-${step.id}`, step, () => (step.text !== null && !step.thoughts ? formatted(step.text, links)
-        : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step))))) : [thoughts(row.steps[0])])));
+    const updates = row.steps.filter((step) => step.text !== null).length;
+    const ran = row.steps.filter((step) => step.ran).length;
+    const some = (n, word) => (n ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
+    const steps = (list) => list.map((step) => {
+      const draw = () => stepRow(step, `o-${row.id}-${step.id}`);
+      // The newest one still changes, and stays open meanwhile when somebody reads it.
+      return step === row.steps.at(-1) ? draw() : kept(`step-${step.id}`, step, draw);
+    });
+    const summary = el("summary", { onclick: ({ currentTarget }) => { if (seat) live.folded = currentTarget.parentElement.open; } },
+      ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thoughts" })]), el("span", { className: "cut", textContent: [some(updates, "update"), some(ran, "command")].filter(Boolean).join(", ") }));
+    const inside = el("div", { className: "steps-in" });
+    // What it does shows while it works, unless the reader folded it. When it is done, it is drawn only for who opens it.
+    if (!atIt) return el("details", { id: `o-${row.id}`, className: "thinking", ontoggle: () => { if (!inside.firstChild) inside.append(...row.steps.map((step) => stepRow(step, `o-${row.id}-${step.id}`))); } }, summary, inside);
+    const early = row.steps.slice(0, -STEPS);
+    inside.append(...[early.length ? el("details", { id: `o-${row.id}-early` }, el("summary", {}, `${early.length} earlier step${early.length === 1 ? "" : "s"}`), el("div", { className: "steps-in" }, ...steps(early))) : null, ...steps(row.steps.slice(-STEPS))].filter(Boolean));
+    return el("details", { id: `o-${row.id}`, className: "thinking", open: !live.folded }, summary, inside);
   }
   if (row.kind === "compacted") return el("details", { id: `o-${row.id}`, className: "thinking" },
     el("summary", {}, mark(STATUSES.Compacting[0]), el("span", { className: "at-work", textContent: row.worked ? "Compacted" : "Could not compact" })),
@@ -1848,7 +1873,7 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row) => (["board", "note"].includes(row.kind) ? [row.at, null, null, null, { id: `o-${row.id}`, at: row.at, text: row.text.replace("[agent-comms board] ", ""), nudge: row.kind === "board", about: row.about }]
-      : [row.at, (busy) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan", "compacted"].includes(row.kind) ? row : null])),
+      : [row.at, (busy, atIt) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy, atIt) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan", "compacted"].includes(row.kind) ? row : null])),
     ...chat.history.map((m) => (m.from === "board" ? [+new Date(m.at), null, null, null, { id: `s-${m.id}`, message: m.id, at: m.at, text: m.text }]
       : [+new Date(m.at), () => kept(m.id, m, () => said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))), null, m.from === seat.name ? m : null])),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own, sent, system]) => {
@@ -1877,7 +1902,7 @@ function agentPage(seat) {
     const thinking = parts.findLast((part) => part.own.kind === "thinking");
     const newest = parts.at(-1);
     const bubble = () => said(seat.name, { rows: parts.filter((part) => part.own.kind !== "sent").map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
-      const node = part.draw(part === thinking ? busy : null);
+      const node = part.draw(part === thinking ? busy : null, Boolean(busy));
       // One line shows how it starts. The rest shows when Thinking is open, or when the agent is done.
       if (part.own.kind === "agent") for (const name of ["still", "writing"]) node.classList.toggle(name, Boolean(busy));
       return node;

@@ -31,9 +31,9 @@ test("commands are told in plain words", () => {
 test("what comes before an answer is one row with steps", () => {
   const rows = ([["you", "Go"], ["thought", "a"], ["tool", ""], ["thought", "b"], ["agent", "On it"], ["tool", ""], ["agent", "On it"], ["thought", "c"], ["agent", "Done"], ["you", "Again"], ["agent", "Half"], ["tool", ""], ["agent", "Half"]] as const)
     .map(([kind, text], id) => ({ id, kind, text }));
-  const steps = (r: { steps?: { text: string | null; thoughts: string }[] }) => r.steps?.map((s) => [s.text, s.thoughts]);
-  assert.deepEqual(spoken(rows.reverse()).map((r: { kind: string; text: string; steps?: { text: string | null; thoughts: string }[] }) => [r.kind, steps(r) ?? r.text]), [
-    ["you", "Go"], ["thinking", [["On it", "a\n\nb"], [null, "c"]]], ["agent", "Done"], ["you", "Again"], ["thinking", [["Half", ""]]], ["agent", "Half"],
+  const steps = (r: { steps?: { text: string | null; thoughts: string; ran?: object }[] }) => r.steps?.map((s) => (s.ran ? "ran" : [s.text, s.thoughts]));
+  assert.deepEqual(spoken(rows.reverse()).map((r: { kind: string; text: string; steps?: { text: string | null; thoughts: string; ran?: object }[] }) => [r.kind, steps(r) ?? r.text]), [
+    ["you", "Go"], ["thinking", [[null, "a"], "ran", ["On it", "b"], "ran", [null, "c"]]], ["agent", "Done"], ["you", "Again"], ["thinking", [["Half", ""], "ran"]], ["agent", "Half"],
   ]);
 });
 

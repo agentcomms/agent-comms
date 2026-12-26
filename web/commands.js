@@ -63,7 +63,7 @@ export function describe(title) {
 export const COMPACTS = /^(Compacting|Compacted|Compaction|Context compact)/;
 /**
  * What an agent says, without what it runs. All that comes before an answer is one row of kind "thinking".
- * Its steps are the updates it gave on the way, each with the thoughts that led to it.
+ * Its steps are the updates it gave on the way, each with the thoughts that led to it, and what it ran in between.
  */
 export function spoken(all) {
   const rows = [];
@@ -73,13 +73,18 @@ export function spoken(all) {
   const thinking = (row) => {
     if (rows.at(-1)?.kind !== "thinking") rows.push({ kind: "thinking", id: row.id, at: row.at, steps: [] });
     const { steps } = rows.at(-1);
-    if (!steps.length || steps.at(-1).text !== null) steps.push({ id: row.id, text: null, thoughts: "" });
+    if (!steps.length || steps.at(-1).text !== null || steps.at(-1).ran) steps.push({ id: row.id, text: null, thoughts: "" });
     return steps.at(-1);
   };
   sorted.forEach((row, i) => {
     if (row.kind === "tool") {
       // While it happens, the status says so.
       if (COMPACTS.test(row.title ?? "") && ["completed", "failed", "stopped"].includes(row.status)) rows.push({ id: row.id, at: row.at, kind: "compacted", worked: row.status === "completed" });
+      else if (!COMPACTS.test(row.title ?? "")) {
+        const step = thinking(row);
+        if (step.thoughts) rows.at(-1).steps.push({ id: row.id, text: null, thoughts: "", ran: row });
+        else step.ran = row;
+      }
       return;
     }
     if (row.kind === "thought") {

@@ -311,7 +311,11 @@ legend { font-weight: 500; padding: 0 4px; }
 .thinking > summary > .cut { font-size: 13px; }
 .thinking[open] > summary > .cut { display: none; }
 /* Opened, the thinking itself shows the newest part. */
-.thinking[open] ~ .latest { display: none; }
+.thinking[open] ~ .latest, .thinking[open] ~ .runs { display: none; }
+.step > summary { min-width: 0; font-size: 13.5px; }
+.step > summary > .mark { flex: none; } .step > summary > .cut { min-width: 0; } .step > summary > .words { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step > summary > code { flex: 1; padding: 0; background: none; font-size: 12px; } .step > summary > .spinner { align-self: center; }
+.step > .box { margin: 4px 0 8px 17px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* What it says while it still works. The answer gets the normal colour. */
 .still, .still strong { color: var(--muted); }
 .bubble > .doing + * { margin-top: 8px; }
