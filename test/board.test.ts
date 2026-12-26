@@ -1719,3 +1719,19 @@ test("the size of a goal says how many agents the coordinator may take on", () =
   board.editTask(LEADER, { id: goal.id, scale: "normal" });
   assert.equal(board.hire(lead, { name: "dev-b" }), "dev-b");
 });
+
+test("alerts stay in the order they came, read or not", () => {
+  const { board, a, b } = setup();
+  board.post(a, { to: "leader", text: "first" });
+  board.post(b, { to: "leader", text: "second" });
+  board.post(a, { to: "leader", text: "third" });
+  const order = () => board.notifications().map((n) => n.text);
+  assert.deepEqual(order(), ["third", "second", "first"]);
+  board.markRead(board.notifications()[0]!.place);
+  assert.deepEqual(board.notifications().map((n) => n.unread), [false, true, false]);
+  assert.deepEqual(order(), ["third", "second", "first"]);
+  for (let i = 0; i < 45; i++) board.post(a, { to: "leader", text: `later ${i}` });
+  board.markRead(board.notifications()[0]!.place);
+  assert.equal(order().length, 41);
+  assert.equal(order().at(-1), "second", "an old unread one stays");
+});

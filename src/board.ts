@@ -1801,11 +1801,12 @@ export class Board {
       return row ? [{ id: messageRef(row.id), from: row.sender, at: row.created_at, text: row.text.slice(0, 400) }] : [];
     });
   }
-  /** What the leader was told: unread first, then the latest of the rest. */
+  /** The newest first, read or not, so that they keep their places. An unread one stays in the list however old it is. */
   notifications() {
     return this.all<MessageRow & { read_at: number | null }>(
       `SELECT m.*, i.read_at FROM inbox i JOIN messages m ON m.id = i.message_id
-         WHERE i.recipient = 'leader' ORDER BY i.read_at IS NULL DESC, m.id DESC LIMIT 40`,
+         WHERE i.recipient = 'leader' AND (i.read_at IS NULL OR m.id IN (SELECT message_id FROM inbox WHERE recipient = 'leader' ORDER BY message_id DESC LIMIT 40))
+         ORDER BY m.id DESC LIMIT 200`,
     ).map((row) => ({ ...this.showMessage(row), text: row.text.slice(0, 300), place: row.place, unread: row.read_at === null }));
   }
   /** Every conversation. `unread` counts what the leader was told and what others said there since the leader last opened it. */

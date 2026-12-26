@@ -1266,8 +1266,8 @@ function taskParts(t) {
     goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
       el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? blockName(t) : index === at && waitsFor(t).length ? "Waiting" : TRACK[key] }))),
     t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
-    questionsPart(t, "task"),
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
+      questionsPart(t, "task"),
       el("div", { className: "stack" },
         ...(t.summary ? [part("In short", text(t.summary))] : t.created_by === "leader" ? [part("What to do", text(t.body))]
           : [part("In short", el("p", { className: "muted", textContent: `${t.created_by} has not written this part yet.` }))]),
@@ -1597,7 +1597,7 @@ function questionsPart(goal, where) {
   const { questions } = goal;
   if (!questions || questions.answered) return null;
   const fields = questions.list.map((q, i) => {
-    const field = el("textarea", { id: `q-${where}-${goal.id}-${goal.updated}-${i}`, rows: 2, placeholder: q.choice, required: true, onkeydown: (event) => {
+    const field = el("textarea", { id: `q-${where}-${goal.id}-${goal.updated}-${i}`, rows: 1, placeholder: q.choice, required: true, onkeydown: (event) => {
       // Tab takes over the suggestion once. With something in the field it moves on, as everywhere.
       if (event.key !== "Tab" || event.shiftKey || field.value) return;
       event.preventDefault();
@@ -1616,7 +1616,14 @@ function questionsPart(goal, where) {
   }) },
     el("strong", { textContent: `${goal.title}: ${questions.list.length === 1 ? "one question" : `${questions.list.length} questions`} before anybody starts` }),
     ...questions.list.map((q, i) => label(q.question, fields[i])),
-    el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }), el("span", { className: "muted", textContent: "Press Tab in an empty field to use the suggestion in grey." })));
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
+      el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => questions.list.forEach((q, i) => {
+        const field = $(fields[i].id);
+        if (field.value) return;
+        field.value = q.choice;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }) }),
+      el("span", { className: "muted", textContent: "Or press Tab in an empty field to use its suggestion." })));
 }
 function needsVm(seat) {
   if (seat.vm || movesSoon(seat)) return null;
