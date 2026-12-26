@@ -1709,13 +1709,16 @@ const moveButton = (seat, vm) => el("button", { textContent: vm.problem ? "Move 
   await refresh();
 }) });
 /** What the board said to an agent, folded like its thoughts. What came together stands together. */
-function systemFold(lines) {
-  // That there is a message says less than the message.
+function systemFold(all) {
+  // That there is a message says less than the message. One that stands here already is not shown twice.
+  const here = new Set(all.map((line) => line.message));
+  const news = all.flatMap((line) => (line.about ?? []).filter((m) => !here.has(m.id)).map((m) => ({ id: line.id, at: line.at, from: m.from, text: m.text })));
+  const lines = [...all.filter((line) => !line.about?.length), ...news];
   const told = lines.filter((line) => !line.nudge);
   const first = told[0] ?? lines[0];
-  return el("details", { id: lines[0].id, className: "thinking from-system" },
-    el("summary", {}, el("span", { className: "at-work", textContent: "System" }), el("span", { className: "cut", textContent: (told.length > 1 ? `${told.length} messages: ` : "") + named(short(first.text.replace(/^You are \S+\. /, "").replace(/ Run: \S.*$/s, ""), 200)) })),
-    el("div", { className: "steps-in" }, ...lines.map((line) => el("div", {}, el("p", { className: "muted", textContent: time(line.at) }), formatted(line.text, links)))));
+  return el("details", { id: all[0].id, className: "thinking from-system" },
+    el("summary", {}, el("span", { className: "at-work", textContent: "System" }), el("span", { className: "cut", textContent: (told.length > 1 ? `${told.length} messages: ` : "") + (first.from && first.from !== "board" ? `${you(first.from)}: ` : "") + named(short(first.text.replace(/^You are \S+\. /, "").replace(/ Run: \S.*$/s, ""), 200)) })),
+    el("div", { className: "steps-in" }, ...lines.map((line) => el("div", {}, el("p", { className: "muted", textContent: `${time(line.at)}${line.from && line.from !== "board" ? `  From ${you(line.from)}` : ""}` }), formatted(line.text, links)))));
 }
 function agentPage(seat) {
   const agent = live.agent ?? { state: "off", waiting: 0, options: [], used: 0, size: 0 };
@@ -1729,9 +1732,9 @@ function agentPage(seat) {
   keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken([...live.rows.values()]).map((row) => (["board", "note"].includes(row.kind) ? [row.at, null, null, null, { id: `o-${row.id}`, at: row.at, text: row.text.replace("[agent-comms board] ", ""), nudge: row.kind === "board" }]
+    ...spoken([...live.rows.values()]).map((row) => (["board", "note"].includes(row.kind) ? [row.at, null, null, null, { id: `o-${row.id}`, at: row.at, text: row.text.replace("[agent-comms board] ", ""), nudge: row.kind === "board", about: row.about }]
       : [row.at, (busy) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null])),
-    ...chat.history.map((m) => (m.from === "board" ? [+new Date(m.at), null, null, null, { id: `s-${m.id}`, at: m.at, text: m.text }]
+    ...chat.history.map((m) => (m.from === "board" ? [+new Date(m.at), null, null, null, { id: `s-${m.id}`, message: m.id, at: m.at, text: m.text }]
       : [+new Date(m.at), () => kept(m.id, m, () => said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))), null, m.from === seat.name ? m : null])),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own, sent, system]) => {
     if (system) {

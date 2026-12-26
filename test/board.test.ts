@@ -1350,6 +1350,16 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   assert.equal(board.update(reviewer, { id: plain, action: "done", note: "read it" }).status, "done");
 });
 
+test("the page shows which messages woke a member", () => {
+  const { board, lead, a } = setup();
+  board.inbox(a);
+  board.post(lead, { to: "dev-a", text: "Please look at the map." });
+  board.addOutput("dev-a", { kind: "board", key: null, text: "[agent-comms board] You are dev-a. You have 1 new board item. Run: board inbox - and act on it." });
+  board.inbox(a);
+  const row = () => board.output({ seat: "dev-a" }).at(-1) as { about?: { from: string; text: string }[] };
+  assert.deepEqual(row().about?.map((m) => [m.from, m.text]), [["lead", "Please look at the map."]]);
+});
+
 test("a reviewer can take a rejection back while nothing happened since", () => {
   const { board, enter, lead, a } = setup();
   const reviewer = enter("rev", "reviewer");

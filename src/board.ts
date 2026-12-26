@@ -932,7 +932,14 @@ export class Board {
   output(input: { seat?: unknown; after?: unknown }): OutputRow[] {
     const { name } = this.seat(String(input.seat));
     const last = (work: number) => this.all<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? AND (kind IN ('tool', 'thought')) = ? ORDER BY id DESC LIMIT 400", name, Number(input.after) || 0, work);
-    return [...last(0), ...last(1)].sort((a, b) => a.id - b.id);
+    return [...last(0), ...last(1)].sort((a, b) => a.id - b.id).map((row) => (row.kind === "board" && / new board items?\. /.test(row.text) ? { ...row, about: this.wokeFor(name, row.at) } : row));
+  }
+  /** The messages that woke a member at this moment: those that it had not fetched by then. */
+  private wokeFor(name: string, at: number) {
+    return this.all<MessageRow>(
+      `SELECT m.* FROM inbox i JOIN messages m ON m.id = i.message_id
+       WHERE i.recipient = ?1 AND i.quiet = 0 AND m.created_at <= ?2 AND (i.delivered_at IS NULL OR i.delivered_at >= ?2) ORDER BY m.id LIMIT 20`, name, at)
+      .map((m) => ({ id: `M-${m.id}`, from: m.sender, text: m.text }));
   }
 
   // ---- keys ----
