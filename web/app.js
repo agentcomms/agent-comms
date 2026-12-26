@@ -2101,7 +2101,7 @@ function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
-    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : null })]),
+    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
     group("Access", [page("keys", "Keys")]));
 }
 function crewSide() {
@@ -2285,6 +2285,7 @@ function toolsPage() {
         busy.includes(v) ? el("span", { className: "spinner" }) : v.state === "waits" ? null : el("span", { className: "badge", textContent: failed.includes(v) ? "!" : "\u2713" })))),
       el("div", { className: "row" },
         failed.length ? el("button", { className: "main", textContent: "Try again", onclick: act(async () => { await call(`${all}_retry`, { id: s.id }); await refresh(); }) }) : null,
+        s.newer ? el("button", { className: failed.length ? "" : "main", textContent: `Update to ${s.newer}`, onclick: act(async () => { await call("mcp_update", { id: s.id }); say(`Every VM installs ${s.name} ${s.newer} now.`); await refresh(); }) }) : null,
         el("button", { textContent: "Edit", onclick: () => (kind === "mcp" ? mcpForm : instructionsForm)(s) }),
         el("button", { className: "plain", textContent: "Remove", onclick: act(async () => {
           if (!confirm(kind === "mcp" ? `Remove ${s.name} from every agent?` : `Remove ${s.name}? New agents do not get it any more. It stays in the VMs that have it.`)) return;

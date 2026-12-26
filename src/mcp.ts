@@ -137,6 +137,48 @@ async function release(repo: string, run: string, load: Get): Promise<string> {
   const found: Release = { program, version: String(newest.tag_name ?? "").replace(/^v(?=\d)/, ""), repo, url: asset.browser_download_url, sum: /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? "")?.[1] ?? "" };
   return JSON.stringify(found);
 }
+export type Update = { version: string; run: string; install: string };
+const NPM = /^(?:npx|bunx|pnpx)\s.*?((?:@[\w.-]+\/)?[\w.-]+)@(\d[\w.-]*)(?=\s|$)/;
+/** A newer version of a server, from the releases of its repository or from npm. One without a fixed version is always the newest already. */
+export async function newer({ run, install }: { run: string; install: string }, load: Get = get): Promise<Update | null> {
+  const above = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true }) > 0;
+  if (install) {
+    const now = JSON.parse(install) as Release;
+    const found = await release(now.repo, run, load);
+    const { version = "" } = found ? JSON.parse(found) as Release : {};
+    return above(version, now.version) ? { version, run, install: found } : null;
+  }
+  const [, name, now] = NPM.exec(run) ?? [];
+  if (!name || !now) return null;
+  const { version = "" } = JSON.parse(await load(`https://registry.npmjs.org/${name}/latest`) ?? "{}") as { version?: string };
+  return /^\d[\w.-]*$/.test(version) && above(version, now) ? { version, run: run.replace(`${name}@${now}`, `${name}@${version}`), install } : null;
+}
+/** Looks for newer versions once a day. The leader decides when agents get one, because it can work differently. */
+export class McpUpdates {
+  private readonly found = new Map<string, Update & { from: string }>();
+  private readonly servers: () => { id: string; run: string; install: string }[];
+  private readonly look: typeof newer;
+  constructor(servers: () => { id: string; run: string; install: string }[], look: typeof newer = newer) {
+    this.servers = servers;
+    this.look = look;
+  }
+  async check(): Promise<void> {
+    for (const server of this.servers()) {
+      // Without an answer from there, what was found before still counts.
+      const update = await this.look(server).catch(() => undefined);
+      if (update) this.found.set(server.id, { ...update, from: `${server.run}\n${server.install}` });
+      else if (update === null) this.found.delete(server.id);
+    }
+  }
+  of(server: { id: string; run: string; install: string }): Update | null {
+    const update = this.found.get(server.id);
+    return update?.from === `${server.run}\n${server.install}` ? update : null;
+  }
+  start(): () => void {
+    const timers = [setTimeout(() => void this.check(), 60_000), setInterval(() => void this.check(), 24 * 60 * 60_000)];
+    return () => timers.forEach((timer) => clearTimeout(timer));
+  }
+}
 /** How to install such a release. It comes back from the page, so every part of it is checked. */
 export function commands(install: string): string {
   if (!install) return "";

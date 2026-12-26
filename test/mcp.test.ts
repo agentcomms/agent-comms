@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commands, fromRepository, read, repository, wire } from "../src/mcp.ts";
+import { commands, McpUpdates, newer, fromRepository, read, repository, wire } from "../src/mcp.ts";
 
 const short = (text: string) => { const { name, run, env } = read(text); return [name, run, env]; };
 test("an MCP server is read from whatever its page offers", () => {
@@ -51,4 +51,23 @@ test("a link to a repository is enough when it has a plugin or a README that say
   const readme = async (url: string) => (url.endsWith("README.md") ? 'Add it:\n```json\n{"mcpServers": {"memo": {"command": "npx", "args": ["-y", "memo"]}}}\n```\n' : null);
   assert.deepEqual([(await fromRepository("some/memo", readme)).run, (await fromRepository("some/memo", readme)).install], ["npx -y memo", ""]);
   await assert.rejects(fromRepository("some/none", async () => null), /does not say how/);
+});
+test("a newer version is found at GitHub or npm, and waits for the leader", async () => {
+  const at = (version: string) => async (url: string) => url === "https://api.github.com/repos/some/graph/releases/latest"
+    ? JSON.stringify({ tag_name: `v${version}`, assets: [{ name: "graph-x86_64-linux.tar.gz", browser_download_url: `https://github.com/some/graph/releases/download/v${version}/graph.tar.gz` }] })
+    : url === "https://registry.npmjs.org/@some/memo/latest" ? JSON.stringify({ version }) : null;
+  const install = JSON.stringify({ program: "graph", version: "2.9.0", repo: "some/graph", url: "https://github.com/some/graph/releases/download/v2.9.0/graph.tar.gz", sum: "" });
+  const found = await newer({ run: "graph mcp", install }, at("2.10.0"));
+  assert.equal(found!.version, "2.10.0");
+  assert.match(commands(found!.install), /v2\.10\.0/);
+  assert.equal(await newer({ run: "graph mcp", install }, at("2.9.0")), null);
+  assert.equal(await newer({ run: "graph mcp", install }, at("2.8.1")), null, "never back");
+  assert.equal((await newer({ run: "npx -y @some/memo@1.2.0 --flag", install: "" }, at("1.3.0")))!.run, "npx -y @some/memo@1.3.0 --flag");
+  assert.equal(await newer({ run: "npx -y @some/memo", install: "" }, at("1.3.0")), null);
+  let server = { id: "U-1", run: "graph mcp", install };
+  const updates = new McpUpdates(() => [server], (s) => newer(s, at("2.10.0")));
+  await updates.check();
+  assert.equal(updates.of(server)!.version, "2.10.0");
+  server = { ...server, install: found!.install };
+  assert.equal(updates.of(server), null, "it is installed now");
 });

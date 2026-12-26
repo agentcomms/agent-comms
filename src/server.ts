@@ -11,6 +11,7 @@ import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
 import { githubPicture, gravatarPicture } from "./picture.ts";
 import { commands, fromRepository, read, repository } from "./mcp.ts";
+import type { McpUpdates } from "./mcp.ts";
 import { seal, unseal } from "./secret.ts";
 import { design, limits, packs, PYTHONS } from "./vm-design.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
@@ -20,7 +21,7 @@ type Input = Record<string, unknown>;
 import type { ViewerWatch } from "./viewer.ts";
 
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; viewer?: Pick<ViewerWatch, "state" | "onChange"> };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange"> };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -276,6 +277,14 @@ export async function startServer(board: Board, options: ServerOptions) {
       for (const vm of board.vms()) agents?.keysChanged(vm.name);
       return saved;
     },
+    /** To the version that the card offers. The page cannot name another one. */
+    mcp_update(actor, input) {
+      const server = board.mcp().find((s) => s.id === input.id);
+      const update = server && options.updates?.of(server);
+      if (!update) throw new BoardError("There is no newer version.");
+      board.saveMcp(actor, { id: server.id, name: server.name, rule: server.rule, run: update.run, install: update.install });
+      for (const vm of board.vms()) agents?.keysChanged(vm.name);
+    },
     mcp_delete(actor, input) {
       board.deleteMcp(actor, input);
       for (const vm of board.vms()) agents?.keysChanged(vm.name);
@@ -307,7 +316,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       // `fresh` until it was ready for the first time.
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
       setups: board.setups(),
-      mcp: board.mcp(),
+      mcp: board.mcp().map((s) => ({ ...s, newer: options.updates?.of(s)?.version ?? null })),
       viewer: options.viewer?.state() ?? null,
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
