@@ -717,7 +717,7 @@ function chatSide() {
   return list("chat", [],
     group("Agents", tree().map(({ seat: s, depth }) => {
       const unread = unreadIn(directPlace(s.name));
-      const node = item(s.name, chat.place === directPlace(s.name), openPlace(directPlace(s.name)), { member: s.name, before: [dot(s), avatar(s.name)], strong: unread > 0,
+      const node = item(s.name, chat.place === directPlace(s.name), openPlace(directPlace(s.name)), { member: s.name, before: [avatar(s.name), dot(s)], strong: unread > 0,
         after: unread ? count(unread, true) : el("span", { className: "muted", textContent: condition(s).word }) });
       node.title = condition(s).more;
       node.classList.add(`deep-${Math.min(depth, 4)}`);
@@ -1597,7 +1597,7 @@ const deleteAgent = (seat) => act(async () => {
 });
 function agentsPage() {
   const rows = tree().map(({ seat, boss }) => el("tr", {},
-    el("td", {}, el("span", { className: "row nowrap" }, dot(seat), avatar(seat.name), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }))),
+    el("td", {}, el("span", { className: "row nowrap" }, avatar(seat.name), dot(seat), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }))),
     el("td", { className: "why" }, condition(seat).word, el("p", { className: "muted" }, ...rich(condition(seat).more))), el("td", { textContent: seat.role_name }), el("td", { textContent: boss ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
     el("td", {}, el("span", { className: "row nowrap" }, el("button", { textContent: "Open chat", onclick: agentPanel(seat.name, "") }), el("button", { className: "plain", textContent: "Delete", "aria-label": `Delete ${seat.name}`, onclick: deleteAgent(seat) })))));
   return [heading("Agents", "Everyone on your team", el("button", { className: "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length) })),
@@ -2170,7 +2170,7 @@ function crewSide() {
   return list("crew-list", [],
     group("Team", [page("all", "Everyone")]),
     group("Agents", tree().map(({ seat: s, depth }) => {
-      const node = page(`seat ${s.name}`, s.name, { member: s.name, before: [dot(s), avatar(s.name)], after: el("span", { className: "muted", textContent: condition(s).word }) });
+      const node = page(`seat ${s.name}`, s.name, { member: s.name, before: [avatar(s.name), dot(s)], after: el("span", { className: "muted", textContent: condition(s).word }) });
       node.title = condition(s).more;
       node.classList.add(`deep-${Math.min(depth, 4)}`);
       return node;
