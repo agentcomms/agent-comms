@@ -327,10 +327,12 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 .runs code { padding: 0; background: none; font-size: 12px; }
 .steps-in { display: grid; gap: 6px; margin: 4px 0 4px 3px; padding-left: 14px; border-left: 2px solid var(--line); }
 .steps-in > * { min-width: 0; max-width: 90ch; }
+.steps-in > details > summary { min-height: 28px; }
 /* Plain text that folds open in the page. It never scrolls by itself. */
 .thoughts { font-size: 13.5px; }
 .steps-in details > .thoughts { margin: 4px 0 10px 17px; }
-.steps-in > details > summary:has(.formatted), .steps-in > .formatted:not(.thoughts) { color: var(--text); }
+.told > summary { color: var(--text); }
+.told[open] > summary > .cut, .told:not([open]) > summary > .formatted { display: none; }
 .formatted > * + * { margin-top: 10px; }
 .formatted h3 { font-size: 17px; } .formatted h4 { font-size: 15.5px; } .formatted h5, .formatted h6 { font-size: 14px; }
 .formatted h3, .formatted h4, .formatted h5, .formatted h6 { font-weight: 650; }

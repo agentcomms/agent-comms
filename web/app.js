@@ -1773,7 +1773,8 @@ function stepRow(step, id, atIt = false) {
       el("pre", { className: "box", textContent: [command, text === "client interrupt" ? "It was stopped before it was done." : text].filter(Boolean).join("\n\n") || "No output" }));
   }
   const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
-  if (step.text !== null) return step.thoughts ? el("details", { id }, el("summary", {}, formatted(step.text, links)), thoughts()) : formatted(step.text, links);
+  // Folded it is one line, so that the message does not jump while the agent works. Open, all of it stands in that place.
+  if (step.text !== null) return el("details", { id, className: "step told" }, el("summary", {}, el("span", { className: "cut", textContent: named(short(step.text.replace(/[`*#>]/g, "").replace(/\s+/g, " ").trim(), 300)) }), formatted(step.text, links)), step.thoughts ? thoughts() : null);
   return el("details", { id, className: "step" }, el("summary", {}, mark(BRAIN, "", atIt), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
 }
 /** So many steps show while an agent works. The earlier ones fold away, so the message does not grow for ever. */
