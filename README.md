@@ -35,7 +35,7 @@ Other agent programs are planned.
 
 On Linux, run `sh "Set up VMs.sh"` once. It says what to install. Then `npm start`, and `node src/cli.ts open` prints the link to your page.
 
-The [guide](https://agentcomms.github.io/agent-comms/guide/) explains each step, with pictures. Only want to look around? `npm run demo` shows a board with an invented team, without VMs or keys.
+The [guide](https://agentcomms.github.io/guide/) explains each step, with pictures. Only want to look around? `npm run demo` shows a board with an invented team, without VMs or keys.
 
 ## What it does not protect you from
 

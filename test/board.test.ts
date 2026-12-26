@@ -1766,12 +1766,12 @@ test("the leader sees why a member does nothing", () => {
   board.createTask(LEADER, { title: "Skeleton", body: "x", assignee: "dev-a" });
   board.createTask(LEADER, { title: "World", body: "x", depends_on: ["T-1"] });
   board.createTask(LEADER, { title: "Police", body: "x", depends_on: ["T-2"] });
-  assert.match(why("dev-a")!, /T-1 Skeleton can start/);
+  assert.match(why("dev-a")!, /T-1 can start/);
   board.update({ name: "dev-a", role: "dev" }, { id: "T-1", action: "claim" });
   assert.equal(board.idle("dev-a"), null);
-  assert.deepEqual(board.idle("dev-b"), { waits: true, why: "T-2, T-3 cannot start before T-1 Skeleton (dev-a works on it)." });
+  assert.deepEqual(board.idle("dev-b"), { waits: true, why: "T-2, T-3 cannot start before T-1 (dev-a works on it)." });
   assert.match(why("lead")!, /works on T-1/);
   board.save({ name: "dev-a", role: "dev" }, { id: "T-1", done: "x", next: "y" });
   board.update({ name: "dev-a", role: "dev" }, { id: "T-1", action: "submit", note: "ok" });
-  assert.match(why("dev-a")!, /cannot start before T-1 Skeleton.* It handed in T-1 Skeleton/);
+  assert.match(why("dev-a")!, /cannot start before T-1.* It handed in T-1/);
 });

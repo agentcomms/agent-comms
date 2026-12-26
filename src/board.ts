@@ -1270,7 +1270,8 @@ export class Board {
     const seat = this.seat(name);
     if (this.current(name)) return null;
     const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id");
-    const named = (t: TaskRow) => `${taskRef(t.id)} ${t.title}`;
+    // The page shows the title in place of the number.
+    const named = (t: TaskRow) => taskRef(t.id);
     const some = (which: TaskRow[]) => `${which.slice(0, 3).map((t) => taskRef(t.id)).join(", ")}${which.length > 3 ? ` and ${which.length - 3} more` : ""}`;
     const who = (t: TaskRow) => (t.status === "submitted" ? `${t.reviewer ?? "Nobody yet"} reviews it` : t.status === "approved" ? "it is approved and gets merged" : t.owner ? `${t.owner} works on it` : t.blocked_by ? `${t.blocked_by} blocked it` : "nobody has it yet");
     if (seat.role === "pr") {

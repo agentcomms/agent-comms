@@ -1480,7 +1480,7 @@ function statusGuide() {
   const node = dialog("",
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "What everyone does" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
-    el("ul", { className: "statuses" }, ...Object.entries(STATUSES).map(([word, [picture, meaning]]) => {
+    el("ul", { className: "statuses" }, ...Object.entries(STATUSES).sort(([a], [b]) => !membersWho(a).length - !membersWho(b).length).map(([word, [picture, meaning]]) => {
       const now = membersWho(word);
       return el("li", {}, mark(picture), el("div", {}, el("strong", { textContent: word }), el("p", { className: "muted", textContent: meaning }),
         ...now.map((seat) => el("p", { className: "now" }, el("strong", { textContent: seat.name }), " ", ...rich(condition(seat).more)))));
