@@ -1660,7 +1660,7 @@ function outputRow(row, seat = null) {
 /** Its model and effort, beside Send. They save at once. */
 const modelPicks = (seat, id = "a") => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
   const name = o.id === "thinking" ? "Effort" : o.name;
-  const node = select(`${id}-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, v.name.replace(/ \((Preview|Mistral Hosted)\)$/, "")])), o.value);
+  const node = select(`${id}-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, plainModel(v.name)])), o.value);
   node.setAttribute("aria-label", name);
   node.disabled = seat.agent.state === "busy";
   node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); await refresh(); });
@@ -1823,7 +1823,9 @@ function agentSettings(seat) {
     el("div", { className: "body stack agent", "data-scroll": "agent" },
       needsVm(seat), vmProblem(seat),
       el("section", { className: "sizes" }, nameForm(seat), label("Role", role), label("Reports to", boss), placeForm(seat),
-        label("Model", picks.length ? el("span", { className: "row" }, ...picks) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
+        label("Model", picks.length ? el("span", { className: "row" }, ...picks, Object.keys(seat.own_choices ?? {}).length
+          ? el("button", { type: "button", className: "link", textContent: `Use what role ${seat.role_name} has`, onclick: act(async () => { for (const id of Object.keys(seat.own_choices)) await call("agent_configure", { seat: seat.name, id, value: "" }); await refresh(); }) })
+          : el("span", { className: "muted", textContent: `From role ${seat.role_name}` })) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
         keyChoice("seat", seat.name, "github"), keyChoice("seat", seat.name, "mistral")),
       el("section", { className: "stack" }, el("h2", { textContent: "Picture" }), pictureForm(seat.name)),
       el("section", { className: "stack" },
@@ -1926,11 +1928,33 @@ function newRole(from = state.roles[0].id) {
     await crewPage(`role ${role.id}`)();
   }, label("Name", name), label("Copy from", source, "You can change the text next. The role may do the same as the one you copy."), may);
 }
+const plainModel = (name) => name.replace(/ \((Preview|Mistral Hosted)\)$/, "");
+/** The usual model and effort of a role. The model decides which efforts there are. */
+function defaultPicks(role) {
+  const { models, levels } = state.agent_menu ?? { models: [], levels: {} };
+  if (!models.length) return [];
+  const every = [...new Map(Object.values(levels).flat().map((v) => [v.value, v])).values()];
+  const pick = (id, list, chosen) => {
+    // A choice that no agent offers any more stays visible.
+    const all = chosen && !list.some((v) => v.value === chosen) ? [...list, { value: chosen, name: chosen }] : list;
+    return select(id, ["", ...all.map((v) => v.value)], { "": "As the agent starts", ...Object.fromEntries(all.map((v) => [v.value, plainModel(v.name)])) }, chosen ?? "");
+  };
+  const model = pick("r-model", models, role.choices?.model);
+  const efforts = (of) => levels[of] ?? every;
+  const level = pick("r-thinking", efforts($("r-model")?.value ?? model.value), role.choices?.thinking);
+  model.onchange = () => {
+    const now = level.value;
+    level.replaceChildren(...pick("r-thinking", efforts(model.value), "").children);
+    level.value = efforts(model.value).some((v) => v.value === now) ? now : "";
+  };
+  return [model, level];
+}
 function rolePage(role) {
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
+  const [model, level] = defaultPicks(role);
   const save = act(async () => {
-    await call("role_edit", { id: role.id, text: $("r-text").value, ...(role.builtin ? {} : { name: $("r-name").value }) });
-    for (const id of ["r-text", "r-name"]) if ($(id)) $(id).dataset.original = $(id).value;
+    await call("role_edit", { id: role.id, text: $("r-text").value, ...(model ? { choices: { model: model.value, thinking: level.value } } : {}), ...(role.builtin ? {} : { name: $("r-name").value }) });
+    for (const id of ["r-text", "r-name", "r-model", "r-thinking"]) if ($(id)) $(id).dataset.original = $(id).value;
     say("Saved. Members with this role are told.");
     await refresh();
   });
@@ -1938,6 +1962,8 @@ function rolePage(role) {
     el("form", { className: "body editor", onsubmit: save },
       role.builtin ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
       field("textarea", "r-text", role.text, { "aria-label": "Instructions", required: true, className: "words" }),
+      model ? el("div", { className: "keys" }, label("Usual model", model), label("Usual effort", level)) : el("p", { className: "muted", textContent: "Once an agent has started, you can choose the usual model and effort of this role here." }),
+      model ? el("p", { className: "muted", textContent: "For every member with this role that has no choice of its own. It counts from their next turn." }) : null,
       el("div", { className: "keys" }, keyChoice("role", role.id, "github"), keyChoice("role", role.id, "mistral")),
       el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member." }),
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),

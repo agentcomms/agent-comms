@@ -96,7 +96,8 @@ const UNCLAIMED_MS = 15_000;
 const KEY_KINDS: KeyKind[] = ["github", "mistral"];
 type KeyRow = { id: number; name: string; kind: KeyKind; sealed: string; changed_at: number };
 type KeyUse = { scope: "everyone" | "role" | "seat"; target: string; kind: KeyKind; key_id: number | null };
-type RoleRow = { id: number; name: string; kind: Kind; builtin: number; text: string | null };
+type Named = { value: string; name: string };
+type RoleRow = { id: number; name: string; kind: Kind; builtin: number; text: string | null; choices: string };
 type StepRow = { id: number; task_id: number; title: string; created_by: string; done_by: string | null; done_at: number | null };
 type FileRow = { id: number; path: string; version: number; saved_by: string; saved_at: number; size: number };
 type MessageRow = {
@@ -163,6 +164,9 @@ const IDLE = { first: 20_000, again: 5 * 60_000, most: 2 };
 
 /** Whether a message asked something of somebody. */
 const LOUD = "NOT EXISTS (SELECT 1 FROM inbox WHERE message_id = messages.id AND quiet = 1)";
+
+/** What an agent program lets one choose, in the order in which it is set: the model decides which thinking levels there are. */
+export const CHOICES = ["model", "thinking"];
 
 function text(value: unknown, field: string, max = 20_000): string {
   if (typeof value !== "string" || value.trim() === "") throw new BoardError(`\`${field}\` is required.`);
@@ -312,6 +316,17 @@ export class Board {
     return this.get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key)?.value ?? "";
   }
 
+  /** What agents offered last, so that a role can have a default while none runs: the models, and the thinking levels of each. */
+  agentMenu(): { models: Named[]; levels: Record<string, Named[]> } {
+    return JSON.parse(this.setting("agent-menu") || '{"models":[],"levels":{}}');
+  }
+  noteMenu(model: { value: string; values: Named[] } | undefined, levels: Named[] | undefined): void {
+    if (!model) return;
+    const old = this.agentMenu();
+    const next = JSON.stringify({ models: model.values, levels: { ...old.levels, ...(levels ? { [model.value]: levels } : {}) } });
+    if (next !== JSON.stringify(old)) this.run("INSERT INTO settings VALUES ('agent-menu', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", next);
+  }
+
   // ---- who reports to whom ----
 
   /** The coordinators that report to nobody but the leader. */
@@ -375,7 +390,7 @@ export class Board {
 
   roles() {
     return this.all<RoleRow>("SELECT * FROM roles ORDER BY builtin DESC, id").map((r) => ({
-      id: r.id, name: r.name, kind: r.kind, builtin: r.builtin === 1, changed: r.builtin === 1 && r.text !== null, text: r.text ?? DEFAULTS[r.kind],
+      id: r.id, name: r.name, kind: r.kind, builtin: r.builtin === 1, changed: r.builtin === 1 && r.text !== null, text: r.text ?? DEFAULTS[r.kind], choices: JSON.parse(r.choices) as Record<string, string>,
     }));
   }
   /** Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones. */
@@ -398,13 +413,13 @@ export class Board {
     this.leader(actor);
     return this.change(() => {
       const from = this.role(input.from);
-      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text) VALUES (?, ?, ?) RETURNING id", this.roleName(input.name), from.kind, from.text)!;
+      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", this.roleName(input.name), from.kind, from.text, JSON.stringify(from.choices))!;
       this.log(actor.name, "role.created", { role: id, from: from.name });
       return this.role(id);
     });
   }
-  /** Changes a role's name or text, or gives a built-in role its original text back. */
-  editRole(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; restore?: unknown }) {
+  /** Changes a role's name, text, or default model and thinking level, or gives a built-in role its original text back. */
+  editRole(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; restore?: unknown; choices?: unknown }) {
     this.leader(actor);
     return this.change(() => {
       const role = this.role(input.id);
@@ -414,6 +429,15 @@ export class Board {
       else if (input.text !== undefined) {
         const words = text(input.text, "text");
         this.run("UPDATE roles SET text = ? WHERE id = ?", role.builtin && words === DEFAULTS[role.kind] ? null : words, role.id);
+      }
+      if (input.choices && typeof input.choices === "object") {
+        const next = { ...role.choices };
+        for (const [id, value] of Object.entries(input.choices)) {
+          if (!CHOICES.includes(id)) throw new BoardError(`A role has no default for "${id}".`);
+          if (value) next[id] = text(value, id, 100);
+          else delete next[id];
+        }
+        this.run("UPDATE roles SET choices = ? WHERE id = ?", JSON.stringify(next), role.id);
       }
       const now = this.role(role.id);
       if (now.text !== role.text) this.tellChange(actor, this.seats().filter((s) => s.role_id === role.id).map((s) => s.name));
@@ -870,15 +894,19 @@ export class Board {
 
   // ---- agents that the board runs itself ----
 
-  agentOf(name: string): { session: string | null; choices: Record<string, string> } {
+  /** `choices` is what it should run with: its own choice, or else the default of its role. */
+  agentOf(name: string): { session: string | null; choices: Record<string, string>; own: Record<string, string> } {
     const { session_id, choices } = this.get<{ session_id: string | null; choices: string }>("SELECT session_id, choices FROM seats WHERE name = ?", name)!;
-    return { session: session_id, choices: JSON.parse(choices) };
+    const own = JSON.parse(choices) as Record<string, string>;
+    return { session: session_id, choices: { ...this.role(this.seat(name).role_id).choices, ...own }, own };
   }
   setSession(name: string, session: string): void {
     this.run("UPDATE seats SET session_id = ? WHERE name = ?", session, name);
   }
+  /** Without a value it follows its role again. */
   setChoice(name: string, id: string, value: string): void {
-    this.run("UPDATE seats SET choices = json_set(choices, '$.' || ?, ?) WHERE name = ?", id, value, name);
+    if (!value) this.run("UPDATE seats SET choices = json_remove(choices, '$.' || ?) WHERE name = ?", id, name);
+    else this.run("UPDATE seats SET choices = json_set(choices, '$.' || ?, ?) WHERE name = ?", id, value, name);
   }
   /** Adds a piece of an agent's output, or changes the piece with the same key. */
   addOutput(seat: string, piece: { kind: OutputKind; key: string | null; text: string; title?: string; status?: string; append?: boolean }): void {

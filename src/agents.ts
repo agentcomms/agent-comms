@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { Acp } from "./acp.ts";
-import { BoardError } from "./board.ts";
+import { BoardError, CHOICES } from "./board.ts";
 import type { Board, OutputKind } from "./board.ts";
 
 type Json = Record<string, unknown>;
@@ -149,9 +149,11 @@ export class Agents {
     this.set(seat, {
       options: (found as { id: string; name: string; currentValue: string; options: { value: string; name: string }[] }[])
         // The mode stays on full access: a VM agent never waits for an approval.
-        .filter((o) => (o.id === "model" || o.id === "thinking") && Array.isArray(o.options))
+        .filter((o) => CHOICES.includes(o.id) && Array.isArray(o.options))
         .map((o) => ({ id: o.id, name: o.name, value: o.currentValue, values: o.options.map(({ value, name }) => ({ value, name })) })),
     });
+    const of = (id: string) => this.of(seat).options.find((o) => o.id === id);
+    this.board.noteMenu(of("model"), of("thinking")?.values);
   }
 
   /** Says why an agent cannot run now, or gives its VM. */
@@ -209,7 +211,7 @@ export class Agents {
       protocolVersion: 1, clientInfo: { name: "agent-comms", version: "0.1.0" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     }, 60);
-    const { session, choices } = this.board.agentOf(seat);
+    const { session } = this.board.agentOf(seat);
     let opened: Json | undefined;
     if (session) {
       live.session = session;
@@ -225,14 +227,25 @@ export class Agents {
     }
     this.options(seat, opened.configOptions);
     await acp.request("session/set_config_option", { sessionId: live.session, configId: "mode", value: "auto-approve" }, 30);
-    // The model goes first, because it decides which thinking levels there are.
-    for (const id of ["model", "thinking"]) {
-      const option = this.of(seat).options.find((o) => o.id === id);
-      const wanted = choices[id];
-      if (option && wanted && wanted !== option.value && option.values.some((v) => v.value === wanted)) await this.choose(seat, live, id, wanted);
-    }
+    await this.fit(seat, live);
     live.opening = false;
     if (!live.closed) this.set(seat, { state: "idle" });
+  }
+  /** A choice that it should run with and does not yet, for itself or from its role. */
+  private misfit(seat: string): [id: string, value: string] | undefined {
+    const { choices } = this.board.agentOf(seat);
+    for (const id of CHOICES) {
+      const option = this.of(seat).options.find((o) => o.id === id);
+      const wanted = choices[id];
+      if (option && wanted && wanted !== option.value && option.values.some((v) => v.value === wanted)) return [id, wanted];
+    }
+    return undefined;
+  }
+  private async fit(seat: string, live: Live): Promise<void> {
+    for (let turns = 0; turns < CHOICES.length; turns++) {
+      const next = this.misfit(seat);
+      if (next) await this.choose(seat, live, ...next);
+    }
   }
   private async choose(seat: string, live: Live, id: string, value: string): Promise<void> {
     const answer = await live.acp.request("session/set_config_option", { sessionId: live.session, configId: id, value }, 30);
@@ -261,7 +274,9 @@ export class Agents {
     const prompt = [{ type: "text", text: said.text + (said.cutIn ? CUT_IN : "") }];
     if (!live.told) prompt.push({ type: "text", text: `\n\n[agent-comms board] For your information, no answer needed: ${this.board.githubNote(seat)}` });
     live.told = true;
-    live.acp.request("session/prompt", { sessionId: live.session, prompt }).then(
+    const ask = () => live.acp.request("session/prompt", { sessionId: live.session, prompt });
+    // The default of its role may have changed since its last turn.
+    (this.misfit(seat) ? this.fit(seat, live).then(ask) : ask()).then(
       ({ stopReason }) => {
         if (stopReason === "cancelled") this.write(seat, "note", null, "Interrupted.");
         else if (stopReason && stopReason !== "end_turn") this.write(seat, "note", null, `The agent stopped: ${String(stopReason).replaceAll("_", " ")}.`);
@@ -352,6 +367,12 @@ export class Agents {
     this.pump(seat, await this.connect(seat));
   }
   async configure(seat: string, id: string, value: string): Promise<void> {
+    if (!value) {
+      this.board.setChoice(seat, id, "");
+      const live = this.live.get(seat);
+      if (live && this.of(seat).state === "idle") await this.fit(seat, live);
+      return;
+    }
     const option = this.of(seat).options.find((o) => o.id === id);
     if (!option?.values.some((v) => v.value === value)) throw new BoardError("The agent does not have this choice. Start it first.");
     const live = await this.connect(seat);

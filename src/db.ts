@@ -332,6 +332,10 @@ ALTER TABLE tasks ADD COLUMN questions TEXT NOT NULL DEFAULT '';
 -- News that asks nothing of the one it goes to. It wakes nobody, and is handed over at the next wake-up.
 ALTER TABLE inbox ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
 `,
+  `
+-- The model and thinking level of members with this role that have no choice of their own.
+ALTER TABLE roles ADD COLUMN choices TEXT NOT NULL DEFAULT '{}';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

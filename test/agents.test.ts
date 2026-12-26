@@ -120,6 +120,34 @@ test("a chosen model stays after a restart, in the same conversation", async () 
   }
 });
 
+test("a member follows the default of its role until it has a choice of its own", async () => {
+  const { board, agents, ready, said, idle } = setup();
+  const leader = { name: "leader", role: "leader" as const };
+  ready();
+  try {
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.ok(board.agentMenu().models.some((m) => m.value === "small"), "a role can be given what an agent offered");
+    assert.throws(() => board.editRole(leader, { id: "dev", choices: { mode: "ask" } }), /no default/);
+    board.editRole(leader, { id: "dev", choices: { model: "small" } });
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.match(said().at(-1)!, /model small/, "from its next turn on, without a restart");
+    const other = agents.of("dev-a").options.find((o) => o.id === "model")!.values.find((v) => v.value !== "small")!.value;
+    await agents.configure("dev-a", "model", other);
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.match(said().at(-1)!, new RegExp(`model ${other}`));
+    await agents.configure("dev-a", "model", "");
+    assert.equal(agents.of("dev-a").options.find((o) => o.id === "model")!.value, "small");
+    assert.deepEqual(board.copyRole(leader, { name: "Tester", from: "dev" }).choices, { model: "small" });
+    board.editRole(leader, { id: "dev", choices: { model: "" } });
+    assert.deepEqual(board.agentOf("dev-a").choices, {});
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("a renamed agent goes on in the same conversation", async () => {
   const { board, agents, ready, until, idle, started } = setup();
   ready();
