@@ -132,8 +132,17 @@ const STANDS: Record<Standing, string> = { open: "is still open", failing: "fail
 /** How long an agent may write on a task. People read it. */
 const BRIEF = { reason: 240, summary: 400, comment: 500, evidence: 1500 };
 /** Before a goal is planned: how many questions at once, how often, and how long a brief must be to be clear without any. */
-const ASK = { most: 5, rounds: 3, clear: 200 };
-type Questions = { rounds: number; answered: boolean; list: { question: string; choice: string; answer: string }[] };
+const ASK = { most: 5, rounds: 5, clear: 200 };
+type Question = { question: string; choice: string; answer: string };
+type Questions = {
+  rounds: number; answered: boolean; list: Question[];
+  /** The rounds before this one. */
+  before?: Question[];
+  /** False while the coordinator has not said whether the answers leave something open. Goals from before this rule have no such field, and go on. */
+  decided?: boolean;
+  /** How the coordinator understood the brief and the answers, for the leader to correct. */
+  understood?: string;
+};
 const questionsOf = (goal: TaskRow) => (goal.questions ? (JSON.parse(goal.questions) as Questions) : null);
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 /** How much work a goal deserves, as the leader chose it, and how many agents the coordinator may take on for it, whatever their roles. */
@@ -1271,7 +1280,7 @@ export class Board {
     const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL").filter((t) => !this.obstacles(t).length);
     return this.seats().filter((s) => s.role === "dev" && s.vm && s.thread_id && s.duty !== "off" && !s.alert && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.ready(s.name)).map((s) => s.name).slice(open.length);
   }
-  /** Why a member without a task does nothing, in words for the leader. `waits` says that something specific must happen first. */
+  /** Why a member without a task does nothing, in words for the leader. `waits` says that there is work for it, which cannot start yet. */
   idle(name: string): { waits: boolean; why: string } | null {
     const seat = this.seat(name);
     if (this.current(name)) return null;
@@ -1286,18 +1295,18 @@ export class Board {
       const merge = this.toMerge(name);
       if (merge.length) return { waits: false, why: `It approved ${some(merge)} and still has to merge ${merge.length > 1 ? "them" : "it"}.` };
       const coming = open.filter((t) => t.status === "claimed");
-      return coming.length ? { waits: true, why: `Nothing to review until somebody hands in. ${coming.slice(0, 3).map((t) => `${t.owner} works on ${named(t)}`).join(". ")}.` } : { waits: false, why: "Nothing to review, and nobody works on a task." };
+      return coming.length ? { waits: false, why: `Nothing to review until somebody hands in. ${coming.slice(0, 3).map((t) => `${t.owner} works on ${named(t)}`).join(". ")}.` } : { waits: false, why: "Nothing to review, and nobody works on a task." };
     }
     if (seat.role === "coordinator") {
       const moving = this.moving();
-      return moving.length ? { waits: true, why: `The plan is made, and the team works on ${some(moving)}. The board wakes it when work runs out or somebody needs it.` } : { waits: false, why: "Nothing to plan." };
+      return moving.length ? { waits: false, why: `All work is handed out, and the team works on ${some(moving)}. The board wakes it when work runs out or somebody needs it.` } : { waits: false, why: "Nothing to plan." };
     }
     const mine = open.filter((t) => t.owner === name && t.status === "submitted");
     const handed = mine.length ? ` It handed in ${mine.map((t) => `${named(t)}, and ${who(t)}`).join("; ")}.` : "";
     const next = open.filter((t) => t.status === "open" && (!t.assignee || t.assignee === name));
     const ready = next.find((t) => !this.obstacles(t).length);
     if (ready) return { waits: false, why: `${named(ready)} can start. The board gives it to whoever is free.${handed}` };
-    if (!next.length) return { waits: mine.length > 0, why: `No task is left for it.${handed || " The coordinator has not planned more."}` };
+    if (!next.length) return { waits: false, why: `No task is left.${handed || " The coordinator has not planned more."}` };
     // What holds up the most is worth more than a list of everything.
     const first = new Map<number, TaskRow>();
     const other: string[] = [];
@@ -2156,6 +2165,7 @@ export class Board {
       id,
     );
     const steps = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? ORDER BY id", id);
+    const asked = questionsOf(task);
     return {
       id: taskRef(id),
       kind: task.kind,
@@ -2165,7 +2175,7 @@ export class Board {
       summary: task.summary,
       body: task.body,
       ...(task.scale ? { scale: task.scale, size: SCALES[task.scale]!.words } : {}),
-      ...(questionsOf(task)?.list.length ? { questions: { answered: questionsOf(task)!.answered, list: questionsOf(task)!.list } } : {}),
+      ...(asked && (asked.list.length || asked.understood) ? { questions: { answered: asked.answered, round: asked.rounds, list: asked.list, ...(asked.understood ? { understood: asked.understood } : {}) } } : {}),
       checks: task.checks,
       steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
       attached: this.attached(id),
@@ -2305,11 +2315,21 @@ export class Board {
 
   private mustBeAnswered(id: number): void {
     const asked = questionsOf(this.task(id));
-    if (!asked || asked.answered) return;
+    if (!asked) return;
+    if (asked.answered) {
+      if (asked.decided === false) throw new BoardError(`First look at what the leader answered about ${taskRef(id)}. ${this.howToDecide(id, asked)}`);
+      return;
+    }
     if (asked.rounds) throw new BoardError(`The leader has not answered your questions about ${taskRef(id)} yet. End your turn: the board wakes you with the answers.`);
     throw new BoardError(`Ask the leader first what the brief of ${taskRef(id)} leaves open: ask ${taskRef(id)} --question "What? | what you would choose" - at most ${ASK.most}, all at once.`);
   }
-  /** The coordinator asks what a brief leaves open, before anybody starts, each question with what it would choose itself. It may ask again when the answers are not enough. */
+  /** What the coordinator does with new answers: ask what they leave open, or say how it understood them. */
+  private howToDecide(id: number, asked: Questions): string {
+    const clear = `say in one line how you understood the leader, who can then correct it: ask ${taskRef(id)} --none "..."`;
+    if (asked.rounds >= ASK.rounds) return `You have asked ${ASK.rounds} times, so choose the rest yourself, and ${clear}. Then plan it.`;
+    return `Is an answer unclear, does it contradict another one, bring up something new, or need what only the leader has, such as a key or an account? Then ask that: ask ${taskRef(id)} --question "What? | what you would choose". If all is clear, ${clear}. Then plan it.`;
+  }
+  /** The coordinator asks what a brief leaves open, before anybody starts, each question with what it would choose itself. After each round it asks what the answers leave open, or says how it understood them. */
   ask(actor: Actor, input: { id?: unknown; questions?: unknown; none?: unknown }) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -2319,15 +2339,21 @@ export class Board {
       if (goal.kind !== "goal" || goal.status !== "open") throw new BoardError("Questions are about an open goal.");
       if (!asked) throw new BoardError(`The leader wants no questions about ${taskRef(id)}. Choose what a good maker would.`);
       if (asked.rounds && !asked.answered) throw new BoardError("The leader has not answered yet. End your turn: the board wakes you with the answers.");
-      if (asked.rounds >= ASK.rounds || this.get("SELECT 1 FROM tasks WHERE goal_id = ?", id)) throw new BoardError("The time for questions is over. Choose the rest yourself, as a good maker would.");
       const none = optional(input.none, "none");
       if (none) {
         brief(actor, none, BRIEF.reason);
         if (!asked.rounds && goal.body.trim().length < ASK.clear) throw new BoardError("This brief is too short to be clear. Think of what the leader could mean by it in different ways, and ask that.");
-        this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true }) });
+        if (asked.rounds && none.length < 25) throw new BoardError(`Not only that it is clear: say how you understood the answers, so that the leader can correct it. Such as --none "A calm game for one child on a phone, without a score."`);
+        this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, decided: true, understood: none } satisfies Questions) });
         this.log(actor.name, "goal.clear", { id: taskRef(id), note: none });
         return this.showTask(id);
       }
+      // A task that the leader added is no plan yet.
+      if (asked.rounds >= ASK.rounds || this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND created_by <> 'leader'", id)) {
+        throw new BoardError(`The time for questions is over. Choose the rest yourself, as a good maker would.${asked.decided === false ? ` ${this.howToDecide(id, asked)}` : ""}`);
+      }
+      const before = [...(asked.before ?? []), ...asked.list];
+      const plain = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
       const questions = this.lines(input.questions, "question").map((line) => {
         const [question = "", ...rest] = line.split("|").map((part) => part.trim());
         // The board says "I would choose" itself.
@@ -2335,12 +2361,15 @@ export class Board {
         const choice = said.charAt(0).toUpperCase() + said.slice(1);
         if (!question || !choice) throw new BoardError(`Give what you would choose with each question: --question "How long is a race? | three laps, about two minutes".`);
         if (/\bor\b|[|?]/i.test(choice)) throw new BoardError(`"${choice.slice(0, 80)}" leaves it open again. The leader can take over your choice as it stands, and then it is what gets made. Put the possibilities in the question, and choose one of them after the only |.`);
+        const known = before.find((q) => plain(q.question) === plain(question));
+        if (known) throw new BoardError(`The leader has answered "${known.question}" already: "${known.answer}". Leave it out, or ask only what that answer leaves open.`);
         return { question, choice, answer: "" };
       });
       if (!questions.length || questions.length > ASK.most) throw new BoardError(`Ask 1 to ${ASK.most} questions: those whose answer changes most what you make.`);
-      this.set(id, goal.status, { questions: JSON.stringify({ rounds: asked.rounds + 1, answered: false, list: questions } satisfies Questions) });
+      this.set(id, goal.status, { questions: JSON.stringify({ rounds: asked.rounds + 1, answered: false, list: questions, before } satisfies Questions) });
       this.log(actor.name, "goal.asked", { id: taskRef(id) });
-      this.tell(actor, id, `Before I plan ${taskRef(id)}:\n\n${questions.map((q, n) => `${n + 1}. ${q.question} I would choose: ${q.choice}`).join("\n")}\n\nAnswer them in the goal. Nobody starts before that.`, ["leader"]);
+      const opening = !asked.rounds ? `Before I plan ${taskRef(id)}:` : `${questions.length === 1 ? "One more question" : `${questions.length} more questions`} about ${taskRef(id)}. Your answers left this open:`;
+      this.tell(actor, id, `${opening}\n\n${questions.map((q, n) => `${n + 1}. ${q.question} I would choose: ${q.choice}`).join("\n")}\n\nAnswer them in the goal. Nobody starts before that.`, ["leader"]);
       return this.showTask(id);
     });
   }
@@ -2357,9 +2386,13 @@ export class Board {
       const list = asked.list.map((q, n) => ({ ...q, answer: answers[n]! }));
       const words = list.map((q) => `- ${q.question} ${q.answer}`).join("\n");
       const goal = this.task(id);
-      this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered:\n${words}` });
+      // The coordinator's own suggestions leave nothing open.
+      const decided = list.every((q) => q.answer.toLowerCase() === q.choice.toLowerCase());
+      this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list, decided } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered${asked.rounds > 1 ? " to the follow-up questions" : ""}:\n${words}` });
       this.log(actor.name, "goal.answered", { id: taskRef(id) });
-      this.tell(actor, id, `My answers about ${taskRef(id)}:\n${words}\n\nThey stand in the goal now. If you know enough, plan it. If too much is still open, ask once more.`, this.top());
+      const next = decided ? "I took over all that you suggested, so plan it."
+        : `Before you plan it, ${asked.rounds < ASK.rounds ? `ask what they leave open or newly bring up (ask ${taskRef(id)} --question "What? | what you would choose"), or if all is clear, ` : ""}say in one line how you understood me: ask ${taskRef(id)} --none "...".`;
+      this.tell(actor, id, `My answers about ${taskRef(id)}:\n${words}\n\nThey stand in the goal now. ${next}`, this.top());
       return this.showTask(id);
     });
   }
@@ -2579,7 +2612,7 @@ export class Board {
   /** The real history of one task, oldest first. */
   taskLog(input: { id?: unknown }) {
     return this.all<{ at: number; actor: string; kind: string; detail: string }>(
-      "SELECT at, actor, kind, detail FROM events WHERE kind LIKE 'task.%' AND json_extract(detail, '$.id') = ? ORDER BY seq LIMIT 500",
+      "SELECT at, actor, kind, detail FROM events WHERE (kind LIKE 'task.%' OR kind LIKE 'goal.%') AND json_extract(detail, '$.id') = ? ORDER BY seq LIMIT 500",
       taskRef(ref(input.id, "T")),
     ).map((e) => ({ ...e, detail: JSON.parse(e.detail) as Record<string, string> }));
   }
@@ -3142,10 +3175,10 @@ export class Board {
       });
     }
   }
-  /** The board starts again. A wake-up that its stop cut off says nothing about the agent. */
+  /** The board starts again. A wake-up that its stop cut off says nothing about the agent, and whoever has work goes on at once. */
   forgetWakes(): void {
     this.run("UPDATE seats SET alert = NULL WHERE alert = ?", SILENT);
-    this.run("UPDATE seats SET silent_wakes = 0, work_wakes = 0");
+    this.run("UPDATE seats SET silent_wakes = 0, work_wakes = 0, next_check = 0");
   }
   /** Whether the board may restart a silent agent by itself now: once in half an hour. More often would not help. */
   revive(name: string): boolean {

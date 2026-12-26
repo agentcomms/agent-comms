@@ -2,11 +2,21 @@
 <h1 align="center">agent-comms</h1>
 <p align="center">Write a brief. A team of coding agents plans it, builds it, reviews it and hands you the finished thing.</p>
 
+## Let your agent install it
+
+Copy this to your own coding agent, such as Claude Code or Codex:
+
+```text
+Install agent-comms on this PC for me. Follow https://agentcomms.github.io/llms.txt
+```
+
+It asks you a few things first, and does the rest. **Are you that agent?** Follow [docs/llms.txt](docs/llms.txt), and nothing else on this page.
+
 ![The Kanban board of a team at work](docs/images/board.png)
 
-You describe what you want in your own words. A coordinator asks what your brief leaves open, once. Then it splits the work, takes on the developers and reviewers it needs, and gives each of them a virtual machine of its own on your PC. They write code, look at the result in a real browser, review each other and merge. You get told when it is ready to use.
+You describe what you want in your own words. A coordinator asks what your brief leaves open, and again only if your answers leave something open. Then it splits the work, takes on the developers and reviewers it needs, and gives each of them a virtual machine of its own on your PC. They write code, look at the result in a real browser, review each other and merge. You get told when it is ready to use.
 
-- **You are asked once, at the start.** Each question comes with what the team would choose, so you can take that over with one key.
+- **You are asked before they start.** They ask again only if your answers leave something open. After that they work alone. Each question comes with what the team would choose, so you can take that over with one key.
 - **Each agent has its own VM.** It can install and break what it likes in there. It cannot reach your files, your home network or the other VMs.
 - **You see everything.** Tasks, messages, what each agent thinks and runs, and you can step in at any moment.
 - **Rules instead of reminders.** The board refuses a second claim, a hand-in without a saved branch, a review by the author, and work that waits for other work.
@@ -27,6 +37,8 @@ You describe what you want in your own words. A coordinator asks what your brief
 Other agent programs are planned.
 
 ## Start
+
+To do it by hand:
 
 1. Download or clone this repository.
 2. Double-click `Set up VMs.cmd`, once. It turns on Hyper-V if needed, downloads Ubuntu, and installs the small helper that makes the VMs. Windows asks for your approval.
