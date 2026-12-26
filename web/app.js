@@ -1651,7 +1651,7 @@ function outputRow(row, seat = null) {
     const updates = row.steps.filter((step) => step.text !== null);
     // The first thoughts take the place of an empty fold, open or not.
     return el("details", { id: `o-${row.id}`, className: "thinking", open: Boolean(seat && $("o-work")?.open) },
-      el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thinking" })]), el("span", { className: "cut", textContent: updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "" })),
+      el("summary", {}, ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thoughts" })]), el("span", { className: "cut", textContent: updates.length ? `${updates.length} update${updates.length === 1 ? "" : "s"}` : "" })),
       el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => kept(`step-${step.id}`, step, () => (step.text !== null && !step.thoughts ? formatted(step.text, links)
         : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step))))) : [thoughts(row.steps[0])])));
   }
