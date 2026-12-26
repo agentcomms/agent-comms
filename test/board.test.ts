@@ -253,6 +253,28 @@ test("a claimed task is continued, but not without progress for ever", async () 
   assert.equal(board.history("#alerts").length > 0, true);
 });
 
+test("a reviewer is woken for what was handed in, also after it read the message", async () => {
+  const { board, lead, a, pass } = housed();
+  const { code } = board.openSeat(LEADER, { name: "rev", role: "pr" });
+  board.addVm(LEADER, { name: "agent-9", address: "10.87.0.19" });
+  board.join({ code: (board.setVm(LEADER, { seat: "rev", vm: "agent-9" }) as { code: string }).code ?? code, thread: "vibe" }, "agent-9");
+  board.noteVm("agent-9", "ready");
+  const rev: Actor = { name: "rev", role: "pr" };
+  const runs = runner({ lead: "busy", "dev-a": "busy", "dev-b": "busy" });
+  board.createTask(lead, { summary: "s", title: "Long", body: "x", assignee: "dev-a" });
+  board.update(a, { id: "T-1", action: "claim" });
+  board.save(a, { id: "T-1", done: "all", next: "hand in" });
+  board.update(a, { id: "T-1", action: "submit", note: "ran it" });
+  board.inbox(rev);
+  pass(2);
+  await wakeRound(board, runs, options);
+  assert.match(runs.sent[0]!, /^rev: .*T-1 waits for your review/);
+  board.update(rev, { id: "T-1", action: "reject", note: "it falls over" });
+  pass(2);
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
+});
+
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy", "dev-a": "busy" });

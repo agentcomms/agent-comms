@@ -302,6 +302,7 @@ export class Agents {
     if (!said) return;
     this.write(seat, said.kind, null, said.text);
     this.set(seat, { state: "busy" });
+    this.board.noteTurn(live.session, true);
     const prompt = [{ type: "text", text: said.text + (said.cutIn ? CUT_IN : "") }];
     if (!live.told) prompt.push({ type: "text", text: `\n\n[agent-comms board] For your information, no answer needed: ${this.board.githubNote(seat)}` });
     live.told = true;
@@ -326,6 +327,7 @@ export class Agents {
     this.flushText(seat);
     this.board.closeOutput(seat);
     if (live.closed) return this.tell(seat);
+    this.board.noteTurn(live.session, false);
     if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member in Chat, and start a new agent or tell it what to do.");
     this.set(seat, { state: "idle" });
     if (live.stale) this.close(seat);
@@ -455,6 +457,11 @@ export class Agents {
   }
 
   /** For the wake-ups. An agent whose process is not running can be woken: that starts it. */
+  /** Whether its last turn broke off, such as by a restart of the board, and it did not go on by itself soon after. */
+  cutOff(seat: string): boolean {
+    const { state, since } = this.of(seat);
+    return state === "idle" && this.board.now() - since > this.quiet && this.board.turnOpen(seat);
+  }
   idleOrBusy(seat: string): "idle" | "busy" {
     const { state } = this.of(seat);
     return state === "busy" || state === "starting" ? "busy" : "idle";

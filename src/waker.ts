@@ -5,6 +5,8 @@ import { command } from "./brief.ts";
 export type Runner = {
   state(seat: string): Promise<"idle" | "busy">;
   send(seat: string, message: string): Promise<void>;
+  /** Whether its last turn broke off before the end. */
+  cutOff?(seat: string): boolean;
   /** What it runs right now. */
   doing?(seat: string): string;
   /** Ends the sleep commands in its VM that run longer than a minute. What follows them goes on. */
@@ -28,14 +30,17 @@ const RECLAIM = "Look with: check NAME. Then restart NAME, or give its seat to a
 export type WakerOptions = { browseMinutes: number; cli: string };
 
 /** Why this seat should be awake now, or null to leave it asleep. */
-function reason(board: Board, seat: Seat, options: WakerOptions): { words: string; forWork: boolean } | null {
+function reason(board: Board, runner: Runner, seat: Seat, options: WakerOptions): { words: string; forWork: boolean } | null {
   const run = command(options.cli, seat.vm);
   const waiting = board.waiting(seat.name);
   if (waiting) return { words: `You have ${waiting} new board item${waiting === 1 ? "" : "s"}. Run: ${run} inbox - and act on it.`, forWork: false };
+  if (runner.cutOff?.(seat.name)) return { words: `Your last turn was cut off. Run: ${run} me - then go on where you stopped.`, forWork: false };
   const task = board.current(seat.name);
   if (task?.status === "claimed" && !task.blocked_by && !board.waitsFor(task).length) {
     return { words: `You still hold T-${task.id}. Run: ${run} me - then continue from your last checkpoint, and save, submit or report a blocker.`, forWork: true };
   }
+  const review = board.toReview(seat.name);
+  if (review.length) return { words: `${review.join(", ")} ${review.length > 1 ? "wait" : "waits"} for your review. Run: ${run} read ${review[0]}`, forWork: true };
   const ready = task ? undefined : board.ready(seat.name);
   if (ready) return { words: `T-${ready.id} is assigned to you and can start now. Run: ${run} claim T-${ready.id}`, forWork: true };
   const last = Math.max(seat.last_seen ?? 0, seat.last_wake ?? 0);
@@ -56,7 +61,7 @@ async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOpt
   if (seat.duty === "off" || !seat.vm || !seat.thread_id || now < seat.next_check) return;
   if (seat.alert && seat.alert !== LONG_BUSY) return;
   if (now - (seat.last_seen ?? 0) < AWAKE) return;
-  const why = reason(board, seat, options);
+  const why = reason(board, runner, seat, options);
   if (!why) return;
   const vm = board.vms().find((v) => v.name === seat.vm);
   // The board starts the VM of a member on duty by itself: see vm-keeper.ts.

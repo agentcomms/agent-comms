@@ -204,6 +204,29 @@ test("a new key and a lost process both lead to a fresh process at the next mess
   }
 });
 
+test("a turn that was cut off is known, also to the next board, until another turn ends", async () => {
+  const { board, agents, ready, idle, until } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.equal(board.turnOpen("dev-a"), false);
+    await agents.send("dev-a", you("hang"));
+    await until(() => agents.of("dev-a").state === "busy");
+    agents.closeAll();
+    assert.equal(board.turnOpen("dev-a"), true);
+    agents.resume("dev-a");
+    await until(() => agents.of("dev-a").state === "idle");
+    assert.equal(agents.cutOff("dev-a"), false, "it may go on by itself");
+    await until(() => agents.cutOff("dev-a"));
+    await agents.send("dev-a", you("hi"));
+    await idle();
+    assert.equal(agents.cutOff("dev-a"), false);
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("an agent hears about its GitHub key once, and again when it changed", async () => {
   const { board, agents, ready, said, idle } = setup();
   ready();

@@ -901,6 +901,15 @@ export class Board {
     const own = JSON.parse(choices) as Record<string, string>;
     return { session: session_id, choices: { ...this.role(this.seat(name).role_id).choices, ...own }, own };
   }
+  /** Notes that a turn began or ended. A turn that never ended was cut off, also by a restart of the board. */
+  noteTurn(session: string, going: boolean): void {
+    if (going) this.run("INSERT INTO settings VALUES (?1, '1') ON CONFLICT (key) DO NOTHING", `turn:${session}`);
+    else this.run("DELETE FROM settings WHERE key = ?", `turn:${session}`);
+  }
+  turnOpen(name: string): boolean {
+    const { session } = this.agentOf(name);
+    return !!session && this.setting(`turn:${session}`) !== "";
+  }
   setSession(name: string, session: string): void {
     this.run("UPDATE seats SET session_id = ? WHERE name = ?", session, name);
   }
@@ -1675,6 +1684,12 @@ export class Board {
       (task) => this.obstacles(task).length === 0,
     );
   }
+  /** What was handed in and waits for this reviewer. */
+  toReview(name: string): string[] {
+    if (this.seat(name).role !== "pr") return [];
+    return this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'submitted' AND blocked_by IS NULL ORDER BY id")
+      .filter((t) => t.owner !== name && this.prFor(t.owner).includes(name) && !this.waitsFor(t).length).map((t) => taskRef(t.id));
+  }
   /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */
   offerTasks(): void {
     const free = this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.thread_id && !s.alert && !this.current(s.name) && !this.ready(s.name));
@@ -2239,6 +2254,8 @@ export class Board {
       brief(actor, note, input.action === "submit" ? BRIEF.evidence : BRIEF[input.action === "block" ? "reason" : "comment"]);
       const name = taskRef(id);
       const coordinators = () => this.leadersOf(task, actor.role === "leader" ? undefined : actor.name);
+      // For a reviewer this is progress, as a save is for a developer.
+      if (actor.role === "pr") this.run("UPDATE seats SET work_wakes = 0 WHERE name = ?", actor.name);
       if (task.kind === "goal") {
         this.moveGoal(actor, task, input.action, note, optional(input.short, "short"));
         this.log(actor.name, `task.${String(input.action)}`, { id: name, ...(note ? { note } : {}) });
