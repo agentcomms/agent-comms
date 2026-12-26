@@ -2,8 +2,12 @@
 export const $ = (id) => document.getElementById(id);
 
 const present = (child) => child !== null && child !== undefined && child !== false && child !== "";
+/** Nothing here is a login or an address. So browsers do not remember what is typed, and password managers (LastPass, 1Password, Bitwarden, Dashlane, Proton Pass) leave the fields alone. */
+const PRIVATE = { autocomplete: "off", "data-lpignore": "true", "data-1p-ignore": "true", "data-bwignore": "true", "data-form-type": "other", "data-protonpass-ignore": "true" };
 export function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
+  if (tag === "input" || tag === "textarea" || tag === "select") for (const [key, value] of Object.entries(PRIVATE)) node.setAttribute(key, value);
+  if (tag === "form") node.setAttribute("autocomplete", "off");
   for (const [key, value] of Object.entries(props)) {
     if (value === undefined) continue;
     if (key.startsWith("aria-") || key.startsWith("data-") || key === "popovertarget") node.setAttribute(key, value);
@@ -98,6 +102,8 @@ export function field(tag, id, value = "", props = {}) {
   node.dataset.original = node.value;
   return node;
 }
+/** A field for a key. It shows dots, but it is no password field: browsers offer to save those, whatever the page says. */
+export const secret = (props = {}) => el("input", { type: CSS.supports("-webkit-text-security", "disc") ? "text" : "password", className: "secret", spellcheck: false, autocapitalize: "off", ...props });
 export function clear(...ids) {
   for (const id of ids) $(id).value = $(id).dataset.original;
 }
@@ -150,7 +156,21 @@ const HANDLERS = ["onclick", "onchange", "oninput", "onsubmit", "onkeydown", "on
 const FIELD = "input, select, textarea, .md";
 /** Fields and what stands beside them use each other, so they are only ever replaced together. */
 const together = (node) => node.matches(`form, label, ${FIELD}`) || [...node.children].some((child) => child.matches(`label, .pick, ${FIELD}`));
-const inUse = (node) => node.contains(document.activeElement) || node.matches(":hover");
+/** How each form and field was drawn. Browsers and their extensions add things of their own to the page, so the page itself does not tell. */
+const looks = new WeakMap();
+const lookOf = (node) => `${node.outerHTML}\n${[node, ...node.querySelectorAll("input, select, textarea")].map((one) => one.value).join("\n")}\n${ticks(node)}`;
+function noteLooks(drawn) {
+  for (const root of drawn) if (root.nodeType === 1) for (const one of [root, ...root.querySelectorAll(`form, label, .pick, ${FIELD}`)]) {
+    let top = null;
+    for (let node = one; node; node = node === root ? null : node.parentElement) if (together(node)) top = node;
+    if (top && !looks.has(top)) looks.set(top, lookOf(top));
+  }
+}
+/** A form that is drawn the same stays, with what is typed in it. Making it again costs time, and password managers search every new one. */
+const sameForm = (old, now) => looks.has(old) && looks.get(old) === looks.get(now) && ticks(old) === ticks(now)
+  // A file that was chosen is sent at once, so its field starts empty again.
+  && ![...old.querySelectorAll("input[type=file]")].some((one) => one.files.length)
+  && [...now.querySelectorAll("i.reused")].every((mark) => old.contains(marks.get(mark)));
 const ticks = (node) => [...node.querySelectorAll("input")].map((one) => one.checked).join();
 const nameOf = (node) => (node.nodeType !== 1 ? "" : node.id || node.dataset.message || node.dataset.rows?.split(" ")[0] || node.dataset.member || node.dataset.task || "");
 /** Makes the old node the same as the new one. Says no when the new one must take its place. */
@@ -162,7 +182,7 @@ function become(old, now) {
   }
   if (old.nodeType !== 1) return false;
   if (old.namespaceURI !== "http://www.w3.org/1999/xhtml") return old.isEqualNode(now);
-  if (together(old) || together(now)) return inUse(old) && old.isEqualNode(now) && ticks(old) === ticks(now);
+  if (together(old) || together(now)) return sameForm(old, now);
   for (const { name } of [...old.attributes]) if (!now.hasAttribute(name) && !(name === "open" && old.nodeName === "DETAILS") && name !== "data-shown") old.removeAttribute(name);
   // The clock keeps moving pictures in step. A new time would make them jump.
   for (const { name, value } of now.attributes) if (old.getAttribute(name) !== value && !(name === "open" && old.nodeName === "DETAILS") && !(name === "style" && value.includes("--clock") && old.style.getPropertyValue("--clock"))) old.setAttribute(name, value);
@@ -243,16 +263,17 @@ export function redraw(root, subject, build) {
   const cursor = active && [active.selectionStart, active.selectionEnd];
   const scrolls = new Map(scrollers(root).map((s) => [s.dataset.scroll, lastSpot(s)]));
   const drawn = build().flat().filter(present).map((node) => (typeof node === "object" ? node : document.createTextNode(node)));
+  noteLooks(drawn);
   const editors = new Set(root.querySelectorAll(".md"));
   if (same) patch(root, drawn);
   else root.replaceChildren(...drawn.map(whole));
-  root.dataset.subject = subject;
+  if (!same) root.dataset.subject = subject;
   for (const [id, node] of boxesIn(root)) if (heights.has(id)) node.style.height = heights.get(id);
   for (const f of fieldsIn(root)) {
     const before = old.get(f.id);
     if (before && before.value !== before.dataset.original) f.value = before.value;
   }
-  for (const d of root.querySelectorAll("details[id]")) if (folds.has(d.id)) d.open = folds.get(d.id);
+  for (const d of root.querySelectorAll("details[id]")) if (folds.has(d.id) && d.open !== folds.get(d.id)) d.open = folds.get(d.id);
   for (const editor of root.querySelectorAll(".md")) if (!same || !editors.has(editor)) editor.fill();
   if (active?.id && !active.isConnected && $(active.id)) {
     $(active.id).focus({ preventScroll: true });
@@ -263,7 +284,7 @@ export function redraw(root, subject, build) {
     const follow = s.matches(".messages, .follow") && (!same || !was || was.end);
     if (follow) s.scrollTop = s.scrollHeight;
     else if (was && (same || s.classList.contains("list"))) Object.assign(s, { scrollTop: was.top, scrollLeft: was.left });
-    if (s.clientHeight) { spots.set(s, spotOf(s)); s.dataset.shown = ""; }
+    if (s.clientHeight) { spots.set(s, spotOf(s)); if (!("shown" in s.dataset)) s.dataset.shown = ""; }
     else if (same && was) spots.set(s, was);
   }
 }
@@ -280,10 +301,12 @@ export function dialog(className, ...children) {
   node.showModal();
   return node;
 }
+// Making one of these takes long, and a page shows hundreds of times.
+const CLOCK = new Intl.DateTimeFormat([], { timeStyle: "short" });
+const DATE = new Intl.DateTimeFormat([], { dateStyle: "short", timeStyle: "short" });
 export const time = (value) => {
   const date = new Date(value);
-  const today = date.toDateString() === new Date().toDateString();
-  return date.toLocaleString([], today ? { timeStyle: "short" } : { dateStyle: "short", timeStyle: "short" });
+  return (date.toDateString() === new Date().toDateString() ? CLOCK : DATE).format(date);
 };
 export const base64 = (blob) => new Promise((resolve, reject) => {
   const reader = new FileReader();
