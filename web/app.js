@@ -1672,8 +1672,10 @@ function outputRow(row, seat = null) {
       el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => kept(`step-${step.id}`, step, () => (step.text !== null && !step.thoughts ? formatted(step.text, links)
         : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step))))) : [thoughts(row.steps[0])])));
   }
-  if (row.kind === "note") return el("p", { className: "muted out-note", textContent: `${time(row.at)}  ${row.text}` });
-  if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "tool-row" }, el("summary", {}, el("span", { className: "cut muted", textContent: `System: ${row.text.replace("[agent-comms board] ", "")}` })), el("p", { className: "prose", textContent: row.text }));
+  if (row.kind === "note") return el("p", { className: "muted from-system" }, el("span", { textContent: `${time(row.at)}  ` }), row.text);
+  if (row.kind === "board") return el("details", { id: `o-${row.id}`, className: "from-system muted" },
+    // What the board always adds is for the agent. All of it stands inside.
+    el("summary", {}, `${time(row.at)}  `, el("strong", { textContent: "System: " }), named(short(row.text.replace(/^\[agent-comms board\] (You are \S+\. )?/, "").replace(/ All commands: .*$/s, "").replace(/ Run: (\S*board|node \S+) inbox - and act on it\.$/, ""), 200))), el("p", { className: "prose", textContent: row.text }));
   if (row.kind === "you") return said("leader", { rows: String(row.id) }, formatted(row.text, links), underIt("leader", row.at, row.text));
   return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
@@ -1723,7 +1725,7 @@ function agentPage(seat) {
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
     ...spoken([...live.rows.values()]).map((row) => [row.at, (busy) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan"].includes(row.kind) ? row : null]),
-    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted out-note from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: `System to ${seat.name}: ` }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", { textContent: "Details" }), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))), null, m.from === seat.name ? m : null]),
+    ...chat.history.map((m) => [+new Date(m.at), () => kept(m.id, m, () => (m.from === "board" ? el("div", { className: "muted from-system" }, el("span", { textContent: `${time(m.at)}  ` }), el("strong", { textContent: "System: " }), ...rich(m.text.split("\n\n")[0]), m.text.includes("\n\n") ? el("details", { id: `s-${m.id}` }, el("summary", { textContent: "Details" }), formatted(m.text.split("\n\n").slice(1).join("\n\n"), links)) : null) : said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id)))), null, m.from === seat.name ? m : null]),
   ].sort((a, b) => a[0] - b[0]).slice(-400).reduce((all, [at, draw, own, sent]) => {
     // Its thinking, what it sent over the board meanwhile, and its answer share one bubble, which grows while it writes.
     if (sent && all.at(-1)?.parts) all.at(-1).parts.push({ own: { ...sent, kind: "sent" }, draw: () => el("div", { className: "sent", "data-message": sent.id },

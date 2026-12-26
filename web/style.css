@@ -353,10 +353,7 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 .ran .what code { padding: 0; background: none; color: var(--muted); font-size: 12px; }
 .ran .failed { width: 18px; height: 18px; border-radius: 50%; background: #c93c37; color: #fff; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
 .ran .spinner { margin-top: 3px; }
-.out-note { text-align: center; }
-.from-system { max-width: 46rem; margin-inline: auto; }
-.from-system details { text-align: left; }
-.from-system summary { text-align: center; }
+.from-system { max-width: 46rem; }
 
 /* Team */
 .condition { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: baseline; }
