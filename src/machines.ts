@@ -14,6 +14,10 @@ import type { Design } from "./vm-design.ts";
 
 const KEYS = join(HOME, "vms");
 const run = promisify(execFile);
+/** A graphics card of this PC that VMs can share. Memory is in GB, or null when nobody knows it. */
+export type Card = { id: string; name: string; memory: number | null };
+/** What the 3D machine is made of. `iso` and `share`, in percent of the card's memory, are for Windows only. */
+export type ViewerOrder = { name: string; number: number; sshKey: string; card: string; iso?: string; share?: number };
 /** Whatever makes the VMs of this board. The board itself only needs their address, and talks to them over SSH. */
 export type VmHost = {
   /** Whether it is ready to make VMs here. */
@@ -29,6 +33,14 @@ export type VmHost = {
   start(name: string): Promise<unknown>;
   stop(name: string): Promise<unknown>;
   delete(name: string): Promise<unknown>;
+  /** The machine with a graphics card that all agents share. It starts, stops and goes like any other VM. */
+  viewer: {
+    system: "windows" | "linux";
+    /** The cards that it could share. */
+    cards(): Promise<Card[]>;
+    /** Makes and starts it. The board installs its browser afterwards, over SSH: vm/viewer.ps1 or vm/viewer.sh. */
+    add(order: ViewerOrder): Promise<{ address: string; hostKey: string }>;
+  };
 };
 export type Sizes = Omit<Design, "programs">;
 
