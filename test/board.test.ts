@@ -1677,7 +1677,8 @@ test("the coordinator asks what a short brief leaves open, before anybody starts
   assert.throws(() => board.ask(lead, { id, questions: ["How long is a race?"] }), /what you would choose/);
   assert.throws(() => board.ask(lead, { id, questions: ["Seen from where? | From above, or from behind"] }), /leaves it open again/);
   assert.throws(() => board.ask(lead, { id, questions: ["Seen from where? | From above | From behind"] }), /leaves it open again/);
-  board.ask(lead, { id, questions: ["Seen from where? | From above", "How long is a race? | Two minutes"] });
+  board.ask(lead, { id, questions: ["Seen from where? | From above", "How long is a race? | I would choose: two minutes"] });
+  assert.deepEqual(board.showTask(1).questions!.list.map((q) => q.choice), ["From above", "Two minutes"]);
   assert.throws(plan, /has not answered/);
   assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /has not answered/);
   assert.throws(() => board.answer(lead, { id, answers: [] }), /leader/);

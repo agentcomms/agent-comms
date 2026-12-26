@@ -2208,7 +2208,9 @@ export class Board {
       }
       const questions = this.lines(input.questions, "question").map((line) => {
         const [question = "", ...rest] = line.split("|").map((part) => part.trim());
-        const choice = rest.join(" | ");
+        // The board says "I would choose" itself.
+        const said = rest.join(" | ").replace(/^I(?: would|'d) choose:?\s+/i, "");
+        const choice = said.charAt(0).toUpperCase() + said.slice(1);
         if (!question || !choice) throw new BoardError(`Give what you would choose with each question: --question "How long is a race? | three laps, about two minutes".`);
         if (/\bor\b|[|?]/i.test(choice)) throw new BoardError(`"${choice.slice(0, 80)}" leaves it open again. The leader can take over your choice as it stands, and then it is what gets made. Put the possibilities in the question, and choose one of them after the only |.`);
         return { question, choice, answer: "" };
