@@ -1,7 +1,7 @@
 #Requires -RunAsAdministrator
 # Installs helper.ps1 where only administrators can change it, and lets one Windows account start it.
 # With -HelperOnly it replaces an older helper.ps1 and leaves the rest as it is.
-param([Parameter(Mandatory, ParameterSetName = 'All')][ValidatePattern('^S-1-5-21-[\d-]+$')][string]$User, [Parameter(Mandatory, ParameterSetName = 'Helper')][switch]$HelperOnly, [ValidatePattern('^[A-Z]:\\[\w\\-]+$')][string]$Root = 'F:\AgentVMs')
+param([Parameter(Mandatory, ParameterSetName = 'All')][ValidatePattern('^S-1-(5-21|12-1)-[\d-]+$')][string]$User, [Parameter(Mandatory, ParameterSetName = 'Helper')][switch]$HelperOnly, [ValidatePattern('^[A-Z]:\\[\w\\-]+$')][string]$Root = "$env:SystemDrive\AgentVMs")
 $ErrorActionPreference = 'Stop'
 $program = Join-Path $env:ProgramFiles 'agent-comms'
 $exchange = Join-Path $env:ProgramData 'agent-comms'
@@ -20,6 +20,15 @@ try {
     return
   }
   New-Item -ItemType Directory -Force $program, "$exchange\requests", "$exchange\results" | Out-Null
+  # src/base-disk.ts writes a plain disk. Hyper-V turns it into one that takes only the room it needs.
+  $base = "$Root\images\noble-base.vhdx"
+  if (-not (Test-Path $base)) {
+    Convert-VHD -Path "$Root\images\noble-base.vhd" -DestinationPath "$Root\images\new.vhdx" -VHDType Dynamic
+    Resize-VHD -Path "$Root\images\new.vhdx" -SizeBytes 60GB
+    Rename-Item "$Root\images\new.vhdx" 'noble-base.vhdx'
+    Remove-Item "$Root\images\noble-base.vhd"
+  }
+  $log = 'disk'
   Set-Rights $program @('*S-1-5-32-545:(OI)(CI)RX')
   Set-Rights $exchange @("*${User}:(OI)(CI)RX")
   Set-Rights "$exchange\requests" @("*${User}:(OI)(CI)M")
@@ -28,7 +37,7 @@ try {
   Set-Rights $Root @("*${User}:(OI)(CI)RX", '*S-1-5-83-0:(OI)(CI)RX')
   Set-Rights "$Root\images" @("*${User}:(OI)(CI)RX", '*S-1-5-83-0:(OI)(CI)RX')
   Get-ChildItem "$Root\images" -File | ForEach-Object { icacls $_.FullName /setowner '*S-1-5-32-544' /Q | Out-Null; icacls $_.FullName /reset /Q | Out-Null }
-  Set-ItemProperty "$Root\images\noble-base.vhdx" IsReadOnly $true
+  Set-ItemProperty $base IsReadOnly $true
   $log = 'folders'
 
   Copy-Item (Join-Path $PSScriptRoot 'helper.ps1') "$program\helper.ps1" -Force
