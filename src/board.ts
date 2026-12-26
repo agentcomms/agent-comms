@@ -1293,7 +1293,7 @@ export class Board {
     const next = open.filter((t) => t.status === "open" && (!t.assignee || t.assignee === name));
     const ready = next.find((t) => !this.obstacles(t).length);
     if (ready) return { waits: false, why: `${named(ready)} can start. The board gives it to whoever is free.${handed}` };
-    if (!next.length) return { waits: false, why: `No task is left for it.${handed || " The coordinator has not planned more."}` };
+    if (!next.length) return { waits: false, why: `No task is left.${handed || " The coordinator has not planned more."}` };
     // What holds up the most is worth more than a list of everything.
     const first = new Map<number, TaskRow>();
     const other: string[] = [];

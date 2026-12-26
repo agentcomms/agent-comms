@@ -1428,7 +1428,7 @@ const STATUSES = {
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
-  Waiting: ["\u23F3", "There is work for it, but that cannot start before somebody else is done. The board wakes it then."],
+  Waiting: ["\u23F3", "It has work that cannot start before somebody else is done. The board wakes it then."],
   Sleeping: ["\u{1F4A4}", "Has nothing to do now. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
   "Not started": ["\u{1F195}", "Has a VM, but was not started yet. Open it and press Start."],
