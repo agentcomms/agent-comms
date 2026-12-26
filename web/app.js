@@ -267,7 +267,7 @@ function pauseButton() {
   if (state.paused === undefined || !state.seats.some((s) => s.vm)) return null;
   const busy = busyNow().length;
   const words = !state.paused ? "Pause work" : busy ? `Pausing, ${busy} still ${busy === 1 ? "works" : "work"}` : state.paused.leaving ? "Shutting down" : "Paused";
-  return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), state.paused ? el("span", { textContent: busy ? `Pausing (${busy})` : words }) : null);
+  return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), el("span", { className: state.paused ? "" : "wide-only", textContent: state.paused && busy ? `Pausing (${busy})` : words }));
 }
 function pauseWindow() {
   const node = dialog("", el("div", { id: "pausing", className: "stack" }));
@@ -1428,8 +1428,8 @@ const STATUSES = {
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
-  Waiting: ["\u23F3", "Cannot go on until somebody else is done. The board wakes it then."],
-  Sleeping: ["\u{1F4A4}", "Has nothing to do. The board wakes it when something comes up."],
+  Waiting: ["\u23F3", "There is work for it, but that cannot start before somebody else is done. The board wakes it then."],
+  Sleeping: ["\u{1F4A4}", "Has nothing to do now. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
   "Not started": ["\u{1F195}", "Has a VM, but was not started yet. Open it and press Start."],
 };

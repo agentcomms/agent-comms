@@ -1269,7 +1269,7 @@ export class Board {
     const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL").filter((t) => !this.obstacles(t).length);
     return this.seats().filter((s) => s.role === "dev" && s.vm && s.thread_id && s.duty !== "off" && !s.alert && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.ready(s.name)).map((s) => s.name).slice(open.length);
   }
-  /** Why a member without a task does nothing, in words for the leader. `waits` says that something specific must happen first. */
+  /** Why a member without a task does nothing, in words for the leader. `waits` says that there is work for it, which cannot start yet. */
   idle(name: string): { waits: boolean; why: string } | null {
     const seat = this.seat(name);
     if (this.current(name)) return null;
@@ -1282,18 +1282,18 @@ export class Board {
       const review = this.toReview(name);
       if (review.length) return { waits: false, why: `${review.join(", ")} can be reviewed. The board wakes it for that.` };
       const coming = open.filter((t) => t.status === "claimed");
-      return coming.length ? { waits: true, why: `Nothing to review until somebody hands in. ${coming.slice(0, 3).map((t) => `${t.owner} works on ${named(t)}`).join(". ")}.` } : { waits: false, why: "Nothing to review, and nobody works on a task." };
+      return coming.length ? { waits: false, why: `Nothing to review until somebody hands in. ${coming.slice(0, 3).map((t) => `${t.owner} works on ${named(t)}`).join(". ")}.` } : { waits: false, why: "Nothing to review, and nobody works on a task." };
     }
     if (seat.role === "coordinator") {
       const moving = this.moving();
-      return moving.length ? { waits: true, why: `The plan is made, and the team works on ${some(moving)}. The board wakes it when work runs out or somebody needs it.` } : { waits: false, why: "Nothing to plan." };
+      return moving.length ? { waits: false, why: `All work is handed out, and the team works on ${some(moving)}. The board wakes it when work runs out or somebody needs it.` } : { waits: false, why: "Nothing to plan." };
     }
     const mine = open.filter((t) => t.owner === name && t.status === "submitted");
     const handed = mine.length ? ` It handed in ${mine.map((t) => `${named(t)}, and ${who(t)}`).join("; ")}.` : "";
     const next = open.filter((t) => t.status === "open" && (!t.assignee || t.assignee === name));
     const ready = next.find((t) => !this.obstacles(t).length);
     if (ready) return { waits: false, why: `${named(ready)} can start. The board gives it to whoever is free.${handed}` };
-    if (!next.length) return { waits: mine.length > 0, why: `No task is left for it.${handed || " The coordinator has not planned more."}` };
+    if (!next.length) return { waits: false, why: `No task is left for it.${handed || " The coordinator has not planned more."}` };
     // What holds up the most is worth more than a list of everything.
     const first = new Map<number, TaskRow>();
     const other: string[] = [];
