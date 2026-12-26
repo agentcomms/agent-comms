@@ -1,19 +1,23 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 /** Runs inside a VM as `look`: opens a page as a person would, uses it, and says what went wrong. */
-const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720] [--fresh "what it is"]
+const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720] [--3d] [--fresh "what it is"]
   PAGE is a link or a file. It prints the errors of the page and its text, and saves a picture.
   --do  what a person does, in order: "click #start; hold ArrowUp 3000; press Space; type #name Ann; wait 500; shot turn.png"
         hold keeps several keys down together: hold ArrowUp+ArrowLeft 800. A button on the screen: hold #left 800
   --js  prints the value of this expression at the end, such as "game.speed". It can also be a file, for a longer test. In it, person() uses the page
         with real keys, and gives back what you watch every 100 ms, so do not write that yourself:
         (async () => { const way = await person("hold ArrowUp 2000; hold ArrowDown 800", () => [car.x, car.y]); return way.at(-1); })()
+  --3d  opens the page on a machine with a real graphics card, and says how many frames a second it draws. For a page in 3D, or one that must run smoothly.
+        A file is opened through a small web server then, so also look once without it.
   --fresh "a car race seen from above, built of toy bricks"
         lets somebody read and see the page who knows nothing about your work, and prints what would bother them. Takes half a minute.
         Say in one line what a person should see there. Do not say what you worry about.`;
@@ -43,7 +47,8 @@ type Page = {
   keyboard: { down(key: string): Promise<void>; up(key: string): Promise<void>; press(key: string): Promise<void> };
   waitForTimeout(ms: number): Promise<void>; screenshot(options: object): Promise<unknown>; evaluate(code: string): Promise<unknown>;
 };
-type Chromium = { launch(options: object): Promise<{ newPage(options: object): Promise<Page>; close(): Promise<void> }> };
+type Browser = { newPage(options: object): Promise<Page>; close(): Promise<void> };
+type Chromium = { launch(options: object): Promise<Browser>; connect(where: string, options: object): Promise<Browser> };
 
 export type Step = { act: string; what: string; more: string };
 /** Reads "click #start; hold ArrowUp 3000". */
@@ -97,6 +102,37 @@ function chromium(): Chromium {
   }
 }
 
+/** The browser of the 3D machine, through the board. src/viewer.ts knows the same number. */
+const VIEWER = "127.0.0.1:47601";
+const viewerThere = () => fetch(`http://${VIEWER}/`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
+const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
+/** The other machine cannot open a file from here, so it gets the folder of the page, or the whole repository, as a site. */
+export async function serve(file: string): Promise<{ url: string; close(): void }> {
+  let root = dirname(resolve(file));
+  for (let up = root; ; up = dirname(up)) {
+    if (existsSync(join(up, ".git"))) root = up;
+    if (existsSync(join(up, ".git")) || up === dirname(up)) break;
+  }
+  const server = createServer((request, response) => {
+    try {
+      const path = resolve(root, `.${decodeURIComponent(new URL(request.url!, "http://x").pathname)}`);
+      if (path !== root && !path.startsWith(root + sep)) throw new Error("outside");
+      const data = readFileSync(path);
+      response.setHeader("content-type", TYPES[extname(path).toLowerCase()] ?? "application/octet-stream");
+      response.end(data);
+    } catch {
+      // Every browser asks for this one, also when the page has none.
+      response.statusCode = request.url === "/favicon.ico" ? 204 : 404;
+      response.end();
+    }
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const path = relative(root, resolve(file)).split(sep).map(encodeURIComponent).join("/");
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${path}`, close: () => (server.closeAllConnections(), server.close()) };
+}
+const FRAMES = "new Promise((done) => { let n = 0; const start = performance.now(); (function next() { const t = performance.now() - start; if (t > 3000) return done(Math.round(n / t * 1000)); n++; requestAnimationFrame(next); })(); })";
+const IN_3D = "[...document.querySelectorAll('canvas')].some((c) => { try { return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } })";
+
 const PARTS = ["top-left", "top-right", "bottom-left", "bottom-right"];
 /** Asks about the text, the whole picture, and each quarter of a drawn one, all at the same time. */
 async function fresh(folder: string, about: string, words: string, parts: string[]): Promise<string> {
@@ -117,18 +153,23 @@ async function fresh(folder: string, about: string, words: string, parts: string
 }
 
 async function look(): Promise<void> {
-  const { values: wanted, positionals: [place, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, fresh: { type: "string" }, help: { type: "boolean" } } });
+  const { values: wanted, positionals: [place, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
   if (!place || wanted.help) return console.log(HELP);
   steps(wanted.do);
   const [width, height] = wanted.size.split("x").map(Number);
-  const browser = await chromium().launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+  const far = wanted["3d"] === true;
+  if (far && !(await viewerThere())) throw new Error("There is no machine with a graphics card now. Look without --3d.");
+  const site = far && existsSync(place) ? await serve(place) : null;
+  const browser = far
+    ? await chromium().connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 30_000, headers: { "x-playwright-launch-options": JSON.stringify({ channel: "msedge", headless: true, args: ["--ignore-gpu-blocklist"] }) } })
+    : await chromium().launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   try {
     const page = await browser.newPage({ viewport: { width, height } });
     const wrong: string[] = [];
     page.on("console", (message: { type(): string; text(): string }) => { if (message.type() === "error") wrong.push(message.text()); });
     page.on("pageerror", (error: Error) => wrong.push(String(error.stack ?? error)));
     page.on("response", (answer: { status(): number; url(): string }) => { if (answer.status() >= 400) wrong.push(`${answer.status()} ${answer.url()}`); });
-    await page.goto(existsSync(place) ? pathToFileURL(resolve(place)).href : place, { waitUntil: "load", timeout: 20_000 });
+    await page.goto(site ? site.url : existsSync(place) ? pathToFileURL(resolve(place)).href : place, { waitUntil: "load", timeout: 20_000 });
     await page.waitForTimeout(700);
     await use(page, wanted.do);
     await page.screenshot({ path: picture });
@@ -148,11 +189,14 @@ async function look(): Promise<void> {
       await page.evaluate(PERSON);
       console.log(`Value: ${JSON.stringify(await page.evaluate(existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js))}`);
     }
+    if (far) console.log(`Frames a second: ${await page.evaluate(FRAMES)}. That machine draws at most 60.`);
+    else if (await page.evaluate(IN_3D) === true && await viewerThere()) console.log("This page draws in 3D, and here that is slow. With --3d a real graphics card draws it, and tells you how smoothly it runs.");
     console.log(`Picture: ${resolve(picture)}`);
     if (wrong.length) process.exitCode = 1;
     if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!, words.slice(0, 12_000), drawn ? PARTS : [])}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works or the plan does not name it.`);
   } finally {
     await browser.close();
+    site?.close();
   }
 }
 

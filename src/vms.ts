@@ -10,13 +10,13 @@ import { program } from "./vm-design.ts";
 import { GETTING_READY } from "./vm-keeper.ts";
 import type { Delivery } from "./vm-keys.ts";
 
-const KEYS = join(HOME, "vms");
-const SSH = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe") : "ssh";
+export const KEYS = join(HOME, "vms");
+export const SSH = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe") : "ssh";
 /** The files of the command line. The rest of the board stays on this PC. */
 const TOOL = ["cli.ts", "error.ts", "files.ts", "home.ts", "look.ts", "repo.ts", "sync.ts", "vm-keys.ts"];
 const SETUP = join(import.meta.dirname, "..", "vm", "setup.sh");
 
-const login = (vm: Vm) => [
+export const login = () => [
   "-i", join(KEYS, "id_ed25519"),
   "-o", `UserKnownHostsFile="${join(KEYS, "known_hosts").replaceAll("\\", "/")}"`,
   ...["StrictHostKeyChecking=yes", "BatchMode=yes", "IdentitiesOnly=yes", "ConnectTimeout=8", "ServerAliveInterval=10", "ServerAliveCountMax=3", "ForwardAgent=no"].flatMap((o) => ["-o", o]),
@@ -26,7 +26,7 @@ const target = (vm: Vm) => `agent@${vm.address}`;
 /** Runs one shell command in the VM. Input goes through stdin, so no secret shows up in a list of processes. */
 export function inVm(vm: Vm, command: string, input = "", seconds = 30, onOutput?: (all: string) => void): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(SSH, ["-F", "none", ...login(vm), target(vm), command], { windowsHide: true });
+    const child = spawn(SSH, ["-F", "none", ...login(), target(vm), command], { windowsHide: true });
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`${vm.name} did not answer in ${seconds} seconds.`));
@@ -98,10 +98,10 @@ async function installPrograms(board: Board, name: string, note: (what: string) 
 }
 
 type Link = { stop(): void; closed: Promise<string> };
-/** The only way from the VM to this PC: the agents' part of the board. */
-function connect(vm: Vm, boardPort: number): Link {
+/** The only way from the VM to this PC: the agents' part of the board, and the browser of the 3D machine when there is one. */
+function connect(vm: Vm, boardPort: number, viewerPort: number | null): Link {
   const child: ChildProcess = spawn(SSH, ["-F", "none", "-N", "-o", "ExitOnForwardFailure=yes",
-    "-R", `127.0.0.1:47600:127.0.0.1:${boardPort}`, ...login(vm), target(vm)], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    "-R", `127.0.0.1:47600:127.0.0.1:${boardPort}`, ...(viewerPort ? ["-R", `127.0.0.1:47601:127.0.0.1:${viewerPort}`] : []), ...login(), target(vm)], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   child.stderr!.on("data", (data) => (err = `${err}${data}`.slice(-400)));
   return {
@@ -138,13 +138,15 @@ async function deliver(board: Board, vm: Vm, sent: string): Promise<string> {
 
 export type VmOptions = {
   openPort: (vm: string) => Promise<number>;
+  /** Leads to the browser of the 3D machine, or null without one. */
+  viewerPort?: number | null;
   /** Called after the keys in a VM changed. */
   keysChanged?: (vm: string) => void;
 };
 
 /** Starts Vibe in a VM. The board talks to it over this process's input and output. Tools other than git and gh look for the GitHub key in these variables. */
 export const openVibe = (vm: Vm): ChildProcess =>
-  spawn(SSH, ["-F", "none", "-T", ...login(vm), target(vm), 'key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; mkdir -p ~/src && cd ~/src && PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  spawn(SSH, ["-F", "none", "-T", ...login(), target(vm), 'key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; mkdir -p ~/src && cd ~/src && PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
 
 /** Keeps every VM connected, set up, and in step with the keys on the Keys page. */
 export function startVms(board: Board, options: VmOptions): { stop(): void; deliver(vm: string): Promise<void> } {
@@ -180,7 +182,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
             .then(() => (installed = mark), (error: Error) => console.error(`${vm.name}:`, error.message))
             .finally(() => (installing = false));
         };
-        link = connect(vm, port);
+        link = connect(vm, port, options.viewerPort ?? null);
         let over = "";
         void link.closed.then((why) => (over = why));
         let sent = "";

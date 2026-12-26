@@ -9,6 +9,7 @@ import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { machines } from "./machines.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
+import { startViewer } from "./viewer.ts";
 import { inVm, openVibe, startVms } from "./vms.ts";
 import { unseal } from "./secret.ts";
 import { UsageWatch } from "./usage.ts";
@@ -61,7 +62,8 @@ const stopWaker = startWaker(board, {
   // It finds none when the sleep is still short, and that is fine.
   endSleep: async (vm) => void await inVm(board.vms().find((v) => v.name === vm)!, "pkill -x -u agent -O 60 sleep || true"),
 }, { browseMinutes, cli });
-const vms = startVms(board, { openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
+const viewer = await startViewer();
+const vms = startVms(board, { viewerPort: viewer.port, openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
 const stopKeeper = keeper.start();
 const stopWatcher = startWatcher(board, unseal);
 const stopUsage = usage.start(board, unseal);
@@ -79,6 +81,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     stopWatcher();
     stopUsage();
     vms.stop();
+  viewer.stop();
     agents.closeAll();
     await server.close();
     db.close();
