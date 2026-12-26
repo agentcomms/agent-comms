@@ -91,6 +91,11 @@ function shared(board: Board, { cli, agents, keeper, machines }: ServerOptions, 
     },
     seat(actor, input) {
       const known = board.seats().find((s) => s.name === String(input.name ?? "").replace(/^@/, "").toLowerCase());
+      // Another role is no new agent: it goes on in the same conversation.
+      if (known && input.role !== undefined && board.role(input.role).id !== known.role_id) {
+        const { name, role_name } = board.placeSeat(actor, { name: known.name, role: input.role });
+        return { seat: name, brief: `${name} is a ${role_name} from now on, and keeps its conversation and its VM. The board tells it.` };
+      }
       if (actor.role === "coordinator" && board.seat(actor.name).vm && !known?.vm && agents && machines?.installed()) {
         const { programs } = design({ programs: input.programs }, board.usualDesign());
         if (machines.room() <= 0) throw new BoardError("No more VMs fit on this PC. Plan with the team that you have, and give each member more than one part. Do not try again.");

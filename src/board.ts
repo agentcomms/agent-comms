@@ -396,7 +396,7 @@ export class Board {
     }));
   }
   /** Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones. */
-  private role(value: unknown) {
+  role(value: unknown) {
     const wanted = String(value ?? "").trim().toLowerCase();
     const roles = this.roles();
     const role = roles.find((r) => String(r.id) === wanted || r.name.toLowerCase() === wanted) ?? roles.find((r) => r.builtin && r.kind === wanted);
@@ -485,12 +485,20 @@ export class Board {
     if (member && (boss.name === member || this.teamOf(member).has(boss.name))) throw new BoardError(`${boss.name} is in the team of ${member}.`);
     return boss.name;
   }
-  /** Gives a member another role or another boss. */
+  /** Gives a member another role or another boss. A coordinator may make a developer of its team a reviewer, and the other way round. */
   placeSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown }) {
-    this.leader(actor);
+    this.lead(actor);
     return this.change(() => {
-      const seat = this.seat(String(input.name));
+      const seat = this.seat(String(input.name).replace(/^@/, "").toLowerCase());
       const role = input.role === undefined ? this.role(seat.role_id) : this.role(input.role);
+      if (actor.role !== "leader") {
+        this.mustDirect(actor, seat.name);
+        if (input.reports_to !== undefined || role.kind === "coordinator" || seat.role === "coordinator") throw new BoardError("Only the leader decides who coordinates, and who reports to whom.");
+        const held = this.current(seat.name);
+        if (held) throw new BoardError(`${seat.name} still works on ${taskRef(held.id)}. Give it another role when that is handed in, or reclaim the task first.`);
+      }
+      // A reviewer does no tasks, so what waited for it is for somebody else.
+      if (role.kind === "pr" && seat.role !== "pr") this.run("UPDATE tasks SET assignee = NULL WHERE assignee = ? AND status = 'open'", seat.name);
       if (role.kind !== "coordinator" && this.under(seat.name).length) throw new BoardError(`${this.under(seat.name).join(", ")} still reports to ${seat.name}.`);
       const boss = input.reports_to === undefined ? seat.reports_to : this.bossFor(input.reports_to, seat.name);
       this.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ? WHERE name = ?", role.kind, role.id, boss, seat.name);
@@ -1088,11 +1096,11 @@ export class Board {
     const own = this.seats().filter((s) => (s.reports_to ?? (this.top().length === 1 ? this.top()[0] : null)) === seat.name && s.name !== seat.name).map((s) => s.name);
     return { name: seat.name, boss: boss || "the leader", team: own.join(", ") || "nobody yet", members: own };
   }
-  /** The text of a member's role, as that member gets it. */
-  roleText(name: string): string {
+  /** The text of a member's role, or of another one, as that member gets it. */
+  roleText(name: string, other?: Kind): string {
     const seat = this.seat(name);
     const fill = this.around(seat);
-    return this.role(seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key as "name" | "boss" | "team"]);
+    return this.role(other ?? seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key as "name" | "boss" | "team"]);
   }
   /** What a member noted for later. Only its beginning when it grew too long, because it costs room every time. */
   private memoryOf(name: string): string {
@@ -1279,7 +1287,9 @@ export class Board {
         "\n`board pull` brings the files in .board up to date. `board help` lists all commands.",
       ].join("\n")}`,
     ].join("\n\n");
-    return { "AGENTS.md": `${main}\n`, ...Object.fromEntries(texts.map((p) => [p.file, p.text])) };
+    // The board may give it a review while the reviewer has too many.
+    const review: Record<string, string> = seat.role === "dev" ? { "REVIEWER.md": `# When you review\n\nThis counts only for a task that the board gave you to review. For all else your role stays what it is.\n\n${down(this.roleText(name, "pr"))}\n` } : {};
+    return { "AGENTS.md": `${main}\n`, ...review, ...Object.fromEntries(texts.map((p) => [p.file, p.text])) };
   }
   /** What an agent needs to start, or to take over from another agent. */
   briefing(name: string) {
@@ -1691,7 +1701,7 @@ export class Board {
     const pr = this.seat(name).role === "pr";
     return this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status IN ('submitted', 'approved') AND blocked_by IS NULL ORDER BY updated_at, id")
       // A developer that took a review over also merges it.
-      .filter((t) => (pr ? t.status === "submitted" && !t.reviewer && t.owner !== name && this.prFor(t.owner).includes(name) : this.tookOver(name, t) && !(t.status === "approved" && this.target(t)?.upstream)) && !this.waitsFor(t).length);
+      .filter((t) => (pr ? t.status === "submitted" && (!t.reviewer || t.reviewer === name) && t.owner !== name && this.prFor(t.owner).includes(name) : this.tookOver(name, t) && !(t.status === "approved" && this.target(t)?.upstream)) && !this.waitsFor(t).length);
   }
   /** Whether the board gave the review of this task to this developer. Somebody who only said that it is good does not merge it. */
   private tookOver(name: string, task: TaskRow): boolean {
@@ -1723,7 +1733,7 @@ export class Board {
         this.change(() => {
           this.set(task.id, "submitted", { reviewer: helper!.name });
           this.log("board", "review.shared", { id: taskRef(task.id), to: helper!.name });
-          this.tell(BOARD, task.id, `${helper!.name}, you review ${taskRef(task.id)} by ${task.owner}, because ${name} has more to check and you have time.${where(task)} ${task.evidence}${this.howToReview(task)}`, [helper!.name]);
+          this.tell(BOARD, task.id, `${helper!.name}, you review ${taskRef(task.id)} by ${task.owner}, because ${name} has more to check and you have time. For this task you are its reviewer: ~/src/REVIEWER.md says how, so read that first.${where(task)} ${task.evidence}${this.howToReview(task)}`, [helper!.name]);
           this.tell(BOARD, task.id, `${helper!.name} reviews ${taskRef(task.id)}, so leave it to them.`, [name], [name]);
         });
       }

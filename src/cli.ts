@@ -67,6 +67,7 @@ Coordinator:
   reopen T-3                a task that was closed that way
   assign T-3 --to dev-a     reclaim T-3
   seat NAME [--role dev|reviewer] [--programs browser,ffmpeg] [--instructions "..."]    take on a member. The board makes its VM and starts it.
+                            for a member that you have: give it another role. It keeps its conversation
                             Programs: browser (to try web pages), docker, postgres, go, java, rust, dotnet, python:3.13 or any Ubuntu package.
                             For a member that is there already: a new agent takes its place
   roles                     list the roles; the leader makes them

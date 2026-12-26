@@ -312,6 +312,25 @@ test("a developer with nothing to do takes a review over when the reviewer has m
   assert.deepEqual(board.toReview("rev"), [second, third]);
 });
 
+test("a coordinator makes a developer of its team a reviewer, and back", () => {
+  const { board, lead, a, b } = housed();
+  assert.match(board.guide("dev-a")["REVIEWER.md"]!, /only for a task that the board gave you[^]*You are dev-a, the reviewer/);
+  const { id } = board.createTask(lead, { summary: "s", title: "One", body: "x", assignee: "dev-a" });
+  const wait = board.createTask(lead, { summary: "s", title: "Two", body: "x", assignee: "dev-b" });
+  board.update(a, { id, action: "claim" });
+  assert.throws(() => board.placeSeat(lead, { name: "dev-a", role: "pr" }), /still works on T-1/);
+  assert.throws(() => board.placeSeat(lead, { name: "dev-b", role: "coordinator" }), /Only the leader/);
+  assert.throws(() => board.placeSeat(a, { name: "dev-b", role: "pr" }));
+  assert.equal(board.placeSeat(lead, { name: "dev-b", role: "pr" }).role, "pr");
+  assert.equal(board.tasks().find((t) => t.id === wait.id)!.assignee, null);
+  assert.equal(board.guide("dev-b")["REVIEWER.md"], undefined);
+  assert.match(board.guide("dev-b")["AGENTS.md"]!, /You are dev-b, the reviewer/);
+  board.save(a, { id, done: "all", next: "hand in" });
+  board.update(a, { id, action: "submit", note: "ran it" });
+  assert.deepEqual(board.toReview("dev-b"), [id]);
+  assert.equal(board.placeSeat(lead, { name: b.name, role: "dev" }).role, "dev");
+});
+
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy", "dev-a": "busy" });
