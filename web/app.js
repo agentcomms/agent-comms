@@ -1428,7 +1428,8 @@ const STATUSES = {
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
-  Sleeping: ["\u{1F4A4}", "Has nothing to do, or waits for a review. The board wakes it when something comes up."],
+  Waiting: ["\u23F3", "Cannot go on until somebody else is done. The board wakes it then."],
+  Sleeping: ["\u{1F4A4}", "Has nothing to do. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
   "Not started": ["\u{1F195}", "Has a VM, but was not started yet. Open it and press Start."],
 };
@@ -1457,6 +1458,8 @@ function condition(seat) {
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
   const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter(asks) : [];
   if (asking.length) return say("Waits for you", `Answer the questions about ${asking.map((g) => g.title).join(" and ")}.`);
+  if (state.paused) return say("Sleeping", "You paused all work.");
+  if (seat.idle) return say(seat.idle.waits ? "Waiting" : "Sleeping", seat.idle.why);
   if (seat.resting) return say("Sleeping", `Until something opens up: ${named(seat.resting)}`);
   return say("Sleeping", handed ? `Waits for the review of ${handed.id}.` : "Nothing to do. The board wakes it when something comes up.");
 }
@@ -1478,8 +1481,9 @@ function statusGuide() {
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "What everyone does" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
     el("ul", { className: "statuses" }, ...Object.entries(STATUSES).map(([word, [picture, meaning]]) => {
-      const now = membersWho(word).map((seat) => seat.name).join(", ");
-      return el("li", {}, mark(picture), el("div", {}, el("strong", { textContent: word }), now ? el("span", { className: "now", textContent: `Now: ${now}` }) : null, el("p", { className: "muted", textContent: meaning })));
+      const now = membersWho(word);
+      return el("li", {}, mark(picture), el("div", {}, el("strong", { textContent: word }), el("p", { className: "muted", textContent: meaning }),
+        ...now.map((seat) => el("p", { className: "now" }, el("strong", { textContent: seat.name }), " ", ...rich(condition(seat).more)))));
     })),
     el("div", { className: "row" }, el("button", { textContent: "Start everyone", onclick: everyone("on") }), el("button", { textContent: "Stop everyone", onclick: everyone("off") }),
       el("button", { className: "plain", textContent: "Everything that happened", onclick: () => { node.close(); historyWindow(); } })));
@@ -1593,7 +1597,7 @@ const deleteAgent = (seat) => act(async () => {
 function agentsPage() {
   const rows = tree().map(({ seat, boss }) => el("tr", {},
     el("td", {}, el("span", { className: "row nowrap" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }))),
-    el("td", { textContent: condition(seat).word }), el("td", { textContent: seat.role_name }), el("td", { textContent: boss ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
+    el("td", { className: "why" }, condition(seat).word, el("p", { className: "muted" }, ...rich(condition(seat).more))), el("td", { textContent: seat.role_name }), el("td", { textContent: boss ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
     el("td", {}, el("span", { className: "row nowrap" }, el("button", { textContent: "Open chat", onclick: agentPanel(seat.name, "") }), el("button", { className: "plain", textContent: "Delete", "aria-label": `Delete ${seat.name}`, onclick: deleteAgent(seat) })))));
   return [heading("Agents", "Everyone on your team", el("button", { className: "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length) })),
     el("div", { className: "body", "data-scroll": "setup" }, rows.length
