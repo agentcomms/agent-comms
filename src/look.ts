@@ -133,15 +133,12 @@ export function sameAsThere(root = join(homedir(), ".agent-comms"), usual = () =
 /** The browser of the 3D machine, through the board. src/viewer.ts knows the same number. */
 const VIEWER = "127.0.0.1:47601";
 const viewerThere = () => fetch(`http://${VIEWER}/`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
-/** Edge on a Windows machine. On a Linux one Chromium, which without a screen finds the graphics card only in this way. */
-const FAR = [
-  { channel: "msedge", args: ["--ignore-gpu-blocklist"] },
-  { channel: "chromium", args: ["--ignore-gpu-blocklist", "--use-angle=gl-egl"] },
-];
+/** Edge on a Windows machine, Chromium on a Linux one. The server takes no arguments for them from here: any agent could run anything there then. vm/viewer.sh sets those that Chromium needs. */
+const FAR = ["msedge", "chromium"];
 export async function openFar(chromium: Chromium): Promise<Browser> {
-  for (const [i, options] of FAR.entries()) {
+  for (const [i, channel] of FAR.entries()) {
     try {
-      return await chromium.connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 30_000, headers: { "x-playwright-launch-options": JSON.stringify({ ...options, headless: true }) } });
+      return await chromium.connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 30_000, headers: { "x-playwright-launch-options": JSON.stringify({ channel, headless: true }) } });
     } catch (error) {
       if (i === FAR.length - 1 || !/msedge.* is not found/.test((error as Error).message)) throw error;
     }
@@ -243,4 +240,8 @@ async function look(): Promise<void> {
   }
 }
 
-if (import.meta.main) await look().catch((error: Error) => { console.error(`look: ${error.message}`); process.exitCode = 1; });
+if (import.meta.main) {
+  await look().catch((error: Error) => { console.error(`look: ${error.message}`); process.exitCode = 1; });
+  // Playwright leaves the connection open on which there was no Edge, and that would keep this running.
+  process.exit();
+}

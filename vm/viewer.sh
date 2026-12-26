@@ -47,6 +47,12 @@ if [ ! -e "$folder/done" ]; then
   npm install --silent --no-audit --no-fund --prefix "$folder" "playwright-core@$PLAYWRIGHT"
   # The small browser for work without a screen cannot use a graphics card, so only the full one is needed.
   node "$core/cli.js" install --with-deps --no-shell chromium >/dev/null
+  # Without a screen it finds the graphics card only with these arguments. They are set here, because the browser server
+  # drops the ones that look.ts sends, and should: with --unsafe any agent could run any program on this machine.
+  chrome=$(cd "$folder" && node -p 'require("playwright-core").chromium.executablePath()')
+  [ -e "$chrome.real" ] || mv "$chrome" "$chrome.real"
+  printf '#!/bin/sh\nexec "%s.real" "$@" --ignore-gpu-blocklist --use-angle=gl-egl\n' "$chrome" > "$chrome"
+  chmod 755 "$chrome"
   touch "$folder/done"
 fi
 echo "browser done"

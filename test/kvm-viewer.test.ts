@@ -43,7 +43,7 @@ test("a card that is not there is refused before anything is made", async () => 
 });
 
 test("Edge comes first, and Chromium only when there is no Edge", async () => {
-  const asked: { channel: string; args: string[]; headless: boolean }[] = [];
+  const asked: { channel: string; headless: boolean }[] = [];
   const far = (message: string) => ({
     launch: () => { throw new Error("not here"); },
     connect: async (_: string, options: object) => {
@@ -54,7 +54,7 @@ test("Edge comes first, and Chromium only when there is no Edge", async () => {
   });
   await openFar(far("browserType.connect: Chromium distribution 'msedge' is not found at /opt/microsoft/msedge/msedge\nRun"));
   assert.deepEqual(asked.map((one) => one.channel), ["msedge", "chromium"]);
-  assert.ok(asked[1]!.headless && asked[1]!.args.includes("--use-angle=gl-egl"));
+  assert.ok(asked[1]!.headless);
   await assert.rejects(openFar(far("Timeout 30000ms exceeded")), /Timeout/);
   assert.equal(asked.length, 3);
 });
