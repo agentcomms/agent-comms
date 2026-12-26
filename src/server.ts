@@ -5,6 +5,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { BoardError, keyValue, LEADER } from "./board.ts";
 import type { Actor, Board } from "./board.ts";
+import type { UsageWatch } from "./usage.ts";
 import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
@@ -16,7 +17,7 @@ import type { VmKeeper } from "./vm-keeper.ts";
 type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -263,6 +264,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       projects: board.projects(),
       project_versions: board.projectVersions(),
       keys: board.keys(),
+      usage: options.usage?.list() ?? [],
       // `fresh` until it was ready for the first time.
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
       vm_jobs: options.machines?.jobs() ?? [],
@@ -279,6 +281,7 @@ export async function startServer(board: Board, options: ServerOptions) {
   };
   const stopListening = board.onChange(changed);
   options.machines?.onChange(changed);
+  options.usage?.onChange(changed);
   const stopOutput = agents?.onOutput((seat) => {
     for (const stream of streams) stream.write(`event: agent\ndata: ${JSON.stringify({ seat, ...glance(seat) })}\n\n`);
   });

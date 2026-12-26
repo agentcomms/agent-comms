@@ -998,6 +998,10 @@ export class Board {
       uses: uses.map((u) => ({ scope: u.scope, target: u.target, kind: u.kind, key: u.key_id })),
     };
   }
+  /** The keys of this kind that somebody uses, still sealed. */
+  usedKeys(kind: KeyKind): { name: string; sealed: string }[] {
+    return this.all("SELECT name, sealed FROM keys WHERE kind = ? AND id IN (SELECT key_id FROM key_uses) ORDER BY name", kind);
+  }
   private key(id: unknown): KeyRow {
     const key = this.get<KeyRow>("SELECT * FROM keys WHERE id = ?", Number(id) || 0);
     if (!key) throw new BoardError("There is no such key.");

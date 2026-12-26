@@ -621,3 +621,9 @@ dialog > * + * { margin-top: 14px; }
 .menu { max-height: 60dvh; overflow-y: auto; } .menu .item.assignee { display: flex; width: 100%; } .menu .avatar { width: 26px; height: 26px; } .menu strong { font-weight: 500; }
 .menu [aria-checked="true"]::after { content: "\2713"; margin-left: auto; color: var(--accent); }
 .avatar.none { border: 1px dashed var(--line); background: none; }
+/* How much of the plan is used */
+#usage.high { color: var(--accent); } #usage.full { color: var(--bad); }
+.meter { display: block; width: 44px; height: 5px; overflow: hidden; border-radius: 3px; background: var(--line); } .meter i { display: block; height: 100%; min-width: 2px; border-radius: 3px; background: var(--good); }
+.meter.high i { background: var(--accent); } .meter.full i { background: var(--bad); }
+.menu.usage-card { width: 330px; padding: 14px 16px; } .usage-card section { display: grid; gap: 12px; } .usage-card section + section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.usage-card .meter { width: 100%; height: 7px; margin: 5px 0 4px; }

@@ -234,6 +234,30 @@ const go = (view, change = () => {}) => act(async () => {
   await refresh();
 });
 
+const WINDOWS = { day: "Today", week: "This week", month: "This month" };
+const percent = (n) => (n > 0 && n < 1 ? "under 1%" : `${Math.round(n)}%`);
+const meter = ({ percent: used }) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }));
+/** Opens how much of each plan is used. It turns a colour when one of them runs low. */
+function usageButton() {
+  const all = state.usage ?? [];
+  if (!all.length) return null;
+  const most = Math.max(...all.flatMap((plan) => plan.windows.map((w) => w.percent)));
+  return el("button", { id: "usage", className: `with-icon ${most >= 90 ? "full" : most >= 70 ? "high" : ""}`, title: "How much of your plans is used", "aria-label": "Usage", onclick: usageCard },
+    icon("gauge"), el("span", { className: "wide-only", textContent: most >= 70 ? `Usage ${percent(most)}` : "Usage" }));
+}
+function usageCard({ currentTarget: button }) {
+  const day = (at) => new Date(at).toLocaleString([], { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  const card = el("div", { className: "menu usage-card", popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
+    ...state.usage.map((plan) => el("section", {}, el("div", { className: "row spread" }, el("strong", { textContent: "Mistral Vibe" }), el("span", { className: "muted", textContent: [plan.plan && `${plan.plan} plan`, `key ${plan.key}`].filter(Boolean).join(", ") })),
+      ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
+        el("p", { className: "muted", textContent: w.resets_at ? `Starts again ${day(w.resets_at)}` : "Starts with the next message" }))),
+      el("p", { className: "muted", textContent: `Everything on this account counts, also what you use yourself. Looked at ${time(plan.at)}.` }))));
+  document.body.append(card);
+  card.showPopover();
+  const box = button.getBoundingClientRect();
+  card.style.left = `${Math.max(8, Math.min(box.left, innerWidth - card.offsetWidth - 8))}px`;
+  card.style.top = `${box.bottom + 6}px`;
+}
 function drawBar() {
   const shown = space.shown();
   const unread = state.notifications.filter((n) => n.unread).length;
@@ -247,6 +271,7 @@ function drawBar() {
       el("button", { className: "tool", title: `Open ${title} in a window`, "aria-label": `Open ${title} in a window`, "aria-pressed": space.isFloating(view), onclick: () => space.float(view) }, icon("window"))))),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
+      usageButton(),
       el("button", { id: "search", className: "with-icon", title: "Search (Ctrl+K)", "aria-label": "Search", onclick: openSearch }, icon("search"), el("span", { className: "wide-only", textContent: "Search" })),
       state.page !== opened ? el("button", { id: "newer", className: "main", title: "This page has changed since you opened it", textContent: "Update page", onclick: () => location.reload() }) : null,
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
