@@ -2,6 +2,16 @@
 <h1 align="center">agent-comms</h1>
 <p align="center">Write a brief. A team of coding agents plans it, builds it, reviews it and hands you the finished thing.</p>
 
+## Let your agent install it
+
+Copy this to your own coding agent, such as Claude Code or Codex:
+
+```text
+Install agent-comms on this PC for me. Follow https://agentcomms.github.io/llms.txt
+```
+
+It asks you a few things first, and does the rest. **Are you that agent?** Follow [docs/llms.txt](docs/llms.txt), and nothing else on this page.
+
 ![The Kanban board of a team at work](docs/images/board.png)
 
 You describe what you want in your own words. A coordinator asks what your brief leaves open, once. Then it splits the work, takes on the developers and reviewers it needs, and gives each of them a virtual machine of its own on your PC. They write code, look at the result in a real browser, review each other and merge. You get told when it is ready to use.
@@ -27,6 +37,8 @@ You describe what you want in your own words. A coordinator asks what your brief
 Other agent programs are planned.
 
 ## Start
+
+To do it by hand:
 
 1. Download or clone this repository.
 2. Double-click `Set up VMs.cmd`, once. It turns on Hyper-V if needed, downloads Ubuntu, and installs the small helper that makes the VMs. Windows asks for your approval.

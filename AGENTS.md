@@ -1,5 +1,7 @@
 # Working on agent-comms
 
+To install or run it for somebody, follow [docs/llms.txt](docs/llms.txt). The rest of this file is for changing it.
+
 - Node runs the TypeScript in `src/` directly. There is no build. Use only syntax that can be erased: no enums, no parameter properties. Import with the `.ts` extension.
 - No runtime dependencies without the owner's agreement.
 - `src/board.ts` holds every rule. The server, command line and web page only call it. Put a new rule there, with a test in `test/board.test.ts`.
