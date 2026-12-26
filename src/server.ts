@@ -239,6 +239,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     channel_edit: (actor, input) => board.editChannel(actor, input),
     history: (_, input) => board.history(String(input.place)),
     glimpses: (_, input) => board.glimpses(input),
+    find: (_, input) => board.find(input),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
       page: pageVersion(),

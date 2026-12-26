@@ -49,3 +49,11 @@ test("numbers of pull requests and issues are found in a text", () => {
   assert.deepEqual(found("In 2026 step #3 had 5000 lines, PR and 12 more"), []);
   assert.equal(numbered("see PRs 300663 and 247733.").map((p: string | { words: string }) => (typeof p === "string" ? p : p.words)).join(""), "see PRs 300663 and 247733.");
 });
+
+test("a conversation that is made shorter shows as a line of its own", () => {
+  const rows = spoken([
+    { id: 1, kind: "agent", text: "First this." }, { id: 2, kind: "tool", title: "bash: ls", status: "completed" },
+    { id: 3, kind: "tool", title: "Context compacted", status: "completed" }, { id: 4, kind: "agent", text: "Going on." }] as never) as { kind: string; text?: string }[];
+  assert.deepEqual(rows.map((r) => r.kind), ["thinking", "note", "agent"]);
+  assert.match(rows[1]!.text!, /summary took the place/);
+});

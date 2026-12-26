@@ -1,6 +1,6 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, select, time } from "./dom.js";
-import { describe, numbered, spoken } from "./commands.js";
+import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
@@ -247,6 +247,7 @@ function drawBar() {
       el("button", { className: "tool", title: `Open ${title} in a window`, "aria-label": `Open ${title} in a window`, "aria-pressed": space.isFloating(view), onclick: () => space.float(view) }, icon("window"))))),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
+      el("button", { id: "search", className: "with-icon", title: "Search everything (Ctrl+K)", "aria-label": "Search", onclick: openSearch }, icon("search"), el("span", { className: "wide-only", textContent: "Search" })),
       state.page !== opened ? el("button", { id: "newer", className: "main", title: "This page has changed since you opened it", textContent: "Update page", onclick: () => location.reload() }) : null,
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
@@ -393,6 +394,50 @@ const showMessage = (id) => act(async () => {
   pointAt([...document.querySelectorAll("[data-message]")].find((n) => n.dataset.message === id && n.offsetParent), found);
 });
 /** Shows what was said in a chat about a task, where it was said. */
+let finding = null;
+/** Searches everything, or only the conversation that is open. */
+function openSearch() {
+  if (finding) return;
+  let turn = 0;
+  let timer;
+  const here = space.shown().includes("chat") ? chat.place : null;
+  const hits = el("div", { className: "hits", role: "region", "aria-label": "Found", "aria-live": "polite" });
+  const only = here ? select("find-in", ["", here], { "": "Everything", [here]: `Only ${placeName(here)}` }) : null;
+  const box = el("input", { id: "find", type: "search", placeholder: "Search messages, tasks and files", "aria-label": "Search" });
+  const hit = (title, note, words, onclick) => el("button", { className: "hit", onclick: () => { node.close(); onclick(); } },
+    el("span", { className: "row spread nowrap" }, el("strong", { className: "cut", textContent: title }), el("span", { className: "muted", textContent: note })),
+    words ? el("span", { className: "cut-3" }, ...marked(words, box.value.trim())) : null);
+  const group = (title, all) => (all.length ? [el("h2", { textContent: title }), ...all] : []);
+  const look = act(async () => {
+    const mine = ++turn;
+    const text = box.value.trim();
+    if (text.length < 2) return void hits.replaceChildren();
+    const { talk, tasks, files: found } = await call("find", { text, place: only?.value || undefined });
+    // A slower answer to fewer letters must not take the place of a newer one.
+    if (mine !== turn) return;
+    const all = [
+      ...group("Tasks", tasks.map((t) => hit(t.title, t.id, t.text, () => showTask(t.id)))),
+      ...group("Messages", talk.map((m) => hit(you(m.from), `${placeName(m.place)}, ${time(m.at)}`, m.text, m.kind === "said" ? showMention({ ...m, text: m.whole }) : showMessage(m.id)))),
+      ...group("Files", found.map((f) => hit(f.path, "", f.text, openFile(f.path))))];
+    hits.replaceChildren(...(all.length ? all : [el("p", { className: "muted", textContent: "Nothing found." })]));
+  });
+  box.oninput = () => { clearTimeout(timer); timer = setTimeout(look, 200); };
+  if (only) only.onchange = look;
+  const node = dialog("search", el("div", { className: "row nowrap" }, box, only, el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))), hits);
+  finding = node;
+  node.addEventListener("close", () => { clearTimeout(timer); turn++; finding = null; });
+  box.focus();
+}
+/** A text with the searched words marked in it. */
+function marked(text, words) {
+  const parts = [];
+  let from = 0;
+  for (let at; (at = text.toLowerCase().indexOf(words.toLowerCase(), from)) >= 0; from = at + words.length) parts.push(text.slice(from, at), el("mark", { textContent: text.slice(at, at + words.length) }));
+  return [...parts, text.slice(from)];
+}
+addEventListener("keydown", (event) => {
+  if (state && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) { event.preventDefault(); openSearch(); }
+});
 const showMention = (m) => act(async () => {
   openTask?.node.close();
   if (m.id) return void await showMessage(m.id)();
@@ -1239,6 +1284,7 @@ const STATUSES = {
   Thinking: [BRAIN, "Thinks about what to do next."],
   Working: ["\u{1F527}", "Runs a command or changes files."],
   Writing: ["\u270F\uFE0F", "Writes an answer."],
+  Compacting: ["\u{1F5DC}\uFE0F", "Its conversation is full, so it makes a summary of the older part. Then it goes on."],
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
@@ -1246,7 +1292,7 @@ const STATUSES = {
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
   "Not started": ["\u{1F195}", "Has a VM, but was not started yet. Open it and press Start."],
 };
-const AT_WORK = ["Thinking", "Working", "Writing"];
+const AT_WORK = ["Thinking", "Working", "Writing", "Compacting"];
 /** What a member does right now: one of the statuses, and one line. */
 function condition(seat) {
   const vm = seat.vm && state.vms.find((v) => v.name === seat.vm);
@@ -1260,6 +1306,7 @@ function condition(seat) {
   if (seat.agent?.state === "starting") return say("Starting");
   if (seat.agent?.state === "busy") {
     const doing = seat.agent.doing || "Thinking";
+    if (COMPACTS.test(doing)) return say("Compacting", on.trim());
     // Anything else is the name of what it runs.
     return AT_WORK.includes(doing) ? say(doing, on.trim()) : say("Working", `${doing}${on}`);
   }
@@ -1717,7 +1764,7 @@ function systemFold(all) {
   const told = lines.filter((line) => !line.nudge);
   const first = told[0] ?? lines[0];
   return el("details", { id: all[0].id, className: "thinking from-system" },
-    el("summary", {}, el("span", { className: "at-work", textContent: "System" }), el("span", { className: "cut", textContent: (told.length > 1 ? `${told.length} messages: ` : "") + (first.from && first.from !== "board" ? `${you(first.from)}: ` : "") + named(short(first.text.replace(/^You are \S+\. /, "").replace(/ Run: \S.*$/s, ""), 200)) })),
+    el("summary", {}, el("span", { className: "at-work", textContent: "System" }), el("span", { className: "cut", textContent: (told.length > 1 ? `${told.length} messages: ` : "") + (first.from && first.from !== "board" ? `${you(first.from)}: ` : "") + (short(first.text.replace(/^You are \S+\. /, "").replace(/ Run: \S.*$/s, ""), 200)) })),
     el("div", { className: "steps-in" }, ...lines.map((line) => el("div", {}, el("p", { className: "muted", textContent: `${time(line.at)}${line.from && line.from !== "board" ? `  From ${you(line.from)}` : ""}` }), formatted(line.text, links)))));
 }
 function agentPage(seat) {

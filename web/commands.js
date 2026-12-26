@@ -59,6 +59,8 @@ export function describe(title) {
   const lower = (text) => text[0].toLowerCase() + text.slice(1);
   return { words: !first ? "Ran a script" : rest.length ? `${first}, ${rest.length > 1 ? `and ${rest.length} more things` : `then ${lower(rest[0])}`}` : first, command };
 }
+/** Vibe makes a full conversation shorter, and reports that as something the agent ran. */
+export const COMPACTS = /^(Compacting|Compacted|Compaction|Context compact)/;
 /**
  * What an agent says, without what it runs. All that comes before an answer is one row of kind "thinking".
  * Its steps are the updates it gave on the way, each with the thoughts that led to it.
@@ -75,7 +77,10 @@ export function spoken(all) {
     return steps.at(-1);
   };
   sorted.forEach((row, i) => {
-    if (row.kind === "tool") return;
+    if (row.kind === "tool") {
+      if (COMPACTS.test(row.title ?? "")) rows.push({ ...row, kind: "note", text: ["completed", "failed", "stopped"].includes(row.status) ? row.status === "completed" ? "Its conversation was full, so a summary took the place of the older part." : "Its conversation is full, and making it shorter did not work." : "Its conversation is full, so it makes a summary of the older part." });
+      return;
+    }
     if (row.kind === "thought") {
       const step = thinking(row);
       step.thoughts += `${step.thoughts ? "\n\n" : ""}${row.text}`;

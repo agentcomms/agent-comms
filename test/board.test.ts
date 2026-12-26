@@ -1350,6 +1350,21 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   assert.equal(board.update(reviewer, { id: plain, action: "done", note: "read it" }).status, "done");
 });
 
+test("the leader searches everything, or one conversation", () => {
+  const { board, lead, a } = setup();
+  board.createTask(lead, { title: "Windmill hole", summary: "The sails turn.", body: "x" });
+  board.post(lead, { to: "general", text: "The windmill turns too fast." });
+  board.addOutput("dev-a", { kind: "agent", key: null, text: "I slowed the Windmill down." });
+  board.addOutput("dev-a", { kind: "thought", key: null, text: "windmill, hm" });
+  board.saveFile(a, { path: "agents/dev-a/notes.md", base64: Buffer.from("100% windmill").toString("base64") });
+  const all = board.find({ text: "WINDMILL" });
+  assert.deepEqual([all.tasks.length, all.talk.length, all.files.map((f) => f.path)], [1, all.talk.length, ["agents/dev-a/notes.md"]]);
+  assert.ok(all.talk.some((m) => m.text === "I slowed the Windmill down.") && all.talk.some((m) => m.text === "The windmill turns too fast.") && !all.talk.some((m) => m.text.includes("hm")));
+  assert.deepEqual(board.find({ text: "windmill", place: "dm:dev-a+leader" }).talk.map((m) => m.from), ["dev-a"]);
+  assert.equal(board.find({ text: "100%" }).files.length, 1);
+  assert.equal(board.find({ text: "1%0" }).files.length, 0);
+});
+
 test("the page shows which messages woke a member", () => {
   const { board, lead, a } = setup();
   board.inbox(a);
