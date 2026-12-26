@@ -345,8 +345,8 @@ function inStep(node) {
 }
 /** That an agent is at work, inside its message. What it runs stands below that. */
 function atWork(seat) {
-  const known = DOING[seat.agent?.doing || "Thinking"];
-  return [mark(known ?? BRAIN, "", true), el("span", { className: "at-work", textContent: known ? condition(seat).more : `Working${seat.task ? ` on ${seat.task}` : ""}` }),
+  const { word, on } = condition(seat);
+  return [dot(seat), el("span", { className: "at-work", textContent: `${word}${on}` }),
     inStep(el("span", { className: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))];
 }
 /** The fold of an agent at work that has no thoughts to show yet. */
@@ -367,8 +367,8 @@ function latest(thinking, writes = null) {
       over ? null : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })))];
 }
 const dot = (seat) => {
-  const { word, more, picture } = condition(seat);
-  return mark(picture, [word, more].filter(Boolean).join(": "), word === "Working");
+  const { word, more } = condition(seat);
+  return mark(STATUSES[word][0], [word, more].filter(Boolean).join(": "), AT_WORK.includes(word));
 };
 const count = (n, hot = false) => (n ? el("span", { className: `count ${hot ? "hot" : ""}`, textContent: n }) : null);
 const heading = (title, note, ...actions) => el("header", { className: "top" },
@@ -1220,7 +1220,9 @@ const STATUSES = {
   "Waits for you": ["\u{1F64B}", "Asked you something, and sleeps until you answer. That costs nothing. The questions are on its page."],
   "VM problem": ["\u{1F6E0}\uFE0F", "Its VM does not start or does not answer. The board keeps trying, and you or the coordinator can move it to a new one."],
   "No VM": ["\u{1F4E6}", "Has no VM to run in. Open it to choose one."],
-  Working: ["\u{1F9E0}", "Busy right now. The picture follows what it does: \u{1F9E0} thinking, \u{1F527} running a command or changing files, \u270F\uFE0F writing an answer."],
+  Thinking: [BRAIN, "Thinks about what to do next."],
+  Working: ["\u{1F527}", "Runs a command or changes files."],
+  Writing: ["\u270F\uFE0F", "Writes an answer."],
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
@@ -1228,13 +1230,13 @@ const STATUSES = {
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
   "Not started": ["\u{1F195}", "Has a VM, but was not started yet. Open it and press Start."],
 };
-const DOING = { Thinking: "\u{1F9E0}", Writing: "\u270F\uFE0F" };
+const AT_WORK = ["Thinking", "Working", "Writing"];
 /** What a member does right now: one of the statuses, and one line. */
 function condition(seat) {
   const vm = seat.vm && state.vms.find((v) => v.name === seat.vm);
   const task = state.tasks.find((t) => t.id === `T-${seat.task}`);
   const on = task ? ` on ${task.id}` : "";
-  const say = (word, more = "", picture = STATUSES[word][0]) => ({ word, more, picture });
+  const say = (word, more = "") => ({ word, more, on });
   if (!vm) return movesSoon(seat) ? say("Starting", "Its new VM is being made.") : say("No VM", "It needs a VM to run in.");
   if (vm.problem) return say("VM problem", vm.problem);
   if (seat.alert) return say("Needs you", seat.alert);
@@ -1242,7 +1244,8 @@ function condition(seat) {
   if (seat.agent?.state === "starting") return say("Starting");
   if (seat.agent?.state === "busy") {
     const doing = seat.agent.doing || "Thinking";
-    return say("Working", `${doing}${on}`, DOING[doing] ?? "\u{1F527}");
+    // Anything else is the name of what it runs.
+    return AT_WORK.includes(doing) ? say(doing, on.trim()) : say("Working", `${doing}${on}`);
   }
   if (!seat.started) return say("Not started", "Open it and press Start.");
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
@@ -1258,7 +1261,7 @@ const membersWho = (word) => state.seats.filter((seat) => condition(seat).word =
 /** How many members do what, for the top bar. */
 function overview() {
   return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
-    .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", word === "Working"),
+    .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", AT_WORK.includes(word)),
       `${seats.length} ${word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase()}`));
 }
 function historyWindow() {
@@ -1697,7 +1700,7 @@ function agentPage(seat) {
   // An agent that cannot listen now finds the message on the board as soon as it can.
   const listens = seat.vm && started && state.vms.find((v) => v.name === seat.vm)?.state === "ready";
   const deliver = (text, id) => (listens && !id ? call("agent_say", { seat: seat.name, text }) : call("post", { to: id ?? seat.name, text }));
-  const working = condition(seat).word === "Working";
+  const working = AT_WORK.includes(condition(seat).word);
   let shown = false;
   keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
@@ -1758,7 +1761,7 @@ function agentPage(seat) {
   return [
     el("header", { className: "top" }, avatar(seat.name),
       el("div", { className: "grow" },
-        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
+        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${AT_WORK.includes(now.word) ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
         el("p", { className: "muted", title: full ? "How much of its room for this conversation is used. When that is full, the agent sums up the older part by itself and goes on. Its memory file is not part of this." : "", textContent: `${seat.role_name}${full ? ` \u00B7 conversation ${full}% full` : ""}` })),
       el("div", { className: "row" }, toggle("commands", "code", "Commands"), toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
     talkWith(
@@ -1813,7 +1816,7 @@ function agentSettings(seat) {
   return [
     el("header", { className: "top" }, avatar(seat.name),
       el("div", { className: "grow" },
-        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${now.word === "Working" ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
+        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${AT_WORK.includes(now.word) ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
         el("p", { className: "muted", textContent: `${now.more ? `${now.more} ` : ""}${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : ""}` })),
       el("div", { className: "row" },
         el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
