@@ -1438,7 +1438,13 @@ function questionsPart(goal, where) {
   const { questions } = goal;
   if (!questions || questions.answered) return null;
   const fields = questions.list.map((q, i) => {
-    const field = el("textarea", { id: `q-${where}-${goal.id}-${goal.updated}-${i}`, rows: 2, placeholder: q.choice });
+    const field = el("textarea", { id: `q-${where}-${goal.id}-${goal.updated}-${i}`, rows: 2, placeholder: q.choice, required: true, onkeydown: (event) => {
+      // Tab takes over the suggestion once. With something in the field it moves on, as everywhere.
+      if (event.key !== "Tab" || event.shiftKey || field.value) return;
+      event.preventDefault();
+      field.value = q.choice;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    } });
     field.dataset.original = "";
     return field;
   });
@@ -1451,7 +1457,7 @@ function questionsPart(goal, where) {
   }) },
     el("strong", { textContent: `${goal.title}: ${questions.list.length === 1 ? "one question" : `${questions.list.length} questions`} before anybody starts` }),
     ...questions.list.map((q, i) => label(q.question, fields[i])),
-    el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }), el("span", { className: "muted", textContent: "What you leave empty goes as suggested in grey." })));
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }), el("span", { className: "muted", textContent: "Press Tab in an empty field to use the suggestion in grey." })));
 }
 function needsVm(seat) {
   if (seat.vm || movesSoon(seat)) return null;

@@ -1213,7 +1213,7 @@ test("nobody is woken while the leader has something to answer, and the answer w
     await wakeRound(board, runs, options);
   }
   assert.deepEqual(runs.sent, []);
-  board.answer(LEADER, { id });
+  board.answer(LEADER, { id, answers: ["Cars"] });
   await wakeRound(board, runs, options);
   assert.equal(runs.sent.length, 1);
   assert.match(runs.sent.join(), /^lead: /);
@@ -1358,16 +1358,18 @@ test("the coordinator asks what a short brief leaves open, before anybody starts
   assert.throws(() => board.ask(lead, { id, none: "All clear." }), /too short to be clear/);
   assert.throws(() => board.ask(lead, { id, questions: ["How long is a race?"] }), /what you would choose/);
   assert.throws(() => board.ask(lead, { id, questions: ["Seen from where? | From above, or from behind"] }), /leaves it open again/);
+  assert.throws(() => board.ask(lead, { id, questions: ["Seen from where? | From above | From behind"] }), /leaves it open again/);
   board.ask(lead, { id, questions: ["Seen from where? | From above", "How long is a race? | Two minutes"] });
   assert.throws(plan, /has not answered/);
   assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /has not answered/);
   assert.throws(() => board.answer(lead, { id, answers: [] }), /leader/);
-  const goal = board.answer(LEADER, { id, answers: ["From behind the car", ""] });
+  assert.throws(() => board.answer(LEADER, { id, answers: ["From behind the car", " "] }), /Still empty: How long is a race\?/);
+  const goal = board.answer(LEADER, { id, answers: ["From behind the car", "Two minutes"] });
   assert.match(goal.body, /Make a car game\.[^]*Seen from where\? From behind the car\n- How long is a race\? Two minutes/);
   assert.equal(goal.questions!.answered, true);
   assert.match(texts(board.inbox(lead).messages).join(), /My answers/);
   board.ask(lead, { id, questions: ["Opponents? | Three"] });
-  board.answer(LEADER, { id });
+  board.answer(LEADER, { id, answers: ["Three"] });
   plan();
   assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /over/);
   const clear = board.createTask(LEADER, { kind: "goal", title: "Clear", body: "Every detail. ".repeat(20), ask: true });

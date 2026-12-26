@@ -1816,7 +1816,7 @@ export class Board {
         const [question = "", ...rest] = line.split("|").map((part) => part.trim());
         const choice = rest.join(" | ");
         if (!question || !choice) throw new BoardError(`Give what you would choose with each question: --question "How long is a race? | three laps, about two minutes".`);
-        if (/\bor\b/i.test(choice)) throw new BoardError(`"${choice.slice(0, 80)}" leaves it open again. The leader may leave the answer empty, and then your choice is what gets made. Put the possibilities in the question, and choose one of them after the |.`);
+        if (/\bor\b|[|?]/i.test(choice)) throw new BoardError(`"${choice.slice(0, 80)}" leaves it open again. The leader can take over your choice as it stands, and then it is what gets made. Put the possibilities in the question, and choose one of them after the only |.`);
         return { question, choice, answer: "" };
       });
       if (!questions.length || questions.length > ASK.most) throw new BoardError(`Ask 1 to ${ASK.most} questions: those whose answer changes most what you make.`);
@@ -1826,7 +1826,7 @@ export class Board {
       return this.showTask(id);
     });
   }
-  /** The answers of the leader become a part of the brief, so everybody who reads the goal has them. An empty one means: as you suggest. */
+  /** The answers of the leader become a part of the brief, so everybody who reads the goal has them. */
   answer(actor: Actor, input: { id?: unknown; answers?: unknown }) {
     this.leader(actor);
     return this.change(() => {
@@ -1834,7 +1834,9 @@ export class Board {
       const asked = questionsOf(this.task(id));
       if (!asked?.rounds || asked.answered) throw new BoardError("There is nothing to answer.");
       const answers = Array.isArray(input.answers) ? input.answers.map((one) => String(one ?? "").trim().slice(0, 1000)) : [];
-      const list = asked.list.map((q, n) => ({ ...q, answer: answers[n] || q.choice }));
+      const open = asked.list.filter((_, n) => !answers[n]);
+      if (open.length) throw new BoardError(`Answer every question first. Still empty: ${open.map((q) => q.question).join(" ")}`);
+      const list = asked.list.map((q, n) => ({ ...q, answer: answers[n]! }));
       const words = list.map((q) => `- ${q.question} ${q.answer}`).join("\n");
       const goal = this.task(id);
       this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered:\n${words}` });
