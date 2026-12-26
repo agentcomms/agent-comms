@@ -113,9 +113,8 @@ say("nova", "tool", "Sydney, Auckland, Brisbane", "node look.js --zone Australia
 say("comet", "thought", "Each story starts its own voice. Cancel whatever is being read before the next one starts.");
 say("comet", "tool", "stories.js changed", "edit stories.js");
 
-board.saveSetup(LEADER, { name: "Star chart tool", script: "npm install --global star-chart@3.1.0\necho \"star-chart $(star-chart --version)\"", rule: "To check where a star is, run `star-chart NAME` before you look it up anywhere else." });
-for (const { name } of board.vms().slice(0, 4)) db.prepare("INSERT INTO vm_setups VALUES (1, ?, 1, 'done', 'star-chart 3.1.0', ?)").run(name, clock);
-db.prepare("INSERT INTO vm_setups VALUES (1, ?, 1, 'asked', '', ?)").run(board.vms()[4]!.name, clock);
+board.saveMcp(LEADER, { name: "star-chart", run: "npx -y star-chart-mcp@3.1.0", rule: "To check where a star is, ask star-chart before you look it up anywhere else." });
+for (const { name } of board.vms()) { const server = board.startMcp(name); if (server) board.endMcp(server, name, { ready: true, note: "Version 3.1.0, 6 tools" }); }
 for (const [name, kind] of [["Mistral of the club", "mistral"], ["Only star-map", "github"]] as const) {
   const { id } = board.saveKey(LEADER, { name, kind, sealed: "demo" });
   board.useKey(LEADER, { scope: "everyone", kind, key: id });

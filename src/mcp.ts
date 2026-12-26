@@ -1,0 +1,146 @@
+import { BoardError } from "./error.ts";
+
+/** An MCP server as people write it down: a command line or a web address, and the keys and settings it needs. */
+export type McpServer = { name: string; run: string; env: Record<string, string>; install: string; rule: string };
+type Json = Record<string, any>;
+
+/** The words of a command line, as a shell would split them. */
+export function split(line: string): string[] {
+  return [...line.matchAll(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')+/g)].map(([word]) =>
+    word.replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/g, (_, double, single) => single ?? double.replace(/\\(["\\$`])/g, "$1")));
+}
+const join = (words: string[]) => words.map((word) => (/^[\w@%+=:,./~-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`)).join(" ");
+export const isAddress = (run: string) => /^https?:\/\//i.test(run);
+
+/** How the Agent Client Protocol wants to hear of it. */
+export function wire({ name, run, env }: Pick<McpServer, "name" | "run" | "env">): Json {
+  const pairs = Object.entries(env).map(([key, value]) => ({ name: key, value }));
+  if (isAddress(run)) return { type: "http", name, url: run, headers: pairs };
+  const [command, ...args] = split(run);
+  return { name, command, args, env: pairs };
+}
+
+const server = (name: string, run: string, env: Record<string, string> = {}): McpServer => ({ name: tidy(name), run, env, install: "", rule: "" });
+const tidy = (name: string) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+/** A name for a command that has none, such as "playwright" for npx -y @playwright/mcp@1.2.0. */
+function nameOf(run: string): string {
+  if (isAddress(run)) return new URL(run).hostname.replace(/^(mcp|www|api)\./, "").split(".")[0]!;
+  const words = split(run).filter((word) => !word.startsWith("-"));
+  const what = /^(npx|uvx|bunx|pnpx|node|python3?|docker)$/.test(words[0] ?? "") ? words.findLast((word) => !/^(run|exec)$/.test(word))! : words[0]!;
+  const parts = what.replace(/(?<=.)@[^/]*$/, "").replace(/\.\w+$/, "").split("/").map((part) => part.replace(/^@/, ""));
+  return parts.findLast((part) => !/^(mcp|server|mcp-server)$/.test(part))!.replace(/^(mcp-server|server|mcp)-|-(mcp|server|mcp-server)$/g, "");
+}
+function fromJson(all: Json): McpServer[] {
+  const list: Json = all.mcpServers ?? all.mcp_servers ?? all.context_servers ?? all.servers ?? all.mcp?.servers ?? all.mcp ?? (typeof all.command === "string" || all.url ? { [all.name ?? ""]: all } : all);
+  return Object.entries(list).flatMap(([name, one]) => {
+    if (!one || typeof one !== "object") return [];
+    const address = one.url ?? one.serverUrl ?? one.httpUrl;
+    if (address) return [server(name || nameOf(address), String(address), one.headers ?? {})];
+    const words = [one.command, ...(one.args ?? [])].flat();
+    return words[0] ? [server(name || nameOf(join(words)), join(words.map(String)), one.env ?? one.environment ?? {})] : [];
+  });
+}
+/** The few lines of TOML in which Codex and Vibe write a server. */
+function fromToml(text: string): McpServer[] {
+  const servers: Json = {};
+  let now: Json | null = null;
+  for (const line of text.replace(/\[\s*\n([^\]]*)\]/g, (whole) => whole.replaceAll("\n", " ")).split("\n")) {
+    const head = /^\s*\[\[?\s*(.+?)\s*\]\]?\s*$/.exec(line);
+    const pair = /^\s*"?([\w-]+)"?\s*=\s*(.+?)\s*$/.exec(line);
+    if (head) {
+      const [, name, inner] = /^mcp_servers(?:\."?([^".]+)"?)?(?:\.(\w+))?$/.exec(head[1]!) ?? [];
+      if (!head[1]!.startsWith("mcp_servers")) { now = null; continue; }
+      const one = (servers[name ?? `#${Object.keys(servers).length}`] ??= {});
+      now = inner ? (one[inner === "http_headers" ? "headers" : inner] ??= {}) : one;
+    } else if (pair && now) {
+      const value = pair[2]!.replace(/,\s*\]$/, "]");
+      try { now[pair[1]!] = JSON.parse(value.replace(/'([^']*)'/g, (_, inside) => JSON.stringify(inside))); } catch { /* Not a value that a server needs. */ }
+    }
+  }
+  return fromJson({ mcpServers: Object.fromEntries(Object.entries(servers).map(([name, one]) => [one.name ?? name, one])) });
+}
+/** claude mcp add, codex mcp add, gemini mcp add and vibe mcp add. */
+function fromAdd(line: string): McpServer[] {
+  const words = split(line.replace(/\\\n/g, " ")).slice(3);
+  const env: Record<string, string> = {};
+  const rest: string[] = [];
+  let i = 0;
+  for (; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--") { rest.push(...words.slice(i + 1)); break; }
+    if (/^(-e|--env|-H|--header)$/.test(word)) {
+      const [, key, value] = /^([^=:]+)[=:]\s*(.*)$/s.exec(words[++i] ?? "") ?? [];
+      if (key) env[key] = value!;
+    } else if (/^(-s|--scope|-t|--transport|--url)$/.test(word)) { if (word === "--url") rest.push(words[i + 1]!); i++; }
+    // What comes after the name and the command belongs to the command.
+    else if (word.startsWith("-") && rest.length < 2) continue;
+    else rest.push(word);
+  }
+  const [name, ...run] = rest;
+  return name && run.length ? [server(name, isAddress(run[0]!) ? run[0]! : join(run), env)] : [];
+}
+
+/** Reads one server from what somebody pasted: a snippet from the page of the server, a line that adds it, a command, or an address. */
+export function read(text: string): McpServer {
+  const words = text.trim().replace(/^```\w*\n|\n```$/g, "").trim();
+  let found: McpServer[] = [];
+  if (words.startsWith("{") || /^"[^"]+"\s*:\s*\{/.test(words)) {
+    const whole = words.startsWith("{") ? words : `{${words.replace(/,\s*$/, "")}}`;
+    try { found = fromJson(JSON.parse(whole.replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"))); } catch { throw new BoardError("Something is missing in these settings: a bracket, a comma or a quote."); }
+  } else if (/^\s*\[\[?mcp_servers/m.test(words)) found = fromToml(words);
+  else if (/^(claude|codex|gemini|vibe) mcp add\b/.test(words)) found = fromAdd(words);
+  else if (words && !words.includes("\n")) found = [server(nameOf(words.replace(/^\$ /, "")), words.replace(/^\$ /, ""))];
+  if (!found.length) throw new BoardError("There is no MCP server in this. Paste the settings from its page, its command, or a link to it on GitHub.");
+  return found[0]!;
+}
+
+export const repository = (text: string) => /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/#?]\S*)?$/.exec(text.trim())?.slice(1, 3).join("/") ?? null;
+type Get = (url: string) => Promise<string | null>;
+const get: Get = async (url) => {
+  const answer = await fetch(url, { headers: { "user-agent": "mcp-setup" }, signal: AbortSignal.timeout(15_000) });
+  if (answer.status === 404) return null;
+  if (!answer.ok) throw new BoardError(answer.status === 403 || answer.status === 429 ? "GitHub wants a pause. Try again in some minutes, or paste the settings from its page." : `GitHub answered ${answer.status}.`);
+  return answer.text();
+};
+/** Reads what a repository says about itself: the plugin it has for other agents, or else the settings in its README, and its newest release. */
+export async function fromRepository(repo: string, load: Get = get): Promise<McpServer> {
+  const file = (path: string) => load(`https://raw.githubusercontent.com/${repo}/HEAD/${path.replace(/^(\.?\/)+/, "").replace(/\/{2,}/g, "/")}`);
+  const json = async (path: string): Promise<Json | null> => { try { return JSON.parse(await file(path) ?? "null"); } catch { return null; } };
+  const market = await json(".claude-plugin/marketplace.json") ?? await json(".agents/plugins/marketplace.json");
+  const source = market?.plugins?.[0]?.source;
+  const folder = typeof source === "string" ? source : typeof source?.path === "string" ? source.path : ".";
+  let found: McpServer | undefined;
+  for (const path of [".claude-plugin/plugin.json", "mcp.json", ".mcp.json", "server.json"]) {
+    const plugin = await json(`${folder}/${path}`);
+    const servers = typeof plugin?.mcpServers === "string" ? await json(`${folder}/${plugin.mcpServers}`) : plugin?.mcpServers ? plugin : null;
+    if ((found = servers ? fromJson(servers)[0] : undefined)) break;
+  }
+  if (!found) for (const [, block] of (await file("README.md") ?? "").matchAll(/```(?:jsonc?|toml)?\s*\n([\s\S]*?)```/g)) {
+    if (!/mcpServers|mcp_servers|"servers"/.test(block!)) continue;
+    try { found = read(block!); break; } catch { /* The next one may be whole. */ }
+  }
+  if (!found) throw new BoardError(`${repo} does not say how to add it. Look on its page for the command or the settings, and paste those.`);
+  if (/\$\{|\.\.\//.test(found.run)) throw new BoardError(`${repo} brings its own program along with its plugin. Look on its page for a command that starts it, and paste that.`);
+  const skill = await file(`${folder}/skills/${found.name}/SKILL.md`);
+  found.rule = /^description:\s*(?:[>|][+-]?\s*\n)?((?:.+\n)(?:[ \t]+.+\n)*)/m.exec(skill?.split(/^---\s*$/m)[1] ?? "")?.[1]?.replace(/\s+/g, " ").trim().replace(/^(["'])(.*)\1$/, "$2") ?? "";
+  found.install = await release(repo, found.run, load);
+  return found;
+}
+/** The commands that install the program of a server from the newest release, with the version and the checksum of today. */
+async function release(repo: string, run: string, load: Get): Promise<string> {
+  const program = split(run)[0]!;
+  if (isAddress(run) || /[/\\]/.test(program) || /^(npx|uvx|bunx|pnpx|node|python3?|docker|deno|bun)$/.test(program)) return "";
+  const newest = JSON.parse(await load(`https://api.github.com/repos/${repo}/releases/latest`) ?? "{}") as { assets?: { name: string; browser_download_url: string; digest?: string }[] };
+  const fits = (newest.assets ?? []).filter(({ name }) => /linux/i.test(name) && /x86_64|amd64|x64/i.test(name) && /\.(tar\.gz|tgz|zip)$/.test(name)).sort((a, b) => Number(/musl/.test(a.name)) - Number(/musl/.test(b.name)));
+  const asset = fits[0];
+  if (!asset || !/^[\w.+-]+$/.test(asset.name) || !/^[\w.-]+$/.test(program)) return "";
+  const [file, home] = [`/tmp/${asset.name}`, `/opt/${program}`];
+  const sum = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? "")?.[1];
+  return [
+    `curl -fsSL -o ${file} ${asset.browser_download_url}`,
+    ...(sum ? [`echo "${sum}  ${file}" | sha256sum -c`] : []),
+    `sudo rm -rf ${home} && sudo mkdir -p ${home}`,
+    asset.name.endsWith(".zip") ? `sudo unzip -q ${file} -d ${home}` : `sudo tar -xzf ${file} -C ${home}`,
+    `sudo ln -sf "$(find ${home} -type f -name ${program} | head -n 1)" /usr/local/bin/${program}`,
+  ].join("\n");
+}

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
 import { HOME } from "./home.ts";
+import { wire } from "./mcp.ts";
 import { unseal } from "./secret.ts";
 import { program } from "./vm-design.ts";
 import { GETTING_READY } from "./vm-keeper.ts";
@@ -13,7 +14,7 @@ import type { Delivery } from "./vm-keys.ts";
 export const KEYS = join(HOME, "vms");
 export const SSH = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe") : "ssh";
 /** The files of the command line. The rest of the board stays on this PC. */
-const TOOL = ["cli.ts", "error.ts", "files.ts", "home.ts", "look.ts", "repo.ts", "sync.ts", "vm-keys.ts"];
+const TOOL = ["cli.ts", "error.ts", "files.ts", "home.ts", "look.ts", "mcp-check.ts", "repo.ts", "sync.ts", "vm-keys.ts"];
 const SETUP = join(import.meta.dirname, "..", "vm", "setup.sh");
 
 export const login = () => [
@@ -97,21 +98,18 @@ async function installPrograms(board: Board, name: string, note: (what: string) 
   if (programsMark(now) === mark) board.noteProgramsOf(name, failed.length ? `${MISSING} ${failed.join(", ")}` : "");
 }
 
-/** Runs what the leader wants in every VM, the same script everywhere. */
-async function runSetup(board: Board, vm: Vm, changed: () => void): Promise<void> {
-  const setup = board.startSetup(vm.name);
-  if (!setup) return;
-  const file = `~/.agent-comms/setup-${setup.id}`;
+/** Installs and starts an MCP server in the VM as its agent would. The agent gets it only when it answers. */
+async function tryMcp(board: Board, vm: Vm, changed: () => void): Promise<void> {
+  const server = board.startMcp(vm.name);
+  if (!server) return;
   try {
-    // Its own end is written down, so that a lost connection does not look like a mistake in the script.
-    const out = await inVm(vm, `cat > ${file}.sh; cd ~; PATH="$HOME/.local/bin:$PATH" DEBIAN_FRONTEND=noninteractive timeout 1500 bash ${file}.sh > ${file}.log 2>&1 < /dev/null; echo "ended $?"; tail -n 12 ${file}.log`, setup.script, 1600);
-    const [, code, said] = /^ended (\d+)\n([\s\S]*)$/.exec(out) ?? [];
-    if (code === undefined) return board.endSetup(setup.id, setup.version, vm.name, null);
-    if (code !== "0") return board.endSetup(setup.id, setup.version, vm.name, { failed: said!.trim().slice(-800) || `It ended with code ${code} and said nothing.` });
-    board.endSetup(setup.id, setup.version, vm.name, { done: said!.trim().split("\n").at(-1)!.slice(0, 200) });
-    changed();
+    const env = server.sealed ? JSON.parse(await unseal(server.sealed)) as Record<string, string> : {};
+    const said = await inVm(vm, 'PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" node /opt/agent-comms/src/mcp-check.ts', JSON.stringify({ ...wire({ ...server, env }), install: server.install }), 1500);
+    const { tools, version, error } = JSON.parse(said.trim().split("\n").at(-1)!) as { tools?: string[]; version?: string; error?: string };
+    board.endMcp(server, vm.name, error ? { ready: false, note: error } : { ready: true, note: `${version ? `Version ${version}, ` : ""}${tools!.length} tool${tools!.length === 1 ? "" : "s"}` });
+    if (!error) changed();
   } catch {
-    board.endSetup(setup.id, setup.version, vm.name, null);
+    board.endMcp(server, vm.name, null);
   }
 }
 
@@ -191,7 +189,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
           installed = programsMark(now);
         }
         let installing = false;
-        let settingUp = false;
+        let trying = false;
         const programs = () => {
           const { programs_note: said, ...latest } = board.vms().find((v) => v.name === vm.name)!;
           if (installing || said.startsWith(MISSING) || programsMark({ ...latest, programs_note: said }) === installed) return;
@@ -221,10 +219,10 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
           if (first && !(await boardAnswers(vm))) throw new Error("The VM cannot reach the board.");
           board.noteVm(vm.name, "ready");
           programs();
-          if (!settingUp) {
-            settingUp = true;
-            // An agent finds new tools only when its program starts.
-            runSetup(board, vm, () => options.keysChanged?.(vm.name)).catch((error: Error) => console.error(`${vm.name}:`, error.message)).finally(() => (settingUp = false));
+          if (!trying) {
+            trying = true;
+            // An agent gets a new server when its program starts.
+            tryMcp(board, vm, () => options.keysChanged?.(vm.name)).catch((error: Error) => console.error(`${vm.name}:`, error.message)).finally(() => (trying = false));
           }
         }
       } catch (error) {
@@ -246,7 +244,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
       look(vm).catch((error) => console.error(`${vm.name}:`, error)).finally(() => known.delete(vm.name));
     }
   };
-  board.forgetSetups();
+  board.forgetMcp();
   watch();
   const timer = setInterval(watch, 5000);
   return {

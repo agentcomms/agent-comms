@@ -64,6 +64,8 @@ export class Agents {
   private readonly board: Board;
   private readonly open: (vm: string) => ChildProcess;
   private readonly keys: (vm: string) => Promise<void>;
+  /** The MCP servers for the agent in a VM. */
+  private readonly servers: (vm: string) => Promise<Json[]>;
   /** Nobody hears when a turn ends that the board did not start. After this long without a word or a running command, it has. */
   private readonly quiet: number;
   private readonly live = new Map<string, Live>();
@@ -77,7 +79,8 @@ export class Agents {
   private readonly resumed = new Map<string, number>();
 
   /** `open` starts Vibe in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
-  constructor(board: Board, open: (vm: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000) {
+  constructor(board: Board, open: (vm: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => []) {
+    this.servers = servers;
     this.quiet = quiet;
     this.board = board;
     this.open = open;
@@ -243,16 +246,17 @@ export class Agents {
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     }, 60);
     const { session } = this.board.agentOf(seat);
+    const mcpServers = await this.servers(live.vm);
     let opened: Json | undefined;
     if (session) {
       live.session = session;
-      opened = await acp.request("session/resume", { sessionId: session, cwd: WORK, mcpServers: [] }, 90).catch((error) => {
+      opened = await acp.request("session/resume", { sessionId: session, cwd: WORK, mcpServers }, 90).catch((error) => {
         this.write(seat, "note", null, `The earlier conversation could not be opened (${error.message}). A new one starts, from the last save on the board.`);
         return undefined;
       });
     }
     if (!opened) {
-      opened = await acp.request("session/new", { cwd: WORK, mcpServers: [] }, 90);
+      opened = await acp.request("session/new", { cwd: WORK, mcpServers }, 90);
       live.session = String(opened.sessionId);
       this.board.setSession(seat, live.session);
     }

@@ -366,6 +366,29 @@ ALTER TABLE setups ADD COLUMN problem TEXT NOT NULL DEFAULT '';
 -- Earlier each agent did it by itself, so the VMs differ.
 DELETE FROM vm_setups;
 `,
+  `
+-- The MCP servers that every agent gets. sealed holds their keys and settings, names says which ones there are.
+DROP TABLE vm_setups;
+DROP TABLE setups;
+CREATE TABLE mcp_servers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  run TEXT NOT NULL,
+  install TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  names TEXT NOT NULL,
+  sealed TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE TABLE vm_mcp (
+  server_id INTEGER NOT NULL REFERENCES mcp_servers (id) ON DELETE CASCADE,
+  vm TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('busy', 'ready', 'failed')),
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (server_id, vm)
+) STRICT, WITHOUT ROWID;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
