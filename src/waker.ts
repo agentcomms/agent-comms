@@ -103,6 +103,7 @@ export async function wakeRound(board: Board, runner: Runner, options: WakerOpti
   board.offerTasks();
   board.remindChecks();
   board.shareReviews();
+  board.remindMerges();
   board.askForWork();
   board.askToSetUp();
   board.askToTidy();

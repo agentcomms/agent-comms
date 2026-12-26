@@ -93,6 +93,8 @@ const BOARD: Actor = { name: "board", role: "leader" };
 const NEWS = "#announcements";
 /** How long a coordinator has to give a task to someone, before the board gives it to a developer who is free. */
 const UNCLAIMED_MS = 15_000;
+/** How long a reviewer may leave something that it approved, once it has stopped working. */
+const MERGE_MS = 60_000;
 /** So long the board does not tell a coordinator again that reviews pile up. */
 const REVIEWS_AGAIN = 20 * 60_000;
 export const SILENT = "it does not react to wake-ups";
@@ -1281,6 +1283,8 @@ export class Board {
     if (seat.role === "pr") {
       const review = this.toReview(name);
       if (review.length) return { waits: false, why: `${review.join(", ")} can be reviewed. The board wakes it for that.` };
+      const merge = this.toMerge(name);
+      if (merge.length) return { waits: false, why: `It approved ${some(merge)} and still has to merge ${merge.length > 1 ? "them" : "it"}.` };
       const coming = open.filter((t) => t.status === "claimed");
       return coming.length ? { waits: true, why: `Nothing to review until somebody hands in. ${coming.slice(0, 3).map((t) => `${t.owner} works on ${named(t)}`).join(". ")}.` } : { waits: false, why: "Nothing to review, and nobody works on a task." };
     }
@@ -2088,17 +2092,50 @@ export class Board {
       ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
       : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
+  /** A reviewer with nothing to do, when enough others can review: one, or two for more than three developers. Who became a reviewer last goes back first. */
+  private idleReviewer(mine: (seat: Seat) => boolean): string | null {
+    const seats = this.seats().filter((s) => s.vm && s.thread_id && s.duty === "on" && !s.alert && mine(s));
+    const reviewers = seats.filter((s) => s.role === "pr");
+    if (reviewers.length - 1 < (seats.filter((s) => s.role === "dev").length + 1 > 3 ? 2 : 1)) return null;
+    const since = (name: string) => this.get<{ seq: number | null }>("SELECT max(seq) seq FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ?", name)!.seq ?? 0;
+    // One with instructions of its own was made for something.
+    return reviewers.filter((s) => this.role(s.role_id).builtin && !this.handedIn(s.name).length && !this.toMerge(s.name).length && !this.waiting(s.name) && !this.turnOpen(s.name))
+      .map((s) => s.name).sort((x, y) => since(y) - since(x))[0] ?? null;
+  }
+  /** What this member approved and did not merge yet. */
+  private toMerge(name: string): TaskRow[] {
+    return this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' AND reviewer = ? AND link IS NOT NULL ORDER BY id", name).filter((t) => !this.target(t)?.upstream);
+  }
+  /** Something can come between the approval and the merge, such as a restart. It says so once, because some projects leave the merge to the leader. */
+  remindMerges(): void {
+    for (const seat of this.seats().filter((s) => s.role === "pr" && s.duty === "on" && !this.turnOpen(s.name))) for (const task of this.toMerge(seat.name)) {
+      if (this.now() - task.updated_at < MERGE_MS || this.get("SELECT 1 FROM events WHERE kind = 'merge.reminded' AND at >= ? AND json_extract(detail, '$.id') = ?", task.updated_at, taskRef(task.id))) continue;
+      this.change(() => {
+        this.log("board", "merge.reminded", { id: taskRef(task.id), to: seat.name });
+        this.tell(BOARD, task.id, `${seat.name}, you approved ${taskRef(task.id)}, and it is not merged yet: ${task.link}. Merge it when it works together with the newest main branch, then run: done ${taskRef(task.id)}. Leave it only if the project says that the leader merges.`, [seat.name]);
+      });
+    }
+  }
   /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */
   offerTasks(): void {
     const free = this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.thread_id && !s.alert && !this.current(s.name) && !this.ready(s.name));
-    if (!free.length) return;
     const waiting = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", this.now() - UNCLAIMED_MS);
     for (const task of waiting) {
-      if (!free.length) return;
       if (this.obstacles(task).length) continue;
       const maker = this.names("coordinator").includes(task.created_by) ? task.created_by : null;
       const can = free.filter((s) => !maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name));
-      if (!can.length) continue;
+      if (!can.length) {
+        const idle = this.idleReviewer((s) => !maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name));
+        if (idle) this.change(() => {
+          const role = this.role("dev");
+          this.run("UPDATE seats SET role = ?, role_id = ? WHERE name = ?", role.kind, role.id, idle);
+          this.log("board", "seat.placed", { seat: idle, role: role.name, reports_to: this.seat(idle).reports_to ?? "leader" });
+          this.tellChange(LEADER, [idle]);
+          this.tell(BOARD, task.id, `${idle} had nothing to review, so it is a developer now and takes ${taskRef(task.id)}.`, this.leadersOf(task), this.leadersOf(task));
+          this.giveTo(BOARD, task.id, idle);
+        });
+        continue;
+      }
       // Who knows the project already goes first.
       const project = this.projectOf(task)?.id;
       const knows = (name: string) => {

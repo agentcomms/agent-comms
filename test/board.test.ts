@@ -1096,6 +1096,44 @@ test("a free developer gets a task of any project, but only after the coordinato
   assert.equal(board.showTask(3).assignee, null, third.id);
 });
 
+test("a reviewer with nothing to do takes a task that waits, and what it approved gets merged", () => {
+  const { board, lead, a, b, pass } = housed();
+  for (const [n, name] of ["rev-a", "rev-b", "rev-c"].entries()) {
+    board.openSeat(LEADER, { name, role: "pr", reports_to: "lead" });
+    board.addVm(LEADER, { name: `agent-${n + 20}`, address: `10.87.0.${n + 20}` });
+    board.join({ code: (board.setVm(LEADER, { seat: name, vm: `agent-${n + 20}` }) as { code: string }).code, thread: "vibe" }, `agent-${n + 20}`);
+    board.noteVm(`agent-${n + 20}`, "ready");
+  }
+  board.saveProject(LEADER, { name: "One", target: "https://github.com/me/one" });
+  const add = (title: string, assignee?: string) => board.createTask(lead, { summary: "s", title, body: "x", project: "One", assignee, allow_overlap: true }).id;
+  const first = add("One", "dev-a");
+  for (const [who, id] of [[a, first], [b, add("Two", "dev-b")]] as const) board.update(who, { id, action: "claim" });
+  board.save(a, { id: first, done: "all", next: "hand in" });
+  board.update(a, { id: first, action: "submit", note: "ran it", branch: "b-1", pushed: true, odd: "nothing" });
+  const reviewer = board.showTask(1).reviewer!;
+  const rev: Actor = { name: reviewer, role: "pr" };
+  board.update(rev, { id: first, action: "pr", link: "https://github.com/me/one/pull/1", note: "used it" });
+  board.inbox(rev);
+  add("Three", "dev-a");
+  const waits = add("Four");
+  const roles = () => board.seats().filter((s) => s.role === "pr").map((s) => s.name);
+  pass(2);
+  assert.match(board.idle(reviewer)!.why, /approved T-1 and still has to merge it/);
+  board.remindMerges();
+  assert.match(texts(board.inbox(rev).messages).join(), /you approved T-1, and it is not merged yet/);
+  board.remindMerges();
+  assert.equal(board.inbox(rev).messages.length, 0, "it says so once");
+  board.offerTasks();
+  const taken = board.showTask(4).assignee!;
+  assert.ok(taken.startsWith("rev-") && taken !== reviewer, waits);
+  assert.equal(board.seat(taken).role, "dev");
+  const later = add("Five");
+  pass(1);
+  board.offerTasks();
+  assert.equal(board.showTask(5).assignee, null, `${later}: two stay reviewers for more than three developers`);
+  assert.equal(roles().length, 2);
+});
+
 test("the leader sees the text of a role as the member gets it", () => {
   const { board } = setup();
   assert.match(board.roleText("dev-a"), /You are dev-a, a developer\. You report to lead\./);
