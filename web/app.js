@@ -249,10 +249,14 @@ function usageButton() {
 function usageCard({ currentTarget: button }) {
   const day = (at) => new Date(at).toLocaleString([], { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
   const card = el("div", { className: "menu usage-card", popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
-    ...state.usage.map((plan) => el("section", {}, el("div", { className: "plan-name" }, el("img", { src: PROVIDERS[plan.provider][1], alt: "" }), el("strong", { textContent: PROVIDERS[plan.provider][0] }), plan.plan ? el("span", { className: "tag", textContent: plan.plan }) : null,
-      el("span", { className: "muted cut", textContent: `${plan.keys.length > 1 ? "Keys" : "Key"} ${plan.keys.join(", ")}` })),
-      ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
-        el("p", { className: "muted", textContent: w.resets_at ? `Starts again ${day(w.resets_at)}` : "Starts with the next message" }))))),
+    ...[...Map.groupBy(state.usage, (plan) => plan.provider)].map(([provider, plans]) => {
+      const tag = (plan) => (plan.plan ? el("span", { className: "tag", textContent: plan.plan }) : null);
+      return el("section", { className: "panel" }, el("div", { className: "plan-name" }, el("img", { src: PROVIDERS[provider][1], alt: "" }), el("strong", { textContent: PROVIDERS[provider][0] }), plans.length === 1 ? tag(plans[0]) : null),
+        // The names of the keys only matter to tell several accounts apart.
+        ...plans.flatMap((plan) => [plans.length > 1 ? el("div", { className: "plan-name account" }, el("span", { className: "cut", textContent: plan.keys.join(", "), title: `The account of ${plan.keys.join(", ")}` }), tag(plan)) : null,
+          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
+            el("p", { className: "muted", textContent: w.resets_at ? `Starts again ${day(w.resets_at)}` : "Starts with the next message" })))]));
+    }),
     el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }));
   document.body.append(card);
   card.showPopover();
