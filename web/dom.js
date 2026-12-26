@@ -31,7 +31,8 @@ const ICONS = {
   reply: "M9 6 4 11l5 5M4 11h10a6 6 0 0 1 6 6v1",
   quote: "M10 6H4v6h6zM10 12c0 3-1.500 5-5 6M20 6h-6v6h6zM20 12c0 3-1.500 5-5 6",
   done: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M8 12.300l2.800 2.800L16 9.500",
-  now: "M10 8.500l5.500 3.500-5.500 3.500z",
+  arc: "M12 3a9 9 0 0 1 9 9",
+  now: "M9.500 7.500l7.500 4.500-7.500 4.500z",
   todo: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0",
   vm: "M3 5h18v11H3zM8 20h8M12 16v4",
   plus: "M12 5v14M5 12h14",
@@ -57,7 +58,7 @@ export function icon(name) {
 }
 
 /** What one line of a list to do is: "done", "now" or "todo". A ring turns around the one that is done now. */
-export const ticked = (state) => el("span", { className: `ticked ${state}`, role: "img", ariaLabel: { done: "Done", now: "Doing this now", todo: "To do" }[state], title: { done: "Done", now: "Doing this now", todo: "To do" }[state] }, icon(state));
+export const ticked = (state) => el("span", { className: `ticked ${state}`, role: "img", ariaLabel: { done: "Done", now: "Doing this now", todo: "To do" }[state], title: { done: "Done", now: "Doing this now", todo: "To do" }[state] }, ...(state === "now" ? ["todo", "arc", "now"] : [state]).map(icon));
 
 let quiet;
 export function say(message = "") {
