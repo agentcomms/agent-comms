@@ -1679,7 +1679,7 @@ function questionsPart(goal, where) {
 function needsVm(seat) {
   if (seat.vm || movesSoon(seat)) return null;
   const free = freeVms();
-  return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} has no VM, so it cannot run. ${free.length ? "Add it to a free one, or make a new one." : "No VM is free. Make a new one for it."}` }),
+  return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} has no VM, so it cannot run. ${free.length ? "Add it to a free one, or make a new one." : "No VM is free. Make a new one."}` }),
     el("div", { className: "row" }, ...free.map((vm, i) => el("button", { className: i ? "" : "main", textContent: `Add to VM ${vmTitle(vm.name)}`, onclick: act(() => moveIn(seat, vm.name)) })),
       el("button", { className: free.length ? "" : "main", textContent: "New VM", onclick: openDesign("+", seat.name) })));
 }
@@ -1855,8 +1855,8 @@ const add3d = act(async () => {
   },
   el("p", { textContent: "One more VM, with a share of your graphics card. All agents open 3D pages in it, to see them as you do and to measure how smoothly they run." }),
   label("Graphics card", card),
-  windows ? label("Graphics memory for it", share, "The most it should take. Your own programs keep the rest.") : null,
-  windows ? label("Windows ISO", iso, "The whole path of the file on this PC. Windows 11 Pro, Enterprise or Education works best. You need a licence for it.") : null,
+  windows ? label("Graphics memory", share, "The most it may take. Your own programs keep the rest.") : null,
+  windows ? label("Windows ISO", iso, "The whole path of the file on this PC. Windows 11 Pro, Enterprise or Education works best. You need a licence.") : null,
   windows ? el("a", { href: "https://www.microsoft.com/software-download/windows11", target: "_blank", rel: "noreferrer", textContent: "Download Windows 11 from Microsoft" }) : null,
   el("p", { className: "muted", textContent: windows ? "It takes 8 GB of memory while it runs, and up to 80 GB of disk space. The board does the rest by itself, in about ten minutes." : "It runs Ubuntu and takes up to 8 GB of memory while it runs. The board does the rest by itself, in about ten minutes." }));
 });
@@ -2249,7 +2249,7 @@ function addMember(first = false, vm = "") {
     el("p", { className: "muted", textContent: first ? "It takes on the other agents and gives them their roles." : "It starts as a developer. The coordinator changes its role as the work needs. You can too, on its page." }),
     label("Name", name), label("Reports to", boss),
     model ? el("div", { className: "keys" }, label("Model", model), label("Effort", level)) : null,
-    label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one for it next."));
+    label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one next."));
 }
 function newRole(from = state.roles[0].id) {
   const name = el("input", { required: true, maxLength: 40, placeholder: "Team coord" });

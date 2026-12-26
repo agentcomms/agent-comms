@@ -13,7 +13,7 @@ Open **VMs**, and under "Shared by all agents" press **Add 3D machine**.
 | | On Windows | On Linux |
 |---|---|---|
 | The VM runs | Windows | Ubuntu |
-| You need | Windows 11 and a Windows 10 or 11 ISO that you have a licence for | A card with a Linux driver that supports OpenGL |
+| You need | Windows 11 and a Windows 10 or 11 ISO with a licence | A card with a Linux driver that supports OpenGL |
 | You choose | The card, how much of its memory to share, and the path of the ISO | The card |
 | Memory while it runs | 8 GB | Up to 8 GB |
 
