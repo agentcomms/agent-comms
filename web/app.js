@@ -1762,19 +1762,19 @@ async function loadAgent() {
   }
   live.agent = agent;
 }
-/** One line of what an agent did: an update, what it thought, or what it ran. A click shows the rest. */
-function stepRow(step, id) {
+/** One line of what an agent did: an update, what it thought, or what it ran. A click shows the rest. Its sign moves while the agent is `atIt`. */
+function stepRow(step, id, atIt = false) {
   if (step.ran) {
     const { words, command } = describe(step.ran.title);
     const { status, text } = step.ran;
-    return el("details", { id, className: "step" }, el("summary", {}, mark("\u{1F527}"), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
+    return el("details", { id, className: "step" }, el("summary", {}, mark("\u{1F527}", "", !["completed", "failed", "stopped"].includes(status)), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
       status === "completed" ? null : status === "failed" && text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
         : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))),
       el("pre", { className: "box", textContent: [command, text === "client interrupt" ? "It was stopped before it was done." : text].filter(Boolean).join("\n\n") || "No output" }));
   }
   const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
   if (step.text !== null) return step.thoughts ? el("details", { id }, el("summary", {}, formatted(step.text, links)), thoughts()) : formatted(step.text, links);
-  return el("details", { id, className: "step" }, el("summary", {}, mark(BRAIN), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
+  return el("details", { id, className: "step" }, el("summary", {}, mark(BRAIN, "", atIt), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
 }
 /** So many steps show while an agent works. The earlier ones fold away, so the message does not grow for ever. */
 const STEPS = 8;
@@ -1797,9 +1797,10 @@ function outputRow(row, seat = null, atIt = false) {
     const ran = row.steps.filter((step) => step.ran).length;
     const some = (n, word) => (n ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
     const steps = (list) => list.map((step) => {
-      const draw = () => stepRow(step, `o-${row.id}-${step.id}`);
+      const newest = step === row.steps.at(-1);
+      const draw = () => stepRow(step, `o-${row.id}-${step.id}`, newest && Boolean(seat));
       // The newest one still changes, and stays open meanwhile when somebody reads it.
-      return step === row.steps.at(-1) ? draw() : kept(`step-${step.id}`, step, draw);
+      return newest ? draw() : kept(`step-${step.id}`, step, draw);
     });
     const summary = el("summary", { onclick: ({ currentTarget }) => { if (seat) live.folded = currentTarget.parentElement.open; } },
       ...(seat ? atWork(seat) : [mark(BRAIN), el("span", { className: "at-work", textContent: "Thoughts" })]), el("span", { className: "cut", textContent: [some(updates, "update"), some(ran, "command")].filter(Boolean).join(", ") }));
