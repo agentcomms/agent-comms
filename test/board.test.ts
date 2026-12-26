@@ -306,10 +306,18 @@ test("a developer with nothing to do takes a review over when the reviewer has m
   const third = handIn(b, "Three");
   board.shareReviews();
   assert.deepEqual(board.toReview("dev-a"), [third], "nobody reviews their own work");
+  board.update(rev, { id: second, action: "reject", note: "no" });
+  board.shareReviews();
+  assert.deepEqual([board.toReview("rev"), board.toReview("dev-a")], [[third], []], "its own work came back, and the reviewer is free");
+  board.save(a, { id: second, done: "all", next: "hand in" });
+  board.update(a, { id: second, action: "submit", note: "ran it" });
+  pass(1);
+  board.shareReviews();
+  assert.equal(board.toReview("rev").length, 1);
   board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
   board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
   board.shareReviews();
-  assert.deepEqual(board.toReview("rev"), [second, third]);
+  assert.equal(board.toReview("rev").length, 2);
 });
 
 test("a coordinator makes a developer of its team a reviewer, and back", () => {

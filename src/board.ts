@@ -135,7 +135,7 @@ const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 const SCALES: Record<string, { developers: number; words: string }> = {
   quick: { developers: 1, words: "Quick: a first version soon. Only what the leader named, in one to three big tasks. At most 1 developer." },
   normal: { developers: 3, words: "Normal: everything the leader named, finished and pleasant to use. At most 3 developers." },
-  thorough: { developers: 5, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. At most 5 developers." },
+  thorough: { developers: 4, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. At most 4 developers, with 2 reviewers." },
 };
 function scale(value: unknown): string {
   const wanted = String(value || "normal");
@@ -1717,6 +1717,15 @@ export class Board {
     for (const t of this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'submitted' AND reviewer IS NOT NULL")) {
       const one = this.seats().find((s) => s.name === t.reviewer);
       if (!one || !able(one) || !this.tookOver(one.name, t)) this.change(() => this.set(t.id, "submitted", { reviewer: null }));
+      else if (one.role === "dev" && this.current(one.name)) {
+        // Its own work came back meanwhile, so a reviewer who is free takes the review again.
+        const reviewer = this.prFor(t.owner).find((n) => n !== t.owner && able(this.seat(n)) && !this.handedIn(n).length);
+        if (reviewer) this.change(() => {
+          this.set(t.id, "submitted", { reviewer: null });
+          this.log("board", "review.returned", { id: taskRef(t.id), from: one.name, to: reviewer });
+          this.tell(BOARD, t.id, `${reviewer} reviews ${taskRef(t.id)} again, because ${taskRef(this.current(one.name)!.id)} came back to ${one.name}. ${one.name}: go on with that, and say here in one short comment what you found so far, if anything. ${reviewer}: read that first.`, [one.name, reviewer]);
+        });
+      }
     }
     const free = this.seats().filter((s) => s.role === "dev" && able(s) && !this.current(s.name) && !this.ready(s.name) && !this.handedIn(s.name).length);
     for (const { name } of this.seats().filter((s) => s.role === "pr" && able(s))) {

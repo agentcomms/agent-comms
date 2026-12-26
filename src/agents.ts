@@ -464,6 +464,7 @@ export class Agents {
   }
   idleOrBusy(seat: string): "idle" | "busy" {
     const { state } = this.of(seat);
-    return state === "busy" || state === "starting" ? "busy" : "idle";
+    // After a turn that was cut off it may go on by itself. Until that is clear, nobody wakes it.
+    return state === "busy" || state === "starting" || (state === "idle" && this.board.turnOpen(seat) && !this.cutOff(seat)) ? "busy" : "idle";
   }
 }
