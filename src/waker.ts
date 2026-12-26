@@ -94,6 +94,11 @@ async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOpt
 
 /** One round over all seats. One seat's failure does not stop the others. */
 export async function wakeRound(board: Board, runner: Runner, options: WakerOptions): Promise<void> {
+  if (board.paused) {
+    // Whoever sleeps could not stop for the pause.
+    for (const seat of board.seats()) await rouse(board, runner, seat).catch(() => {});
+    return;
+  }
   board.raiseQuietTasks();
   board.offerTasks();
   board.remindChecks();

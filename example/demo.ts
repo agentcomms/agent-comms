@@ -132,12 +132,16 @@ const agents = {
   of: (name: Name) => ({ state: doing[name] ? "busy" : "idle", since: started - 90_000, waiting: 0, doing: doing[name] ?? "", options, used: 61_000, size: 200_000 }),
   unread: () => [],
   onOutput: () => () => {},
+  working: () => Object.keys(doing).filter((name) => doing[name as Name]),
+  pause: () => board.pause(LEADER, true),
+  carryOn: () => board.pause(LEADER, false),
 } as unknown as ServerOptions["agents"];
 const machines = { installed: () => true, outdated: () => false, act: async () => ({}), jobs: () => [], room: () => 3, onChange: () => () => {} } as unknown as ServerOptions["machines"];
 const usage = {
   list: () => [{ provider: "mistral", keys: ["Mistral of the club"], plan: "Pro", windows: [{ name: "This month", percent: 34, resets_at: new Date(started + 9 * 86_400_000).toISOString() }], at: started }],
   onChange: () => () => {},
 } as unknown as ServerOptions["usage"];
+board.noteMenu({ value: "medium", values: [{ value: "medium", name: "Mistral Medium" }, { value: "small", name: "Mistral Small" }] }, [{ value: "low", name: "Low" }, { value: "high", name: "High" }]);
 clock = started;
-await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, machines, usage, viewer: { state: () => ({ name: "3D machine", about: "Windows 11, 8 GB of memory, a share of the graphics card", address: "10.87.0.90", ready: true }), onChange() {} } });
+await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, leave: { now() {}, whenQuiet() {}, stay() {}, leaving: false }, machines, usage, viewer: { state: () => ({ name: "3D machine", about: "Windows 11, 8 GB of memory, a share of the graphics card", address: "10.87.0.90", ready: true }), onChange() {} } });
 console.log(`Demo: http://127.0.0.1:${PORT}/#demo\nNothing you do here is kept, and no agent answers.`);

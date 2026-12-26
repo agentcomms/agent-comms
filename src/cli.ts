@@ -79,6 +79,8 @@ Coordinator:
   duty NAME on|off          post all "text" [--urgent]     channel NAME ["topic"]
 Leader:
   open                      print the link to the web page
+  pause                     let everyone save and stop; nothing new starts until: continue
+  stop [--now]              the same, then stop the board. The next start goes on where they were
   start-team [NAME]         create the coordinator seat and print its brief
 Any text can be - to read it from stdin.`;
 
@@ -124,6 +126,7 @@ const options = {
   attach: { type: "string", multiple: true },
   path: { type: "string", multiple: true },
   after: { type: "string", multiple: true },
+  now: { type: "boolean" },
   help: { type: "boolean" },
 } as const;
 function parse() {
@@ -206,6 +209,22 @@ async function run(): Promise<unknown> {
     case "open": {
       const { port, leaderKey } = server();
       return `http://127.0.0.1:${port}/#${leaderKey}`;
+    }
+    case "pause":
+    case "continue": {
+      const { working } = await call(`leader/${command}`, {}, { cookie: `board=${server().leaderKey}` });
+      return command === "continue" ? "Work goes on." : working.length ? `Paused. These still finish what they are on: ${working.join(", ")}.` : "Paused.";
+    }
+    case "stop": {
+      const cookie = `board=${server().leaderKey}`;
+      const { working } = await call("leader/shut_down", { now: flags.now }, { cookie });
+      if (working.length && !flags.now) console.log(`Waiting until ${working.join(", ")} can stop. At once: stop --now`);
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const state = await call("leader/state", {}, { cookie }).catch(() => null);
+        if (!state) return "The board has stopped.";
+        if (!flags.now && !state.paused) return "Somebody pressed Continue, so the board stays on.";
+      }
     }
     case "start-team": {
       const { leaderKey } = server();

@@ -136,9 +136,9 @@ const questionsOf = (goal: TaskRow) => (goal.questions ? (JSON.parse(goal.questi
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 /** How much work a goal deserves, as the leader chose it, and how many agents the coordinator may take on for it, whatever their roles. */
 const SCALES: Record<string, { agents: number; words: string }> = {
-  quick: { agents: 2, words: "Quick: a first version soon. Only what the leader named, in one to three big tasks. At most 2 agents: one makes it, one reviews." },
-  normal: { agents: 4, words: "Normal: everything the leader named, finished and pleasant to use. At most 4 agents, such as 3 developers and a reviewer." },
-  thorough: { agents: 6, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. At most 6 agents, such as 4 developers and 2 reviewers." },
+  quick: { agents: 2, words: "Quick: a first version soon. Only what the leader named, in one to three big tasks. Take on at most 2 agents: one makes it, one reviews. Who is on the team already helps too." },
+  normal: { agents: 4, words: "Normal: everything the leader named, finished and pleasant to use. Take on at most 4 agents, such as 3 developers and a reviewer. Who is on the team already helps too, also beyond that." },
+  thorough: { agents: 6, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. Take on at most 6 agents, such as 4 developers and 2 reviewers. Who is on the team already helps too, also beyond that." },
 };
 function scale(value: unknown): string {
   const wanted = String(value || "normal");
@@ -257,6 +257,17 @@ const goesInto = (code: Code | null) => {
   return code?.branch ? ` It goes into ${code.branch}.` : "";
 };
 
+/** The model and effort that somebody chose, on top of `old`. An empty value takes a choice back. */
+function choicesFrom(value: unknown, old: Record<string, string> = {}): Record<string, string> {
+  const next = { ...old };
+  for (const [id, chosen] of Object.entries(value && typeof value === "object" ? value : {})) {
+    if (!CHOICES.includes(id)) throw new BoardError(`There is no choice "${id}".`);
+    if (chosen) next[id] = text(chosen, id, 100);
+    else delete next[id];
+  }
+  return next;
+}
+
 export class Board {
   readonly db: DatabaseSync;
   readonly now: () => number;
@@ -327,6 +338,29 @@ export class Board {
   }
   setting(key: string): string {
     return this.get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key)?.value ?? "";
+  }
+
+  /** While work is paused, nobody is woken and no turn begins. The leader decides when it goes on. */
+  get paused(): boolean {
+    return this.setting("paused") !== "";
+  }
+  pause(actor: Actor, on: boolean): void {
+    this.leader(actor);
+    if (on === this.paused) return;
+    this.change(() => {
+      if (on) this.run("INSERT INTO settings VALUES ('paused', '1')");
+      else this.run("DELETE FROM settings WHERE key = 'paused'");
+      this.log(actor.name, on ? "work.paused" : "work.continued");
+    });
+  }
+  /** What agents have not read yet when the board stops, so that they get it after the next start. */
+  keepUnread(all: Record<string, unknown[]>): void {
+    this.run("INSERT INTO settings VALUES ('unread', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(all));
+  }
+  takeUnread<T>(): Record<string, T[]> {
+    const kept = JSON.parse(this.setting("unread") || "{}") as Record<string, T[]>;
+    this.run("DELETE FROM settings WHERE key = 'unread'");
+    return kept;
   }
 
   /** What agents offered last, so that a role can have a default while none runs: the models, and the thinking levels of each. */
@@ -470,13 +504,7 @@ export class Board {
         this.run("UPDATE roles SET text = ? WHERE id = ?", role.builtin && words === DEFAULTS[role.kind] ? null : words, role.id);
       }
       if (input.choices && typeof input.choices === "object") {
-        const next = { ...role.choices };
-        for (const [id, value] of Object.entries(input.choices)) {
-          if (!CHOICES.includes(id)) throw new BoardError(`A role has no default for "${id}".`);
-          if (value) next[id] = text(value, id, 100);
-          else delete next[id];
-        }
-        this.run("UPDATE roles SET choices = ? WHERE id = ?", JSON.stringify(next), role.id);
+        this.run("UPDATE roles SET choices = ? WHERE id = ?", JSON.stringify(choicesFrom(input.choices, role.choices)), role.id);
       }
       const now = this.role(role.id);
       if (now.text !== role.text) this.tellChange(actor, this.seats().filter((s) => s.role_id === role.id).map((s) => s.name));
@@ -638,7 +666,7 @@ export class Board {
       return { seat: to };
     });
   }
-  openSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown; instructions?: unknown }) {
+  openSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown; instructions?: unknown; choices?: unknown }) {
     this.lead(actor);
     const name = String(input.name ?? "").replace(/^@/, "").toLowerCase();
     if (!NAME.test(name) || RESERVED.has(name)) throw new BoardError("Use a short name such as dev-a: letters, digits and hyphens.");
@@ -662,12 +690,14 @@ export class Board {
         if (actor.role === "coordinator" && boss !== actor.name) this.mustDirect(actor, boss ?? "leader");
         if (this.isChannel(name)) throw new BoardError("A channel has this name. Pick another one.");
         this.run(
-          "INSERT INTO seats (name, role, role_id, reports_to, instructions, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO seats (name, role, role_id, reports_to, instructions, choices, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           name,
           role.kind,
           role.id,
           boss,
           optional(input.instructions, "instructions") ?? "",
+          // The leader can choose before it starts. What a coordinator takes on runs as its role does.
+          JSON.stringify(actor.role === "leader" ? choicesFrom(input.choices) : {}),
           hash(code),
           this.now(),
         );
@@ -1209,12 +1239,16 @@ export class Board {
       if (input.as === "blocked" && ready.length) throw new BoardError(`Not everything is blocked: ${list(ready)} can start.`);
       const free = this.standingStill(actor.name);
       // Waiting for one thing is no reason for others to do nothing.
-      if (free.length && !looked) {
-        throw new BoardError(`${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do. That some tasks wait does not stop other work. Read the project again, look for new work in all of it, and create those tasks. Only if you find none that can start now: report ${input.as} "..." --looked "where you looked, what you found, and why none of it can start".`);
+      const later = tasks.filter((t) => t.status === "open" && this.obstacles(t).length);
+      // It must have heard who is free, or it says that it looked without knowing for whom.
+      const heard = this.get("SELECT 1 FROM events WHERE kind = 'work.none' AND at >= ? AND actor = ? AND json_extract(detail, '$.free') >= ?", this.lastChange(), actor.name, free.length);
+      if (free.length && !(looked && heard)) {
+        this.log(actor.name, "work.none", { free: free.length });
+        throw new BoardError(`${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do. That some tasks wait does not stop other work.${later.length ? ` ${list(later)} cannot start yet, so cut off from them what needs no code of others, and make it a task now: pictures, 3D models, textures, sounds, texts, levels, each in its own files.` : ""} Read the project again, look for new work in all of it, and create those tasks. Only if you find none that can start now: report ${input.as} "..." --looked "where you looked, what you found, and why none of it can start".`);
       }
     }
     return this.change(() => {
-      this.log(actor.name, "work.reported", { seat: actor.name, as: input.as, note: why, ...(looked ? { looked } : {}) });
+      this.log(actor.name, "work.reported", { seat: actor.name, as: input.as, note: why, free: input.as === "complete" ? 0 : this.standingStill(actor.name).length, ...(looked ? { looked } : {}) });
       // This is only for the board, which then leaves the coordinator alone until something changes.
       if (input.as === "waiting") return { waiting: true };
       return this.store(actor, `dm:${["leader", actor.name].sort().join("+")}`, `${input.as === "complete" ? "The work is complete" : "Everything is blocked"}: ${why}${looked ? `\n\nLooked for other work: ${looked}` : ""}`, ["leader"]);
@@ -1249,10 +1283,10 @@ export class Board {
   }
   /** Why a coordinator sleeps long, or null when it does not. It ends as soon as something opens up. */
   resting(name: string): string | null {
-    const report = this.get<{ at: number; how: string; note: string; looked: string | null }>("SELECT at, json_extract(detail, '$.as') how, json_extract(detail, '$.note') note, json_extract(detail, '$.looked') looked FROM events WHERE kind = 'work.reported' AND actor = ? ORDER BY seq DESC LIMIT 1", name);
+    const report = this.get<{ at: number; how: string; note: string; looked: string | null; free: number }>("SELECT at, coalesce(json_extract(detail, '$.free'), 0) free, json_extract(detail, '$.as') how, json_extract(detail, '$.note') note, json_extract(detail, '$.looked') looked FROM events WHERE kind = 'work.reported' AND actor = ? ORDER BY seq DESC LIMIT 1", name);
     if (!report || report.at < (report.how === "waiting" ? this.stale() : this.lastChange())) return null;
-    // A report from when everybody had work does not hold once somebody has none.
-    return (report.how === "complete" || report.looked || !this.standingStill(name).length) ? report.note : null;
+    // A report does not hold once more developers have nothing to do than it was about.
+    return report.how === "complete" || this.standingStill(name).length <= report.free ? report.note : null;
   }
   /** Wakes the coordinator when fewer tasks are lined up than it has developers. After its report, or when it does not react, the board waits for something to change instead of asking again. */
   askForWork(): void {

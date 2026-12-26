@@ -13,7 +13,7 @@ function setup() {
   const { code } = board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" }) as { code: string };
   const { id } = board.saveKey(LEADER, { name: "m", kind: "mistral", sealed: "x" });
   let started = 0;
-  const agents = new Agents(board, () => (started++, spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300);
+  const agents = new Agents(board, () => (started++, spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300, undefined, 100);
   const ready = () => {
     board.noteVm("agent-1", "ready");
     board.useKey(LEADER, { scope: "everyone", kind: "mistral", key: id });
@@ -144,7 +144,7 @@ test("a member follows the default of its role until it has a choice of its own"
     await agents.send("dev-a", you("hi"));
     await idle();
     assert.ok(board.agentMenu().models.some((m) => m.value === "small"), "a role can be given what an agent offered");
-    assert.throws(() => board.editRole(leader, { id: "dev", choices: { mode: "ask" } }), /no default/);
+    assert.throws(() => board.editRole(leader, { id: "dev", choices: { mode: "ask" } }), /no choice/);
     board.editRole(leader, { id: "dev", choices: { model: "small" } });
     await agents.send("dev-a", you("hi"));
     await idle();
@@ -309,4 +309,35 @@ test("an agent started while its VM is down starts when it is up", async () => {
   assert.equal(started(), 2);
   assert.equal(said().length, before);
   agents.closeAll();
+});
+
+test("a pause lets a command finish, starts nothing new, and loses nothing over a restart", async () => {
+  const { board, agents, ready, until, said } = setup();
+  ready();
+  let after: Agents | undefined;
+  try {
+    await agents.send("dev-a", you("step"));
+    assert.throws(() => agents.pause({ name: "dev-a", role: "dev" }), /Only the leader/);
+    agents.pause(LEADER);
+    assert.deepEqual(agents.working(), ["dev-a"]);
+    assert.match(agents.pauseNote("dev-a")!, /Save your task/);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(agents.working(), ["dev-a"], "the command still runs");
+    await until(() => !agents.working().length);
+    const output = board.output({ seat: "dev-a" });
+    assert.equal(output.find((r) => r.kind === "tool")!.status, "completed");
+    assert.match(output.at(-1)!.text, /Paused/);
+    assert.ok(board.turnOpen("dev-a"), "so the board wakes it to go on");
+    await agents.send("dev-a", you("hi"));
+    assert.equal(agents.of("dev-a").waiting, 1);
+    agents.closeAll();
+    after = new Agents(board, () => spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" }));
+    assert.equal(after.of("dev-a").waiting, 1);
+    after.carryOn(LEADER);
+    await until(() => said().length === 1 && after!.of("dev-a").state === "idle");
+    assert.equal(board.paused, false);
+  } finally {
+    agents.closeAll();
+    after?.closeAll();
+  }
 });

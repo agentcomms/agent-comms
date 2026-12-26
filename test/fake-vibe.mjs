@@ -28,6 +28,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const s = params.sessionId;
     turn = id;
     if (text === "hang") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "sleep", status: "in_progress", rawInput: { command: "sleep" } });
+    if (text === "step") {
+      const step = { toolCallId: `t-${id}`, title: "npm test" };
+      update(s, { sessionUpdate: "tool_call", ...step, status: "in_progress" });
+      return void setTimeout(() => update(s, { sessionUpdate: "tool_call_update", ...step, status: "completed" }), 400);
+    }
     if (text === "access?") {
       update(s, { sessionUpdate: "agent_message_chunk", messageId: `a-${id}-${process.pid}`, content: { type: "text", text: params.prompt[1]?.text ?? "nothing new" } });
       turn = null;

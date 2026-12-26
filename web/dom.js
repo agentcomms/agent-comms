@@ -38,6 +38,8 @@ const ICONS = {
   plus: "M12 5v14M5 12h14",
   send: "M12 19V5M6 11l6-6 6 6",
   stop: "M6 6h12v12H6z",
+  pause: "M9 5v14M15 5v14",
+  play: "M8 5l11 7-11 7z",
   chat: "M4 5h16v11H10l-5 4v-4H4z",
   board: "M4 4h4.5v16H4zM15.5 4H20v10h-4.5zM9.7 4h4.6v12H9.7z",
   folder: "M3 6h6l2 2h10v11H3z",

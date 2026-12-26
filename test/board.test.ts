@@ -1413,6 +1413,7 @@ test("the coordinator is woken when its developers have nothing to do, and less 
   assert.throws(() => report("waiting"), /sees nothing to wait for/);
   assert.throws(() => report("blocked"), /dev-a and dev-b have nothing to do.*--looked/);
   report("blocked", "The whole shop. It is all built.");
+  assert.equal(board.resting("lead"), "Nothing goes on.");
   assert.match(texts(board.inbox(LEADER).messages).join(), /Everything is blocked: Nothing goes on\.\n\nLooked for other work: The whole shop/);
   for (let day = 0; day < 7; day++) {
     pass(24 * 60);
@@ -1711,7 +1712,7 @@ test("the size of a goal says how many agents the coordinator may take on", () =
   assert.throws(() => board.hire(lead, { name: "dev-a" }), /no open goal/);
   assert.throws(() => board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", scale: "huge" }), /quick, normal, thorough/);
   const goal = board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", scale: "quick" });
-  assert.match(goal.size!, /At most 2 agents/);
+  assert.match(goal.size!, /at most 2 agents/);
   assert.equal(board.hire(lead, { name: "dev-a" }), "dev-a");
   assert.equal(board.hire(lead, { name: "dev-a" }), "dev-a", "it can be tried again");
   assert.equal(board.hire(lead, { name: "pr", role: "pr" }), "pr");
@@ -1734,4 +1735,26 @@ test("alerts stay in the order they came, read or not", () => {
   board.markRead(board.notifications()[0]!.place);
   assert.equal(order().length, 41);
   assert.equal(order().at(-1), "second", "an old unread one stays");
+});
+
+test("the leader chooses the model of a new agent before it starts", () => {
+  const { board, lead } = setup();
+  board.openSeat(LEADER, { name: "nova", choices: { model: "small", thinking: "" } });
+  assert.deepEqual(board.agentOf("nova").own, { model: "small" });
+  assert.throws(() => board.openSeat(LEADER, { name: "luna", choices: { mode: "ask" } }), /no choice "mode"/);
+  board.openSeat(lead, { name: "comet", choices: { model: "small" } });
+  assert.deepEqual(board.agentOf("comet").own, {});
+});
+
+test("a coordinator hears who is free before it may wait", () => {
+  const { board, pass } = housed();
+  const lead = { name: "lead", role: "coordinator" as const };
+  board.createTask(LEADER, { title: "Skeleton", body: "x", assignee: "dev-a" });
+  board.createTask(LEADER, { title: "World", body: "x", depends_on: ["T-1"] });
+  board.update({ name: "dev-a", role: "dev" }, { id: "T-1", action: "claim" });
+  pass(1);
+  const wait = () => board.report(lead, { as: "waiting", note: "For T-1.", looked: "All of it." });
+  assert.throws(wait, /dev-b has nothing to do.*T-2 cannot start yet, so cut off from them/);
+  wait();
+  assert.equal(board.resting("lead"), "For T-1.");
 });

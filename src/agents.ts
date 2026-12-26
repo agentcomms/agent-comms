@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { Acp } from "./acp.ts";
 import { BoardError, CHOICES } from "./board.ts";
-import type { Board, OutputKind } from "./board.ts";
+import type { Actor, Board, OutputKind } from "./board.ts";
 
 type Json = Record<string, unknown>;
 type Option = { id: string; name: string; value: string; values: { value: string; name: string }[] };
@@ -37,11 +37,17 @@ type Live = {
   stopped: boolean;
   /** It works without a message of the board: Vibe finishes a turn by itself that broke off with the process before it. */
   own: { timer: NodeJS.Timeout; running: Set<string> } | null;
+  /** The commands that run in this turn. */
+  running: Set<string>;
+  /** The board asked it to stop early for a pause, so it has to go on afterwards. */
+  held: boolean;
 };
 type Said = { kind: "you" | "board"; text: string; id?: number; /** It interrupted the turn before it. */ cutIn?: boolean };
 const CUT_IN = "\n\n[agent-comms board] The leader interrupted you to say this. Act on it, then go on with what you were doing, unless this changes it.";
 
 const WORK = "/home/agent/src";
+/** How long an agent has to save and stop by itself when work is paused. After that the board ends its turn between two commands. */
+const GRACE = 60_000;
 const OFF: AgentStatus = { state: "off", since: 0, waiting: 0, doing: "", options: [], used: 0, size: 0 };
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[Shortened here: ${text.length - max} more characters. The agent got all of them.]` : text);
 /** Vibe reports a command's result as JSON. People want what it printed. */
@@ -83,14 +89,53 @@ export class Agents {
   private readonly resumed = new Map<string, number>();
   /** Tasks that a member took in the middle of a turn elsewhere. It finishes them in that conversation, which knows them. */
   private readonly stays = new Map<string, number>();
+  private readonly grace: number;
+  private pausing: NodeJS.Timeout | undefined;
+  private overdue = false;
 
   /** `open` starts Vibe in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
-  constructor(board: Board, open: (vm: string, folder: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => []) {
+  constructor(board: Board, open: (vm: string, folder: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => [], grace = GRACE) {
+    this.grace = grace;
     this.servers = servers;
     this.quiet = quiet;
     this.board = board;
     this.open = open;
     this.keys = keys;
+    for (const [seat, said] of Object.entries(board.takeUnread<Said>())) this.queue.set(seat, said.map((one) => ({ ...one, id: ++this.count })));
+  }
+
+  /** Who is in the middle of something. */
+  working(): string[] {
+    return [...this.live.keys()].filter((seat) => ["busy", "starting"].includes(this.of(seat).state));
+  }
+  /** No new turn begins. Whoever works can save and stop. Later the board ends the turn, but never in the middle of a command. */
+  pause(actor: Actor): void {
+    this.board.pause(actor, true);
+    if (this.pausing) return;
+    this.pausing = setTimeout(() => {
+      this.overdue = true;
+      for (const seat of this.working()) this.hold(seat);
+    }, this.grace);
+  }
+  carryOn(actor: Actor): void {
+    this.board.pause(actor, false);
+    clearTimeout(this.pausing);
+    this.pausing = undefined;
+    this.overdue = false;
+    for (const [seat, said] of this.queue) if (said.length && this.vmReady(this.board.seat(seat).vm)) void this.flush(seat);
+  }
+  /** What a working agent hears from the board while work is paused. */
+  pauseNote(seat: string): string | null {
+    const live = this.live.get(seat);
+    if (!live || !this.board.paused || this.of(seat).state !== "busy") return null;
+    live.held = true;
+    return "The leader pauses all work for a moment, such as for a restart. Save your task on the board, then end your turn now. Start nothing new, and do not wait. The board wakes you when it goes on, and your files stay as they are.";
+  }
+  private hold(seat: string): void {
+    const live = this.live.get(seat);
+    if (!live || !this.overdue || live.opening || live.running.size || this.of(seat).state !== "busy") return;
+    live.held = true;
+    live.acp.notify("session/cancel", { sessionId: live.session });
   }
 
   onOutput(listener: (seat: string) => void): () => void {
@@ -158,6 +203,15 @@ export class Agents {
   /** What a message from Vibe adds to the page. */
   private update(seat: string, update: Json): void {
     this.goesOn(seat, update);
+    const live = this.live.get(seat);
+    if (live && update.toolCallId) {
+      const id = String(update.toolCallId);
+      if (["completed", "failed"].includes(String(update.status))) {
+        live.running.delete(id);
+        // After what it printed is written down.
+        if (this.overdue) setTimeout(() => this.hold(seat));
+      } else live.running.add(id);
+    }
     const key = String(update.messageId ?? update.toolCallId ?? "") || null;
     const doing = update.sessionUpdate === "agent_message_chunk" ? "Writing" : update.sessionUpdate === "agent_thought_chunk" ? "Thinking"
       : update.sessionUpdate === "tool_call" && update.title ? cut(String(update.title), 120) : null;
@@ -223,7 +277,7 @@ export class Agents {
     const child = this.open(vm, folder);
     let err = "";
     child.stderr?.on("data", (data) => (err = `${err}${data}`.slice(-600)));
-    const live: Live = { vm, folder, moved: false, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, own: null, ready: Promise.resolve(),
+    const live: Live = { vm, folder, moved: false, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, own: null, running: new Set(), held: false, ready: Promise.resolve(),
       acp: new Acp(child.stdout!, child.stdin!, (update) => {
         if (!live.closed && (!live.opening || update.sessionUpdate === "usage_update")) this.update(seat, update);
       }) };
@@ -303,6 +357,8 @@ export class Agents {
     said.id = ++this.count;
     this.queue.set(seat, [...(this.queue.get(seat) ?? []), said]);
     this.tell(seat);
+    // It gets it when work goes on.
+    if (this.board.paused) return;
     const live = await this.connect(seat).catch((error) => {
       // The sender hears that it failed, so it must not arrive later as a surprise.
       this.queue.set(seat, (this.queue.get(seat) ?? []).filter((one) => one !== said));
@@ -316,7 +372,7 @@ export class Agents {
     return work && this.stays.get(seat) !== work.task ? work.folder : this.board.folderNow(seat);
   }
   private pump(seat: string, live: Live): void {
-    if (live.closed || this.of(seat).state !== "idle") return;
+    if (live.closed || this.board.paused || this.of(seat).state !== "idle") return;
     if (this.queue.get(seat)?.length && this.place(seat) !== live.folder) {
       this.close(seat);
       return void this.flush(seat);
@@ -324,6 +380,8 @@ export class Agents {
     const said = this.queue.get(seat)?.shift();
     if (!said) return;
     this.write(seat, said.kind, null, said.text);
+    live.running.clear();
+    live.held = false;
     this.set(seat, { state: "busy" });
     this.board.noteTurn(live.session, true);
     const prompt = [{ type: "text", text: said.text + (said.cutIn ? CUT_IN : "") }];
@@ -335,7 +393,7 @@ export class Agents {
     // The default of its role may have changed since its last turn.
     (this.misfit(seat) ? this.fit(seat, live).then(ask) : ask()).then(
       ({ stopReason }) => {
-        if (stopReason === "cancelled") this.write(seat, "note", null, "Interrupted.");
+        if (stopReason === "cancelled") this.write(seat, "note", null, live.held ? "Paused. It goes on from here later." : "Interrupted.");
         else if (stopReason && stopReason !== "end_turn") this.write(seat, "note", null, `The agent stopped: ${String(stopReason).replaceAll("_", " ")}.`);
       },
       (error: Error) => {
@@ -352,7 +410,9 @@ export class Agents {
     this.flushText(seat);
     this.board.closeOutput(seat);
     if (live.closed) return this.tell(seat);
-    this.board.noteTurn(live.session, false);
+    live.running.clear();
+    // One that stopped early counts as cut off, so that the board wakes it to go on.
+    this.board.noteTurn(live.session, live.held);
     const work = this.board.current(seat) && this.board.workplace(seat);
     if (work && work.folder !== live.folder) this.stays.set(seat, work.task);
     if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member in Chat, and start a new agent or tell it what to do.");
@@ -379,6 +439,7 @@ export class Agents {
     const said = this.queue.get(seat)?.find((one) => one.id === id);
     if (!said) throw new BoardError(`${seat} has already read it.`);
     this.queue.set(seat, [said, ...this.queue.get(seat)!.filter((one) => one !== said)]);
+    if (this.board.paused) throw new BoardError("Work is paused. It reads this first when work goes on.");
     if (this.of(seat).state !== "busy") return;
     said.cutIn = true;
     this.interrupt(seat);
@@ -412,7 +473,7 @@ export class Agents {
       this.briefs.delete(seat);
       return this.start(seat, brief);
     }
-    if (this.live.has(seat) || !this.board.agentOf(seat).session || Date.now() - (this.resumed.get(seat) ?? 0) < 5 * 60_000) return;
+    if (this.live.has(seat) || (!this.board.agentOf(seat).session && !this.queue.get(seat)?.length) || Date.now() - (this.resumed.get(seat) ?? 0) < 5 * 60_000) return;
     this.resumed.set(seat, Date.now());
     // Without a key, or when it fails, the next message says what is wrong.
     this.connect(seat).then((live) => this.pump(seat, live), () => {});
@@ -480,6 +541,10 @@ export class Agents {
     }
   }
   closeAll(): void {
+    clearTimeout(this.pausing);
+    const unread = new Map(this.queue);
+    for (const [seat, text] of this.briefs) unread.set(seat, [{ kind: "board", text }, ...(unread.get(seat) ?? [])]);
+    this.board.keepUnread(Object.fromEntries([...unread].filter(([, said]) => said.length)));
     for (const seat of [...this.live.keys()]) this.close(seat);
   }
 

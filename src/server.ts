@@ -21,7 +21,7 @@ type Input = Record<string, unknown>;
 import type { ViewerWatch } from "./viewer.ts";
 
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange"> };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -292,6 +292,24 @@ export async function startServer(board: Board, options: ServerOptions) {
     mcp_retry: (actor, input) => board.retryMcp(actor, input),
     key_use: (actor, input) => board.useKey(actor, input),
     channel_edit: (actor, input) => board.editChannel(actor, input),
+    pause(actor) {
+      if (!agents) throw new BoardError("This board cannot run agents.");
+      agents.pause(actor);
+      return { working: agents.working() };
+    },
+    continue(actor) {
+      if (!agents) throw new BoardError("This board cannot run agents.");
+      options.leave?.stay();
+      agents.carryOn(actor);
+    },
+    shut_down(actor, input) {
+      if (!agents || !options.leave) throw new BoardError("This board cannot stop itself.");
+      if (input.now !== true) agents.pause(actor);
+      const working = agents.working();
+      // After this answer is out.
+      setTimeout(input.now === true ? options.leave.now : options.leave.whenQuiet, 100);
+      return { working };
+    },
     history: (_, input) => board.history(String(input.place)),
     glimpses: (_, input) => board.glimpses(input),
     find: (_, input) => board.find(input),
@@ -306,6 +324,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       files: board.files(),
       notifications: board.notifications(),
       theme: board.setting("theme"),
+      paused: board.paused ? { leaving: options.leave?.leaving ?? false } : null,
       pictures: board.pictures(),
       roles: board.roles(),
       agent_menu: board.agentMenu(),
@@ -424,7 +443,8 @@ export async function startServer(board: Board, options: ServerOptions) {
     const result = agent[action]!(actor, input);
     // Every answer says whether something is waiting, so a busy agent finds out early.
     const waiting = board.waiting(actor.name);
-    return { status: 200, body: waiting ? { result, notice: `You have ${waiting} new board item(s). Run inbox.` } : { result } };
+    const notice = agents?.pauseNote(actor.name) ?? (waiting ? `You have ${waiting} new board item(s). Run inbox.` : null);
+    return { status: 200, body: notice ? { result, notice } : { result } };
   }
   /** What a VM sees of the board: the agents' actions, and nothing of the leader's. */
   async function handleVm(req: http.IncomingMessage, res: http.ServerResponse, vm: string) {

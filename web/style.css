@@ -628,7 +628,7 @@ dialog > * + * { margin-top: 14px; }
 .menu [aria-checked="true"]::after { content: "\2713"; margin-left: auto; color: var(--accent); }
 .avatar.none { border: 1px dashed var(--line); background: none; }
 /* How much of the plan is used */
-#usage.high { color: var(--accent); } #usage.full { color: var(--bad); }
+#usage.high, #pause.high { color: var(--accent); } #usage.full { color: var(--bad); }
 .meter { display: block; width: 44px; height: 5px; overflow: hidden; border-radius: 3px; background: var(--line); } .meter i { display: block; height: 100%; min-width: 2px; border-radius: 3px; background: var(--good); }
 .meter.high i { background: var(--accent); } .meter.full i { background: var(--bad); }
 .menu.usage-card { width: 330px; padding: 14px 16px; } .usage-card section { display: grid; gap: 12px; } .usage-card section + section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -642,3 +642,11 @@ dialog .link { justify-self: start; }
 .tool-card .with { position: relative; } .tool-card .waits { opacity: .35; }
 .tool-card .with > .spinner, .tool-card .badge { position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; background-color: var(--raised); box-shadow: 0 0 0 2px var(--raised); }
 .tool-card .badge { display: grid; place-items: center; background: var(--good); color: var(--on-accent); font-size: 11px; font-weight: 700; } .tool-card .failed .badge { background: var(--bad); }
+
+/* Sorting a list, beside its title */
+.adds > span:first-child { flex: 1; }
+.sorter { width: auto; padding: 0 2px; border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 400; cursor: pointer; }
+.sorter:hover { color: inherit; }
+.waiting-for { list-style: none; padding: 0; }
+.waiting-for li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; }
+#pause { flex: none; white-space: nowrap; }

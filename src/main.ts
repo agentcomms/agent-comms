@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Agents } from "./agents.ts";
-import { Board } from "./board.ts";
+import { Board, LEADER } from "./board.ts";
 import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { McpUpdates, wire } from "./mcp.ts";
@@ -39,6 +39,15 @@ const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, na
 const usage = new UsageWatch();
 const updates = new McpUpdates(() => board.mcp());
 const stopUpdates = updates.start();
+let leaving = false;
+function whenQuiet(): void {
+  leaving = true;
+  if (!agents.working().length) void stop(ON_PURPOSE);
+}
+agents.onOutput(() => {
+  // Later, so that the end of the turn is written down first.
+  if (leaving) setTimeout(() => { if (leaving && !agents.working().length) void stop(ON_PURPOSE); }, 500);
+});
 // The port also keeps a second copy from starting on the same database.
 const threeD = viewer();
 const server = await startServer(board, {
@@ -51,6 +60,7 @@ const server = await startServer(board, {
   usage,
   updates,
   viewer: threeD,
+  leave: { now: () => void stop(ON_PURPOSE), whenQuiet, stay: () => { leaving = false; }, get leaving() { return leaving; } },
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
   console.log("The board is already running, so this copy closes.");
@@ -78,20 +88,30 @@ console.log(`agent-comms is running on http://127.0.0.1:${server.port}`);
 console.log("Your link: node src/cli.ts open");
 
 let closing = false;
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, async () => {
-    if (closing) return;
-    closing = true;
-    stopWaker();
-    stopKeeper();
-    stopUpdates();
-    stopWatcher();
-    stopUsage();
-    vms.stop();
-    threeD.stop();
-    agents.closeAll();
-    await server.close();
-    db.close();
-    process.exit(0);
-  });
+/** The tray app starts the board again after any other end than this one. */
+const ON_PURPOSE = 3;
+async function stop(code = 0): Promise<void> {
+  if (closing) return;
+  closing = true;
+  stopWaker();
+  stopKeeper();
+  stopUpdates();
+  stopWatcher();
+  stopUsage();
+  vms.stop();
+  threeD.stop();
+  agents.closeAll();
+  // It paused only to stop, so the next start goes on by itself.
+  if (leaving) board.pause(LEADER, false);
+  await server.close();
+  db.close();
+  process.exit(code);
 }
+process.on("SIGTERM", () => void stop());
+process.on("SIGINT", () => {
+  const working = agents.working();
+  if (leaving || !working.length) return void stop();
+  console.log(`Waiting until ${working.join(", ")} can stop. Press Ctrl+C again to stop at once.`);
+  agents.pause(LEADER);
+  whenQuiet();
+});

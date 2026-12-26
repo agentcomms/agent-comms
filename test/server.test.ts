@@ -235,7 +235,7 @@ test("a coordinator in a VM takes on a member, and the board makes its VM and st
   const { code } = board.setVm(LEADER, { seat: "lead", vm: "agent-1" }) as { code: string };
   board.createTask(LEADER, { kind: "goal", title: "Game", body: "x" });
   const started: string[] = [];
-  const agents = { drop() {}, onOutput() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string) => void started.push(seat), mustHaveKey() {} } as unknown as Agents;
+  const agents = { drop() {}, onOutput() {}, pauseNote: () => null, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string) => void started.push(seat), mustHaveKey() {} } as unknown as Agents;
   const asked: object[] = [];
   let room = 0;
   const machines = {

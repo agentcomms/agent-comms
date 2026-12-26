@@ -42,6 +42,9 @@ sealed class Tray : ApplicationContext {
   readonly Icon on = Draw(true), off = Draw(false);
   readonly object logLock = new object();
   Process board;
+  /// <summary>Asks the board to stop, and waits for the agents.</summary>
+  Process stopper;
+  bool again;
   Job job;
   StreamWriter log;
   DateTime started, retryAt;
@@ -60,10 +63,10 @@ sealed class Tray : ApplicationContext {
     atLogin.Click += delegate { ToggleLogin(); };
     menu.Items.AddRange(new ToolStripItem[] {
       state, new ToolStripSeparator(), openItem,
-      new ToolStripMenuItem("Restart board", null, delegate { StopBoard(); failures = 0; StartBoard(); }),
+      new ToolStripMenuItem("Restart board", null, delegate { Leave(true); }),
       new ToolStripMenuItem("Show log", null, delegate { if (File.Exists(LogFile)) Process.Start("notepad.exe", "\"" + LogFile + "\""); }),
       atLogin, new ToolStripSeparator(),
-      new ToolStripMenuItem("Quit", null, delegate { Quit(); }),
+      new ToolStripMenuItem("Quit", null, delegate { Leave(false); }),
     });
     menu.Opening += delegate { using (var key = Registry.CurrentUser.OpenSubKey(RunKey)) atLogin.Checked = key != null && key.GetValue("agent-comms") != null; };
     icon.ContextMenuStrip = menu;
@@ -80,6 +83,26 @@ sealed class Tray : ApplicationContext {
     state.Text = words;
     icon.Text = "agent-comms: " + words;
     icon.Icon = up ? on : off;
+  }
+
+  /// <summary>Ends the board once the agents have saved and stopped, then starts it again or quits. Chosen a second time, it does not wait for them.</summary>
+  void Leave(bool restart) {
+    if (board == null || !running || stopper != null) { EndWait(); Left(restart); return; }
+    again = restart;
+    try {
+      stopper = Process.Start(new ProcessStartInfo("node", "src\\cli.ts stop") { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true });
+      Say(restart ? "Restarts when the agents have stopped" : "Quits when the agents have stopped", true);
+    } catch (System.ComponentModel.Win32Exception) { Left(restart); }
+  }
+  void Left(bool restart) {
+    if (!restart) { Quit(); return; }
+    StopBoard();
+    failures = 0;
+    StartBoard();
+  }
+  void EndWait() {
+    if (stopper != null) { if (!stopper.HasExited) stopper.Kill(); stopper.Dispose(); }
+    stopper = null;
   }
 
   void StartBoard() {
@@ -126,7 +149,15 @@ sealed class Tray : ApplicationContext {
     if (board != null && board.HasExited) {
       var code = board.ExitCode;
       CloseBoard();
+      if (stopper != null) { EndWait(); Left(again); return; }
+      if (code == 3) { retryAt = DateTime.MaxValue; Say("Stopped", false); return; }
       Failed(code == 0 ? "Another copy of the board is already running." : "It stopped by itself. Click here for the log.");
+    }
+    if (stopper != null && stopper.HasExited && board != null) {
+      // Somebody pressed Continue on the page, or the board could not be asked.
+      var asked = stopper.ExitCode == 0;
+      EndWait();
+      if (asked) Say("Running", true); else Left(again);
     }
     if (board == null && DateTime.Now >= retryAt) StartBoard();
     if (board != null && !running && Answers()) {
@@ -152,7 +183,7 @@ sealed class Tray : ApplicationContext {
     catch (SocketException) { return false; }
   }
   void OpenPage() {
-    if (!running) { openWhenReady = true; return; }
+    if (!running) { openWhenReady = true; if (board == null) StartBoard(); return; }
     openWhenReady = false;
     var server = Server();
     if (server.Success) Process.Start("http://127.0.0.1:" + server.Groups[1].Value + "/#" + server.Groups[2].Value);

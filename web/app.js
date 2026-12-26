@@ -260,6 +260,40 @@ function usageCard({ currentTarget: button }) {
   card.style.left = `${Math.max(8, Math.min(box.left, innerWidth - card.offsetWidth - 8))}px`;
   card.style.top = `${box.bottom + 6}px`;
 }
+/** Who is in the middle of something, for a pause. */
+const busyNow = () => state.seats.filter((s) => ["busy", "starting"].includes(s.agent?.state));
+function pauseButton() {
+  // A board from before this has no pause.
+  if (state.paused === undefined || !state.seats.some((s) => s.vm)) return null;
+  const busy = busyNow().length;
+  const words = !state.paused ? "Pause work" : busy ? `Pausing, ${busy} still ${busy === 1 ? "works" : "work"}` : state.paused.leaving ? "Shutting down" : "Paused";
+  return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), state.paused ? el("span", { textContent: busy ? `Pausing (${busy})` : words }) : null);
+}
+function pauseWindow() {
+  const node = dialog("", el("div", { id: "pausing", className: "stack" }));
+  node.addEventListener("close", () => clearInterval(timer));
+  const button = (words, action, input, className = "") => el("button", { className, textContent: words, onclick: act(async () => { await call(action, input); await refresh(); draw(); }) });
+  let shown = "";
+  const draw = () => {
+    const busy = busyNow();
+    const now = JSON.stringify([state.paused, busy.map((s) => [s.name, s.agent.doing])]);
+    if (now === shown) return;
+    shown = now;
+    const { paused } = state;
+    $("pausing").replaceChildren(
+      el("div", { className: "row spread nowrap" }, el("h1", { textContent: !paused ? "Pause work" : busy.length ? "Waiting for everyone to stop" : "Everyone has stopped" }),
+        el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
+      el("p", { textContent: !paused ? "Everyone saves and stops, and nothing new starts. A command that runs may finish first. They go on where they were."
+        : busy.length ? "They finish the command they are on, then stop. What you write to them now is kept." : paused.leaving ? "The board shuts down now." : "It is safe to stop the board or the PC. What you write to them now is kept." }),
+      busy.length && paused ? el("ul", { className: "waiting-for" }, ...busy.map((s) => el("li", {}, dot(s), el("strong", { textContent: s.name }), el("span", { className: "muted cut", textContent: s.agent.doing || "Working" })))) : "",
+      paused?.leaving ? el("p", { className: "muted", textContent: "The board shuts down when the last one has stopped. Start it again as usual, and everyone goes on." })
+        : paused ? "" : el("p", { className: "muted", textContent: "After a shutdown, everyone goes on by themselves when you start the board again. After a pause, you press Continue." }),
+      el("div", { className: "row" }, ...(!paused ? [button("Pause", "pause", {}, "main"), button("Pause, then shut down", "shut_down")]
+        : [button("Continue work", "continue", {}, "main"), paused.leaving ? null : button("Shut down", "shut_down"), busy.length ? button("Shut down at once", "shut_down", { now: true }, "plain") : null].filter(Boolean))));
+  };
+  const timer = setInterval(draw, 500);
+  draw();
+}
 function drawBar() {
   const shown = space.shown();
   const unread = state.notifications.filter((n) => n.unread).length;
@@ -273,6 +307,7 @@ function drawBar() {
       el("button", { className: "tool", title: `Open ${title} in a window`, "aria-label": `Open ${title} in a window`, "aria-pressed": space.isFloating(view), onclick: () => space.float(view) }, icon("window"))))),
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
+      pauseButton(),
       usageButton(),
       el("button", { id: "search", className: "with-icon", title: "Search (Ctrl+K)", "aria-label": "Search", onclick: openSearch }, icon("search"), el("span", { className: "wide-only", textContent: "Search" })),
       state.page !== opened ? el("button", { id: "newer", className: "main", title: "This page has changed since you opened it", textContent: "Update page", onclick: () => location.reload() }) : null,
@@ -406,8 +441,20 @@ const heading = (title, note, ...actions) => el("header", { className: "top" },
 const item = (label, current, onclick, { before, after, strong, member } = {}) =>
   el("button", { className: `item ${strong ? "new" : ""}`, "aria-current": current, "data-member": member, title: label, onclick }, before, el("span", { className: "label", textContent: label }), after);
 /** `add` is what the + beside the title does. */
-const group = (title, items, add) => (items.length || add ? el("section", {}, title ? el("h3", { className: add ? "adds" : "" }, el("span", { textContent: title }),
-  add ? el("button", { className: "tool", title: add[0], "aria-label": add[0], onclick: () => add[1]() }, icon("plus")) : null) : null, ...items) : null);
+const group = (title, items, add, tool) => (items.length || add ? el("section", {}, title ? el("h3", { className: add || tool ? "adds" : "" }, el("span", { textContent: title }),
+  tool ?? null, add ? el("button", { className: "tool", title: add[0], "aria-label": add[0], onclick: () => add[1]() }, icon("plus")) : null) : null, ...items) : null);
+/** How the lists of projects and goals are sorted. Each list has its own choice, on this PC. */
+const SORTS = { newest: "Newest first", changed: "Last worked on", name: "A to Z" };
+const sortOf = (name) => (Object.hasOwn(SORTS, localStorage.getItem(`sort-${name}`)) ? localStorage.getItem(`sort-${name}`) : "newest");
+const sorter = (name) => el("select", { id: `sort-${name}`, className: "sorter", title: `Sort the ${name}`, "aria-label": `Sort the ${name}`, onchange: ({ target }) => { localStorage.setItem(`sort-${name}`, target.value); render(); } },
+  ...Object.entries(SORTS).map(([value, textContent]) => el("option", { value, textContent, selected: value === sortOf(name) })));
+const number = (id) => Number(id.split("-")[1]);
+/** `tasksOf` gives the tasks that show when something was last worked on. */
+function sorted(name, all, tasksOf) {
+  const how = sortOf(name);
+  const changed = new Map(how === "changed" ? all.map((one) => [one, tasksOf(one).map((t) => t.updated).sort().at(-1) ?? ""]) : []);
+  return [...all].sort((a, b) => (how === "name" ? (a.name ?? a.title).localeCompare(b.name ?? b.title) : how === "changed" ? changed.get(b).localeCompare(changed.get(a)) : 0) || number(b.id) - number(a.id));
+}
 /** The list on the left of a view: its buttons first, then what it holds. */
 const list = (name, buttons, ...groups) => [el("div", { className: "makers" }, ...buttons), el("div", { className: "list", "data-scroll": name }, ...groups)];
 const maker = (label, onclick, main = false) => el("button", { className: main ? "main" : "", textContent: label, onclick });
@@ -908,15 +955,15 @@ function tasksSide() {
       item("All tasks", board.filter === "all", show("all"), { after: count(work.length) }),
       item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) }),
       item("Finished", board.filter === "finished", show("finished"))]),
-    group("Projects", state.projects.filter((p) => !p.closed).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()]),
-    group("Goals", goals().filter((g) => g.status !== "cancelled" && !old(g) && (!projectOf(board.filter) || g.project?.id === board.filter)).map((g) => {
+    group("Projects", sorted("projects", state.projects.filter((p) => !p.closed), (p) => state.tasks.filter((t) => t.project?.id === p.id)).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()], sorter("projects")),
+    group("Goals", sorted("goals", goals().filter((g) => g.status !== "cancelled" && !old(g) && (!projectOf(board.filter) || g.project?.id === board.filter)), (g) => [g, ...inGoal(g.id)]).map((g) => {
       const parts = inGoal(g.id);
       return item(g.title, board.filter === g.id, show(g.id), {
         strong: g.status === "submitted" || asks(g),
         after: g.status === "submitted" || asks(g) ? el("span", { className: "count hot", textContent: asks(g) ? "Answer" : "Check" })
           : el("span", { className: "count", textContent: g.status === "done" ? "Done" : `${parts.filter((t) => t.status === "done").length}/${parts.length}` }),
-      });
-    })),
+ });
+    }), null, sorter("goals")),
     group("Archived", state.projects.filter((p) => p.closed).map((p) => item(p.name, board.filter === p.id, show(p.id, true)))));
 }
 function tasksMain() {
@@ -2144,13 +2191,15 @@ function addMember(first = false, vm = "") {
   const boss = bossField("s-boss");
   const free = freeVms().map((vm) => vm.name);
   const place = select("s-vm", [...free, ""], { "": "No VM yet", ...vmTitles() }, vm || free[0] || "");
+  const [model, level] = defaultPicks({}, "s", "As its role has it");
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
-    const { seat } = await call("seat", { name: name.value.trim(), role: first ? "coordinator" : "dev", reports_to: boss.value });
+    const { seat } = await call("seat", { name: name.value.trim(), role: first ? "coordinator" : "dev", reports_to: boss.value, choices: model ? { model: model.value, thinking: level.value } : {} });
     await openPlace(directPlace(seat))();
     if (place.value) await call("seat_vm", { seat, vm: place.value });
   },
     el("p", { className: "muted", textContent: first ? "It takes on the other agents and gives them their roles." : "It starts as a developer. The coordinator changes its role as the work needs. You can too, on its page." }),
     label("Name", name), label("Reports to", boss),
+    model ? el("div", { className: "keys" }, label("Model", model), label("Effort", level)) : null,
     label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one for it next."));
 }
 function newRole(from = state.roles[0].id) {
@@ -2166,22 +2215,22 @@ function newRole(from = state.roles[0].id) {
   }, label("Name", name), label("Copy from", source, "You can change the text next. The role may do the same as the one you copy."), may);
 }
 const plainModel = (name) => name.replace(/ \((Preview|Mistral Hosted)\)$/, "");
-/** The usual model and effort of a role. The model decides which efforts there are. */
-function defaultPicks(role) {
+/** The model and effort of a role, or of an agent that is not there yet. The model decides which efforts there are. */
+function defaultPicks(role, prefix = "r", none = "As the agent starts") {
   const { models, levels } = state.agent_menu ?? { models: [], levels: {} };
   if (!models.length) return [];
   const every = [...new Map(Object.values(levels).flat().map((v) => [v.value, v])).values()];
   const pick = (id, list, chosen) => {
     // A choice that no agent offers any more stays visible.
     const all = chosen && !list.some((v) => v.value === chosen) ? [...list, { value: chosen, name: chosen }] : list;
-    return select(id, ["", ...all.map((v) => v.value)], { "": "As the agent starts", ...Object.fromEntries(all.map((v) => [v.value, plainModel(v.name)])) }, chosen ?? "");
+    return select(id, ["", ...all.map((v) => v.value)], { "": none, ...Object.fromEntries(all.map((v) => [v.value, plainModel(v.name)])) }, chosen ?? "");
   };
-  const model = pick("r-model", models, role.choices?.model);
+  const model = pick(`${prefix}-model`, models, role.choices?.model);
   const efforts = (of) => levels[of] ?? every;
-  const level = pick("r-thinking", efforts($("r-model")?.value ?? model.value), role.choices?.thinking);
+  const level = pick(`${prefix}-thinking`, efforts($(`${prefix}-model`)?.value ?? model.value), role.choices?.thinking);
   model.onchange = () => {
     const now = level.value;
-    level.replaceChildren(...pick("r-thinking", efforts(model.value), "").children);
+    level.replaceChildren(...pick(`${prefix}-thinking`, efforts(model.value), "").children);
     level.value = efforts(model.value).some((v) => v.value === now) ? now : "";
   };
   return [model, level];
