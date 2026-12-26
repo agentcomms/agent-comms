@@ -1,46 +1,35 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { LEADER } from "./board.ts";
 import type { Board } from "./board.ts";
 import { BoardError } from "./error.ts";
 import { HOME } from "./home.ts";
+import { hyperV } from "./hyperv.ts";
 import type { Machines } from "./server.ts";
 import { design, freeNumber } from "./vm-design.ts";
+import type { Design } from "./vm-design.ts";
 
 const KEYS = join(HOME, "vms");
-const EXCHANGE = join(process.env.ProgramData ?? "C:\\ProgramData", "agent-comms");
-const HELPER = join(process.env.ProgramFiles ?? "C:\\Program Files", "agent-comms", "helper.ps1");
-const VM_FOLDER = join(import.meta.dirname, "..", "vm");
 const run = promisify(execFile);
-/** vm/helper.ps1 enforces it, over all boards on this PC. */
-const MOST = 10;
-/** How many more VMs fit on this PC. Every VM has a folder, also those of other boards. */
-function room(): number {
-  try {
-    const { root } = JSON.parse(readFileSync(join(HELPER, "..", "config.json"), "utf8").replace(/^\uFEFF/, "")) as { root: string };
-    return MOST - readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== "images").length;
-  } catch {
-    return MOST; // The helper says it when there is none.
-  }
-}
-
-/** Whether the installed helper is older than the one that came with this board. */
-function outdated(): boolean {
-  const plain = (file: string) => readFileSync(file, "utf8").replaceAll("\r\n", "\n");
-  return plain(HELPER) !== plain(join(VM_FOLDER, "helper.ps1"));
-}
-/** Replaces the installed helper. Windows asks the leader, because only an administrator may do that. */
-async function updateHelper(): Promise<void> {
-  const file = join(VM_FOLDER, "install-helper.ps1").replaceAll("'", "''");
-  const start = `$ErrorActionPreference = 'Stop'; Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File "${file}" -HelperOnly'`;
-  await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", start], { windowsHide: true }).catch(() => {
-    throw new BoardError("Windows did not get your approval, so the helper stays as it was.");
-  });
-  if (outdated()) throw new BoardError(`The helper was not updated. ${readFileSync(join(EXCHANGE, "results", "install.txt"), "utf8").trim()}`);
-}
+/** Whatever makes the VMs of this board. The board itself only needs their address, and talks to them over SSH. */
+export type VmHost = {
+  /** Whether it is ready to make VMs here. */
+  installed(): boolean;
+  /** Whether it must be updated before it can make, change or delete VMs. */
+  outdated(): boolean;
+  update(): Promise<void>;
+  /** How many more VMs fit. */
+  room(): number;
+  /** Makes a VM and starts it. It hands back the identity of the VM, so that the first contact is already checked. */
+  add(vm: { name: string; number: number; sshKey: string } & Sizes): Promise<{ address: string; hostKey: string }>;
+  change(name: string, sizes: Sizes): Promise<unknown>;
+  start(name: string): Promise<unknown>;
+  stop(name: string): Promise<unknown>;
+  delete(name: string): Promise<unknown>;
+};
+export type Sizes = Omit<Design, "programs">;
 
 /** The key that opens the VMs. Only this Windows account may read it, or SSH refuses to use it. */
 async function sshKey(): Promise<string> {
@@ -53,30 +42,11 @@ async function sshKey(): Promise<string> {
   return readFileSync(`${file}.pub`, "utf8").trim().split(" ").slice(0, 2).join(" ");
 }
 
-/** Leaves a request for the helper, starts it, and waits for its answer. */
-async function ask(request: object): Promise<Record<string, string>> {
-  const id = randomUUID();
-  const file = join(EXCHANGE, "requests", id);
-  writeFileSync(`${file}.new`, JSON.stringify(request));
-  renameSync(`${file}.new`, `${file}.json`);
-  await run("schtasks", ["/run", "/tn", "agent-comms VMs"], { windowsHide: true });
-  const answer = join(EXCHANGE, "results", `${id}.json`);
-  for (let i = 0; i < 360; i++) {
-    if (existsSync(answer)) {
-      const { ok, result, error } = JSON.parse(readFileSync(answer, "utf8"));
-      if (!ok) throw new BoardError(error);
-      return result;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  throw new BoardError("Windows did not finish this in three minutes. Look in Hyper-V Manager.");
-}
-
 /** Something that is being done to a VM, so the page can show it from the first moment. A failed "add" or "change" stays until it is dismissed. */
 export type Job = { id: number; action: string; name: string | null; since: number; error: string | null; /** Who moves into a new one. */ seat: string | null };
 
-/** Adds, changes, starts, stops and deletes VMs through the helper that vm/install-helper.ps1 installs. */
-export function machines(board: Board): Machines {
+/** Adds, changes, starts, stops and deletes VMs, one at a time, and shows how far each one is. */
+export function machines(board: Board, host: VmHost = hyperV): Machines {
   let last: Promise<unknown> = Promise.resolve();
   let jobs: Job[] = [];
   let count = 0;
@@ -85,12 +55,11 @@ export function machines(board: Board): Machines {
   const drop = (id: number) => { jobs = jobs.filter((job) => job.id !== id); tell(); };
   /** What was asked, so that it can be tried again without asking for it again. */
   const asked = new Map<number, Record<string, unknown>>();
-  const installed = () => process.platform === "win32" && existsSync(HELPER);
   return {
-    installed,
-    outdated: () => installed() && outdated(),
+    installed: () => host.installed(),
+    outdated: () => host.installed() && host.outdated(),
     jobs: () => jobs,
-    room: () => room() - jobs.filter((job) => job.action === "add" && !job.error).length,
+    room: () => host.room() - jobs.filter((job) => job.action === "add" && !job.error).length,
     again(id) {
       const input = asked.get(id);
       if (!input || !jobs.some((job) => job.id === id && job.error)) throw new BoardError("That is gone. Make a new VM.");
@@ -100,15 +69,16 @@ export function machines(board: Board): Machines {
     async act(input) {
       const { action, name, id } = input;
       if (action === "dismiss") return drop(Number(id));
-      if (!installed()) throw new BoardError("The helper for VMs is not installed.");
-      if (action === "update-helper") return updateHelper().finally(tell);
+      if (!host.installed()) throw new BoardError("The helper for VMs is not installed.");
+      if (action === "update-helper") return host.update().finally(tell);
       const old = board.vms().find((vm) => vm.name === (action === "add" ? input.like : name));
       const now = old ?? board.usualDesign();
       const next = design(input, now);
+      const { programs: _, ...sizes } = next;
       const hardware = (["processors", "memory", "dynamic", "disk"] as const).some((key) => next[key] !== now[key]);
       if (action === "add") board.nameForVm(name);
       else if (!old) throw new BoardError("There is no such VM.");
-      if (outdated() && (action === "change" ? hardware : action === "add" || action === "delete")) throw new BoardError("Update the VM helper first. The button is on the VMs page.");
+      if (host.outdated() && (action === "change" ? hardware : action === "add" || action === "delete")) throw new BoardError("Update the VM helper first. The button is on the VMs page.");
       if (input.usual === true) board.setUsualDesign(LEADER, next);
       // Programs are installed from inside, while the VM runs.
       if (action === "change" && !hardware) return board.setDesign(LEADER, old!.name, next);
@@ -129,7 +99,7 @@ export function machines(board: Board): Machines {
           const make = async (): Promise<{ address: string; hostKey: string }> => {
             const number = freeNumber(used);
             try {
-              return (await ask({ action, name: vm, number, sshKey: await sshKey(), processors: next.processors, memory: next.memory, dynamic: next.dynamic, disk: next.disk })) as { address: string; hostKey: string };
+              return await host.add({ name: vm, number, sshKey: await sshKey(), ...sizes });
             } catch (error) {
               // Another board on this PC has it.
               if (!/^The number \d+ is taken/.test((error as Error).message)) throw error;
@@ -143,19 +113,19 @@ export function machines(board: Board): Machines {
         }
         const vm = old!;
         if (action === "change") {
-          await ask({ action, name: vm.name, processors: next.processors, memory: next.memory, dynamic: next.dynamic, disk: next.disk });
+          await host.change(vm.name, sizes);
           board.setDesign(LEADER, vm.name, next);
           return { vm: vm.name };
         }
         if (action === "delete") {
-          await ask({ action, name: vm.name });
+          await host.delete(vm.name);
           // The next VM may get this address, and it has another identity.
           const hosts = join(KEYS, "known_hosts");
           if (existsSync(hosts)) writeFileSync(hosts, readFileSync(hosts, "utf8").split("\n").filter((line) => !line.startsWith(`${vm.address} `)).join("\n"));
           return board.removeVm(LEADER, vm.name);
         }
         if (action !== "start" && action !== "stop") throw new BoardError("A VM can be added, changed, started, stopped or deleted.");
-        await ask({ action, name: vm.name });
+        await host[action](vm.name);
         board.log("leader", `vm.${action}`, { vm: vm.name });
         return { vm: vm.name };
       });
