@@ -1819,7 +1819,7 @@ function outputRow(row, seat = null, atIt = false) {
     // One step can have more than one line.
     const steps = row.text.split(/\n(?=\[[x> ]\] )/).map((line) => ({ state: { x: "done", ">": "now" }[line[1]] ?? "todo", words: line.slice(4) }));
     return el("div", { className: "plan" }, el("div", { className: "row spread" }, el("strong", { textContent: "Plan" }), el("span", { className: "muted", textContent: `${steps.filter((step) => step.state === "done").length} of ${steps.length} done` })),
-      el("ul", {}, ...steps.map((step) => el("li", { className: step.state }, ticked(step.state), el("span", {}, ...rich(step.words))))));
+      el("ul", {}, ...steps.map((step) => el("li", { className: step.state }, inStep(ticked(step.state)), el("span", {}, ...rich(step.words))))));
   }
   return el("div", { className: row.kind }, formatted(row.text, links));
 }

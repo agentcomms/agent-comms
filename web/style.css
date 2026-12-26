@@ -354,7 +354,8 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 .plan li.now { font-weight: 600; }
 .ticked { flex: none; padding-top: 2px; color: var(--muted); }
 .ticked.done { color: var(--good); }
-.ticked.now { color: var(--accent); }
+.ticked.now { position: relative; color: var(--accent); }
+.ticked.now::before { content: ""; position: absolute; top: 3px; left: 1px; width: 16px; height: 16px; border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent); border-radius: 50%; animation: spin 1.05s linear var(--clock, 0s) infinite; }
 .formatted li.to-do { list-style: none; }
 .formatted li.to-do > .ticked { float: left; margin-left: -24px; }
 .tool-row summary { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-weight: 400; font-size: 13.5px; list-style: none; }
