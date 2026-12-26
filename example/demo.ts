@@ -113,8 +113,8 @@ say("nova", "tool", "Sydney, Auckland, Brisbane", "node look.js --zone Australia
 say("comet", "thought", "Each story starts its own voice. Cancel whatever is being read before the next one starts.");
 say("comet", "tool", "stories.js changed", "edit stories.js");
 
-board.saveSetup(LEADER, { name: "Star chart tool", text: "Install the star chart tool:\n\n1. npm install --global star-chart\n2. Check it: star-chart --version", rule: "To check where a star is, run `star-chart NAME` before you look it up anywhere else." });
-for (const { name } of board.vms().slice(0, 4)) db.prepare("INSERT INTO vm_setups VALUES (1, ?, 1, 'done', 'star-chart 3.1.0 answers', ?)").run(name, clock);
+board.saveSetup(LEADER, { name: "Star chart tool", script: "npm install --global star-chart@3.1.0\necho \"star-chart $(star-chart --version)\"", rule: "To check where a star is, run `star-chart NAME` before you look it up anywhere else." });
+for (const { name } of board.vms().slice(0, 4)) db.prepare("INSERT INTO vm_setups VALUES (1, ?, 1, 'done', 'star-chart 3.1.0', ?)").run(name, clock);
 db.prepare("INSERT INTO vm_setups VALUES (1, ?, 1, 'asked', '', ?)").run(board.vms()[4]!.name, clock);
 for (const [name, kind] of [["Mistral of the club", "mistral"], ["Only star-map", "github"]] as const) {
   const { id } = board.saveKey(LEADER, { name, kind, sealed: "demo" });
@@ -135,5 +135,5 @@ const usage = {
   onChange: () => () => {},
 } as unknown as ServerOptions["usage"];
 clock = started;
-await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, machines, usage });
+await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, machines, usage, viewer: { state: () => ({ name: "3D machine", about: "Windows 11, 8 GB of memory, a share of the graphics card", address: "10.87.0.90", ready: true }), onChange() {} } });
 console.log(`Demo: http://127.0.0.1:${PORT}/#demo\nNothing you do here is kept, and no agent answers.`);

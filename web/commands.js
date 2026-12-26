@@ -79,9 +79,11 @@ export function spoken(all, working = false) {
   };
   sorted.forEach((row, i) => {
     if (row.kind === "tool") {
-      // While it happens, the status says so.
-      if (COMPACTS.test(row.title ?? "") && ["completed", "failed", "stopped"].includes(row.status)) rows.push({ id: row.id, at: row.at, kind: "compacted", worked: row.status === "completed" });
-      else if (!COMPACTS.test(row.title ?? "")) {
+      // A line of its own from the start. What it did before that is finished then.
+      const over = ["completed", "failed", "stopped"].includes(row.status);
+      if (COMPACTS.test(row.title ?? "")) {
+        if (over || (working && i === sorted.length - 1)) rows.push({ id: row.id, at: row.at, kind: "compacted", now: !over, worked: row.status === "completed" });
+      } else {
         const step = thinking(row);
         if (step.thoughts) rows.at(-1).steps.push({ id: row.id, text: null, thoughts: "", ran: row });
         else step.ran = row;

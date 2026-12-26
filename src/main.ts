@@ -9,7 +9,7 @@ import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { machines } from "./machines.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
-import { startViewer } from "./viewer.ts";
+import { viewer } from "./viewer.ts";
 import { inVm, openVibe, startVms } from "./vms.ts";
 import { unseal } from "./secret.ts";
 import { UsageWatch } from "./usage.ts";
@@ -36,6 +36,7 @@ const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, na
 
 const usage = new UsageWatch();
 // The port also keeps a second copy from starting on the same database.
+const threeD = viewer();
 const server = await startServer(board, {
   port: Number(process.env.AGENT_COMMS_PORT ?? DEFAULT_PORT),
   leaderKey,
@@ -44,6 +45,7 @@ const server = await startServer(board, {
   agents,
   keeper,
   usage,
+  viewer: threeD,
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
   console.log("The board is already running, so this copy closes.");
@@ -62,8 +64,7 @@ const stopWaker = startWaker(board, {
   // It finds none when the sleep is still short, and that is fine.
   endSleep: async (vm) => void await inVm(board.vms().find((v) => v.name === vm)!, "pkill -x -u agent -O 60 sleep || true"),
 }, { browseMinutes, cli });
-const viewer = await startViewer();
-const vms = startVms(board, { viewerPort: viewer.port, openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
+const vms = startVms(board, { viewerPort: await threeD.start(), openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
 const stopKeeper = keeper.start();
 const stopWatcher = startWatcher(board, unseal);
 const stopUsage = usage.start(board, unseal);
@@ -81,7 +82,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     stopWatcher();
     stopUsage();
     vms.stop();
-  viewer.stop();
+    threeD.stop();
     agents.closeAll();
     await server.close();
     db.close();

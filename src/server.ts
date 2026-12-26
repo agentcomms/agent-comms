@@ -16,8 +16,10 @@ import type { VmKeeper } from "./vm-keeper.ts";
 
 type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
+import type { ViewerWatch } from "./viewer.ts";
+
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; viewer?: Pick<ViewerWatch, "state" | "onChange"> };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -173,12 +175,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     save: (actor, input) => board.save(actor, input),
     pull: (actor, input) => board.pull(actor, input),
     note: (actor, input) => board.note(actor, input),
-    setup(actor, input) {
-      const said = board.reportSetup(actor, input);
-      // An agent finds new tools only when its program starts.
-      if (said.state === "done") agents?.keysChanged(board.seat(actor.name).vm!);
-      return said;
-    },
+    setup: (actor, input) => board.writeSetup(actor, input),
   };
   const leader: typeof common = {
     ...common,
@@ -278,6 +275,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       // `fresh` until it was ready for the first time.
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
       setups: board.setups(),
+      viewer: options.viewer?.state() ?? null,
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
       vm_helper_old: options.machines?.outdated() ?? false,
@@ -293,6 +291,7 @@ export async function startServer(board: Board, options: ServerOptions) {
   const stopListening = board.onChange(changed);
   options.machines?.onChange(changed);
   options.usage?.onChange(changed);
+  options.viewer?.onChange(changed);
   const stopOutput = agents?.onOutput((seat) => {
     for (const stream of streams) stream.write(`event: agent\ndata: ${JSON.stringify({ seat, ...glance(seat) })}\n\n`);
   });

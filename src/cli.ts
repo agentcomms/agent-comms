@@ -36,7 +36,7 @@ const HELP = `Agents:
   block T-3 --as problem --note "what does not work"
   unblock T-3 [--note "..."]
   approve|reject T-3 --note "..."
-  setup U-1 --done "what works now"     when the board asked you to set something up in your VM; or --failed "why, or your question"
+  setup U-1 --script FILE               when the board asked you for a script; or --failed "why, or your question"
 Shared files:
   files                     list them
   pull [T-3|PATH]           copy everyone's files and those of your task and its project into .board/, and update what is there
@@ -91,6 +91,7 @@ const options = {
   "no-code": { type: "boolean" },
   done: { type: "string" },
   failed: { type: "string" },
+  script: { type: "string" },
   next: { type: "string" },
   blocker: { type: "string" },
   commit: { type: "string" },
@@ -239,7 +240,7 @@ async function run(): Promise<unknown> {
     case "report":
       return act("report", { as: first, note: words(second), looked: words(flags.looked) });
     case "setup":
-      return act("setup", { id: first, done: words(flags.done), failed: words(flags.failed) });
+      return act("setup", { id: first, script: flags.script && readFileSync(flags.script, "utf8"), failed: words(flags.failed) });
     case "note":
       return act("note", { text: words(first) });
     case "submit": {

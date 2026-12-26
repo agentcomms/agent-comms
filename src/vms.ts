@@ -97,6 +97,24 @@ async function installPrograms(board: Board, name: string, note: (what: string) 
   if (programsMark(now) === mark) board.noteProgramsOf(name, failed.length ? `${MISSING} ${failed.join(", ")}` : "");
 }
 
+/** Runs what the leader wants in every VM, the same script everywhere. */
+async function runSetup(board: Board, vm: Vm, changed: () => void): Promise<void> {
+  const setup = board.startSetup(vm.name);
+  if (!setup) return;
+  const file = `~/.agent-comms/setup-${setup.id}`;
+  try {
+    // Its own end is written down, so that a lost connection does not look like a mistake in the script.
+    const out = await inVm(vm, `cat > ${file}.sh; cd ~; PATH="$HOME/.local/bin:$PATH" DEBIAN_FRONTEND=noninteractive timeout 1500 bash ${file}.sh > ${file}.log 2>&1 < /dev/null; echo "ended $?"; tail -n 12 ${file}.log`, setup.script, 1600);
+    const [, code, said] = /^ended (\d+)\n([\s\S]*)$/.exec(out) ?? [];
+    if (code === undefined) return board.endSetup(setup.id, setup.version, vm.name, null);
+    if (code !== "0") return board.endSetup(setup.id, setup.version, vm.name, { failed: said!.trim().slice(-800) || `It ended with code ${code} and said nothing.` });
+    board.endSetup(setup.id, setup.version, vm.name, { done: said!.trim().split("\n").at(-1)!.slice(0, 200) });
+    changed();
+  } catch {
+    board.endSetup(setup.id, setup.version, vm.name, null);
+  }
+}
+
 type Link = { stop(): void; closed: Promise<string> };
 /** The only way from the VM to this PC: the agents' part of the board, and the browser of the 3D machine when there is one. */
 function connect(vm: Vm, boardPort: number, viewerPort: number | null): Link {
@@ -173,6 +191,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
           installed = programsMark(now);
         }
         let installing = false;
+        let settingUp = false;
         const programs = () => {
           const { programs_note: said, ...latest } = board.vms().find((v) => v.name === vm.name)!;
           if (installing || said.startsWith(MISSING) || programsMark({ ...latest, programs_note: said }) === installed) return;
@@ -202,6 +221,11 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
           if (first && !(await boardAnswers(vm))) throw new Error("The VM cannot reach the board.");
           board.noteVm(vm.name, "ready");
           programs();
+          if (!settingUp) {
+            settingUp = true;
+            // An agent finds new tools only when its program starts.
+            runSetup(board, vm, () => options.keysChanged?.(vm.name)).catch((error: Error) => console.error(`${vm.name}:`, error.message)).finally(() => (settingUp = false));
+          }
         }
       } catch (error) {
         if (!signal.aborted) board.noteVm(vm.name, "offline", (error as Error).message.split("\n").at(-1)!.slice(0, 300));
@@ -222,6 +246,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
       look(vm).catch((error) => console.error(`${vm.name}:`, error)).finally(() => known.delete(vm.name));
     }
   };
+  board.forgetSetups();
   watch();
   const timer = setInterval(watch, 5000);
   return {

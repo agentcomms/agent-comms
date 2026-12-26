@@ -1765,6 +1765,12 @@ function designPage() {
       el("div", { className: "row" }, el("button", { className: "main", textContent: vm ? "Save" : "Create VM", disabled: !vm && state.vm_helper_old }), el("button", { type: "button", textContent: "Cancel", onclick: closeDesign })),
       vm?.state === "ready" ? el("p", { className: "muted", textContent: "The PC keeps 10 GB for itself: a VM does not start when less would be left. A new size restarts the VM, which takes about half a minute. New programs are installed while it runs." }) : null)];
 }
+/** The machine with a graphics card that all agents share. Nobody lives there, so it has no agent and no settings. */
+const viewerCard = ({ name, about, address, ready }) => el("section", { className: "panel vm" },
+  el("div", { className: "row spread nowrap" }, el("h2", { textContent: name }), el("span", { className: `status ${ready ? "good" : "wait"}` }, ready ? null : el("span", { className: "spinner" }), ready ? "Running" : "No answer yet")),
+  el("p", { className: "muted", textContent: about || address }),
+  el("p", { textContent: "Every agent opens 3D pages here, to see how they look and how smoothly they run." }),
+  ready ? null : el("p", { className: "muted", textContent: "The board keeps trying. Until then, agents look at 3D pages in their own VM, which is slow." }));
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => job.action === "add" && !state.vms.some((vm) => vm.name === job.name));
@@ -1773,6 +1779,7 @@ function machinesPage() {
     el("div", { className: "body stack", "data-scroll": "vms" },
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
+      state.viewer ? el("section", { className: "stack" }, el("h2", { textContent: "Shared by all agents" }), el("div", { className: "seats" }, viewerCard(state.viewer))) : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
 async function loadAgent() {
@@ -1845,6 +1852,8 @@ function outputRow(row, seat = null, atIt = false) {
     // Its own id, so that the page does not keep it open when the agent is done.
     return el("details", { id: `o-${row.id}-live`, className: "thinking", open: !live.folded }, summary, inside);
   }
+  if (row.kind === "compacted" && row.now) return el("div", { id: `o-${row.id}`, className: "thinking" },
+    el("p", { className: "row compacting", title: STATUSES.Compacting[1] }, mark(STATUSES.Compacting[0], "", true), el("span", { className: "at-work", textContent: "Compacting" }), inStep(el("span", { className: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))));
   if (row.kind === "compacted") return el("details", { id: `o-${row.id}`, className: "thinking" },
     el("summary", {}, mark(STATUSES.Compacting[0]), el("span", { className: "at-work", textContent: row.worked ? "Compacted" : "Could not compact" })),
     el("div", { className: "steps-in" }, el("p", { textContent: row.worked ? "Its conversation was full, so a summary took the place of the older part. You can still read all of it here." : "Its conversation is full, and making it shorter did not work." })));
@@ -1944,11 +1953,13 @@ function agentPage(seat) {
     const last = parts.findLast(words);
     const answer = last && words(last);
     const thinking = parts.findLast((part) => part.own.kind === "thinking");
-    const bubble = () => said(seat.name, { rows: parts.filter((part) => part.own.kind !== "sent").map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
-      const node = part.draw(part === thinking ? busy : null, Boolean(busy));
+    // Compacting is a line of its own, and what came before it is over.
+    const compacting = busy && going.now;
+    const bubble = () => said(seat.name, { rows: parts.filter((part) => part.own.kind !== "sent").map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking && !compacting ? noThoughts(seat) : null, ...parts.map((part) => {
+      const node = part.draw(part === thinking && !compacting ? busy : null, Boolean(busy && !compacting));
       if (part.own.kind === "agent") node.classList.toggle("still", Boolean(busy));
       return node;
-    }), ...(busy ? latest(thinking?.own) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
+    }), ...(busy && !compacting ? latest(thinking?.own) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
     return busy ? bubble() : kept(`bubble-${parts[0].own.id}`, parts.map((part) => part.own), bubble);
   });
   if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest(), underIt(seat.name, agent.since || Date.now(), "")));
@@ -2090,7 +2101,7 @@ function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
-    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), ...(state.setups ? [page("setups", "Setups", { after: state.setups.some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : null })] : [])]),
+    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), ...(state.setups ? [page("setups", "Setups", { after: state.setups.some((s) => s.problem && !s.writing) ? el("span", { className: "count hot", textContent: "!" }) : null })] : [])]),
     group("Access", [page("keys", "Keys")]));
 }
 function crewSide() {
@@ -2200,32 +2211,49 @@ function rolePage(role) {
           await refresh();
         }) })))];
 }
-const SETUP_WORDS = { waits: "Waits", asked: "Working on it", done: "Done", failed: "Needs you" };
+const SETUP_WORDS = { waits: "Not yet", asked: "Running", done: "Done", failed: "Failed" };
 function setupForm(old) {
   const name = el("input", { required: true, maxLength: 60, value: old?.name ?? "", placeholder: "freeCG" });
-  const area = (value, more) => el("textarea", { value: value ?? "", rows: 4, ...more });
-  const text = area(old?.text, { required: true, rows: 14, placeholder: "Install ... from ..., then check that ... works." });
-  const rule = area(old?.rule, { placeholder: "To find code, ask freeCG first." });
-  form(old ? `Change ${old.name}` : "New setup", "Save", async () => {
-    await call("setup_save", { ...(old ? { id: old.id } : {}), name: name.value, text: text.value, rule: rule.value });
-    say("Saved. One agent tries it first, as soon as it has nothing to do.");
-  }, label("Name", name), label("What the agent should do", text, "Say everything it needs to know. Nobody is there to answer questions."),
+  const area = (value, more) => el("textarea", { value: value ?? "", rows: 4, spellcheck: false, ...more });
+  const script = area(old?.script, { rows: 12, className: "code", placeholder: "set -e\nnpm install --global graph@2.1.0\ngraph --version" });
+  const text = area(old?.text, { rows: 6, placeholder: "Install graph from https://... and check that it answers." });
+  const rule = area(old?.rule, { placeholder: "To find code, ask graph first." });
+  form(old ? `Edit ${old.name}` : "New setup", "Save", async () => {
+    if (!script.value.trim() && !text.value.trim()) return say("Give a script, or say what it should do."), false;
+    const { again } = await call("setup_save", { ...(old ? { id: old.id } : {}), name: name.value, text: text.value, script: script.value, rule: rule.value });
+    say(!again ? "Saved." : script.value.trim() ? "Saved. It runs in one VM first, and then in the others." : "Saved. One agent writes the script, as soon as one has nothing to do.");
+  }, label("Name", name), label("Script", script, "The board runs it in every VM, also in new ones. It has sudo, and nobody answers its questions."),
+  label("No script? Say what it should do", text, "One agent writes the script from this, once. Every VM then gets the same."),
   label("What agents must know afterwards", rule, "Goes into the instructions of every agent that has it."));
 }
 function setupsPage() {
-  const seen = (s) => el("section", { className: "panel stack" },
-    el("div", { className: "row spread" }, el("h2", { textContent: s.name }), el("div", { className: "row" },
-      s.vms.some((v) => v.state === "failed") ? el("button", { className: "main", textContent: "Try again", onclick: act(async () => { await call("setup_retry", { id: s.id }); await refresh(); }) }) : null,
-      el("button", { textContent: "Change", onclick: () => setupForm(s) }),
-      el("button", { className: "plain", textContent: "Delete", onclick: act(async () => {
-        if (!confirm(`Delete ${s.name}? New VMs do not get it any more. It stays in the VMs that have it.`)) return;
-        await call("setup_delete", { id: s.id });
-        await refresh();
-      }) }))),
-    el("table", {}, el("tbody", {}, ...s.vms.map((v) => el("tr", {}, el("td", { textContent: v.seat }), el("td", { textContent: SETUP_WORDS[v.state] }), el("td", { className: "muted", textContent: v.note }))))));
-  return [heading("Setups", "What agents install and set up in their VMs themselves", el("button", { className: "main", textContent: "New setup", onclick: () => setupForm() })),
+  const seen = (s) => {
+    const of = (state) => s.vms.filter((v) => v.state === state);
+    const [done, running, failed] = ["done", "asked", "failed"].map(of);
+    const mending = s.problem && s.writing;
+    const [look, word] = s.writing ? ["wait", `${you(s.author)} ${s.script ? "mends" : "writes"} the script`] : s.problem || failed.length ? ["bad", "Needs you"]
+      : !s.script ? ["wait", "Waits for a free agent"] : done.length === s.vms.length ? ["good", "On every VM"]
+      : running.length && !done.length ? ["wait", `Trying it on ${you(running[0].seat)} first`] : [running.length ? "wait" : "", `${done.length} of ${s.vms.length} done`];
+    const said = [...new Set(done.map((v) => v.note).filter(Boolean))];
+    return el("section", { className: "panel stack setup" },
+      el("div", { className: "row spread nowrap" }, el("h2", { textContent: s.name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
+      said.length ? el("p", { className: "muted", textContent: said.join(", ") }) : null,
+      el("div", { className: "row" }, ...[...failed, ...running, ...done, ...of("waits")].map((v) => el("span", { className: `with ${v.state}`, title: `${you(v.seat)}: ${SETUP_WORDS[v.state]}`, role: "img", ariaLabel: `${you(v.seat)}: ${SETUP_WORDS[v.state]}` }, avatar(v.seat),
+        v.state === "asked" ? el("span", { className: "spinner" }) : v.state === "waits" ? null : el("span", { className: "badge", textContent: v.state === "done" ? "\u2713" : "!" })))),
+      s.problem && !mending ? el("pre", { className: "problem", textContent: s.problem }) : null,
+      s.script ? el("details", { id: `setup-${s.id}` }, el("summary", { textContent: s.author ? `Script, written by ${you(s.author)}` : "Script" }), el("pre", {}, el("code", { textContent: s.script }))) : null,
+      el("div", { className: "row" },
+        (s.problem && !mending) || failed.length ? el("button", { className: "main", textContent: "Try again", onclick: act(async () => { await call("setup_retry", { id: s.id }); await refresh(); }) }) : null,
+        el("button", { textContent: "Edit", onclick: () => setupForm(s) }),
+        el("button", { className: "plain", textContent: "Delete", onclick: act(async () => {
+          if (!confirm(`Delete ${s.name}? New VMs do not get it any more. It stays in the VMs that have it.`)) return;
+          await call("setup_delete", { id: s.id });
+          await refresh();
+        }) })));
+  };
+  return [heading("Setups", "What the board sets up in every VM", el("button", { className: "main", textContent: "New setup", onclick: () => setupForm() })),
     el("div", { className: "body stack", "data-scroll": "setup" },
-      ...(state.setups?.length ? state.setups.map(seen) : [empty("No setups yet", "Paste instructions once, such as how to install a tool. Every agent carries them out in its own VM when it has nothing else to do, and so does every new one.")]))];
+      ...(state.setups?.length ? state.setups.map(seen) : [empty("No setups yet", "Give a script, or paste instructions and let one agent write it. The board runs it in every VM, also in new ones.")]))];
 }
 function setupMain() {
   if (team.page === "setups") return setupsPage();

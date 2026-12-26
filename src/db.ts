@@ -356,6 +356,16 @@ CREATE TABLE vm_setups (
   PRIMARY KEY (setup_id, vm)
 ) STRICT, WITHOUT ROWID;
 `,
+  `
+-- What the board runs in every VM. Without one, an agent writes it once from the words of the leader: who, since when, how often it tried, and what is wrong with it.
+ALTER TABLE setups ADD COLUMN script TEXT NOT NULL DEFAULT '';
+ALTER TABLE setups ADD COLUMN author TEXT NOT NULL DEFAULT '';
+ALTER TABLE setups ADD COLUMN asked_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE setups ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE setups ADD COLUMN problem TEXT NOT NULL DEFAULT '';
+-- Earlier each agent did it by itself, so the VMs differ.
+DELETE FROM vm_setups;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

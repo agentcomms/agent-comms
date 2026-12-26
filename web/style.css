@@ -310,6 +310,7 @@ legend { font-weight: 500; padding: 0 4px; }
 .thinking > summary > .at-work { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .bubble .doing { padding: 4px 0 0; }
 .thinking > summary > .cut { font-size: 13px; }
+.compacting { gap: 8px; padding: 3px 0; font-weight: 600; }
 .thinking[open] > summary > .cut { display: none; }
 /* Opened, the thinking itself shows the newest part. */
 .thinking[open] ~ .latest, .thinking[open] ~ .runs { display: none; }
@@ -631,3 +632,8 @@ dialog > * + * { margin-top: 14px; }
 .usage-card .about { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .plan-name { display: flex; align-items: center; gap: 8px; min-width: 0; } .plan-name img { width: 18px; height: 18px; } .plan-name .muted { margin-left: auto; }
 .usage-card .meter { width: 100%; height: 7px; margin: 5px 0 4px; }
+.setup { width: 100%; max-width: 560px; }
+.setup .with { position: relative; } .setup .with.waits { opacity: .35; }
+.setup .with > .spinner, .setup .with > .badge { position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; background-color: var(--raised); box-shadow: 0 0 0 2px var(--raised); }
+.setup .badge { display: grid; place-items: center; color: var(--on-accent); font-size: 11px; font-weight: 700; } .setup .done .badge { background: var(--good); } .setup .failed .badge { background: var(--bad); }
+.setup summary { color: var(--muted); cursor: pointer; } .setup pre { max-height: 320px; margin: 8px 0 0; overflow: auto; font-size: 12.5px; } .setup .problem { margin: 0; padding: 10px; border-radius: 8px; background: var(--bad-soft); white-space: pre-wrap; overflow-wrap: anywhere; }

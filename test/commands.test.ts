@@ -56,5 +56,9 @@ test("a conversation that is made shorter shows as a line of its own", () => {
     { id: 1, kind: "agent", text: "First this." }, { id: 2, kind: "tool", title: "bash: ls", status: "completed" },
     { id: 3, kind: "tool", title: "Context compacted", status: "completed" }, { id: 4, kind: "agent", text: "Going on." }] as never) as { kind: string; worked?: boolean }[];
   assert.deepEqual(rows.map((r) => r.kind), ["thinking", "compacted", "agent"]);
+  // It has its own line from the moment it starts, and only while it happens.
+  const during = (working: boolean) => (spoken([{ id: 1, kind: "thought", text: "A" }, { id: 2, kind: "tool", title: "Compacting", status: "in_progress" }] as never, working) as { kind: string; now?: boolean }[]).map((r) => [r.kind, Boolean(r.now)]);
+  assert.deepEqual(during(true), [["thinking", false], ["compacted", true]]);
+  assert.deepEqual(during(false), [["thinking", false]]);
   assert.equal(rows[1]!.worked, true);
 });

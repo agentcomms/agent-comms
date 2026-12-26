@@ -883,41 +883,66 @@ test("a pull brings the newer version of what an agent already holds, also witho
   assert.deepEqual(got({ "projects/game/plan.md": 1 }), [2]);
   assert.deepEqual(got({}), []);
 });
-test("one agent tries a setup first, and the others follow when it works", () => {
+test("one agent writes the script of a setup, and the board runs the same one in every VM", () => {
   const { board, lead, a, b, pass } = housed();
   assert.throws(() => board.saveSetup(lead, { name: "X", text: "y" }), /leader/);
-  const { id } = board.saveSetup(LEADER, { name: "Graph", text: "Install graph. Ask me how to use it.", rule: "Ask graph first." });
-  const states = () => board.setups()[0]!.vms.map((v) => v.state).sort();
+  assert.throws(() => board.saveSetup(LEADER, { name: "X" }), /Give a script/);
+  const { id } = board.saveSetup(LEADER, { name: "Graph", text: "Install graph.", rule: "Ask graph first." });
+  const now = () => board.setups()[0]!;
+  const vms = ["agent-1", "agent-2", "agent-3"];
   const people = { lead, "dev-a": a, "dev-b": b } as Record<string, Actor>;
-  const who = () => people[board.setups()[0]!.vms.find((v) => v.state === "asked")!.seat!]!;
-  assert.throws(() => board.reportSetup(a, { id, done: "ok" }), /did not ask/);
-  board.askToSetUp();
-  board.askToSetUp();
-  assert.deepEqual(states(), ["asked", "waits", "waits"]);
-  const first = who();
-  assert.ok(texts(board.inbox(first).messages).some((t) => t.includes("Install graph")));
-  board.reportSetup(first, { id, failed: "First or as needed? I would choose first." });
-  board.askToSetUp();
-  assert.deepEqual(states(), ["failed", "waits", "waits"]);
-  // Other words make a new version, and that is tried again. Another rule does not.
-  assert.equal(board.saveSetup(LEADER, { id, name: "Graph", text: "Install graph. Use it first.", rule: "Ask graph first." }).again, true);
-  board.askToSetUp();
-  assert.deepEqual(states(), ["asked", "waits", "waits"]);
-  const again = who();
-  assert.ok(texts(board.inbox(again).messages).some((t) => t.includes("Use it first.")));
-  assert.doesNotMatch(board.guide(again.name)["AGENTS.md"]!, /Ask graph first/);
-  board.reportSetup(again, { id, done: "It answers" });
-  assert.match(board.guide(again.name)["AGENTS.md"]!, /Ask graph first/);
-  for (const actor of Object.values(people)) board.inbox(actor);
-  board.askToSetUp();
-  assert.deepEqual(states(), ["asked", "asked", "done"]);
+  const start = () => vms.map((vm) => board.startSetup(vm)).filter((s) => s !== null);
+  assert.deepEqual(start(), []);
+  board.askForScripts();
+  board.askForScripts();
+  const author = people[now().author]!;
+  const home = vms.find((vm) => board.memberIn(vm) === author.name)!;
+  assert.equal(texts(board.inbox(author).messages).filter((t) => t.includes("Install graph.")).length, 1);
+  assert.throws(() => board.writeSetup(Object.values(people).find((p) => p !== author)!, { id, script: "x" }), /does not wait/);
+  board.writeSetup(author, { id, script: "install graph" });
+  // Its own VM goes first, and the others wait for it.
+  const [first, ...more] = start();
+  assert.deepEqual([first!.script, more.length], ["install graph", 0]);
+  board.endSetup(first!.id, first!.version, home, { failed: "no such file" });
+  assert.deepEqual(start(), []);
+  board.askForScripts();
+  assert.ok(now().writing);
+  assert.ok(texts(board.inbox(author).messages).some((t) => t.includes("no such file") && t.includes("install graph")));
+  assert.throws(() => board.writeSetup(author, { id, script: "install graph" }), /same script/);
+  board.writeSetup(author, { id, script: "install graph@2" });
+  const again = start();
+  assert.equal(again.length, 1);
+  // A lost connection says nothing about the script.
+  board.endSetup(again[0]!.id, again[0]!.version, home, null);
+  const third = start();
+  assert.doesNotMatch(board.guide(author.name)["AGENTS.md"]!, /Ask graph first/);
+  board.endSetup(third[0]!.id, third[0]!.version, home, { done: "graph 2" });
+  assert.match(board.guide(author.name)["AGENTS.md"]!, /Ask graph first/);
+  assert.equal(start().length, 2);
+  board.forgetSetups();
+  assert.equal(start().length, 2);
+  // Another rule runs nothing again. Another script does.
+  assert.equal(board.saveSetup(LEADER, { id, name: "Graph", text: "Install graph.", script: "install graph@2", rule: "Ask it." }).again, false);
+  assert.equal(board.saveSetup(LEADER, { id, name: "Graph", text: "Install graph.", script: "install graph@3", rule: "Ask it." }).again, true);
+  const mine = start();
+  assert.equal(mine.length, 1);
+  // Nobody but the leader mends the leader's own script.
+  board.endSetup(mine[0]!.id, mine[0]!.version, vms.find((vm) => now().vms.find((v) => v.vm === vm)!.state === "asked")!, { failed: "no" });
   pass(60);
-  board.askToSetUp();
-  assert.deepEqual(states(), ["done", "failed", "failed"]);
+  board.askForScripts();
+  assert.deepEqual([now().writing, /no/.test(now().problem)], [false, true]);
+  assert.deepEqual(start(), []);
   board.retrySetup(LEADER, { id });
-  assert.deepEqual(states(), ["done", "waits", "waits"]);
+  assert.equal(start().length, 1);
   board.deleteSetup(LEADER, { id });
   assert.deepEqual(board.setups(), []);
+});
+test("an agent that hands in no script for a setup is asked three times, and then the leader hears of it", () => {
+  const { board, pass } = housed();
+  board.saveSetup(LEADER, { name: "Graph", text: "Install graph." });
+  for (let i = 0; i < 10; i++) { board.askForScripts(); pass(60); }
+  const [setup] = board.setups();
+  assert.deepEqual([setup!.writing, /did not hand in/.test(setup!.problem)], [false, true]);
 });
 test("nobody waits for an answer that is already in the inbox", () => {
   const { board, lead, a } = setup();
