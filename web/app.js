@@ -619,6 +619,7 @@ function chatMain() {
   });
   const talk = [
     heading(task ? `${task.id} ${task.title}` : placeName(place), note, channel ? el("button", { className: "with-icon", "aria-pressed": chat.panel === "settings", onclick: () => { chat.panel = chat.panel === "settings" ? "" : "settings"; render(); } }, icon("sliders"), "Settings") : task ? el("button", { textContent: "Open task", onclick: () => showTask(task.id) }) : null),
+    task ? questionsPart(task, "talk") : null,
     el("div", { className: "messages", tabIndex: 0, "data-scroll": "messages" }, ...(items.length ? items : [empty("No messages yet", "What the team says here appears here.")])),
     place === "#alerts" ? null : composer(`Message ${placeName(place)}${place.startsWith("#") ? ". Use @name to notify someone" : ""}`, (text, id) => call("post", { to: id ?? to, text })),
   ];
@@ -714,7 +715,9 @@ const blockName = (t) => BLOCKS[t.blocked.as] ?? "Blocked";
 /** How a task ended that nobody had to work on. */
 const ENDS = { already_done: "Already done", not_possible: "Not possible", not_needed: "Not needed" };
 const column = (t) => (t.closed ? "done" : t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
-const statusName = (t) => (t.kind === "goal"
+/** The team waits for the leader's answers, and nobody has started. */
+const asks = (t) => t.status === "open" && !!t.questions && !t.questions.answered;
+const statusName = (t) => (asks(t) ? "Waits for your answers" : t.kind === "goal"
   ? { open: "Being worked on", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
   : t.closed ? ENDS[t.closed.as] : t.blocked ? blockName(t) : waitsFor(t).length ? "Waiting" : COLUMNS[column(t)] ?? "Cancelled");
 const closed = (t) => ["done", "cancelled"].includes(t.status);
@@ -792,8 +795,8 @@ function tasksSide() {
     group("Goals", goals().filter((g) => g.status !== "cancelled" && !old(g) && (!projectOf(board.filter) || g.project?.id === board.filter)).map((g) => {
       const parts = inGoal(g.id);
       return item(g.title, board.filter === g.id, show(g.id), {
-        strong: g.status === "submitted",
-        after: g.status === "submitted" ? el("span", { className: "count hot", textContent: "Check" })
+        strong: g.status === "submitted" || asks(g),
+        after: g.status === "submitted" || asks(g) ? el("span", { className: "count hot", textContent: asks(g) ? "Answer" : "Check" })
           : el("span", { className: "count", textContent: g.status === "done" ? "Done" : `${parts.filter((t) => t.status === "done").length}/${parts.length}` }),
       });
     })),
@@ -812,7 +815,7 @@ function tasksMain() {
   whose.setAttribute("aria-label", "Whose tasks");
   whose.onchange = () => { whose.dataset.original = board.who = whose.value; render(); };
   return [
-    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, el("button", { className: goal.status === "submitted" ? "main" : "", textContent: goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
+    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, el("button", { className: goal.status === "submitted" || asks(goal) ? "main" : "", textContent: asks(goal) ? "Answer the questions" : goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
       : project ? heading(project.name, project.repo ? project.repo.replace(/^https:\/\//, "") : "No repository yet", whose, el("button", { className: "with-icon", onclick: show(project.id, true) }, icon("sliders"), "Settings"))
       : heading("All tasks", "", state.seats.length ? whose : null),
     all.length
