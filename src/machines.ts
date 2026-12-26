@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { LEADER } from "./board.ts";
@@ -15,6 +15,17 @@ const EXCHANGE = join(process.env.ProgramData ?? "C:\\ProgramData", "agent-comms
 const HELPER = join(process.env.ProgramFiles ?? "C:\\Program Files", "agent-comms", "helper.ps1");
 const VM_FOLDER = join(import.meta.dirname, "..", "vm");
 const run = promisify(execFile);
+/** vm/helper.ps1 enforces it, over all boards on this PC. */
+const MOST = 10;
+/** How many more VMs fit on this PC. Every VM has a folder, also those of other boards. */
+function room(): number {
+  try {
+    const { root } = JSON.parse(readFileSync(join(HELPER, "..", "config.json"), "utf8").replace(/^\uFEFF/, "")) as { root: string };
+    return MOST - readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== "images").length;
+  } catch {
+    return MOST; // The helper says it when there is none.
+  }
+}
 
 /** Whether the installed helper is older than the one that came with this board. */
 function outdated(): boolean {
@@ -72,11 +83,19 @@ export function machines(board: Board): Machines {
   const listeners = new Set<() => void>();
   const tell = () => { for (const listener of listeners) listener(); };
   const drop = (id: number) => { jobs = jobs.filter((job) => job.id !== id); tell(); };
+  /** What was asked, so that it can be tried again without asking for it again. */
+  const asked = new Map<number, Record<string, unknown>>();
   const installed = () => process.platform === "win32" && existsSync(HELPER);
   return {
     installed,
     outdated: () => installed() && outdated(),
     jobs: () => jobs,
+    room: () => room() - jobs.filter((job) => job.action === "add" && !job.error).length,
+    again(id) {
+      const input = asked.get(id);
+      if (!input || !jobs.some((job) => job.id === id && job.error)) throw new BoardError("That is gone. Make a new VM.");
+      return input;
+    },
     onChange: (listener) => void listeners.add(listener),
     async act(input) {
       const { action, name, id } = input;
@@ -95,7 +114,10 @@ export function machines(board: Board): Machines {
       if (action === "change" && !hardware) return board.setDesign(LEADER, old!.name, next);
       // One at a time, so two new VMs never get the same number.
       const job: Job = { id: ++count, action: String(action), name: action === "add" ? (name ? String(name) : null) : String(name), since: board.now(), error: null, seat: action === "add" && input.seat ? String(input.seat) : null };
-      if (action === "add" || action === "change") jobs = jobs.filter((other) => !other.error || other.action !== action || (action === "change" && other.name !== name));
+      // A new try takes the place of the one that failed, not of one for somebody else.
+      if (action === "add" || action === "change") jobs = jobs.filter((other) => !other.error || other.action !== action || (action === "change" ? other.name !== name : other.seat !== job.seat));
+      asked.set(job.id, input);
+      for (const id of asked.keys()) if (!jobs.some((one) => one.id === id) && id !== job.id) asked.delete(id);
       jobs = [...jobs, job];
       tell();
       const mine = last.then(async () => {

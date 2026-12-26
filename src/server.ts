@@ -15,7 +15,7 @@ import type { VmKeeper } from "./vm-keeper.ts";
 
 type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
-export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; onChange(listener: () => void): void };
+export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
 export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
@@ -93,6 +93,7 @@ function shared(board: Board, { cli, agents, keeper, machines }: ServerOptions, 
       const known = board.seats().find((s) => s.name === String(input.name ?? "").replace(/^@/, "").toLowerCase());
       if (actor.role === "coordinator" && board.seat(actor.name).vm && !known?.vm && agents && machines?.installed()) {
         const { programs } = design({ programs: input.programs }, board.usualDesign());
+        if (machines.room() <= 0) throw new BoardError("No more VMs fit on this PC. Plan with the team that you have, and give each member more than one part. Do not try again.");
         const seat = board.hire(actor, input);
         agents.mustHaveKey(seat);
         // Not awaited: it takes minutes, and the coordinator plans on meanwhile.
@@ -217,6 +218,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     async vm(actor, input) {
       if (!options.machines) throw new BoardError("This board cannot manage VMs.");
       if (input.action === "rename") return board.renameVm(actor, input);
+      if (input.action === "again") input = options.machines.again(Number(input.id));
       if (input.action === "retry") return options.keeper?.retry(String(input.name));
       // Otherwise the board would start it again at once.
       const member = (input.action === "stop" || input.action === "delete") && board.memberIn(String(input.name));
@@ -275,6 +277,10 @@ export async function startServer(board: Board, options: ServerOptions) {
   });
   const heartbeat = setInterval(() => {
     for (const stream of streams) stream.write(": still here\n\n");
+    // Whoever found this PC full moves in as soon as there is room.
+    const { machines } = options;
+    const next = machines?.jobs().find((job) => job.action === "add" && job.seat && /^There are already \d+ agent VMs/.test(job.error ?? "") && board.seats().some((s) => s.name === job.seat && !s.vm));
+    if (next && machines!.room() > 0) Promise.resolve(leader.vm!(LEADER, { action: "again", id: next.id })).catch(() => {});
   }, 25_000);
 
   const listen = (work: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<unknown>) => http.createServer((req, res) => {

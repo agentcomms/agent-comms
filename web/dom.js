@@ -201,8 +201,27 @@ export function resizing() {
   }, 200);
 }
 addEventListener("resize", resizing);
+/** A redraw would close a list that somebody is choosing from. So it waits, and comes when the list is closed. */
+let chosen = 0;
+addEventListener("pointerdown", ({ target }) => { if (target.closest?.("select")) chosen = Date.now(); }, true);
+addEventListener("change", () => { chosen = 0; }, true);
+let waits = null;
+function choosing(root) {
+  const list = document.activeElement;
+  if (list?.nodeName !== "SELECT" || !root.contains(list)) return false;
+  // Older browsers do not say whether it is open.
+  if (!(CSS.supports("selector(:open)") ? list.matches(":open") : Date.now() - chosen < 10_000)) return false;
+  waits ??= setInterval(() => {
+    if (choosing(document)) return;
+    clearInterval(waits);
+    waits = null;
+    document.dispatchEvent(new Event("stale"));
+  }, 150);
+  return true;
+}
 export function redraw(root, subject, build) {
   const same = root.dataset.subject === subject;
+  if (same && choosing(root)) return;
   // Nothing moves under someone who is typing in the editor.
   const writing = same && root.querySelector(".rich:focus, .rich[data-busy]");
   if (writing) return void (writing.dataset.stale = "1");

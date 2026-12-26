@@ -202,8 +202,9 @@ test("a member moves into a new VM, or a free one, and starts there", async () =
     mustHaveKey(seat: string) { if (seat === "dev-c") throw new Error("no key"); },
   } as unknown as Agents;
   let made = 0;
+  const room = 1;
   const machines = {
-    installed: () => true, outdated: () => false, jobs: () => [], onChange() {},
+    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), onChange() {},
     async act() { made++; const name = `agent-${made}`; board.addVm(LEADER, { name, address: `10.87.0.${10 + made}` }); return { vm: name }; },
   };
   const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });
@@ -236,8 +237,9 @@ test("a coordinator in a VM takes on a member, and the board makes its VM and st
   const started: string[] = [];
   const agents = { drop() {}, onOutput() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string) => void started.push(seat), mustHaveKey() {} } as unknown as Agents;
   const asked: object[] = [];
+  let room = 0;
   const machines = {
-    installed: () => true, outdated: () => false, jobs: () => [], onChange() {},
+    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), onChange() {},
     async act(input: object) { asked.push(input); board.addVm(LEADER, { name: "agent-2", address: "10.87.0.12" }); return { vm: "agent-2" }; },
   };
   const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });
@@ -246,6 +248,9 @@ test("a coordinator in a VM takes on a member, and the board makes its VM and st
     const { token } = await (await fetch(`${door}/join`, { method: "POST", body: JSON.stringify({ code }) })).json();
     const seat = (body: object) => fetch(`${door}/seat`, { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${token}` } });
     assert.equal((await seat({ name: "dev-a", programs: ["no such; thing"] })).status, 400);
+    assert.match(await (await seat({ name: "dev-a", role: "dev" })).text(), /No more VMs fit/);
+    assert.equal(board.seats().some((s) => s.name === "dev-a"), false, "nobody without a place to run");
+    room = 1;
     assert.match(await (await seat({ name: "dev-a", role: "dev", programs: ["browser"] })).text(), /dev-a is on the team/);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(asked, [{ action: "add", seat: "dev-a", programs: ["browser"] }]);

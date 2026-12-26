@@ -1546,7 +1546,8 @@ const jobCard = (job) => el("section", { className: `panel vm ${job.error ? "bad
   ...vmSteps(0, "", job.since, !!job.error),
   job.seat && !job.error ? el("p", { className: "muted", textContent: `${job.seat} starts in it when it is ready.` }) : null,
   job.error ? el("p", { textContent: job.error }) : null,
-  job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: openDesign("+") }),
+  job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: act(async () => { call("vm", { action: "again", id: job.id }).catch((error) => say(error.message)).finally(update); await refresh(); }) }),
+    el("button", { textContent: "Settings", onclick: openDesign("+", job.seat) }),
     el("button", { textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: job.id }); await refresh(); }) })) : null);
 const sizeOf = (d) => `${d.processors} processor${d.processors === 1 ? "" : "s"}, ${d.dynamic ? "up to " : ""}${d.memory} GB memory, ${d.disk} GB disk`;
 const programTitle = (id) => state.vm_design.packs.find((p) => p.id === id)?.title ?? id.replace(/^python:/, "Python ");
