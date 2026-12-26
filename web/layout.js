@@ -112,7 +112,7 @@ export function workspace(root, { known, start, pane, changed, key, onresize = (
   function build(node) {
     if (typeof node === "string") return pane(node);
     const box = document.createElement("div");
-    box.className = `split ${node.dir === "row" ? "across" : "down"}`;
+    box.className = `halves ${node.dir === "row" ? "across" : "down"}`;
     const [a, b] = [build(node.a), build(node.b)];
     const bar = document.createElement("div");
     bar.className = "divider";

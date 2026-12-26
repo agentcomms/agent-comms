@@ -119,8 +119,8 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .grip.e, .grip.ne, .grip.se { right: -5px; }
 .grip.nw, .grip.se { cursor: nwse-resize; }
 .grip.ne, .grip.sw { cursor: nesw-resize; }
-.split { display: flex; min-width: 0; min-height: 0; }
-.split.down { flex-direction: column; }
+.halves { display: flex; min-width: 0; min-height: 0; }
+.halves.down { flex-direction: column; }
 .divider { flex: none; border-radius: 4px; touch-action: none; }
 .divider:hover, .divider:active { background: var(--accent); }
 .across > .divider { width: 6px; margin: 0 1px; cursor: col-resize; }
@@ -274,6 +274,7 @@ dd { padding-bottom: 7px; overflow-wrap: anywhere; }
 .choices { max-height: 170px; overflow: auto; display: grid; gap: 3px; }
 .choice { display: flex; gap: 8px; align-items: baseline; font-weight: 400; overflow-wrap: anywhere; }
 .choice .muted { margin-left: auto; }
+.check { display: flex; gap: 8px; align-items: baseline; }
 .choice > .state { flex: none; white-space: nowrap; }
 input[type="checkbox"] { width: auto; flex: none; accent-color: var(--accent); }
 input[type="file"] { border-style: dashed; font-size: 13px; }
@@ -559,7 +560,8 @@ dialog > * + * { margin-top: 14px; }
 @media (min-width: 761px) {
   .brand { white-space: nowrap; }
   .views { flex: none; }
-  .overview { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+  /* A status that does not fit goes to the next line, out of sight, instead of being cut in the middle. */
+  .overview { flex: 0 1 auto; min-width: 0; height: 30px; overflow: hidden; row-gap: 12px; }
   .overview > * { flex: none; }
 }
 /* A long file name must not make the task wider than its window. */
