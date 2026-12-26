@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { boardWords, push, pushed, startOf } from "../src/repo.ts";
+import { boardWords, deadLinks, push, pushed, startOf } from "../src/repo.ts";
 
 test("a branch that was not pushed, or not to its newest commit, is not handed in", async () => {
   const root = mkdtempSync(join(tmpdir(), "board-repo-"));
@@ -31,6 +31,18 @@ test("a branch that was not pushed, or not to its newest commit, is not handed i
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
+});
+
+test("a goal is not reached while its links do not open", async () => {
+  const asked: string[] = [];
+  const load = (async (link: string) => {
+    asked.push(link);
+    if (link.includes("gone")) throw new Error("no such host");
+    return { status: link.endsWith("/b/") ? 404 : link.includes("shy") ? 403 : 200 };
+  }) as unknown as typeof fetch;
+  const text = "Open https://me.example/a/, **https://me.example/b/** and https://gone.example. Code: https://github.com/me/private (https://shy.example/x)";
+  assert.deepEqual(await deadLinks(text, load), ["https://me.example/b/ (404)", "https://gone.example (no answer)"]);
+  assert.equal(asked.length, 4);
 });
 
 test("a light copy knows where its work started, so a push sends only what is new", async () => {

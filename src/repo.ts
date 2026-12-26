@@ -66,6 +66,17 @@ export function boardWords(diff: string): string[] {
   return found;
 }
 
+/** The links in a text that do not open for somebody without a login. A repository on GitHub may be private, so it does not count. */
+export async function deadLinks(words: string, load: typeof fetch = fetch): Promise<string[]> {
+  const links = [...new Set((words.match(/https:\/\/[^\s<>"'`)\]]+/g) ?? []).map((link) => link.replace(/[.,;:!?*]+$/, "")))].filter((link) => URL.canParse(link) && new URL(link).hostname !== "github.com").slice(0, 20);
+  const tried = await Promise.all(links.map(async (link) => {
+    const status = await load(link, { signal: AbortSignal.timeout(20_000) }).then((answer) => answer.status, () => 0);
+    // A site may turn programs away with 401, 403 or 429, and still open for a person.
+    return !status || status === 404 || status === 410 || status >= 500 ? `${link} (${status || "no answer"})` : null;
+  }));
+  return tried.filter((one) => one !== null);
+}
+
 /** OWNER/NAME of a repository on GitHub. */
 const onGitHub = (repo: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(repo)?.[1] ?? null;
 const gh = async (...args: string[]) => (await promisify(execFile)("gh", args, { timeout: 60_000 })).stdout.trim();

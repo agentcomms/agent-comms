@@ -5,7 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
-import { boardWords, clone, push, pushed } from "./repo.ts";
+import { boardWords, clone, deadLinks, push, pushed } from "./repo.ts";
 import { noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -238,6 +238,10 @@ async function run(): Promise<unknown> {
       return act("note", { text: words(first) });
     case "submit": {
       const { task } = (await act("read", { id: first })).result;
+      if (task?.kind === "goal" && !flags.anyway) {
+        const dead = await deadLinks(`${task.body}\n${words(flags.note) ?? ""}`);
+        if (dead.length) throw new Error(`The leader cannot open this yet:\n${dead.join("\n")}\nA branch or an open pull request is not online. Make it work, open each link yourself, then hand it in. A page can need a few minutes after a merge. If a link is not meant to open, add --anyway.`);
+      }
       const branch = flags.branch ?? task?.branch;
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
