@@ -1771,6 +1771,7 @@ test("the leader sees why a member does nothing", () => {
   assert.equal(board.idle("dev-a"), null);
   assert.deepEqual(board.idle("dev-b"), { waits: true, why: "T-2, T-3 cannot start before T-1 (dev-a works on it)." });
   assert.match(why("lead")!, /works on T-1/);
+  assert.equal(board.idle("lead")!.waits, false, "it handed out everything, so there is nothing it waits for");
   board.save({ name: "dev-a", role: "dev" }, { id: "T-1", done: "x", next: "y" });
   board.update({ name: "dev-a", role: "dev" }, { id: "T-1", action: "submit", note: "ok" });
   assert.match(why("dev-a")!, /cannot start before T-1.* It handed in T-1/);
