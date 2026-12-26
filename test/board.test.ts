@@ -230,6 +230,8 @@ test("an agent that never answers is reported once, not woken for ever", async (
   }
   assert.equal(runs.sent.length, 2);
   assert.match(board.seat("dev-b").alert!, /does not react/);
+  board.forgetWakes();
+  assert.equal(board.seat("dev-b").silent_wakes, 0);
   assert.equal(board.history("#alerts").length, 1);
   assert.equal(board.waiting("leader"), 1);
 });

@@ -1042,7 +1042,7 @@ function editTask(kind, old) {
   const upstream = el("input", { value: old?.own_upstream ? `${old.target.upstream.repo}${old.target.upstream.branch ? `#${old.target.upstream.branch}` : ""}` : "", placeholder: "https://github.com/original/game" });
   const steps = el("textarea", { rows: 3, placeholder: "add wheels" });
   const paths = el("textarea", { rows: 2, value: old?.paths.join("\n") ?? "", placeholder: "src/cars" });
-  const size = select("n-size", ["quick", "normal", "thorough"], { quick: "Quick: a first version soon, 1 developer", normal: "Normal: all of it, up to 3 developers", thorough: "Thorough: with detail and polish, up to 5 developers" }, old?.scale || "normal");
+  const size = select("n-size", ["quick", "normal", "thorough"], { quick: "Quick: a first version soon, 1 developer", normal: "Normal: all of it, up to 3 developers", thorough: "Thorough: with detail and polish, up to 4 developers" }, old?.scale || "normal");
   const openGoals = goals().filter((g) => !closed(g) || g.id === old?.goal);
   const ask = el("input", { type: "checkbox", checked: true });
   const under = select("n-goal", ["", ...openGoals.map((g) => g.id)], { "": "None", ...Object.fromEntries(openGoals.map((g) => [g.id, g.title])) },

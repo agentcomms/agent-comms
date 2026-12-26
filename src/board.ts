@@ -2755,6 +2755,10 @@ export class Board {
       });
     }
   }
+  /** The board starts again. A wake-up that its stop cut off says nothing about the agent. */
+  forgetWakes(): void {
+    this.run("UPDATE seats SET silent_wakes = 0, work_wakes = 0");
+  }
   noteWake(name: string, forWork: boolean): void {
     this.change(() => {
       this.run(
