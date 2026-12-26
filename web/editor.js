@@ -1,5 +1,5 @@
 // Edits Markdown the way it looks, or as raw text. The text field always holds the Markdown.
-import { dialog, el, field, icon } from "./dom.js";
+import { dialog, el, field, icon, ticked } from "./dom.js";
 import { inline, parse, table, write } from "./markdown.js";
 
 const BLOCK = /^(P|DIV|H[1-6]|UL|OL|LI|PRE|BLOCKQUOTE|HR)$/;
@@ -72,7 +72,7 @@ export function formatted(text, link = (part) => [part]) {
     if (block.type === "code") return el("pre", {}, el("code", { textContent: block.text }));
     if (block.type === "quote") return el("blockquote", {}, ...block.c.map(draw));
     if (block.type === "list") {
-      const list = el(block.ordered ? "ol" : "ul", {}, ...block.items.map(({ check, c: [first, ...rest] }) => el("li", {}, check === null ? null : `${check ? "\u2611" : "\u2610"} `,
+      const list = el(block.ordered ? "ol" : "ul", {}, ...block.items.map(({ check, c: [first, ...rest] }) => el("li", { className: check === null ? "" : "to-do" }, check === null ? null : ticked(check ? "done" : "todo"),
         ...(first?.type === "p" ? read(first.c) : first ? [draw(first)] : []), ...rest.map(draw))));
       if (block.ordered) list.start = block.start;
       return list;

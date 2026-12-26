@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, select, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, select, ticked, time } from "./dom.js";
 import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
@@ -1815,7 +1815,13 @@ function outputRow(row, seat = null, atIt = false) {
     el("summary", {}, mark(STATUSES.Compacting[0]), el("span", { className: "at-work", textContent: row.worked ? "Compacted" : "Could not compact" })),
     el("div", { className: "steps-in" }, el("p", { textContent: row.worked ? "Its conversation was full, so a summary took the place of the older part. You can still read all of it here." : "Its conversation is full, and making it shorter did not work." })));
   if (row.kind === "you") return said("leader", { rows: String(row.id) }, formatted(row.text, links), underIt("leader", row.at, row.text));
-  return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
+  if (row.kind === "plan") {
+    // One step can have more than one line.
+    const steps = row.text.split(/\n(?=\[[x> ]\] )/).map((line) => ({ state: { x: "done", ">": "now" }[line[1]] ?? "todo", words: line.slice(4) }));
+    return el("div", { className: "plan" }, el("div", { className: "row spread" }, el("strong", { textContent: "Plan" }), el("span", { className: "muted", textContent: `${steps.filter((step) => step.state === "done").length} of ${steps.length} done` })),
+      el("ul", {}, ...steps.map((step) => el("li", { className: step.state }, ticked(step.state), el("span", {}, ...rich(step.words))))));
+  }
+  return el("div", { className: row.kind }, formatted(row.text, links));
 }
 /** Its model and effort, beside Send. They save at once. */
 const modelPicks = (seat, id = "a") => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {

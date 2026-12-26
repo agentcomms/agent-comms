@@ -347,7 +347,16 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 .formatted th { background: var(--hover); color: var(--text); }
 .unread .bubble { border: 1px dashed var(--muted); background: none; }
 .unread .row { margin-top: 8px; }
-.plan { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.plan { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.plan ul { display: grid; gap: 5px; margin-top: 8px; padding: 0; list-style: none; }
+.plan li { display: flex; gap: 9px; overflow-wrap: anywhere; }
+.plan li.done { color: var(--muted); }
+.plan li.now { font-weight: 600; }
+.ticked { flex: none; padding-top: 2px; color: var(--muted); }
+.ticked.done { color: var(--good); }
+.ticked.now { color: var(--accent); }
+.formatted li.to-do { list-style: none; }
+.formatted li.to-do > .ticked { float: left; margin-left: -24px; }
 .tool-row summary { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-weight: 400; font-size: 13.5px; list-style: none; }
 .tool-row .box { margin-top: 4px; }
 .ran summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; padding: 5px 6px; border-radius: 8px; }
