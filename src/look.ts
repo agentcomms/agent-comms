@@ -28,7 +28,7 @@ Do not confirm that things are there. For each kind of thing in it, ask: is it d
 Do not name what a picture cannot show, such as how it moves. Answer only with what is wrong, the worst first, at most ${part ? "three" : "five"}, one line each: what, where, and how it should be. No praise. If nothing is wrong, say: nothing.`;
 
 /** What a page says is the same everywhere only shows in all of its text, not in a part of its picture. */
-export const readerPrompt = (about: string, words: string) => `Below is the text of a page that somebody else made. The page should show: ${about}. You are the person it was made for, and you see it for the first time. There is nothing to open or to run.
+export const readerPrompt = (about: string, words: string) => `Below is the text of a page that somebody else made. The page should show: ${about}. You are the person it was made for, and you see it for the first time. There is nothing to open or to run. Only what is open now is in the text: do not name what may come after a click, or on another tab.
 
 Do not confirm that things are there. What would bother you, look wrong, or make you ask for something else? Think of what you would really do with it. Answer only with that, the worst first, at most five, one line each. No praise. If nothing is wrong, say: nothing.
 
@@ -132,6 +132,7 @@ async function look(): Promise<void> {
     await page.waitForTimeout(700);
     await use(page, wanted.do);
     await page.screenshot({ path: picture });
+    const words = String(await page.evaluate("document.body.innerText")).trim();
     // In a drawn picture, such as a game, small faults need enlarging. A page of text only gets misread that way.
     const drawn = await page.evaluate("[...document.querySelectorAll('canvas, svg')].some((n) => { const r = n.getBoundingClientRect(); return r.width * r.height > innerWidth * innerHeight / 4; })") === true;
     const parts = wanted.fresh ? mkdtempSync(join(tmpdir(), "look-")) : null;
@@ -141,7 +142,7 @@ async function look(): Promise<void> {
       if (drawn) for (const [i, name] of PARTS.entries()) await page.screenshot({ path: join(parts, `${name}.png`), clip: { x: (i % 2) * w, y: i > 1 ? h : 0, width: w, height: h } });
     }
     console.log(wrong.length ? `Errors of the page:\n${[...new Set(wrong)].slice(0, 15).join("\n")}` : "The page has no errors.");
-    console.log(`Text: ${String(await page.evaluate("document.body.innerText")).replace(/\s+/g, " ").trim().slice(0, 800) || "none"}`);
+    console.log(`Text: ${words.replace(/\s+/g, " ").slice(0, 800) || "none"}`);
     if (wanted.js) {
       await page.exposeFunction("personUses", (script) => use(page, script));
       await page.evaluate(PERSON);
@@ -149,7 +150,7 @@ async function look(): Promise<void> {
     }
     console.log(`Picture: ${resolve(picture)}`);
     if (wrong.length) process.exitCode = 1;
-    if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!, String(await page.evaluate("document.body.innerText")).trim().slice(0, 12_000), drawn ? PARTS : [])}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works or the plan does not name it.`);
+    if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!, words.slice(0, 12_000), drawn ? PARTS : [])}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works or the plan does not name it.`);
   } finally {
     await browser.close();
   }
