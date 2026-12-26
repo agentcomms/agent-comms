@@ -357,7 +357,8 @@ function latest(thinking, writes = null) {
   const said = writes ?? thinking?.steps.findLast((step) => step.text)?.text;
   const thought = thinking?.steps.at(-1)?.thoughts.trim().split(/\n{2,}/).at(-1) ?? "";
   const rows = [...live.rows.values()].sort((a, b) => a.id - b.id);
-  const tool = rows.slice(rows.findLastIndex((row) => row.kind === "you" || row.kind === "board") + 1).findLast((row) => row.kind === "tool");
+  // That it makes its conversation shorter stands in the status already.
+  const tool = rows.slice(rows.findLastIndex((row) => row.kind === "you" || row.kind === "board") + 1).findLast((row) => row.kind === "tool" && !COMPACTS.test(row.title ?? ""));
   const over = tool && ["completed", "failed", "stopped"].includes(tool.status);
   const runs = tool ? describe(tool.title) : null;
   const line = named(short((said || thought).replace(/[`*#>]/g, ""), 300));
