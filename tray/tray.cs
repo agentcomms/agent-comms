@@ -184,18 +184,27 @@ sealed class Tray : ApplicationContext {
   }
 
   [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
+  /// <summary>A bubble whose tail hangs straight down at `tail`, and slants towards its middle.</summary>
+  static GraphicsPath Bubble(int x, int y, int w, int h, int tail) {
+    var path = new GraphicsPath { FillMode = FillMode.Winding };
+    path.AddArc(x, y, 10, 10, 180, 90); path.AddArc(x + w - 10, y, 10, 10, 270, 90);
+    path.AddArc(x + w - 10, y + h - 10, 10, 10, 0, 90); path.AddArc(x, y + h - 10, 10, 10, 90, 90);
+    path.CloseFigure();
+    var inward = tail < x + w / 2 ? 5 : -5;
+    path.AddPolygon(inward > 0 ? new[] { new Point(tail, y + h - 2), new Point(tail + inward, y + h - 2), new Point(tail, y + h + 4) } : new[] { new Point(tail + inward, y + h - 2), new Point(tail, y + h - 2), new Point(tail, y + h + 4) });
+    return path;
+  }
   static Icon Draw(bool up) {
     using (var bitmap = new Bitmap(32, 32)) {
       using (var g = Graphics.FromImage(bitmap)) {
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var path = new GraphicsPath())
-        using (var back = new SolidBrush(up ? Color.FromArgb(232, 163, 61) : Color.FromArgb(130, 134, 144)))
-        using (var front = new SolidBrush(Color.FromArgb(34, 26, 12))) {
-          path.AddArc(0, 0, 16, 16, 180, 90); path.AddArc(15, 0, 16, 16, 270, 90);
-          path.AddArc(15, 15, 16, 16, 0, 90); path.AddArc(0, 15, 16, 16, 90, 90);
-          path.CloseFigure();
-          g.FillPath(back, path);
-          g.FillPolygon(front, new[] { new Point(7, 9), new Point(25, 9), new Point(25, 20), new Point(15, 20), new Point(10, 25), new Point(10, 20), new Point(7, 20) });
+        // The same picture as web/icon.svg: two speech bubbles, and what they share.
+        using (var one = Bubble(1, 1, 22, 18, 5)) using (var two = Bubble(9, 8, 22, 18, 26))
+        using (var amber = new SolidBrush(up ? Color.FromArgb(237, 170, 67) : Color.FromArgb(150, 154, 164)))
+        using (var shared = new SolidBrush(up ? Color.FromArgb(38, 53, 110) : Color.FromArgb(64, 68, 78)))
+        using (var blue = new SolidBrush(up ? Color.FromArgb(71, 117, 224) : Color.FromArgb(104, 108, 118))) {
+          g.FillPath(amber, one); g.FillPath(blue, two);
+          g.SetClip(one); g.FillPath(shared, two); g.ResetClip();
         }
       }
       var handle = bitmap.GetHicon();
