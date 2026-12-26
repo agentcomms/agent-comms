@@ -25,7 +25,7 @@ fi
 node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null || { echo "Install Node 24 or newer first: https://nodejs.org"; exit 1; }
 if ! command -v virsh >/dev/null || ! command -v cloud-localds >/dev/null; then
   echo "First install KVM and libvirt. On Ubuntu and Debian:"
-  echo "  sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients dnsmasq-base cloud-image-utils"
+  echo "  sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients dnsmasq-base cloud-image-utils libegl1"
   exit 1
 fi
 if ! id -nG | grep -qw libvirt; then
