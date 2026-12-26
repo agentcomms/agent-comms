@@ -1300,6 +1300,7 @@ test("the coordinator asks what a short brief leaves open, before anybody starts
   assert.throws(plan, /Ask the leader first/);
   assert.throws(() => board.ask(lead, { id, none: "All clear." }), /too short to be clear/);
   assert.throws(() => board.ask(lead, { id, questions: ["How long is a race?"] }), /what you would choose/);
+  assert.throws(() => board.ask(lead, { id, questions: ["Seen from where? | From above, or from behind"] }), /leaves it open again/);
   board.ask(lead, { id, questions: ["Seen from where? | From above", "How long is a race? | Two minutes"] });
   assert.throws(plan, /has not answered/);
   assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /has not answered/);

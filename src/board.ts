@@ -1806,6 +1806,7 @@ export class Board {
         const [question = "", ...rest] = line.split("|").map((part) => part.trim());
         const choice = rest.join(" | ");
         if (!question || !choice) throw new BoardError(`Give what you would choose with each question: --question "How long is a race? | three laps, about two minutes".`);
+        if (/\bor\b/i.test(choice)) throw new BoardError(`"${choice.slice(0, 80)}" leaves it open again. The leader may leave the answer empty, and then your choice is what gets made. Put the possibilities in the question, and choose one of them after the |.`);
         return { question, choice, answer: "" };
       });
       if (!questions.length || questions.length > ASK.most) throw new BoardError(`Ask 1 to ${ASK.most} questions: those whose answer changes most what you make.`);

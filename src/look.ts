@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,8 +10,10 @@ import { parseArgs } from "node:util";
 const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720] [--fresh "what it is"]
   PAGE is a link or a file. It prints the errors of the page and its text, and saves a picture.
   --do  what a person does, in order: "click #start; hold ArrowUp 3000; press Space; type #name Ann; wait 500; shot turn.png"
-        hold keeps several keys down together: hold ArrowUp+ArrowLeft 800
-  --js  prints the value of this expression at the end, such as "game.speed"
+        hold keeps several keys down together: hold ArrowUp+ArrowLeft 800. A button on the screen: hold #left 800
+  --js  prints the value of this expression at the end, such as "game.speed". It can also be a file, for a longer test. In it, person() uses the page
+        with real keys, and gives back what you watch every 100 ms, so do not write that yourself:
+        (async () => { const way = await person("hold ArrowUp 2000; hold ArrowDown 800", () => [car.x, car.y]); return way.at(-1); })()
   --fresh "a car race seen from above, built of toy bricks"
         shows the picture to somebody who knows nothing about your work, and prints what looks wrong to them. Takes half a minute.
         Say in one line what a person should see there. Do not say what you worry about.`;
@@ -28,6 +30,8 @@ Answer only with what is wrong, the worst first, at most ${part ? "three" : "fiv
 type Page = {
   goto(url: string, options: object): Promise<unknown>; on(event: string, listener: (it: never) => void): void;
   click(where: string, options: object): Promise<void>; fill(where: string, words: string, options: object): Promise<void>;
+  mouse: { down(): Promise<void>; up(): Promise<void> }; hover(where: string, options: object): Promise<void>;
+  exposeFunction(name: string, work: (it: string) => Promise<void>): Promise<void>;
   keyboard: { down(key: string): Promise<void>; up(key: string): Promise<void>; press(key: string): Promise<void> };
   waitForTimeout(ms: number): Promise<void>; screenshot(options: object): Promise<unknown>; evaluate(code: string): Promise<unknown>;
 };
@@ -42,6 +46,37 @@ export function steps(script: string): Step[] {
     return { act, what, more };
   });
 }
+
+async function use(page: Page, script: string): Promise<void> {
+  for (const { act, what, more } of steps(script)) {
+    if (act === "click") await page.click(what, { timeout: 5000 });
+    else if (act === "type") await page.fill(what, more, { timeout: 5000 });
+    else if (act === "press") await page.keyboard.press(what);
+    else if (act === "wait") await page.waitForTimeout(Number(what));
+    else if (act === "shot") await page.screenshot({ path: what });
+    else if (/^[#.[]/.test(what)) {
+      await page.hover(what, { timeout: 5000 });
+      await page.mouse.down();
+      await page.waitForTimeout(Number(more) || 500);
+      await page.mouse.up();
+    } else {
+      const keys = what.split("+");
+      for (const key of keys) await page.keyboard.down(key);
+      await page.waitForTimeout(Number(more) || 500);
+      for (const key of keys) await page.keyboard.up(key);
+    }
+  }
+}
+/** What --js can call: does the steps with real keys, and collects what the test wants to watch meanwhile. */
+const PERSON = `void (window.person = async (steps, watch) => {
+  const seen = [];
+  const note = () => { if (watch) seen.push(JSON.parse(JSON.stringify(watch() ?? null))); };
+  note();
+  const timer = setInterval(note, 100);
+  try { await window.personUses(steps); } finally { clearInterval(timer); }
+  note();
+  return seen;
+})`;
 
 function chromium(): Chromium {
   const find = () => (createRequire(`${execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim()}/`)("playwright") as { chromium: Chromium }).chromium;
@@ -72,7 +107,7 @@ async function fresh(folder: string, about: string): Promise<string> {
 async function look(): Promise<void> {
   const { values: wanted, positionals: [place, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, fresh: { type: "string" }, help: { type: "boolean" } } });
   if (!place || wanted.help) return console.log(HELP);
-  const todo = steps(wanted.do);
+  steps(wanted.do);
   const [width, height] = wanted.size.split("x").map(Number);
   const browser = await chromium().launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   try {
@@ -83,19 +118,7 @@ async function look(): Promise<void> {
     page.on("response", (answer: { status(): number; url(): string }) => { if (answer.status() >= 400) wrong.push(`${answer.status()} ${answer.url()}`); });
     await page.goto(existsSync(place) ? pathToFileURL(resolve(place)).href : place, { waitUntil: "load", timeout: 20_000 });
     await page.waitForTimeout(700);
-    for (const { act, what, more } of todo) {
-      if (act === "click") await page.click(what, { timeout: 5000 });
-      else if (act === "type") await page.fill(what, more, { timeout: 5000 });
-      else if (act === "press") await page.keyboard.press(what);
-      else if (act === "wait") await page.waitForTimeout(Number(what));
-      else if (act === "shot") await page.screenshot({ path: what });
-      else {
-        const keys = what.split("+");
-        for (const key of keys) await page.keyboard.down(key);
-        await page.waitForTimeout(Number(more) || 500);
-        for (const key of keys) await page.keyboard.up(key);
-      }
-    }
+    await use(page, wanted.do);
     await page.screenshot({ path: picture });
     const parts = wanted.fresh ? mkdtempSync(join(tmpdir(), "look-")) : null;
     if (parts) {
@@ -105,7 +128,11 @@ async function look(): Promise<void> {
     }
     console.log(wrong.length ? `Errors of the page:\n${[...new Set(wrong)].slice(0, 15).join("\n")}` : "The page has no errors.");
     console.log(`Text: ${String(await page.evaluate("document.body.innerText")).replace(/\s+/g, " ").trim().slice(0, 800) || "none"}`);
-    if (wanted.js) console.log(`Value: ${JSON.stringify(await page.evaluate(wanted.js))}`);
+    if (wanted.js) {
+      await page.exposeFunction("personUses", (script) => use(page, script));
+      await page.evaluate(PERSON);
+      console.log(`Value: ${JSON.stringify(await page.evaluate(existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js))}`);
+    }
     console.log(`Picture: ${resolve(picture)}`);
     if (wrong.length) process.exitCode = 1;
     if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!)}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works.`);
