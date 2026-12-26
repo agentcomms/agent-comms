@@ -633,5 +633,9 @@ dialog > * + * { margin-top: 14px; }
 .plan-name { display: flex; align-items: center; gap: 8px; min-width: 0; } .plan-name img { width: 18px; height: 18px; } .plan-name .muted { margin-left: auto; }
 .usage-card .meter { width: 100%; height: 7px; margin: 5px 0 4px; }
 dialog .link { justify-self: start; }
-.mcp { width: 100%; max-width: 560px; }
-.mcp .problem { padding: 10px; border-radius: 8px; background: var(--bad-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-card { width: 100%; max-width: 560px; }
+.tool-card .problem { padding: 10px; border-radius: 8px; background: var(--bad-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-card .wish { max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
+.tool-card .with { position: relative; } .tool-card .waits { opacity: .35; }
+.tool-card .with > .spinner, .tool-card .badge { position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%; background-color: var(--raised); box-shadow: 0 0 0 2px var(--raised); }
+.tool-card .badge { display: grid; place-items: center; background: var(--good); color: var(--on-accent); font-size: 11px; font-weight: 700; } .tool-card .failed .badge { background: var(--bad); }

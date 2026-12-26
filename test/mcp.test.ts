@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fromRepository, read, repository, wire } from "../src/mcp.ts";
+import { commands, fromRepository, read, repository, wire } from "../src/mcp.ts";
 
 const short = (text: string) => { const { name, run, env } = read(text); return [name, run, env]; };
 test("an MCP server is read from whatever its page offers", () => {
@@ -37,14 +37,17 @@ test("a link to a repository is enough when it has a plugin or a README that say
     [`${hosts}.claude-plugin/marketplace.json`]: '{"plugins":[{"name":"graph","source":"./plugin"}]}',
     [`${hosts}plugin/.claude-plugin/plugin.json`]: '{"mcpServers":{"graph":{"command":"graph","args":["mcp"]}}}',
     [`${hosts}plugin/skills/graph/SKILL.md`]: "---\nname: graph\ndescription: >-\n  Ask it first,\n  before grep.\nlicense: MIT\n---\n# Graph\n",
-    "https://api.github.com/repos/some/graph/releases/latest": JSON.stringify({ assets: [
+    "https://api.github.com/repos/some/graph/releases/latest": JSON.stringify({ tag_name: "v1.0", assets: [
       { name: "graph-1.0-aarch64-linux.tar.gz", browser_download_url: "https://x/arm" },
-      { name: "graph-1.0-x86_64-linux.tar.gz", browser_download_url: "https://x/graph.tar.gz", digest: `sha256:${"a".repeat(64)}` }] }),
+      { name: "graph-1.0-x86_64-linux.tar.gz", browser_download_url: "https://github.com/some/graph/releases/download/v1.0/graph.tar.gz", digest: `sha256:${"a".repeat(64)}` }] }),
   };
   const load = async (url: string) => files[url] ?? null;
   const found = await fromRepository("some/graph", load);
   assert.deepEqual([found.name, found.run, found.rule], ["graph", "graph mcp", "Ask it first, before grep."]);
-  assert.match(found.install, /^curl -fsSL -o \/tmp\/graph-1\.0-x86_64-linux\.tar\.gz https:\/\/x\/graph\.tar\.gz\necho "a{64} /);
+  assert.deepEqual([JSON.parse(found.install).program, JSON.parse(found.install).version], ["graph", "1.0"]);
+  assert.match(commands(found.install), /releases\/download\/v1\.0\/graph\.tar\.gz\necho "a{64} /);
+  // It passes through the page, so nothing else may slip in with it.
+  for (const bad of [{ program: "a; rm -rf ~" }, { url: "https://evil.example/graph.tar.gz" }, { url: "https://github.com/other/graph/releases/download/v1/graph.tar.gz" }, { sum: "$(id)" }]) assert.throws(() => commands(JSON.stringify({ ...JSON.parse(found.install), ...bad })), /does not know/);
   const readme = async (url: string) => (url.endsWith("README.md") ? 'Add it:\n```json\n{"mcpServers": {"memo": {"command": "npx", "args": ["-y", "memo"]}}}\n```\n' : null);
   assert.deepEqual([(await fromRepository("some/memo", readme)).run, (await fromRepository("some/memo", readme)).install], ["npx -y memo", ""]);
   await assert.rejects(fromRepository("some/none", async () => null), /does not say how/);

@@ -2101,7 +2101,7 @@ function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
-    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("mcp", "MCP servers", { after: state.mcp?.some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : null })]),
+    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : null })]),
     group("Access", [page("keys", "Keys")]));
 }
 function crewSide() {
@@ -2211,6 +2211,18 @@ function rolePage(role) {
           await refresh();
         }) })))];
 }
+const programWords = (install) => { const { program, version, repo } = JSON.parse(install); return `${program} ${version} from github.com/${repo}`; };
+/** Instructions in plain words that every agent follows once, in its own VM. */
+function instructionsForm(old) {
+  const name = el("input", { required: true, maxLength: 60, value: old?.name ?? "", placeholder: "Screen recorder" });
+  const text = el("textarea", { required: true, rows: 12, value: old?.text ?? "", placeholder: "1. Install ... from ...\n2. Check that it works: ...\n3. ..." });
+  const rule = el("textarea", { rows: 2, value: old?.rule ?? "", placeholder: "To record the screen, use ..." });
+  form(old ? `Edit ${old.name}` : "Add instructions", old ? "Save" : "Add", async () => {
+    await call("setup_save", { ...(old ? { id: old.id } : {}), name: name.value, text: text.value, rule: rule.value });
+    say("Saved. One agent does it first, as soon as it has nothing to do. When it works, the others follow.");
+  }, label("Name", name), label("Instructions", text, "Every agent follows them once in its own VM, and so does every new one. Nobody is there to answer questions, so say everything it needs."),
+  label("When should agents use it?", rule, "Goes into their instructions afterwards."));
+}
 /** Adds or changes an MCP server. One box takes whatever the page of the server offers, and fills in the rest. */
 function mcpForm(old) {
   const input = (value, more) => el("input", { value: value ?? "", spellcheck: false, autocomplete: "off", ...more });
@@ -2218,14 +2230,16 @@ function mcpForm(old) {
   const name = input(old?.name, { required: Boolean(old), maxLength: 40, pattern: "[a-z0-9_\\-]+", title: "Small letters, digits, - and _" });
   const run = input(old?.run, { required: Boolean(old), placeholder: "npx -y some-server@1.2.0, or https://..." });
   const env = area(old?.names.map((n) => `${n}=`).join("\n"), 2, { placeholder: "API_KEY=..." });
-  const install = area(old?.install, 3, { className: "code", placeholder: "Leave empty when npx or uvx starts it" });
+  let install = old?.install ?? "";
+  const program = el("p", { className: "muted" });
+  const showProgram = () => { program.textContent = install ? `Every VM installs ${programWords(install)} first.` : ""; program.hidden = !install; };
   const rule = area(old?.rule, 2, { placeholder: "To find or read code, ask it before you open files." });
   const rest = el("div", { className: "stack", hidden: !old }, label("Name", name), label("Command or address", run),
     label("When should agents use it?", rule, "Goes into their instructions. Without it, some agents hardly use a new server."),
-    label("Keys and settings", env, old?.names.length ? "Leave a value empty to keep it as it is." : "One per line. They are encrypted, but agents can read them."),
-    label("Install first", install, "Commands that every VM runs once, before the first start."));
+    label("Keys", env, old?.names.length ? "Leave a value empty to keep it as it is." : "Only when it needs any, one per line. They are encrypted, but agents can read them."), program);
   const told = el("p", { className: "muted", role: "status" });
   const box = area("", 3, { placeholder: '{"mcpServers": {...}}\nhttps://github.com/...\nnpx -y some-server' });
+  showProgram();
   let turn = 0;
   // A field that nobody sees must not hold up the form.
   const open = () => { rest.hidden = false; own.hidden = true; name.required = run.required = true; };
@@ -2236,7 +2250,7 @@ function mcpForm(old) {
     try {
       const found = await call("mcp_read", { text: box.value });
       if (mine !== turn) return;
-      name.value = found.name; run.value = found.run; install.value = found.install; rule.value = found.rule;
+      name.value = found.name; run.value = found.run; install = found.install; showProgram(); rule.value = found.rule;
       env.value = Object.entries(found.env).map(([key, value]) => `${key}=${value}`).join("\n");
       told.textContent = "Filled in below. Look it over, then press Add.";
       open();
@@ -2247,37 +2261,44 @@ function mcpForm(old) {
   const own = el("button", { type: "button", className: "link", textContent: "Fill it in myself", onclick: () => { open(); name.focus(); } });
   form(old ? `Edit ${old.name}` : "Add an MCP server", old ? "Save" : "Add", async () => {
     if (rest.hidden) throw new Error(box.value.trim() ? "It is not filled in yet." : "Paste something first, or fill it in yourself.");
-    await call("mcp_save", { ...(old ? { id: old.id } : {}), name: name.value, run: run.value, env: env.value, install: install.value, rule: rule.value });
+    await call("mcp_save", { ...(old ? { id: old.id } : {}), name: name.value, run: run.value, env: env.value, install, rule: rule.value });
     say("Saved. Every VM tries it now, and its agent gets it when it works.");
   }, ...(old ? [] : [label("Paste a link, its settings or its command", box, "From GitHub or the page of the server, as it stands there for any agent."), told, own]), rest);
   (old ? name : box).focus();
 }
-function mcpPage() {
-  const seen = (s) => {
+const TOOL_WORDS = { waits: "Not yet", asked: "Doing it now", busy: "Trying it now", ready: "Done", done: "Done", failed: "Failed" };
+function toolsPage() {
+  const seen = (s, kind) => {
     const of = (...states) => s.vms.filter((v) => states.includes(v.state));
-    const [ready, failed] = [of("ready"), of("failed")];
-    const [look, word] = failed.length ? ["bad", "Does not work"] : ready.length === s.vms.length ? ["good", "Works"] : ["wait", `${ready.length} of ${s.vms.length} ready`];
+    const [ready, failed, busy] = [of("ready", "done"), of("failed"), of("asked", "busy")];
+    const everyone = ready.length === s.vms.length;
+    const [look, word] = failed.length ? ["bad", "Needs you"] : everyone ? ["good", "Every agent has it"] : [busy.length ? "wait" : "", `${ready.length} of ${s.vms.length} agents`];
     const why = Map.groupBy(failed, (v) => v.note);
-    return el("section", { className: "panel stack mcp" },
+    const all = kind === "mcp" ? "mcp" : "setup";
+    const about = kind === "mcp" ? ["MCP server", ...(s.install ? [programWords(s.install)] : []), ...new Set(ready.map((v) => v.note))].join(" \u00B7 ") : "Instructions";
+    return el("section", { className: "panel stack tool-card" },
       el("div", { className: "row spread nowrap" }, el("h2", { textContent: s.name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
-      el("code", { className: "cut", textContent: s.run, title: s.run }),
-      ready.length ? el("p", { className: "muted", textContent: `${[...new Set(ready.map((v) => v.note))].join(" / ")}, ${ready.length === s.vms.length ? "for every agent" : `for ${ready.map((v) => you(v.seat)).join(", ")}`}` }) : null,
-      ...[...why].map(([note, all]) => el("p", { className: "problem" }, el("strong", { textContent: all.length === s.vms.length ? "On every VM: " : `${all.map((v) => you(v.seat)).join(", ")}: ` }), note)),
+      el("p", { className: "muted", textContent: about }),
+      kind === "mcp" ? el("code", { className: "cut", textContent: s.run, title: s.run }) : el("div", { className: "wish", "data-scroll": `wish-${s.id}` }, formatted(s.text)),
+      ...[...why].map(([note, who]) => el("p", { className: "problem" }, el("strong", { textContent: who.length === s.vms.length ? "Everyone: " : `${who.map((v) => you(v.seat)).join(", ")}: ` }), note)),
+      everyone ? null : el("div", { className: "row" }, ...[...failed, ...busy, ...ready, ...of("waits")].map((v) => el("span", { className: `with ${v.state}`, title: `${you(v.seat)}: ${TOOL_WORDS[v.state]}`, role: "img", ariaLabel: `${you(v.seat)}: ${TOOL_WORDS[v.state]}` }, avatar(v.seat),
+        busy.includes(v) ? el("span", { className: "spinner" }) : v.state === "waits" ? null : el("span", { className: "badge", textContent: failed.includes(v) ? "!" : "\u2713" })))),
       el("div", { className: "row" },
-        failed.length ? el("button", { className: "main", textContent: "Try again", onclick: act(async () => { await call("mcp_retry", { id: s.id }); await refresh(); }) }) : null,
-        el("button", { textContent: "Edit", onclick: () => mcpForm(s) }),
+        failed.length ? el("button", { className: "main", textContent: "Try again", onclick: act(async () => { await call(`${all}_retry`, { id: s.id }); await refresh(); }) }) : null,
+        el("button", { textContent: "Edit", onclick: () => (kind === "mcp" ? mcpForm : instructionsForm)(s) }),
         el("button", { className: "plain", textContent: "Remove", onclick: act(async () => {
-          if (!confirm(`Remove ${s.name} from every agent?`)) return;
-          await call("mcp_delete", { id: s.id });
+          if (!confirm(kind === "mcp" ? `Remove ${s.name} from every agent?` : `Remove ${s.name}? New agents do not get it any more. It stays in the VMs that have it.`)) return;
+          await call(`${all}_delete`, { id: s.id });
           await refresh();
         }) })));
   };
-  return [heading("MCP servers", "Tools that every agent gets, also in new VMs", el("button", { className: "main", textContent: "Add server", onclick: () => mcpForm() })),
+  const cards = [...(state.mcp ?? []).map((s) => seen(s, "mcp")), ...(state.setups ?? []).map((s) => seen(s, "text"))];
+  return [heading("Tools", "What every agent gets, also in new VMs", el("button", { textContent: "Add instructions", onclick: () => instructionsForm() }), el("button", { className: "main", textContent: "Add MCP server", onclick: () => mcpForm() })),
     el("div", { className: "body stack", "data-scroll": "setup" },
-      ...(state.mcp?.length ? state.mcp.map(seen) : [empty("No MCP servers yet", "Press Add server and paste a link to one, or the settings from its page.")]))];
+      ...(cards.length ? cards : [empty("No tools yet", "Paste a link to an MCP server, or write in plain words what every agent should set up.")]))];
 }
 function setupMain() {
-  if (team.page === "mcp") return mcpPage();
+  if (team.page === "tools") return toolsPage();
   if (team.page === "keys") return keysPage();
   if (team.page === "you") return [heading("Your profile", "How you look on the board"), el("div", { className: "body stack agent", "data-scroll": "setup" }, el("section", { className: "stack" }, el("h2", { textContent: "Profile picture" }), pictureForm("leader")))];
   const shared = SETUP_FILES[team.page];

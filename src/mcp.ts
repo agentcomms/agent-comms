@@ -126,21 +126,31 @@ export async function fromRepository(repo: string, load: Get = get): Promise<Mcp
   found.install = await release(repo, found.run, load);
   return found;
 }
-/** The commands that install the program of a server from the newest release, with the version and the checksum of today. */
+/** A program from the releases of a repository. The page shows its name, version and source, and the board does the installing. */
+type Release = { program: string; version: string; repo: string; url: string; sum: string };
 async function release(repo: string, run: string, load: Get): Promise<string> {
   const program = split(run)[0]!;
   if (isAddress(run) || /[/\\]/.test(program) || /^(npx|uvx|bunx|pnpx|node|python3?|docker|deno|bun)$/.test(program)) return "";
-  const newest = JSON.parse(await load(`https://api.github.com/repos/${repo}/releases/latest`) ?? "{}") as { assets?: { name: string; browser_download_url: string; digest?: string }[] };
-  const fits = (newest.assets ?? []).filter(({ name }) => /linux/i.test(name) && /x86_64|amd64|x64/i.test(name) && /\.(tar\.gz|tgz|zip)$/.test(name)).sort((a, b) => Number(/musl/.test(a.name)) - Number(/musl/.test(b.name)));
-  const asset = fits[0];
-  if (!asset || !/^[\w.+-]+$/.test(asset.name) || !/^[\w.-]+$/.test(program)) return "";
-  const [file, home] = [`/tmp/${asset.name}`, `/opt/${program}`];
-  const sum = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? "")?.[1];
+  const newest = JSON.parse(await load(`https://api.github.com/repos/${repo}/releases/latest`) ?? "{}") as { tag_name?: string; assets?: { name: string; browser_download_url: string; digest?: string }[] };
+  const [asset] = (newest.assets ?? []).filter(({ name }) => /linux/i.test(name) && /x86_64|amd64|x64/i.test(name) && /\.(tar\.gz|tgz|zip)$/.test(name)).sort((a, b) => Number(/musl/.test(a.name)) - Number(/musl/.test(b.name)));
+  if (!asset) return "";
+  const found: Release = { program, version: String(newest.tag_name ?? "").replace(/^v(?=\d)/, ""), repo, url: asset.browser_download_url, sum: /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? "")?.[1] ?? "" };
+  return JSON.stringify(found);
+}
+/** How to install such a release. It comes back from the page, so every part of it is checked. */
+export function commands(install: string): string {
+  if (!install) return "";
+  let wanted: Release;
+  try { wanted = JSON.parse(install); } catch { throw new BoardError("The board does not know this program."); }
+  const { program, repo, url, sum } = wanted;
+  const plain = [program, repo, url, sum].every((part) => typeof part === "string");
+  if (!plain || !/^[\w-][\w.-]*$/.test(program) || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[0-9a-f]{0,64}$/.test(sum) || !/^https:\/\/github\.com\/[\w.+%\/-]+\.(tar\.gz|tgz|zip)$/.test(url) || !url.startsWith(`https://github.com/${repo}/releases/download/`)) throw new BoardError("The board does not know this program.");
+  const [file, home] = [`/tmp/${program}-download`, `/opt/${program}`];
   return [
-    `curl -fsSL -o ${file} ${asset.browser_download_url}`,
+    `curl -fsSL -o ${file} ${url}`,
     ...(sum ? [`echo "${sum}  ${file}" | sha256sum -c`] : []),
-    `sudo rm -rf ${home} && sudo mkdir -p ${home}`,
-    asset.name.endsWith(".zip") ? `sudo unzip -q ${file} -d ${home}` : `sudo tar -xzf ${file} -C ${home}`,
-    `sudo ln -sf "$(find ${home} -type f -name ${program} | head -n 1)" /usr/local/bin/${program}`,
+    `sudo rm -rf ${home}`, `sudo mkdir -p ${home}`,
+    url.endsWith(".zip") ? `sudo unzip -q ${file} -d ${home}` : `sudo tar -xzf ${file} -C ${home}`,
+    `sudo ln -sf "$(find ${home} -type f -name ${program} | head -n 1)" /usr/local/bin/${program}`, `rm ${file}`,
   ].join("\n");
 }

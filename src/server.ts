@@ -10,7 +10,7 @@ import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
 import { githubPicture, gravatarPicture } from "./picture.ts";
-import { fromRepository, read, repository } from "./mcp.ts";
+import { commands, fromRepository, read, repository } from "./mcp.ts";
 import { seal, unseal } from "./secret.ts";
 import { design, limits, packs, PYTHONS } from "./vm-design.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
@@ -176,6 +176,12 @@ export async function startServer(board: Board, options: ServerOptions) {
     save: (actor, input) => board.save(actor, input),
     pull: (actor, input) => board.pull(actor, input),
     note: (actor, input) => board.note(actor, input),
+    setup(actor, input) {
+      const said = board.reportSetup(actor, input);
+      // An agent finds new tools only when its program starts.
+      if (said.state === "done") agents?.keysChanged(board.seat(actor.name).vm!);
+      return said;
+    },
   };
   const leader: typeof common = {
     ...common,
@@ -246,6 +252,9 @@ export async function startServer(board: Board, options: ServerOptions) {
     },
     key_save: async (actor, input) => board.saveKey(actor, { id: input.id, name: input.name, kind: input.kind, sealed: await seal(keyValue(input.kind, input.value)) }),
     key_delete: (actor, input) => board.deleteKey(actor, input),
+    setup_save: (actor, input) => board.saveSetup(actor, input),
+    setup_delete: (actor, input) => board.deleteSetup(actor, input),
+    setup_retry: (actor, input) => board.retrySetup(actor, input),
     /** Fills in the form from a link, or from settings that somebody pasted. Nothing is saved yet. */
     mcp_read: (_, input) => { const repo = repository(String(input.text)); return repo ? fromRepository(repo) : read(String(input.text ?? "")); },
     async mcp_save(actor, input) {
@@ -261,6 +270,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       }
       const names = Object.keys(env);
       const same = JSON.stringify(env) === JSON.stringify(before);
+      if (input.install) commands(String(input.install));
       const saved = board.saveMcp(actor, { ...input, ...(same ? {} : { names, sealed: names.length ? await seal(JSON.stringify(env)) : "" }) });
       // A server that changed has to be found good again before agents get it.
       for (const vm of board.vms()) agents?.keysChanged(vm.name);
@@ -296,6 +306,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       usage: options.usage?.list() ?? [],
       // `fresh` until it was ready for the first time.
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
+      setups: board.setups(),
       mcp: board.mcp(),
       viewer: options.viewer?.state() ?? null,
       vm_jobs: options.machines?.jobs() ?? [],

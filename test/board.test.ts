@@ -883,6 +883,44 @@ test("a pull brings the newer version of what an agent already holds, also witho
   assert.deepEqual(got({ "projects/game/plan.md": 1 }), [2]);
   assert.deepEqual(got({}), []);
 });
+test("one agent tries a setup first, and the others follow when it works", () => {
+  const { board, lead, a, b, pass } = housed();
+  assert.throws(() => board.saveSetup(lead, { name: "X", text: "y" }), /leader/);
+  const { id } = board.saveSetup(LEADER, { name: "Graph", text: "Install graph. Ask me how to use it.", rule: "Ask graph first." });
+  const states = () => board.setups()[0]!.vms.map((v) => v.state).sort();
+  const people = { lead, "dev-a": a, "dev-b": b } as Record<string, Actor>;
+  const who = () => people[board.setups()[0]!.vms.find((v) => v.state === "asked")!.seat!]!;
+  assert.throws(() => board.reportSetup(a, { id, done: "ok" }), /did not ask/);
+  board.askToSetUp();
+  board.askToSetUp();
+  assert.deepEqual(states(), ["asked", "waits", "waits"]);
+  const first = who();
+  assert.ok(texts(board.inbox(first).messages).some((t) => t.includes("Install graph")));
+  board.reportSetup(first, { id, failed: "First or as needed? I would choose first." });
+  board.askToSetUp();
+  assert.deepEqual(states(), ["failed", "waits", "waits"]);
+  // Other words make a new version, and that is tried again. Another rule does not.
+  assert.equal(board.saveSetup(LEADER, { id, name: "Graph", text: "Install graph. Use it first.", rule: "Ask graph first." }).again, true);
+  board.askToSetUp();
+  assert.deepEqual(states(), ["asked", "waits", "waits"]);
+  const again = who();
+  assert.ok(texts(board.inbox(again).messages).some((t) => t.includes("Use it first.")));
+  assert.doesNotMatch(board.guide(again.name)["AGENTS.md"]!, /Ask graph first/);
+  board.reportSetup(again, { id, done: "It answers" });
+  assert.match(board.guide(again.name)["AGENTS.md"]!, /Ask graph first/);
+  for (const actor of Object.values(people)) board.inbox(actor);
+  board.askToSetUp();
+  assert.deepEqual(states(), ["asked", "asked", "done"]);
+  // The others hear how the first one did it, so that all VMs are the same.
+  for (const other of Object.values(people).filter((p) => p !== again)) assert.ok(texts(board.inbox(other).messages).some((m) => m.includes("It answers") && m.includes("the same version")));
+  pass(60);
+  board.askToSetUp();
+  assert.deepEqual(states(), ["done", "failed", "failed"]);
+  board.retrySetup(LEADER, { id });
+  assert.deepEqual(states(), ["done", "waits", "waits"]);
+  board.deleteSetup(LEADER, { id });
+  assert.deepEqual(board.setups(), []);
+});
 test("every VM tries an MCP server before its agent gets it", () => {
   const { board, lead } = housed();
   const add = { name: "graph", run: "graph mcp", rule: "Ask graph first." };

@@ -145,6 +145,10 @@ function scale(value: unknown): string {
   if (!Object.hasOwn(SCALES, wanted)) throw new BoardError(`Choose how much work the goal deserves: ${Object.keys(SCALES).join(", ")}.`);
   return wanted;
 }
+type SetupRow = { id: number; name: string; text: string; rule: string; version: number };
+type VmSetupRow = { setup_id: number; vm: string; state: "asked" | "done" | "failed"; note: string; at: number };
+/** How long an agent may take to set something up before the board takes it as failed. */
+const SETUP_TIME = 45 * 60_000;
 type McpRow = { id: number; name: string; run: string; install: string; rule: string; names: string; sealed: string; version: number };
 type VmMcpRow = { server_id: number; vm: string; state: "busy" | "ready" | "failed"; note: string };
 const RESERVED = new Set(["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"]);
@@ -805,6 +809,7 @@ export class Board {
     this.change(() => {
       this.run("DELETE FROM vms WHERE name = ?", name);
       this.run("DELETE FROM vm_mcp WHERE vm = ?", name);
+      this.run("DELETE FROM vm_setups WHERE vm = ?", name);
       this.log(actor.name, "vm.deleted", { vm: name });
     });
   }
@@ -1275,6 +1280,107 @@ export class Board {
       });
     }
   }
+  /** What the agents set up in their VMs, and how far each VM is. */
+  setups() {
+    const vms = this.vms().filter((vm) => vm.seat);
+    return this.all<SetupRow>("SELECT * FROM setups ORDER BY id").map((s) => {
+      const rows = this.setupRows(s);
+      return { id: `U-${s.id}`, name: s.name, text: s.text, rule: s.rule,
+        vms: vms.map((vm) => { const row = rows.find((r) => r.vm === vm.name); return { vm: vm.name, seat: vm.seat, state: row?.state ?? "waits", note: row?.note ?? "", at: row?.at ?? null }; }) };
+    });
+  }
+  private setupRows(setup: SetupRow): VmSetupRow[] {
+    return this.all<VmSetupRow>("SELECT * FROM vm_setups WHERE setup_id = ? AND version = ?", setup.id, setup.version);
+  }
+  private setupOf(id: unknown): SetupRow {
+    const row = this.get<SetupRow>("SELECT * FROM setups WHERE id = ?", ref(id, "U"));
+    if (!row) throw new BoardError(`There is no ${String(id)}.`);
+    return row;
+  }
+  saveSetup(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; rule?: unknown }) {
+    this.leader(actor);
+    const [name, words] = [text(input.name, "name", 60), text(input.text, "text")];
+    const rule = optional(input.rule, "rule") ?? "";
+    return this.change(() => {
+      if (!input.id) {
+        const { id } = this.get<{ id: number }>("INSERT INTO setups (name, text, rule, version, created_at) VALUES (?, ?, ?, 1, ?) RETURNING id", name, words, rule, this.now())!;
+        this.log(actor.name, "setup.added", { id: `U-${id}`, title: name });
+        return { id: `U-${id}` };
+      }
+      const old = this.setupOf(input.id);
+      const again = old.text !== words;
+      this.run("UPDATE setups SET name = ?, text = ?, rule = ?, version = ? WHERE id = ?", name, words, rule, old.version + Number(again), old.id);
+      this.log(actor.name, "setup.changed", { id: `U-${old.id}`, title: name });
+      return { id: `U-${old.id}`, again };
+    });
+  }
+  /** The agents are not asked for it any more. What is in the VMs already stays there. */
+  deleteSetup(actor: Actor, input: { id?: unknown }): void {
+    this.leader(actor);
+    this.change(() => {
+      const { id, name } = this.setupOf(input.id);
+      this.run("DELETE FROM setups WHERE id = ?", id);
+      this.log(actor.name, "setup.deleted", { id: `U-${id}`, title: name });
+    });
+  }
+  /** Lets the VMs where it did not work try again. */
+  retrySetup(actor: Actor, input: { id?: unknown }): void {
+    this.leader(actor);
+    this.change(() => this.run("DELETE FROM vm_setups WHERE setup_id = ? AND state = 'failed'", this.setupOf(input.id).id));
+  }
+  /** An agent says how a setup went in its VM. */
+  reportSetup(actor: Actor, input: { id?: unknown; done?: unknown; failed?: unknown }) {
+    const { vm } = this.seat(actor.name);
+    const failed = optional(input.failed, "failed");
+    const note = failed ?? text(input.done, "done", 1000);
+    return this.change(() => {
+      const setup = this.setupOf(input.id);
+      if (!vm || !this.setupRows(setup).some((r) => r.vm === vm)) throw new BoardError(`The board did not ask you for U-${setup.id}, or its text changed since. Read your inbox.`);
+      this.finishSetup(setup, vm, actor.name, failed ? "failed" : "done", note.slice(0, 1000));
+      return { id: `U-${setup.id}`, state: failed ? "failed" : "done", ...(failed ? {} : { next: "End your turn. Your program starts again after it, so new tools are there next time." }) };
+    });
+  }
+  private finishSetup(setup: SetupRow, vm: string, seat: string, state: "done" | "failed", note: string): void {
+    this.run("UPDATE vm_setups SET state = ?, note = ?, at = ? WHERE setup_id = ? AND vm = ?", state, note, this.now(), setup.id, vm);
+    this.log(seat, `setup.${state}`, { id: `U-${setup.id}`, title: setup.name, note });
+    // A server may have waited for just this program.
+    if (state === "done") this.run("DELETE FROM vm_mcp WHERE vm = ? AND state = 'failed'", vm);
+    if (state === "failed") this.store(BOARD, "#alerts", `${seat} could not set up ${setup.name}: ${note}\n\nEdit it in Settings, under Tools, or try again there. ${this.setupRows(setup).some((r) => r.state === "done") ? "" : "The other agents wait for that."}`.trim(), ["leader"]);
+  }
+  /** Gives each member with nothing to do the setups that its VM does not have yet. One tries a new one first, so that a question or a mistake comes once and not from everybody. */
+  askToSetUp(): void {
+    const setups = this.all<SetupRow>("SELECT * FROM setups ORDER BY id");
+    if (!setups.length) return;
+    for (const setup of setups) for (const row of this.setupRows(setup)) {
+      const seat = this.memberIn(row.vm);
+      if (row.state === "asked" && this.now() - row.at > SETUP_TIME && (!seat || !this.turnOpen(seat))) this.change(() => this.finishSetup(setup, row.vm, seat ?? "board", "failed", "It did not say how it went."));
+    }
+    for (const seat of this.seats()) {
+      const { name, vm } = seat;
+      if (!vm || !seat.thread_id || seat.duty === "off" || seat.alert || this.current(name) || this.waiting(name) || this.ready(name) || this.handedIn(name).length || this.turnOpen(name)) continue;
+      const next = setups.find((setup) => {
+        const rows = this.setupRows(setup);
+        return !rows.some((r) => r.vm === vm) && (!rows.length || rows.some((r) => r.state === "done"));
+      });
+      // One after the other: the next one may need the one before.
+      if (!next || setups.some((s) => this.setupRows(s).some((r) => r.vm === vm && r.state === "asked"))) continue;
+      this.change(() => {
+        this.run("INSERT INTO vm_setups VALUES (?1, ?2, ?3, 'asked', '', ?4) ON CONFLICT DO UPDATE SET version = ?3, state = 'asked', note = '', at = ?4", next.id, vm, next.version, this.now());
+        this.log("board", "setup.asked", { id: `U-${next.id}`, title: next.name, seat: name });
+        const id = `U-${next.id}`;
+        const first = this.setupRows(next).find((r) => r.state === "done");
+        const before = first && { seat: this.memberIn(first.vm) ?? first.vm, note: first.note };
+        this.store(BOARD, `dm:${["leader", name].sort().join("+")}`, [
+          `Set this up in your VM: ${next.name}. The leader wants it, and allows the downloads and changes it names. Nobody sits next to you, so do not wait for a yes.`,
+          `---\n${next.text}\n---`,
+          ...(before ? [`${before.seat} has it already, and said: "${before.note}" Make yours the same: the same version, in the same place.`] : []),
+          `If it leaves something open, choose it yourself. Only when nobody but the leader can know it: setup ${id} --failed "the question, and what you would choose".`,
+          "Do not change ~/src/AGENTS.md: the board writes it, and adds what belongs there. Tell nobody else to do this, the board asks them.",
+          `When it works, and you tried it: setup ${id} --done "the name and version, and where it is". If it cannot work: setup ${id} --failed "why".`,
+        ].join("\n\n"), [name]);
+      });
+    }
+  }
   /** The MCP servers of all agents, and how each VM does with them. */
   mcp() {
     const vms = this.vms().filter((vm) => vm.seat);
@@ -1300,8 +1406,8 @@ export class Board {
     this.leader(actor);
     const [name, run] = [text(input.name, "name", 40), text(input.run, "command or address", 2000)];
     if (!/^[a-z0-9_-]+$/.test(name)) throw new BoardError("The name can have small letters, digits, - and _.");
-    if (run.includes("\n")) throw new BoardError("The command is one line. What has to be installed goes under Install first.");
-    const install = (optional(input.install, "install") ?? "").replaceAll("\r\n", "\n");
+    if (run.includes("\n")) throw new BoardError("The command is one line. What has to be installed first is something for Add instructions.");
+    const install = optional(input.install, "install") ?? "";
     const rule = optional(input.rule, "rule") ?? "";
     return this.change(() => {
       const old = input.id ? this.mcpServer(input.id) : null;
@@ -1394,8 +1500,11 @@ export class Board {
       `# You are ${name}\n\nRole: ${seat.role_name}. You report to ${boss}. Your team: ${members}.\n\nThe board writes this file and keeps it up to date. Do not change it.`,
       `## Overall instructions\n\n${down(this.fileText(RULES_FILE).replace(/^# .*\n/, ""))}`,
       ...(() => {
-        const servers = seat.vm ? this.mcpFor(seat.vm).filter((s) => s.rule) : [];
-        return servers.length ? [`## Your MCP servers\n\n${servers.map((s) => `### ${s.name}\n\n${down(s.rule)}`).join("\n\n")}`] : [];
+        const tools = !seat.vm ? [] : [
+          ...this.all<SetupRow>("SELECT * FROM setups ORDER BY id").filter((s) => this.setupRows(s).some((r) => r.vm === seat.vm && r.state === "done")),
+          ...this.mcpFor(seat.vm),
+        ].filter((s) => s.rule);
+        return tools.length ? [`## Your tools\n\n${tools.map((s) => `### ${s.name}\n\n${down(s.rule)}`).join("\n\n")}`] : [];
       })(),
       `## Your role\n\n${down([this.roleText(name), seat.instructions].filter((part) => part.trim()).join("\n\n"))}`,
       ...(texts.length ? [`## Projects\n\nThis is what the leader wants. If something is not part of it, do not do it.\n\n${texts.map((p) => `### ${p.name}\n\n${all ? down(p.text.slice(p.text.indexOf("\n"))) : `Read ${p.file} first.`}`).join("\n\n")}`] : []),

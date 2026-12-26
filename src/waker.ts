@@ -99,6 +99,7 @@ export async function wakeRound(board: Board, runner: Runner, options: WakerOpti
   board.remindChecks();
   board.shareReviews();
   board.askForWork();
+  board.askToSetUp();
   board.askToTidy();
   for (const seat of board.seats()) {
     try {

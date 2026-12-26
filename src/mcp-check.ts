@@ -37,7 +37,7 @@ async function remote(): Promise<void> {
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(session ? { "mcp-session-id": session } : {}), ...pairs(wanted.headers) } });
     session = reply.headers.get("mcp-session-id") ?? session;
     const text = await reply.text();
-    if (reply.status === 401 || reply.status === 403) answer({ error: "It wants a key. Add it under Keys and settings, for example: Authorization=Bearer YOUR-KEY" });
+    if (reply.status === 401 || reply.status === 403) answer({ error: "It wants a key. Add it under Keys, for example: Authorization=Bearer YOUR-KEY" });
     if (!reply.ok) answer({ error: `It answered ${reply.status}. ${last(text).slice(0, 200)}` });
     if (id === undefined) return undefined;
     const all = /^(event|data|id|:)/m.test(text) && !text.trim().startsWith("{") ? text.split("\n").filter((line) => line.startsWith("data:")).map((line) => JSON.parse(line.slice(5))) : [JSON.parse(text)];
@@ -56,7 +56,7 @@ function local(): void {
   const end = (result: Parameters<typeof answer>[0]) => { child.kill(); answer(result); };
   // The first start of npx or uvx downloads it.
   setTimeout(() => end({ error: `It started, but gave no answer in 3 minutes. ${last(err)}` }), 180_000);
-  child.on("error", (error) => answer({ error: /ENOENT/.test(error.message) ? `There is no program named ${wanted.command} in the VM. Add under Install first how to install it.` : error.message }));
+  child.on("error", (error) => answer({ error: /ENOENT/.test(error.message) ? `There is no program named ${wanted.command} in the VM. Add instructions that say how to install it. This is tried again after that.` : error.message }));
   child.on("close", (code) => answer({ error: `It ended with code ${code}. ${last(err || out)}` }));
   child.stdin.on("error", () => {});
   child.stderr.on("data", (data) => (err += data));

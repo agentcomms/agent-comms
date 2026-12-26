@@ -389,6 +389,27 @@ CREATE TABLE vm_mcp (
   PRIMARY KEY (server_id, vm)
 ) STRICT, WITHOUT ROWID;
 `,
+  `
+-- What each agent sets up once in its own VM, in the leader's words. install names a release now, and no commands.
+UPDATE mcp_servers SET install = '';
+CREATE TABLE setups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE vm_setups (
+  setup_id INTEGER NOT NULL REFERENCES setups (id) ON DELETE CASCADE,
+  vm TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('asked', 'done', 'failed')),
+  note TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY (setup_id, vm)
+) STRICT, WITHOUT ROWID;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
