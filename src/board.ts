@@ -2418,6 +2418,8 @@ export class Board {
         case "submit": {
           if (task.blocked_by && task.blocked_by !== actor.name) throw new BoardError(`${task.blocked_by} blocked ${name}: ${task.blocked_why}. Ask them to unblock it first.`);
           const own = this.mine(actor, id, ["claimed", "blocked"]);
+          const first = (JSON.parse(task.depends_on) as number[]).filter((t) => !["done", "cancelled"].includes(this.task(t).status)).map(taskRef);
+          if (first.length) throw new BoardError(`${name} waits for ${first.join(", ")}, so nobody can check it yet. Save what you have with: save ${name} - and end your turn. The board wakes you when it can go on.`);
           this.savedSinceClaim(own);
           if (!note) throw new BoardError("Say how you checked it: --note \"tests run and their result\".");
           const branch = input.branch ? branchName(String(input.branch)) : task.branch;

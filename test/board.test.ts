@@ -367,6 +367,19 @@ test("a coordinator makes the roles that its goal needs, which may do no more th
   assert.throws(() => board.makeRole(lead, { name: "Artist", text: "x" }), /leader decides/);
 });
 
+test("work that waits for another task is not handed in", () => {
+  const { board, lead, a, b } = housed();
+  const { id } = board.createTask(lead, { summary: "s", title: "Publish", body: "x", assignee: "dev-a" });
+  board.update(a, { id, action: "claim" });
+  board.save(a, { id, done: "all", next: "hand in" });
+  const fix = board.createTask(lead, { summary: "s", title: "Fix", body: "x", assignee: "dev-b", allow_overlap: true });
+  board.editTask(lead, { id, depends_on: [fix.id] });
+  assert.throws(() => board.update(a, { id, action: "submit", note: "ran it" }), /T-1 waits for T-2/);
+  board.update(b, { id: fix.id, action: "claim" });
+  board.update(LEADER, { id: fix.id, action: "done" });
+  assert.equal(board.update(a, { id, action: "submit", note: "ran it" }).status, "submitted");
+});
+
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy", "dev-a": "busy" });
