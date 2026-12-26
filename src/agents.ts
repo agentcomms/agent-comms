@@ -31,6 +31,8 @@ type Live = {
   closed: boolean;
   /** Closed on purpose, so the end of its turn is not a failure. */
   stopped: boolean;
+  /** It works without a message of the board: Vibe finishes a turn by itself that broke off with the process before it. */
+  own: { timer: NodeJS.Timeout; running: Set<string> } | null;
 };
 type Said = { kind: "you" | "board"; text: string; id?: number; /** It interrupted the turn before it. */ cutIn?: boolean };
 const CUT_IN = "\n\n[agent-comms board] The leader interrupted you to say this. Act on it, then go on with what you were doing, unless this changes it.";
@@ -62,6 +64,8 @@ export class Agents {
   private readonly board: Board;
   private readonly open: (vm: string) => ChildProcess;
   private readonly keys: (vm: string) => Promise<void>;
+  /** Nobody hears when a turn ends that the board did not start. After this long without a word or a running command, it has. */
+  private readonly quiet: number;
   private readonly live = new Map<string, Live>();
   private readonly status = new Map<string, AgentStatus>();
   private readonly text = new Map<string, { kind: OutputKind; key: string | null; text: string; timer: NodeJS.Timeout }>();
@@ -73,7 +77,8 @@ export class Agents {
   private readonly resumed = new Map<string, number>();
 
   /** `open` starts Vibe in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
-  constructor(board: Board, open: (vm: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}) {
+  constructor(board: Board, open: (vm: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000) {
+    this.quiet = quiet;
     this.board = board;
     this.open = open;
     this.keys = keys;
@@ -117,8 +122,33 @@ export class Agents {
     this.tell(seat);
   }
 
+  /** Counts an agent as busy that goes on by itself, so that nobody wakes it in the middle of that. */
+  private goesOn(seat: string, update: Json): void {
+    const live = this.live.get(seat);
+    if (!live || !["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"].includes(String(update.sessionUpdate))) return;
+    if (!live.own) {
+      if (this.of(seat).state !== "idle") return;
+      this.set(seat, { state: "busy" });
+    }
+    const running = live.own?.running ?? new Set<string>();
+    clearTimeout(live.own?.timer);
+    const id = String(update.toolCallId ?? "");
+    if (["completed", "failed"].includes(String(update.status))) running.delete(id);
+    else if (update.sessionUpdate === "tool_call") running.add(id);
+    const look = () => {
+      if (live.closed) return;
+      if (running.size) {
+        live.own = { running, timer: setTimeout(look, this.quiet) };
+        return;
+      }
+      live.own = null;
+      this.ended(seat, live);
+    };
+    live.own = { running, timer: setTimeout(look, this.quiet) };
+  }
   /** What a message from Vibe adds to the page. */
   private update(seat: string, update: Json): void {
+    this.goesOn(seat, update);
     const key = String(update.messageId ?? update.toolCallId ?? "") || null;
     const doing = update.sessionUpdate === "agent_message_chunk" ? "Writing" : update.sessionUpdate === "agent_thought_chunk" ? "Thinking"
       : update.sessionUpdate === "tool_call" && update.title ? cut(String(update.title), 120) : null;
@@ -182,7 +212,7 @@ export class Agents {
     const child = this.open(vm);
     let err = "";
     child.stderr?.on("data", (data) => (err = `${err}${data}`.slice(-600)));
-    const live: Live = { vm, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, ready: Promise.resolve(),
+    const live: Live = { vm, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, own: null, ready: Promise.resolve(),
       acp: new Acp(child.stdout!, child.stdin!, (update) => {
         if (!live.closed && (!live.opening || update.sessionUpdate === "usage_update")) this.update(seat, update);
       }) };
@@ -190,6 +220,7 @@ export class Agents {
       live.acp.fail(new Error(why));
       if (live.closed) return;
       live.closed = true;
+      clearTimeout(live.own?.timer);
       if (this.live.get(seat) === live) this.live.delete(seat);
       this.set(seat, { state: "off" });
     };
@@ -288,18 +319,20 @@ export class Agents {
         if (!live.closed) this.board.raise(seat, `its last turn failed (${error.message.slice(0, 150)})`, "Open the member in Chat.");
       },
     ).finally(() => {
-      if (live.stopped) return;
-      this.flushText(seat);
-      this.board.closeOutput(seat);
-      if (live.closed) return this.tell(seat);
-      if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member in Chat, and start a new agent or tell it what to do.");
-      this.set(seat, { state: "idle" });
-      if (live.stale) this.close(seat);
-      if (this.queue.get(seat)?.length) {
-        if (live.stale) void this.flush(seat);
-        else this.pump(seat, live);
-      }
+      if (!live.stopped) this.ended(seat, live);
     });
+  }
+  private ended(seat: string, live: Live): void {
+    this.flushText(seat);
+    this.board.closeOutput(seat);
+    if (live.closed) return this.tell(seat);
+    if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member in Chat, and start a new agent or tell it what to do.");
+    this.set(seat, { state: "idle" });
+    if (live.stale) this.close(seat);
+    if (this.queue.get(seat)?.length) {
+      if (live.stale) void this.flush(seat);
+      else this.pump(seat, live);
+    }
   }
   /** What the leader wrote that the agent has not read yet. */
   unread(seat: string): { id: number; text: string }[] {
@@ -384,6 +417,7 @@ export class Agents {
     const live = this.live.get(seat);
     if (!live) return;
     live.closed = live.stopped = true;
+    clearTimeout(live.own?.timer);
     this.live.delete(seat);
     this.flushText(seat);
     live.child.kill();

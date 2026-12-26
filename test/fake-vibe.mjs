@@ -33,6 +33,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       turn = null;
       return say({ id, result: { stopReason: "end_turn" } });
     }
+    if (text === "later") {
+      turn = null;
+      say({ id, result: { stopReason: "end_turn" } });
+      // Like a turn that Vibe finishes by itself.
+      return setTimeout(() => update(s, { sessionUpdate: "agent_message_chunk", messageId: "own", content: { type: "text", text: "went on" } }), 100);
+    }
     if (text === "die") return process.exit(1);
     if (text === "ask") return say({ id: 900, method: "session/request_permission", params: { sessionId: s, options: [{ optionId: "no", kind: "reject_once" }, { optionId: "yes", kind: "allow_once" }] } });
     for (const part of ["mode ", chosen.mode, ", model ", chosen.model, `, ghp_${"a".repeat(30)}`]) update(s, { sessionUpdate: "agent_message_chunk", messageId: `m-${id}-${s}`, content: { type: "text", text: part } });

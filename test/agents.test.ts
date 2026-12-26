@@ -13,7 +13,7 @@ function setup() {
   const { code } = board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" }) as { code: string };
   const { id } = board.saveKey(LEADER, { name: "m", kind: "mistral", sealed: "x" });
   let started = 0;
-  const agents = new Agents(board, () => (started++, spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })));
+  const agents = new Agents(board, () => (started++, spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300);
   const ready = () => {
     board.noteVm("agent-1", "ready");
     board.useKey(LEADER, { scope: "everyone", kind: "mistral", key: id });
@@ -74,6 +74,22 @@ test("messages wait for the turn to end, and a turn can be interrupted", async (
     assert.equal(rows.find((r) => r.kind === "tool")!.status, "stopped");
     assert.ok(rows.some((r) => r.text === "Interrupted."));
     assert.throws(() => agents.interrupt("dev-a"), /not working/);
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("an agent that goes on by itself is busy, and hears the next message after that", async () => {
+  const { agents, ready, until, said, idle } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("later"));
+    await until(() => agents.of("dev-a").doing === "Writing");
+    assert.equal(agents.idleOrBusy("dev-a"), "busy");
+    await agents.send("dev-a", you("hi"));
+    assert.equal(agents.of("dev-a").waiting, 1);
+    await idle();
+    assert.match(said().at(-1)!, /^mode/);
   } finally {
     agents.closeAll();
   }
