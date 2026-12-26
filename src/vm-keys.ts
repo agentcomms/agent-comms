@@ -17,8 +17,8 @@ export function applyKeys({ member, github, mistral, files = {} }: Delivery, hom
   const own = join(home, ".agent-comms");
   if (github) put(join(own, "github"), github);
   else rmSync(join(own, "github"), { force: true });
-  // Commits need a name. A repository or the agent's own settings can still say another one.
-  const user = member ? `[user]\n\tname = ${member}\n\temail = ${member}@agent-comms.invalid\n` : "";
+  // Commits need a name. They can be public, so the address does not name the board. A repository or the agent's own settings can still say another one.
+  const user = member ? `[user]\n\tname = ${member}\n\temail = ${member}@agents.invalid\n` : "";
   // Git reads a public repository without its key, and GitHub limits that more. So it always sends the key.
   // When GitHub says there were too many requests, git waits as long as GitHub asks, or else 20 seconds, and tries again.
   const retry = "[http]\n\tmaxRetries = 4\n\tretryAfter = 20\n\tmaxRetryTime = 120\n";
