@@ -15,12 +15,13 @@ import { wakeRound } from "../src/waker.ts";
 
 function setup() {
   let clock = 1_000_000_000_000;
-  const board = new Board(openDatabase(":memory:"), () => clock);
+  const db = openDatabase(":memory:");
+  const board = new Board(db, () => clock);
   const enter = (name: string, role = "dev"): Actor => {
     const { code } = board.openSeat(LEADER, { name, role });
     return board.login(board.join({ code, thread: `thread:${name}` }).token);
   };
-  return { board, enter, lead: enter("lead", "coordinator"), a: enter("dev-a"), b: enter("dev-b"), pass: (minutes: number) => (clock += minutes * 60_000) };
+  return { db, board, enter, lead: enter("lead", "coordinator"), a: enter("dev-a"), b: enter("dev-b"), pass: (minutes: number) => (clock += minutes * 60_000) };
 }
 const texts = (messages: { text: string }[]) => messages.map((m) => m.text);
 
@@ -1687,14 +1688,62 @@ test("the coordinator asks what a short brief leaves open, before anybody starts
   const goal = board.answer(LEADER, { id, answers: ["From behind the car", "Two minutes"] });
   assert.match(goal.body, /Make a car game\.[^]*Seen from where\? From behind the car\n- How long is a race\? Two minutes/);
   assert.equal(goal.questions!.answered, true);
-  assert.match(texts(board.inbox(lead).messages).join(), /My answers/);
-  board.ask(lead, { id, questions: ["Opponents? | Three"] });
-  board.answer(LEADER, { id, answers: ["Three"] });
+  assert.match(texts(board.inbox(lead).messages).join(), /My answers[^]*Before you plan it, ask what they leave open[^]*--none/);
+  // The first answer was not the suggestion, so the coordinator has to look at it before it plans.
+  assert.match(texts(board.inbox(LEADER).messages).join(), /Before I plan T-1/);
+  assert.throws(plan, /First look at what the leader answered[^]*--question[^]*--none/);
+  assert.throws(() => board.ask(lead, { id, questions: ["how long is a race | One hour"] }), /answered "How long is a race\?" already: "Two minutes"/);
+  board.ask(lead, { id, questions: ["Opponents? | Three", "Does the camera turn? | Yes, slowly"] });
+  assert.equal(board.showTask(1).questions!.round, 2);
+  assert.match(texts(board.inbox(LEADER).messages).join(), /2 more questions about T-1/);
+  assert.throws(plan, /has not answered/);
+  const second = board.answer(LEADER, { id, answers: ["Three", "Never"] });
+  assert.match(second.body, /Seen from where\? From behind the car[^]*follow-up questions:\n- Opponents\? Three\n- Does the camera turn\? Never/);
+  assert.throws(() => board.ask(lead, { id, questions: ["Seen from where? | From above"] }), /already/, "the first round is not forgotten");
+  assert.throws(plan, /First look/);
+  assert.throws(() => board.ask(lead, { id, none: "All clear." }), /how you understood/);
+  const words = "Three opponents, seen from behind the car with a camera that never turns.";
+  assert.equal(board.ask(lead, { id, none: words }).questions!.understood, words);
+  assert.match(JSON.stringify(board.taskLog({ id })), /never turns/);
   plan();
   assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /over/);
   const clear = board.createTask(LEADER, { kind: "goal", title: "Clear", body: "Every detail. ".repeat(20), ask: true });
   board.ask(lead, { id: clear.id, none: "It names all of it." });
   board.createTask(lead, { title: "Part", summary: "s", body: "x", goal: clear.id });
+});
+
+test("suggestions taken over as they stand need no second look, and neither do goals from before that rule", () => {
+  const { board, lead, db } = setup();
+  const goal = () => {
+    const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "Make a game.", ask: true });
+    board.ask(lead, { id, questions: ["Music? | None"] });
+    return id;
+  };
+  const plan = (id: string) => board.createTask(lead, { title: `Part of ${id}`, summary: "s", body: "x", goal: id, anyway: true });
+  const same = goal();
+  board.answer(LEADER, { id: same, answers: ["None"] });
+  assert.match(texts(board.inbox(lead).messages).join(), /so plan it/);
+  plan(same);
+  const old = goal();
+  board.answer(LEADER, { id: old, answers: ["Loud"] });
+  assert.throws(() => plan(old), /First look/);
+  db.prepare("UPDATE tasks SET questions = json_remove(questions, '$.decided', '$.before') WHERE id = ?").run(Number(old.slice(2)));
+  plan(old);
+});
+
+test("after five rounds the coordinator says how it understood the leader, and plans", () => {
+  const { board, lead } = setup();
+  const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "Make a game.", ask: true });
+  // A task of the leader's own does not end the time for questions.
+  board.createTask(LEADER, { title: "Logo", body: "x", goal: id });
+  for (let round = 1; round <= 5; round++) {
+    board.ask(lead, { id, questions: [`Level ${round}? | A forest`] });
+    board.answer(LEADER, { id, answers: ["Something else"] });
+  }
+  assert.throws(() => board.ask(lead, { id, questions: ["Level 6? | A forest"] }), /over[^]*--none/);
+  assert.throws(() => board.createTask(lead, { title: "Track", summary: "s", body: "x", goal: id }), /asked 5 times/);
+  board.ask(lead, { id, none: "Five levels, and none of them is a forest." });
+  board.createTask(lead, { title: "Track", summary: "s", body: "x", goal: id });
 });
 
 test("a new VM gets a name that no other board has", () => {
