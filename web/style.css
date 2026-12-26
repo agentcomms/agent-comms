@@ -354,9 +354,6 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 .ran .failed { width: 18px; height: 18px; border-radius: 50%; background: #c93c37; color: #fff; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
 .ran .spinner { margin-top: 3px; }
 .from-system { max-width: 46rem; }
-.from-system summary { font-weight: inherit; color: inherit; list-style: none; cursor: pointer; }
-.from-system .more { margin-left: 0.5em; text-decoration: underline; }
-.from-system details .more { margin-left: 0; }
 
 /* Team */
 .condition { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: baseline; }
