@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { cleanPath, EVERYONE } from "./files.ts";
 
@@ -7,8 +8,11 @@ type Known = Record<string, { version: number; hash: string }>;
 export type Pulled = { path: string; version: number; base64: string };
 
 const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
-/** Shared files live here, inside the folder the agent works in. Git ignores it. */
-const root = () => join(process.cwd(), ".board");
+/** Shared files live here: in ~/src for an agent that works anywhere in it, so that every project uses the same copy, and otherwise in the folder the agent works in. Git ignores it. */
+const root = () => {
+  const [here, src] = [process.cwd(), join(homedir(), "src")];
+  return join(relative(src, here).startsWith("..") || /^[a-z]:/i.test(relative(src, here)) ? here : src, ".board");
+};
 const listFile = () => join(root(), ".versions.json");
 function known(): Known {
   return existsSync(listFile()) ? JSON.parse(readFileSync(listFile(), "utf8")) : {};

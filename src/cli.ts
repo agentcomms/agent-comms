@@ -19,7 +19,7 @@ const HELP = `Agents:
   search "words"
   post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
   claim T-3
-  clone T-3                 get the repository of this task, in the folder of its project
+  clone T-3                 get the repository of this task, in ~/src/PROJECT
   push T-3                  send the branch you are on to the repository of this task; you may always do that
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
@@ -39,7 +39,7 @@ const HELP = `Agents:
   setup U-1 --done "the name and version, and where it is"     when the board asked you to set something up in your VM; or --failed "why, or your question"
 Shared files:
   files                     list them
-  pull [T-3|PATH]           copy everyone's files and those of your task and its project into .board/, and update what is there
+  pull [T-3|PATH]           copy everyone's files and those of your task and its project into ~/src/.board/, and update what is there
   put FILE [PATH]           share a file; without PATH it goes to your own folder on the board
                             projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task
@@ -304,7 +304,7 @@ async function run(): Promise<unknown> {
       const { result, notice } = await act("read", { id: first });
       const target = result.task?.target;
       if (!target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
-      const place = await clone(target, (await act("me")).result.seat, undefined, result.task.project?.files);
+      const place = await clone(target, (await act("me")).result.seat, undefined, result.task.project?.files?.split("/")[1]);
       const into = target.upstream ?? target;
       const next = target.upstream
         ? "This is a fork. Start your branches from the upstream remote, so they hold its latest work, and push them to origin."

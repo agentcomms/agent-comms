@@ -410,6 +410,11 @@ CREATE TABLE vm_setups (
   PRIMARY KEY (setup_id, vm)
 ) STRICT, WITHOUT ROWID;
 `,
+  `
+-- One conversation for each project, because Vibe keeps a conversation in the folder where it began. JSON: folder in ~/src, or "" for ~/src itself, to session.
+ALTER TABLE seats ADD COLUMN sessions TEXT NOT NULL DEFAULT '{}';
+UPDATE seats SET sessions = json_object('', session_id) WHERE session_id IS NOT NULL;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

@@ -164,6 +164,36 @@ test("a member follows the default of its role until it has a choice of its own"
   }
 });
 
+test("an agent has a conversation for each project, in the folder of its code", async () => {
+  const { board, ready, until } = setup();
+  const folders: string[] = [];
+  const agents = new Agents(board, (_, folder) => (folders.push(folder), spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300);
+  ready();
+  const idle = () => until(() => agents.of("dev-a").state === "idle" && agents.of("dev-a").waiting === 0);
+  const say = async (text: string) => { await agents.send("dev-a", you(text)); await idle(); return board.agentOf("dev-a").session; };
+  const projects = Object.fromEntries(["trains", "golf"].map((name) => [name, (board.saveProject(LEADER, { name, about: "x", target: `https://github.com/me/${name}` }) as { id: string }).id]));
+  const work = (name: string) => board.createTask(LEADER, { summary: "s", title: `${name} ${folders.length}`, body: "x", project: projects[name], assignee: "dev-a" }).id;
+  const end = (id: string) => board.update(LEADER, { id, action: "cancel", note: "x" });
+  try {
+    const home = await say("hi");
+    const first = work("trains");
+    const trains = await say("access?");
+    assert.notEqual(trains, home);
+    assert.equal(await say("hi"), trains, "it stays there");
+    end(first);
+    assert.equal(await say("hi"), trains, "also without a task");
+    const second = work("golf");
+    assert.notEqual(await say("hi"), trains);
+    end(second);
+    work("trains");
+    assert.equal(await say("hi"), trains, "back in the first one, which knows the project");
+    assert.deepEqual(folders, ["", "trains", "golf", "trains"]);
+    assert.equal(board.output({ seat: "dev-a" }).filter((r) => /another project/.test(r.text)).length, 1, "only a new conversation hears where it is");
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("a renamed agent goes on in the same conversation", async () => {
   const { board, agents, ready, until, idle, started } = setup();
   ready();

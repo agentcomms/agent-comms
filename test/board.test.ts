@@ -466,9 +466,12 @@ test("each agent gets its own clone, and keeps its branches in it", async () => 
   assert.match(git("-C", first.folder, "branch", "--remotes"), /upstream\/main/);
   assert.equal((await clone(target, "dev-b", home)).folder, join(home, "src", "game-dev-b"));
   await assert.rejects(clone({ ...target, repo: join(home, "none") }, "dev-a", home), /git failed/);
-  const moved = await clone(target, "dev-a", home, "projects/shop");
-  assert.deepEqual([moved.folder, moved.already_there], [join(home, "src", "projects", "shop", "game"), true]);
+  const moved = await clone(target, "dev-a", home, "shop");
+  assert.deepEqual([moved.folder, moved.already_there], [join(home, "src", "shop"), true]);
   assert.equal(git("-C", moved.folder, "branch", "--show-current"), "wheels", "it moved with all its work");
+  // Its agent may have started in the folder of the project before the code was there.
+  mkdirSync(join(home, "src", "cars"));
+  assert.deepEqual((({ folder, already_there }) => [folder, already_there])(await clone(target, "dev-c", home, "cars")), [join(home, "src", "cars"), false]);
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -1513,15 +1516,15 @@ test("everybody has the text of the project, and hears when it changes", () => {
   const lead = { name: "lead", role: "coordinator" as const };
   board.saveProject(LEADER, { name: "Shop", about: "Goal: sell cars.\n\nRules: be kind." });
   const { "AGENTS.md": main, ...others } = board.guide("dev-a");
-  assert.match(main!, /^# You are dev-a[^]*\n## Overall instructions[^]*\n## Your role[^]*\n## Projects[^]*### Shop\n\nGoal: sell cars\.\n\nRules: be kind\.[^]*projects\/shop\/project\.md[^]*agents\/dev-a\/memory\.md/);
-  assert.match(others["projects/shop/project.md"]!, /^# Shop\n\nGoal: sell cars/);
+  assert.match(main!, /^# You are dev-a[^]*\n## Overall instructions[^]*\n## Your role[^]*\n## Projects[^]*### Shop\n\nGoal: sell cars\.\n\nRules: be kind\.[^]*about\/shop\.md[^]*agents\/dev-a\/memory\.md/);
+  assert.match(others[".board/about/shop.md"]!, /^# Shop\n\nGoal: sell cars/);
   assert.equal(board.briefing("dev-a").role_instructions, undefined, "it has them in front of it already");
   const calm = board.guide("dev-a")["AGENTS.md"];
   board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
   assert.equal(board.guide("dev-a")["AGENTS.md"], calm, "a new text starts the agent again, so it changes only with its instructions");
   board.setDuty(LEADER, { seat: "dev-b", duty: "on" });
   board.saveProject(LEADER, { name: "Big", about: "word ".repeat(2000) });
-  assert.match(board.guide("dev-a")["AGENTS.md"]!, /Read projects\/shop\/project\.md first/);
+  assert.match(board.guide("dev-a")["AGENTS.md"]!, /Read ~\/src\/\.board\/about\/shop\.md first/);
   board.saveProject(LEADER, { id: "P-2", closed: true });
   board.inbox(lead);
   pass(1);

@@ -31,7 +31,7 @@ const db = openDatabase(join(HOME, "board.sqlite"));
 const board = new Board(db);
 board.tellNewRoles();
 board.forgetWakes();
-const agents = new Agents(board, (name) => openVibe(board.vms().find((vm) => vm.name === name)!), (name) => vms.deliver(name), undefined,
+const agents = new Agents(board, (name, folder) => openVibe(board.vms().find((vm) => vm.name === name)!, folder), (name) => vms.deliver(name), undefined,
   async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))));
 const helper = machines(board);
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });

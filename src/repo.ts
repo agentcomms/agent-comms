@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -145,35 +145,43 @@ export async function push(target: Code, folder: string, wanted?: string) {
 }
 
 /**
- * Clones the repository into the folder of its project, ~/src/projects/<project>/<repo>, or to ~/src/<repo> without one. The agent makes its own branches there. Agents that share a home
- * folder each get their own clone, because two agents in one clone would overwrite each other.
+ * Clones the repository into the folder of its project, ~/src/<project>, or to ~/src/<repo> without one. The agent makes its own branches there. A second
+ * repository of the project, and a second agent that shares the home folder, get a folder beside it: two agents in one clone would overwrite each other.
  */
 export async function clone(target: Code, seat: string, home = homedir(), project: string | null = null) {
   const note = await freshFork(target);
   const light = await huge(target.repo);
   const name = target.repo.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).at(-1)!;
-  const base = join(home, "src", ...(project ? project.split("/") : []));
-  for (const folder of [join(base, name), join(base, `${name}-${seat}`)]) {
+  const src = join(home, "src");
+  const base = project ?? name;
+  const folders = [base, ...(project ? [`${base}-${name}`] : []), `${base}-${seat}`].map((one) => join(src, one));
+  // It stood deeper before, or outside the folder of its project.
+  const before = project ? [join(src, "projects", project, name), join(src, "projects", project, `${name}-${seat}`), join(src, name)] : [];
+  const ownerOf = (folder: string) => {
     const mark = join(folder, ".git", "agent-comms.json");
-    // It stood outside the folder of its project before.
-    const before = join(home, "src", folder.slice(base.length + 1));
-    if (project && !existsSync(folder) && existsSync(join(before, ".git", "agent-comms.json"))) {
-      mkdirSync(base, { recursive: true });
-      renameSync(before, folder);
-    }
-    if (existsSync(folder)) {
-      const owner = existsSync(mark) ? (JSON.parse(readFileSync(mark, "utf8")) as { seat: string; repo: string }) : null;
-      if (owner?.seat !== seat || owner.repo !== target.repo) continue;
+    return existsSync(mark) ? (JSON.parse(readFileSync(mark, "utf8")) as { seat: string; repo: string }) : null;
+  };
+  const mine = (folder: string) => ownerOf(folder)?.seat === seat && ownerOf(folder)?.repo === target.repo;
+  const there = folders.find(mine);
+  const old = there ? undefined : before.find(mine);
+  for (const folder of there ? [there] : folders) {
+    // The agent may have started in it already, while it was empty.
+    if (existsSync(folder) && !readdirSync(folder).length && old) rmdirSync(folder);
+    if (old && !existsSync(folder)) renameSync(old, folder);
+    if (existsSync(folder) && readdirSync(folder).length) {
+      if (!mine(folder)) continue;
       await git("-C", folder, "fetch", ...(light ? [...LIGHT, "--no-tags"] : []), "origin");
       await addUpstream(folder, target.upstream, light);
       return { folder, already_there: true, ...(note ? { note } : {}) };
     }
     mkdirSync(dirname(folder), { recursive: true });
     await git("clone", ...(light ? [...LIGHT, "--no-tags", "--no-checkout"] : []), ...(target.branch ? ["--branch", target.branch] : []), "--", target.repo, folder);
-    writeFileSync(mark, JSON.stringify({ seat, repo: target.repo }));
+    writeFileSync(join(folder, ".git", "agent-comms.json"), JSON.stringify({ seat, repo: target.repo }));
+    // Where the look command puts its picture. It is no part of the work.
+    appendFileSync(join(folder, ".git", "info", "exclude"), "/look.png\n");
     const about = light ? await fill(folder) : null;
     await addUpstream(folder, target.upstream, light);
     return { folder, already_there: false, ...(about ? { about } : {}), ...(note ? { note } : {}) };
   }
-  throw new Error(`${join(base, name)} and ${join(base, `${name}-${seat}`)} already hold something else. Clone ${target.repo} yourself, somewhere else.`);
+  throw new Error(`${folders.join(" and ")} already hold something else. Clone ${target.repo} yourself, somewhere else.`);
 }

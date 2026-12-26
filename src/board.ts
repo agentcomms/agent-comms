@@ -648,7 +648,7 @@ export class Board {
       if (known) {
         this.mustDirect(actor, name);
         this.run(
-          `UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, session_id = NULL, cwd = NULL, machine = NULL, last_seen = NULL,
+          `UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, session_id = NULL, sessions = '{}', cwd = NULL, machine = NULL, last_seen = NULL,
              last_wake = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0, alert = NULL WHERE name = ?`,
           hash(code),
           name,
@@ -957,8 +957,27 @@ export class Board {
     const { session } = this.agentOf(name);
     return !!session && this.setting(`turn:${session}`) !== "";
   }
-  setSession(name: string, session: string): void {
-    this.run("UPDATE seats SET session_id = ? WHERE name = ?", session, name);
+  /** Its conversations, by the folder in ~/src where each began. */
+  private sessions(name: string): Record<string, string> {
+    return JSON.parse(this.get<{ sessions: string }>("SELECT sessions FROM seats WHERE name = ?", name)!.sessions);
+  }
+  sessionIn(name: string, folder: string): string | null {
+    return this.sessions(name)[folder] ?? null;
+  }
+  /** The folder of the conversation it is in. */
+  folderNow(name: string): string {
+    const { session } = this.agentOf(name);
+    return Object.entries(this.sessions(name)).find(([, one]) => one === session)?.[0] ?? "";
+  }
+  setSession(name: string, session: string, folder = ""): void {
+    this.run("UPDATE seats SET session_id = ?, sessions = ? WHERE name = ?", session, JSON.stringify({ ...this.sessions(name), [folder]: session }), name);
+  }
+  /** The task that it is at or could start now, and the folder of that project's code in ~/src. A coordinator looks after all projects, so it stays in ~/src. */
+  workplace(name: string): { task: number; folder: string } | undefined {
+    if (this.seat(name).role === "coordinator") return undefined;
+    const task = this.current(name) ?? this.handedIn(name)[0] ?? this.ready(name);
+    const project = task && this.projectOf(task);
+    return project && task && this.target(task) ? { task: task.id, folder: project.folder } : undefined;
   }
   /** Without a value it follows its role again. */
   setChoice(name: string, id: string, value: string): void {
@@ -1493,7 +1512,7 @@ export class Board {
     const seat = this.seat(name);
     const { boss, members } = this.around(seat);
     const open = this.projects().filter((p) => !p.closed);
-    const texts = open.map((p) => ({ ...p, file: `${p.files}/project.md`, text: `# ${p.name}\n\n${p.about.trim() || "The leader has not written yet what this project is about."}\n${p.repo ? `\nRepository: ${p.repo}\n` : ""}${p.upstream ? `Pull requests go to: ${p.upstream}\n` : ""}` }));
+    const texts = open.map((p) => ({ ...p, folder: p.files.split("/")[1]!, file: `.board/about/${p.files.split("/")[1]}.md`, text: `# ${p.name}\n\n${p.about.trim() || "The leader has not written yet what this project is about."}\n${p.repo ? `\nRepository: ${p.repo}\n` : ""}${p.upstream ? `Pull requests go to: ${p.upstream}\n` : ""}` }));
     const all = texts.reduce((sum, p) => sum + p.text.length, 0) <= MAX_GUIDE;
     const down = (text: string) => text.trim().replace(/^#+(?= )/gm, (marks) => "#".repeat(Math.min(marks.length + 2, 6)));
     const main = [
@@ -1507,15 +1526,15 @@ export class Board {
         return tools.length ? [`## Your tools\n\n${tools.map((s) => `### ${s.name}\n\n${down(s.rule)}`).join("\n\n")}`] : [];
       })(),
       `## Your role\n\n${down([this.roleText(name), seat.instructions].filter((part) => part.trim()).join("\n\n"))}`,
-      ...(texts.length ? [`## Projects\n\nThis is what the leader wants. If something is not part of it, do not do it.\n\n${texts.map((p) => `### ${p.name}\n\n${all ? down(p.text.slice(p.text.indexOf("\n"))) : `Read ${p.file} first.`}`).join("\n\n")}`] : []),
-      `## Your files\n\nYou work in ~/src.\n\n${[
-        "- AGENTS.md: this file",
-        ...texts.map((p) => `- ${p.file}: what ${p.name} is about, and its rules`),
-        ...texts.filter((p) => p.repo).map((p) => `- ${p.files}/REPOSITORY: the code. \`board clone T-3\` puts it there`),
-        `- .board/${memoryFile(name)}: your memory. Read it when you start`,
-        `- .board/${historyFolder(name)}: what you did before`,
-        ...texts.map((p) => `- .board/${p.files}: files the team shares about ${p.name}`),
-        "\n`board pull` brings the files in .board up to date. `board help` lists all commands.",
+      ...(texts.length ? [`## Projects\n\nThis is what the leader wants. If something is not part of it, do not do it.\n\n${texts.map((p) => `### ${p.name}\n\n${all ? down(p.text.slice(p.text.indexOf("\n"))) : `Read ~/src/${p.file} first.`}`).join("\n\n")}`] : []),
+      `## Your files\n\n${texts.some((p) => p.repo) ? "Each project has its code in a folder of its own. You start in the one of your task." : "You work in ~/src."}\n\n${[
+        "- ~/src/AGENTS.md: this file",
+        ...texts.map((p) => `- ~/src/${p.file}: what ${p.name} is about, and its rules`),
+        ...texts.filter((p) => p.repo).map((p) => `- ~/src/${p.folder}: the code of ${p.name}. \`board clone T-3\` puts it there`),
+        `- ~/src/.board/${memoryFile(name)}: your memory. Read it when you start`,
+        `- ~/src/.board/${historyFolder(name)}: what you did before`,
+        ...texts.map((p) => `- ~/src/.board/${p.files}: files the team shares about ${p.name}`),
+        "\n`board pull` brings the files in ~/src/.board up to date. `board help` lists all commands.",
       ].join("\n")}`,
     ].join("\n\n");
     return { "AGENTS.md": `${main}\n`, ...Object.fromEntries(texts.map((p) => [p.file, p.text])) };

@@ -18,6 +18,10 @@ export type AgentStatus = {
 };
 type Live = {
   vm: string;
+  /** Where in ~/src it works: the project of its task, or "" for ~/src itself. */
+  folder: string;
+  /** A new conversation, because its work moved to another project. It hears so once. */
+  moved: boolean;
   child: ChildProcess;
   acp: Acp;
   session: string;
@@ -39,7 +43,7 @@ const CUT_IN = "\n\n[agent-comms board] The leader interrupted you to say this. 
 
 const WORK = "/home/agent/src";
 const OFF: AgentStatus = { state: "off", since: 0, waiting: 0, doing: "", options: [], used: 0, size: 0 };
-const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[...]` : text);
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[Shortened here: ${text.length - max} more characters. The agent got all of them.]` : text);
 /** Vibe reports a command's result as JSON. People want what it printed. */
 function printed(text: string): string {
   if (!text.startsWith("{")) return text;
@@ -62,7 +66,7 @@ const words = (content: unknown): string => {
 /** Runs one Vibe agent in each VM, without any other program between it and the board. */
 export class Agents {
   private readonly board: Board;
-  private readonly open: (vm: string) => ChildProcess;
+  private readonly open: (vm: string, folder: string) => ChildProcess;
   private readonly keys: (vm: string) => Promise<void>;
   /** The MCP servers for the agent in a VM. */
   private readonly servers: (vm: string) => Promise<Json[]>;
@@ -77,9 +81,11 @@ export class Agents {
   /** The first messages of agents that wait until their VM is up. */
   private readonly briefs = new Map<string, string>();
   private readonly resumed = new Map<string, number>();
+  /** Tasks that a member took in the middle of a turn elsewhere. It finishes them in that conversation, which knows them. */
+  private readonly stays = new Map<string, number>();
 
   /** `open` starts Vibe in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
-  constructor(board: Board, open: (vm: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => []) {
+  constructor(board: Board, open: (vm: string, folder: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => []) {
     this.servers = servers;
     this.quiet = quiet;
     this.board = board;
@@ -165,7 +171,7 @@ export class Agents {
       case "tool_call_update": {
         const input = update.rawInput === undefined || update.rawInput === null ? "" : typeof update.rawInput === "string" ? update.rawInput : JSON.stringify(update.rawInput);
         const result = words(update.content) || (update.rawOutput ? words(update.rawOutput) || JSON.stringify(update.rawOutput) : "");
-        return this.write(seat, "tool", key, cut(result ? printed(result) : input, 6000), {
+        return this.write(seat, "tool", key, cut(result ? printed(result) : input, 30_000), {
           title: update.title ? cut(String(update.title), 4000) : undefined, status: update.status ? String(update.status) : undefined,
         });
       }
@@ -212,10 +218,12 @@ export class Agents {
     return live;
   }
   private launch(seat: string, vm: string): Live {
-    const child = this.open(vm);
+    // A turn that broke off goes on where it was.
+    const folder = this.board.turnOpen(seat) ? this.board.folderNow(seat) : this.place(seat);
+    const child = this.open(vm, folder);
     let err = "";
     child.stderr?.on("data", (data) => (err = `${err}${data}`.slice(-600)));
-    const live: Live = { vm, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, own: null, ready: Promise.resolve(),
+    const live: Live = { vm, folder, moved: false, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, own: null, ready: Promise.resolve(),
       acp: new Acp(child.stdout!, child.stdin!, (update) => {
         if (!live.closed && (!live.opening || update.sessionUpdate === "usage_update")) this.update(seat, update);
       }) };
@@ -245,21 +253,23 @@ export class Agents {
       protocolVersion: 1, clientInfo: { name: "agent-comms", version: "0.1.0" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     }, 60);
-    const { session } = this.board.agentOf(seat);
+    const session = this.board.sessionIn(seat, live.folder);
+    const cwd = live.folder ? `${WORK}/${live.folder}` : WORK;
     const mcpServers = await this.servers(live.vm);
     let opened: Json | undefined;
     if (session) {
       live.session = session;
-      opened = await acp.request("session/resume", { sessionId: session, cwd: WORK, mcpServers }, 90).catch((error) => {
+      opened = await acp.request("session/resume", { sessionId: session, cwd, mcpServers }, 90).catch((error) => {
         this.write(seat, "note", null, `The earlier conversation could not be opened (${error.message}). A new one starts, from the last save on the board.`);
         return undefined;
       });
     }
     if (!opened) {
-      opened = await acp.request("session/new", { cwd: WORK, mcpServers }, 90);
+      opened = await acp.request("session/new", { cwd, mcpServers }, 90);
       live.session = String(opened.sessionId);
-      this.board.setSession(seat, live.session);
+      live.moved = !!live.folder && !!this.board.agentOf(seat).session;
     }
+    this.board.setSession(seat, live.session, live.folder);
     this.options(seat, opened.configOptions);
     await acp.request("session/set_config_option", { sessionId: live.session, configId: "mode", value: "auto-approve" }, 30);
     await this.fit(seat, live);
@@ -300,14 +310,25 @@ export class Agents {
     });
     this.pump(seat, live);
   }
+  /** The folder that it should work in now. Without a task it stays where it is. */
+  private place(seat: string): string {
+    const work = this.board.workplace(seat);
+    return work && this.stays.get(seat) !== work.task ? work.folder : this.board.folderNow(seat);
+  }
   private pump(seat: string, live: Live): void {
     if (live.closed || this.of(seat).state !== "idle") return;
+    if (this.queue.get(seat)?.length && this.place(seat) !== live.folder) {
+      this.close(seat);
+      return void this.flush(seat);
+    }
     const said = this.queue.get(seat)?.shift();
     if (!said) return;
     this.write(seat, said.kind, null, said.text);
     this.set(seat, { state: "busy" });
     this.board.noteTurn(live.session, true);
     const prompt = [{ type: "text", text: said.text + (said.cutIn ? CUT_IN : "") }];
+    if (live.moved) prompt.push({ type: "text", text: `\n\n[agent-comms board] This is a new conversation, for another project. You are in its folder, ~/src/${live.folder}. Run first: board me - it has your memory, your team and your task. If the folder is empty, board clone puts the code there.` });
+    live.moved = false;
     if (!live.told) prompt.push({ type: "text", text: `\n\n[agent-comms board] For your information, no answer needed: ${this.board.githubNote(seat)}` });
     live.told = true;
     const ask = () => live.acp.request("session/prompt", { sessionId: live.session, prompt });
@@ -332,6 +353,8 @@ export class Agents {
     this.board.closeOutput(seat);
     if (live.closed) return this.tell(seat);
     this.board.noteTurn(live.session, false);
+    const work = this.board.current(seat) && this.board.workplace(seat);
+    if (work && work.folder !== live.folder) this.stays.set(seat, work.task);
     if (!this.board.seat(seat).thread_id) this.board.raise(seat, "it ended its first turn without joining the board", "Open the member in Chat, and start a new agent or tell it what to do.");
     this.set(seat, { state: "idle" });
     if (live.stale) this.close(seat);
@@ -442,7 +465,7 @@ export class Agents {
     if (this.of(seat).state === "starting") throw new BoardError(`${seat} is just starting. Try again in a minute.`);
     this.close(seat);
     apply();
-    for (const map of [this.status, this.queue, this.briefs, this.resumed] as Map<string, unknown>[]) {
+    for (const map of [this.status, this.queue, this.briefs, this.resumed, this.stays] as Map<string, unknown>[]) {
       if (map.has(seat)) map.set(to, map.get(seat));
       map.delete(seat);
     }
