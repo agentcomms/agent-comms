@@ -2090,7 +2090,7 @@ function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
-    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install")]),
+    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), ...(state.setups ? [page("setups", "Setups", { after: state.setups.some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : null })] : [])]),
     group("Access", [page("keys", "Keys")]));
 }
 function crewSide() {
@@ -2200,7 +2200,36 @@ function rolePage(role) {
           await refresh();
         }) })))];
 }
+const SETUP_WORDS = { waits: "Waits", asked: "Working on it", done: "Done", failed: "Needs you" };
+function setupForm(old) {
+  const name = el("input", { required: true, maxLength: 60, value: old?.name ?? "", placeholder: "freeCG" });
+  const area = (value, more) => el("textarea", { value: value ?? "", rows: 4, ...more });
+  const text = area(old?.text, { required: true, rows: 14, placeholder: "Paste the instructions, as you would give them to an agent yourself." });
+  const answers = area(old?.answers, { placeholder: "Use it for all projects. Yes to every download." });
+  const rule = area(old?.rule, { placeholder: "To find code, ask freeCG first." });
+  form(old ? `Change ${old.name}` : "New setup", "Save", async () => {
+    await call("setup_save", { ...(old ? { id: old.id } : {}), name: name.value, text: text.value, answers: answers.value, rule: rule.value });
+    say("Saved. One agent tries it first, as soon as it has nothing to do.");
+  }, label("Name", name), label("What the agent should do", text), label("Your answers", answers, "For what the instructions ask you. If something is missing, the first agent asks you here."),
+  label("What agents must know afterwards", rule, "Goes into the instructions of every agent that has it."));
+}
+function setupsPage() {
+  const seen = (s) => el("section", { className: "panel stack" },
+    el("div", { className: "row spread" }, el("h2", { textContent: s.name }), el("div", { className: "row" },
+      s.vms.some((v) => v.state === "failed") ? el("button", { className: "main", textContent: "Try again", onclick: act(async () => { await call("setup_retry", { id: s.id }); await refresh(); }) }) : null,
+      el("button", { textContent: "Change", onclick: () => setupForm(s) }),
+      el("button", { className: "plain", textContent: "Delete", onclick: act(async () => {
+        if (!confirm(`Delete ${s.name}? New VMs do not get it any more. It stays in the VMs that have it.`)) return;
+        await call("setup_delete", { id: s.id });
+        await refresh();
+      }) }))),
+    el("table", {}, el("tbody", {}, ...s.vms.map((v) => el("tr", {}, el("td", { textContent: v.seat }), el("td", { textContent: SETUP_WORDS[v.state] }), el("td", { className: "muted", textContent: v.note }))))));
+  return [heading("Setups", "What agents install and set up in their VMs themselves", el("button", { className: "main", textContent: "New setup", onclick: () => setupForm() })),
+    el("div", { className: "body stack", "data-scroll": "setup" },
+      ...(state.setups?.length ? state.setups.map(seen) : [empty("No setups yet", "Paste instructions once, such as how to install a tool. Every agent carries them out in its own VM when it has nothing else to do, and so does every new one.")]))];
+}
 function setupMain() {
+  if (team.page === "setups") return setupsPage();
   if (team.page === "keys") return keysPage();
   if (team.page === "you") return [heading("Your profile", "How you look on the board"), el("div", { className: "body stack agent", "data-scroll": "setup" }, el("section", { className: "stack" }, el("h2", { textContent: "Profile picture" }), pictureForm("leader")))];
   const shared = SETUP_FILES[team.page];

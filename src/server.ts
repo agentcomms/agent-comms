@@ -173,6 +173,12 @@ export async function startServer(board: Board, options: ServerOptions) {
     save: (actor, input) => board.save(actor, input),
     pull: (actor, input) => board.pull(actor, input),
     note: (actor, input) => board.note(actor, input),
+    setup(actor, input) {
+      const said = board.reportSetup(actor, input);
+      // An agent finds new tools only when its program starts.
+      if (said.state === "done") agents?.keysChanged(board.seat(actor.name).vm!);
+      return said;
+    },
   };
   const leader: typeof common = {
     ...common,
@@ -181,6 +187,9 @@ export async function startServer(board: Board, options: ServerOptions) {
     role_edit: (actor, input) => board.editRole(actor, input),
     role_delete: (actor, input) => board.deleteRole(actor, input),
     answer: (actor, input) => board.answer(actor, input),
+    setup_save: (actor, input) => board.saveSetup(actor, input),
+    setup_delete: (actor, input) => board.deleteSetup(actor, input),
+    setup_retry: (actor, input) => board.retrySetup(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
     seat_rename(actor, input) {
       const { name, to } = board.newName(actor, input);
@@ -268,6 +277,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       usage: options.usage?.list() ?? [],
       // `fresh` until it was ready for the first time.
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
+      setups: board.setups(),
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
       vm_helper_old: options.machines?.outdated() ?? false,

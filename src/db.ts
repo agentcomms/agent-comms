@@ -336,6 +336,27 @@ ALTER TABLE inbox ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
 -- The model and thinking level of members with this role that have no choice of their own.
 ALTER TABLE roles ADD COLUMN choices TEXT NOT NULL DEFAULT '{}';
 `,
+  `
+-- What every agent sets up in its own VM, in the leader's words. A change of the words makes a new version, and that is done again.
+CREATE TABLE setups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  answers TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE vm_setups (
+  setup_id INTEGER NOT NULL REFERENCES setups (id) ON DELETE CASCADE,
+  vm TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('asked', 'done', 'failed')),
+  note TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY (setup_id, vm)
+) STRICT, WITHOUT ROWID;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
