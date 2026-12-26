@@ -59,7 +59,7 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 async function prepare(machine: Viewer, host: ViewerHost, note: (words: string) => void): Promise<string | null> {
   const vm = { name: "The 3D machine", address: machine.address } as Parameters<typeof inVm>[0];
   const script = (name: string) => readFileSync(join(SCRIPTS, name), "utf8").replaceAll("\r\n", "\n");
-  const progress = (all: string) => note(/^node done$/m.test(all) ? "Installing the browser" : "Installing Node.js");
+  const progress = (all: string) => note(/^node (done|v)/m.test(all) ? "Installing the browser" : "Installing Node.js");
   if (machine.system === "linux") {
     await inVm(vm, `PLAYWRIGHT=${PLAYWRIGHT} bash -s`, script("viewer.sh"), 1800, progress);
     return "exec ~/viewer/start";

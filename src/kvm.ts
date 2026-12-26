@@ -1,12 +1,12 @@
 /** Makes the VMs with KVM on a Linux PC, through libvirt. Its group may do that without root. `Set up VMs.sh` runs this file once. */
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { freemem, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { download } from "./base-disk.ts";
 import { BoardError } from "./error.ts";
-import type { Sizes, VmHost } from "./machines.ts";
+import type { Card, Sizes, VmHost } from "./machines.ts";
 import { KEEP_FREE } from "./vm-design.ts";
 
 const NOTE = "Made by agent-comms";
@@ -61,8 +61,11 @@ ${own.join("\n")}
 }
 
 const mac = (number: number) => `52:54:00:87:00:${number.toString(16).padStart(2, "0")}`;
+/** The virtual graphics card. What it draws goes to this card of the PC, and no window shows it. */
+const graphics = (card: string) => `<graphics type='egl-headless'><gl rendernode='${card}'/></graphics>
+<video><model type='virtio'><acceleration accel3d='yes'/></model></video>`;
 /** The disks have their path here, because AppArmor on Ubuntu refuses those that are named by their pool. Memory that a VM does not use stays with this PC, unless its size is fixed. */
-export function machine(name: string, number: number, sizes: Sizes, uuid = ""): string {
+export function machine(name: string, number: number, sizes: Sizes, uuid = "", card = ""): string {
   return `<domain type='kvm'><name>${name}</name>${uuid && `<uuid>${uuid}</uuid>`}<title>${NOTE}</title>
 <memory unit='GiB'>${sizes.memory}</memory>${sizes.dynamic ? "" : "<memoryBacking><allocation mode='immediate'/></memoryBacking>"}
 <vcpu>${sizes.processors}</vcpu><cputune><shares>512</shares></cputune>
@@ -73,7 +76,7 @@ export function machine(name: string, number: number, sizes: Sizes, uuid = ""): 
 <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='${POOL}/${name}.iso'/><target dev='sda' bus='sata'/><readonly/></disk>
 <interface type='network'><mac address='${mac(number)}'/><source network='${NAME}'/><model type='virtio'/><filterref filter='${NAME}'><parameter name='IP' value='10.87.0.${number}'/></filterref></interface>
 <serial type='pty'/><console type='pty'/><rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
-<memballoon model='virtio' freePageReporting='on'/></devices></domain>`;
+${card && `${graphics(card)}\n`}<memballoon model='virtio' freePageReporting='on'/></devices></domain>`;
 }
 
 /** The CD that tells a new VM who it is. */
@@ -144,6 +147,84 @@ async function remove(name: string): Promise<void> {
   for (const disk of [`${name}.qcow2`, `${name}.iso`]) await virsh("vol-delete", disk, "--pool", NAME).catch(() => {});
 }
 
+const DRI = "/dev/dri";
+const read = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return ""; } };
+const VENDORS: Record<string, string> = { "8086": "Intel", "10de": "NVIDIA", "1002": "AMD", "1af4": "Virtual" };
+/** The name of a card, from what the kernel says about it and the list of all PCI devices, which most PCs have. */
+export function cardName(uevent: string, list: string): string {
+  const driver = /^DRIVER=(.+)$/m.exec(uevent)?.[1] ?? /^MODALIAS=platform:(.+)$/m.exec(uevent)?.[1] ?? "unknown driver";
+  const [, vendor = "", model = ""] = /^PCI_ID=(\w+):(\w+)$/m.exec(uevent.toLowerCase().replace("pci_id", "PCI_ID")) ?? [];
+  if (!vendor) return `Graphics card (${driver})`;
+  const lines = list.split("\n");
+  const from = lines.findIndex((line) => line.startsWith(`${vendor}  `));
+  let to = from + 1;
+  while (/^[\t#]/.test(lines[to] ?? "")) to++;
+  const full = from < 0 ? undefined : lines.slice(from, to).find((line) => line.startsWith(`\t${model}  `))?.slice(7).trim();
+  // "AD102 [GeForce RTX 4090]": people know the part in brackets.
+  return `${VENDORS[vendor] ?? (from < 0 ? "Unknown" : lines[from]!.slice(6).trim())} ${(full && /\[(.+)\]/.exec(full)?.[1]) ?? full ?? "graphics card"} (${driver})`;
+}
+async function cards(): Promise<Card[]> {
+  if (!existsSync(DRI)) return [];
+  const list = read("/usr/share/misc/pci.ids") || read("/usr/share/hwdata/pci.ids");
+  return readdirSync(DRI).filter((node) => /^renderD\d+$/.test(node)).sort()
+    .map((node) => ({ id: join(DRI, node), name: cardName(read(`/sys/class/drm/${node}/device/uevent`), list), memory: null }));
+}
+
+/** What a person can do about a card that QEMU could not open, or the message as it was. `group` owns the card, `user` runs QEMU. */
+export function cardProblem(message: string, card: string, group: string, user: string): string {
+  if (/no drm render node|render node init/.test(message)) return `VMs may not use ${card}. Run this, then restart this PC: sudo usermod -aG ${group} ${user}`;
+  if (/egl-headless|libEGL|virgl|virtio-(vga|gpu)|3d accel|opengl/i.test(message)) {
+    return `QEMU cannot draw in 3D yet. Run this, then try again: ${user === "qemu" ? "sudo dnf install qemu-ui-egl-headless qemu-device-display-virtio-vga-gl mesa-libEGL mesa-dri-drivers" : "sudo apt install qemu-system-modules-opengl libegl1 libgl1-mesa-dri"}`;
+  }
+  return message;
+}
+/**
+ * Starts a tiny VM without a disk on the card, for a moment. Only that shows whether it works: libvirt says that it can
+ * do this also when the packages are missing, and it usually opens the card
+ * for QEMU, so the groups of its user say nothing.
+ */
+async function tryCard(name: string, card: string): Promise<void> {
+  try {
+    await define("create", `<domain type='kvm'><name>${name}</name><memory unit='MiB'>128</memory><os><type arch='x86_64' machine='q35'>hvm</type></os><devices>${graphics(card)}</devices></domain>`);
+  } catch (error) {
+    const named = (file: string, id: number) => read(file).split("\n").map((line) => line.split(":")).find((one) => Number(one[2]) === id && one[0])?.[0];
+    throw new BoardError(cardProblem((error as Error).message, card, named("/etc/group", statSync(card).gid) ?? "render", /^libvirt-qemu:/m.test(read("/etc/passwd")) ? "libvirt-qemu" : "qemu"));
+  }
+  await virsh("destroy", name);
+}
+
+type Order = Parameters<VmHost["add"]>[0];
+async function create({ name, number, sshKey, ...sizes }: Order, card = ""): Promise<{ address: string; hostKey: string }> {
+  if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) throw new BoardError("Wrong name.");
+  if (await there("dominfo", name)) throw new BoardError(`A VM named ${name} already exists.`);
+  if (kvm.room() <= 0) throw new BoardError(`There are already ${MOST} agent VMs.`);
+  enoughMemory(startMemory(sizes));
+  // Several boards can have VMs on this PC, and each knows only its own.
+  for (const other of mine(await virsh("list", "--all", "--title"))) {
+    if ((await virsh("dumpxml", other)).includes(mac(number))) throw new BoardError(`The number ${number} is taken by another VM.`);
+  }
+  if (card) await tryCard(name, card);
+  const folder = mkdtempSync(join(tmpdir(), "seed-"));
+  let made = false;
+  try {
+    const { iso, hostKey } = await seed(folder, name, number, sshKey);
+    await virsh("vol-create-as", NAME, `${name}.qcow2`, `${sizes.disk}G`, "--format", "qcow2", "--backing-vol", BASE, "--backing-vol-format", "qcow2");
+    made = true;
+    await virsh("vol-create-as", NAME, `${name}.iso`, String(statSync(iso).size), "--format", "raw");
+    await virsh("vol-upload", `${name}.iso`, iso, "--pool", NAME);
+    await define("define", machine(name, number, sizes, "", card));
+    await virsh("start", name);
+    return { address: `10.87.0.${number}`, hostKey };
+  } catch (error) {
+    // Take back only what was made above, so it can be tried again.
+    if (await there("dominfo", name)) await remove(name);
+    else if (made) for (const disk of [`${name}.qcow2`, `${name}.iso`]) await virsh("vol-delete", disk, "--pool", NAME).catch(() => {});
+    throw error;
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+
 export const kvm: VmHost = {
   installed: () => process.platform === "linux" && existsSync(join(POOL, BASE)),
   // There is no separate helper here: what makes the VMs came with this board.
@@ -156,35 +237,7 @@ export const kvm: VmHost = {
       return 0;
     }
   },
-  async add({ name, number, sshKey, ...sizes }) {
-    if (!/^[a-z][a-z0-9-]{0,14}$/.test(name)) throw new BoardError("Wrong name.");
-    if (await there("dominfo", name)) throw new BoardError(`A VM named ${name} already exists.`);
-    if (this.room() <= 0) throw new BoardError(`There are already ${MOST} agent VMs.`);
-    enoughMemory(startMemory(sizes));
-    // Several boards can have VMs on this PC, and each knows only its own.
-    for (const other of mine(await virsh("list", "--all", "--title"))) {
-      if ((await virsh("dumpxml", other)).includes(mac(number))) throw new BoardError(`The number ${number} is taken by another VM.`);
-    }
-    const folder = mkdtempSync(join(tmpdir(), "seed-"));
-    let made = false;
-    try {
-      const { iso, hostKey } = await seed(folder, name, number, sshKey);
-      await virsh("vol-create-as", NAME, `${name}.qcow2`, `${sizes.disk}G`, "--format", "qcow2", "--backing-vol", BASE, "--backing-vol-format", "qcow2");
-      made = true;
-      await virsh("vol-create-as", NAME, `${name}.iso`, String(statSync(iso).size), "--format", "raw");
-      await virsh("vol-upload", `${name}.iso`, iso, "--pool", NAME);
-      await define("define", machine(name, number, sizes));
-      await virsh("start", name);
-      return { address: `10.87.0.${number}`, hostKey };
-    } catch (error) {
-      // Take back only what was made above, so it can be tried again.
-      if (await there("dominfo", name)) await remove(name);
-      else if (made) for (const disk of [`${name}.qcow2`, `${name}.iso`]) await virsh("vol-delete", disk, "--pool", NAME).catch(() => {});
-      throw error;
-    } finally {
-      rmSync(folder, { recursive: true });
-    }
-  },
+  add: (order) => create(order),
   async change(name, sizes) {
     await own(name);
     const now = await virsh("dumpxml", name);
@@ -195,7 +248,7 @@ export const kvm: VmHost = {
       const size = Number(/Capacity:\s+(\d+)/.exec(await virsh("vol-info", `${name}.qcow2`, "--pool", NAME, "--bytes"))?.[1]) / GB;
       if (sizes.disk < size) throw new BoardError("A disk cannot get smaller.");
       if (sizes.disk > size) await virsh("vol-resize", `${name}.qcow2`, `${sizes.disk}G`, "--pool", NAME);
-      await define("define", machine(name, number, sizes, await virsh("domuuid", name)));
+      await define("define", machine(name, number, sizes, await virsh("domuuid", name), /<gl rendernode='([^']+)'/.exec(now)?.[1]));
     } finally {
       if (ran) await virsh("start", name);
     }
@@ -215,6 +268,16 @@ export const kvm: VmHost = {
     if (!(await there("dominfo", name))) return;
     await own(name);
     await remove(name);
+  },
+  viewer: {
+    system: "linux",
+    cards,
+    async add({ name, number, sshKey, card }) {
+      const all = await cards();
+      if (!all.length) throw new BoardError("This PC has no graphics card that VMs can share. If it has one, its driver is missing. This shows it: ls /dev/dri");
+      if (!all.some((one) => one.id === card)) throw new BoardError("That graphics card is not there. Choose another one.");
+      return create({ name, number, sshKey, processors: 4, memory: 8, dynamic: true, disk: 60 }, card);
+    },
   },
 };
 
