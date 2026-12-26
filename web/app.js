@@ -544,8 +544,8 @@ function showPeek(link) {
   peek.node = m ? el("div", { className: "peek", "data-glimpse": m.id },
     el("button", { className: "link", textContent: `${you(m.from)}, ${time(m.at)}`, title: "Show it in its chat", onclick: () => { hidePeek(); showMention({ id: m.id })(); } }),
     el("p", { className: "cut-5", textContent: short(m.text, 380) })) : el("div", { className: "peek", "data-task": t.id },
-    el("button", { className: "link", textContent: t.title, title: `Open ${t.id}`, onclick: () => { hidePeek(); showTask(t.id); } }),
-    el("p", { className: "muted", textContent: [t.id, statusName(t), checks(t) ? `made by ${who}, now with ${checks(t).names.map(you).join(" or ")}` : who ? `assigned to ${who}` : "nobody assigned", t.project?.name].filter(Boolean).join(", ") }),
+    el("button", { className: "link", textContent: `${t.id} ${t.title}`, title: `Open ${t.id}`, onclick: () => { hidePeek(); showTask(t.id); } }),
+    el("p", { className: "muted", textContent: [statusName(t), `assignee: ${checks(t)?.names.map(you).join(" or ") ?? who ?? "nobody"}`, checks(t) ? `developer: ${who}` : null, t.project?.name].filter(Boolean).join(", ") }),
     why?.why ? el("p", { className: "cut-3" }, el("strong", { textContent: `${you(why.by)}: ` }), named(why.why)) : null,
     el("p", { className: "cut-3", textContent: short(t.summary || t.body, 400) }));
   // Outside an open dialog nothing can be clicked.
@@ -873,7 +873,7 @@ function tasksMain() {
       : empty(person ? person === "nobody" ? "Every task here is assigned" : `No tasks of ${person} here` : "No tasks here yet", person ? "" : state.seats.length ? "Set a goal, and the coordinator splits it into tasks." : "Add your coordinator in Chat first. Then set a goal, and it splits it into tasks."),
   ];
 }
-/** Who has handed-in work now: the reviewers of the nearest team that has one, or the coordinator. The task stays with whoever made it, because it goes back to them if something is wrong. */
+/** Who has handed-in work now: the reviewers of the nearest team that has one, or the coordinator. The developer stays its owner, because it goes back to them if something is wrong. */
 function checks(t) {
   if (t.kind !== "task" || !["submitted", "approved"].includes(t.status)) return null;
   if (t.status === "approved" && t.reviewer) return { names: [t.reviewer], does: "Merges it" };
@@ -884,12 +884,14 @@ function checks(t) {
   const names = (near.length ? near : reviews).map((s) => s.name);
   return { names: names.length ? names : [state.seats.find((s) => s.role === "coordinator")?.name ?? "leader"], does: t.status === "approved" ? "Merges it" : "Reviews it" };
 }
+/** The name of a task with its number in front, which is how the agents call it. */
+const titled = (t) => [el("span", { className: "number", textContent: t.id }), ` ${t.title}`];
 function card(t) {
   const now = checks(t);
   const who = t.owner ?? t.assignee;
   const ticked = t.steps.filter((s) => s.done).length;
   return el("button", { className: "card", onclick: () => showTask(t.id) },
-    el("span", { textContent: t.title }),
+    el("span", {}, titled(t)),
     t.blocked ? el("span", { className: `tag ${t.blocked.as === "decision" ? "ask" : "bad"}`, textContent: blockName(t) }) : null,
     t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${named(t.blocked.why)}` }) : null,
     t.closed ? el("span", { className: `tag ${t.closed.as === "already_done" ? "good" : "plain"}`, textContent: ENDS[t.closed.as] }) : null,
@@ -897,8 +899,8 @@ function card(t) {
     waitsFor(t).length ? el("span", { className: "tag plain", textContent: "Waiting" }) : null,
     waitsFor(t).length ? el("span", { className: "why", textContent: `For ${waitsFor(t).map((one) => taskOf(one)?.title ?? one).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
-    now ? el("span", { className: "row" }, avatar(now.names[0]), `${now.names.map(you).join(" or ")} ${now.does.toLowerCase()}`) : null,
-    el("span", { className: "row muted" }, who ? avatar(who) : null, `${t.id}, ${now ? "made by " : ""}${who ?? "nobody assigned"}`),
+    el("span", { className: `row${now || who ? "" : " muted"}`, title: "Assignee" }, now || who ? avatar(now?.names[0] ?? who) : null, now ? `${now.names.map(you).join(" or ")} ${now.does.toLowerCase()}` : who ?? "Nobody assigned"),
+    now ? el("span", { className: "muted", textContent: `Developer: ${who}` }) : null,
     t.project && !projectOf(board.filter) && state.projects.length > 1 ? el("span", { className: "muted", textContent: t.project.name }) : null);
 }
 
@@ -1105,7 +1107,7 @@ function untilPick() {
 /** Who has the task and whether they started, and a way to give it to someone else. */
 function assigneePart(t, people, move) {
   const who = t.owner ?? t.assignee;
-  const does = closed(t) ? "Had this task" : !t.owner ? "Has not started yet" : { claimed: "Works on it", blocked: "Started, and stopped for now", submitted: "Handed it in. It comes back here if something is wrong", approved: "Handed it in, and it is approved" }[t.status] ?? "";
+  const does = closed(t) ? "Had this task" : !t.owner ? "Has not started yet" : { claimed: "Works on it", blocked: "Started, and stopped for now", submitted: "Did the work. Gets it back if something is wrong", approved: "Did the work, and it is approved" }[t.status] ?? "";
   const choice = select("t-to", [who ?? "nobody", ...["nobody", ...people].filter((name) => name !== (who ?? "nobody"))], { nobody: "Nobody" }, who ?? "nobody");
   choice.setAttribute("aria-label", "Assign to");
   const give = move("assign", "Assign", true, () => ({ to: choice.value }));
@@ -1117,11 +1119,12 @@ function assigneePart(t, people, move) {
   give.hidden = choice.value === (who ?? "nobody");
   choice.onchange = () => { give.hidden = choice.value === (who ?? "nobody"); };
   const now = checks(t);
-  return el("section", {}, now ? el("h2", { textContent: "Now with" }) : null,
-    ...(now?.names ?? []).map((name) => el("div", { className: "assignee" }, avatar(name), el("div", {}, el("strong", { textContent: you(name) }), el("p", { className: "muted", textContent: now.does })))),
-    el("h2", { textContent: now ? "Made by" : "Assigned to" }),
-    el("div", { className: "assignee" }, who ? avatar(who) : null, el("div", {}, el("strong", { textContent: who ?? "Nobody" }), who ? el("p", { className: "muted", textContent: does }) : null)),
-    ["open", "claimed", "blocked"].includes(t.status) && people.length ? el("div", { className: "row nowrap" }, choice, give) : null);
+  const person = (name, words) => el("div", { className: "assignee" }, name ? avatar(name) : null, el("div", {}, el("strong", { textContent: name ? you(name) : "Nobody" }), words ? el("p", { className: "muted", textContent: words }) : null));
+  return el("section", { className: "people" }, el("h2", { textContent: now || !closed(t) ? "Assignee" : "Developer" }),
+    ...(now ? [...now.names.map((name) => person(name, now.does)), el("h2", { textContent: "Developer" })] : []),
+    person(who, who ? does : ""),
+    ["open", "claimed", "blocked"].includes(t.status) && people.length ? el("div", { className: "row nowrap" }, choice, give) : null,
+    el("h2", { textContent: "Created by" }), person(t.created_by, ""));
 }
 function taskParts(t) {
   const goal = t.kind === "goal";
@@ -1164,8 +1167,8 @@ function taskParts(t) {
   });
   return [
     el("header", { className: "row spread" },
-      el("div", { className: "grow" }, el("h1", { textContent: t.title }),
-        el("p", { className: "muted" }, [t.id, goal ? "goal" : null, statusName(t), `from ${you(t.created_by).toLowerCase()}`].filter(Boolean).join(", "),
+      el("div", { className: "grow" }, el("h1", {}, titled(t)),
+        el("p", { className: "muted" }, [goal ? "goal" : null, statusName(t), goal ? `created by ${you(t.created_by).toLowerCase()}` : null].filter(Boolean).join(", "),
           t.project ? `, project ${t.project.name}` : "",
           t.goal ? [", part of ", el("button", { className: "link", textContent: taskOf(t.goal)?.title ?? t.goal, onclick: () => showTask(t.goal) })] : null)),
       el("div", { className: "row" },
