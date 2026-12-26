@@ -1217,6 +1217,7 @@ const SETUP_FILES = {
 /** Every status a member can have, the most urgent first: its picture and what it means. */
 const STATUSES = {
   "Needs you": ["\u{1F6A8}", "Something is wrong, or it waits for an answer from you. Its page says what."],
+  "Waits for you": ["\u{1F64B}", "Asked you something, and sleeps until you answer. That costs nothing. The questions are on its page."],
   "VM problem": ["\u{1F6E0}\uFE0F", "Its VM does not start or does not answer. The board keeps trying, and you or the coordinator can move it to a new one."],
   "No VM": ["\u{1F4E6}", "Has no VM to run in. Open it to choose one."],
   Working: ["\u{1F9E0}", "Busy right now. The picture follows what it does: \u{1F9E0} thinking, \u{1F527} running a command or changing files, \u270F\uFE0F writing an answer."],
@@ -1248,6 +1249,8 @@ function condition(seat) {
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
   if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
+  const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter(asks) : [];
+  if (asking.length) return say("Waits for you", `Answer the questions about ${asking.map((g) => g.title).join(" and ")}.`);
   if (seat.resting) return say("Sleeping", `Until something opens up: ${named(seat.resting)}`);
   return say("Sleeping", handed ? `Waits for the review of ${handed.id}.` : "Nothing to do. The board wakes it when something comes up.");
 }
@@ -1256,7 +1259,7 @@ const membersWho = (word) => state.seats.filter((seat) => condition(seat).word =
 function overview() {
   return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
     .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", word === "Working"),
-      `${seats.length} ${word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word.toLowerCase()}`));
+      `${seats.length} ${word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase()}`));
 }
 function historyWindow() {
   const node = dialog("",

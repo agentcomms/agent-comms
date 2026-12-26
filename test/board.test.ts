@@ -253,17 +253,21 @@ test("a claimed task is continued, but not without progress for ever", async () 
   assert.equal(board.history("#alerts").length > 0, true);
 });
 
-test("the open chat wakes an agent only when it is new and it has no work", async () => {
+test("only a new question in help wakes an agent, and only when it has no work", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy", "dev-a": "busy" });
   pass(40);
   await wakeRound(board, runs, options);
   assert.deepEqual(runs.sent, []);
-  board.post(a, { to: "general", text: "anyone know SQLite?" });
+  board.post(a, { to: "general", text: "SQLite is nice" });
+  pass(1);
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, [], "talk is no reason");
+  board.post(a, { to: "help", text: "anyone know SQLite?" });
   pass(1);
   await wakeRound(board, runs, options);
   assert.equal(runs.sent.length, 1);
-  assert.match(runs.sent[0]!, /open chat/);
+  assert.match(runs.sent[0]!, /asks for help/);
 });
 
 test("a member without a VM is not woken", async () => {
@@ -878,10 +882,12 @@ test("a deleted agent leaves its work and its words behind", () => {
 
 test("members hear once about a new text of their built-in role", () => {
   const { board } = setup();
-  const count = () => board.waiting("dev-a");
+  const count = () => board.unread("dev-a");
   const before = count();
+  const wakes = board.waiting("dev-a");
   board.tellNewRoles();
   assert.equal(count(), before + 1);
+  assert.equal(board.waiting("dev-a"), wakes, "it hears that when it works again");
   board.tellNewRoles();
   assert.equal(count(), before + 1);
 });
@@ -924,16 +930,16 @@ test("notes go into a history by month, and old ones are to be summed up once a 
   const clear = () => { board.inbox(dev); board.inbox(dev); };
   clear();
   board.askToTidy();
-  assert.equal(board.waiting("dev-a"), 0, "this month is still open");
+  assert.equal(board.unread("dev-a"), 0, "this month is still open");
   pass(65 * 24 * 60);
   board.askToTidy();
   board.askToTidy();
-  assert.equal(board.waiting("dev-a"), 1);
+  assert.equal(board.waiting("dev-a"), 0, "tidying alone is not worth a run");
   assert.match(texts(board.inbox(dev).messages).join(), /Sum up these old months/);
   clear();
   pass(8 * 24 * 60);
   board.askToTidy();
-  assert.equal(board.waiting("dev-a"), 1, "asked again, because it did nothing");
+  assert.equal(board.unread("dev-a"), 1, "asked again, because it did nothing");
   clear();
   board.saveFile(dev, { path, base: 3, base64: Buffer.from(`# Summary of it\n${"z".repeat(2000)}`).toString("base64") });
   pass(8 * 24 * 60);
@@ -1154,10 +1160,10 @@ test("the coordinator is woken when its developers have nothing to do, and less 
   assert.throws(() => report("blocked"), /dev-a and dev-b have nothing to do.*--looked/);
   report("blocked", "The whole shop. It is all built.");
   assert.match(texts(board.inbox(LEADER).messages).join(), /Everything is blocked: Nothing goes on\.\n\nLooked for other work: The whole shop/);
-  pass(55);
-  assert.equal(asked(), null, "it said that there is none");
-  pass(10);
-  assert.match(asked()!, /You reported that there is no more to do now/, "it looks again now and then");
+  for (let day = 0; day < 7; day++) {
+    pass(24 * 60);
+    assert.equal(asked(), null, "it said that there is none, and nothing changed");
+  }
   const add = (title: string) => board.createTask(lead, { title, body: "Do it.", summary: "It helps." });
   for (const title of ["Doors", "Seats", "Lamps"]) add(title);
   pass(1);
@@ -1194,6 +1200,55 @@ test("the coordinator is woken when its developers have nothing to do, and less 
   assert.equal(asked(), null, "nobody is there to work");
 });
 
+test("nobody is woken while the leader has something to answer, and the answer wakes the coordinator", async () => {
+  const { board, lead, a, pass } = housed();
+  const runs = runner();
+  const everybody = () => { for (const { name, role } of board.seats()) for (let i = 0; i < 2; i++) board.inbox({ name, role }); };
+  board.saveProject(LEADER, { name: "Shop", about: "Sell cars." });
+  const { id } = board.createTask(LEADER, { kind: "goal", title: "Shop", body: "Make a shop.", ask: true });
+  board.ask(lead, { id, questions: ["What does it sell? | Cars"] });
+  everybody();
+  for (let hour = 0; hour < 7 * 24; hour++) {
+    pass(60);
+    await wakeRound(board, runs, options);
+  }
+  assert.deepEqual(runs.sent, []);
+  board.answer(LEADER, { id });
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
+  assert.match(runs.sent.join(), /^lead: /);
+  everybody();
+  runs.sent.splice(0);
+  const task = board.createTask(lead, { title: "Part", summary: "s", body: "x", goal: id, assignee: "dev-a" });
+  board.update(a, { id: task.id, action: "claim" });
+  board.update(LEADER, { id: task.id, action: "done" });
+  assert.equal(board.waiting("dev-a"), 1, "it was given the task");
+  everybody();
+  board.update(lead, { id, action: "submit", note: "It sells." });
+  board.report(lead, { as: "complete", note: "It sells." });
+  board.update(LEADER, { id, action: "done" });
+  for (let hour = 0; hour < 7 * 24; hour++) {
+    pass(60);
+    await wakeRound(board, runs, options);
+  }
+  assert.deepEqual(runs.sent, [], "a goal that the leader closed asks nothing of anybody");
+});
+
+test("a coordinator that neither gives work nor reports is asked twice, and then the leader hears of it once", () => {
+  const { board, lead, pass } = housed();
+  board.saveProject(LEADER, { name: "Shop", about: "Sell cars." });
+  let asked = 0;
+  for (let i = 0; i < 500; i++) {
+    board.inbox(lead);
+    board.inbox(lead);
+    pass(6);
+    board.askForWork();
+    asked += board.waiting("lead");
+  }
+  assert.equal(asked, 2);
+  assert.equal(board.history("#alerts").filter((m) => /asked for work/.test(m.text)).length, 1);
+});
+
 test("a long sleep of an agent is ended, and nothing else", async () => {
   const { board } = housed();
   const ended: string[] = [];
@@ -1222,11 +1277,13 @@ test("everybody has the text of the project, and hears when it changes", () => {
   board.askForWork();
   const words = texts(board.inbox(lead).messages).join();
   assert.match(words, /Shop: Goal: sell cars\.\n\nOnly what those texts ask for is work/);
-  const before = board.waiting("dev-a");
+  const [before, wakes, boss] = [board.unread("dev-a"), board.waiting("dev-a"), board.waiting("lead")];
   board.saveProject(LEADER, { id: "P-1", about: "Goal: sell bikes." });
-  assert.equal(board.waiting("dev-a"), before + 1);
+  assert.equal(board.unread("dev-a"), before + 1);
+  assert.equal(board.waiting("dev-a"), wakes, "only the coordinator has to do something with it now");
+  assert.equal(board.waiting("lead"), boss + 1);
   board.saveProject(LEADER, { id: "P-1", about: "Goal: sell bikes." });
-  assert.equal(board.waiting("dev-a"), before + 1, "nothing changed");
+  assert.equal(board.unread("dev-a"), before + 1, "nothing changed");
 });
 
 test("a member without a task is told to wait for one, and not to start on a goal", () => {

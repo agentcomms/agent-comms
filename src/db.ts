@@ -328,6 +328,10 @@ UPDATE roles SET name = 'Reviewer' WHERE builtin = 1 AND kind = 'pr' AND NOT EXI
 -- What the coordinator asks the leader before it plans a goal, with what it would choose itself and the answers. Empty when nobody asks.
 ALTER TABLE tasks ADD COLUMN questions TEXT NOT NULL DEFAULT '';
 `,
+  `
+-- News that asks nothing of the one it goes to. It wakes nobody, and is handed over at the next wake-up.
+ALTER TABLE inbox ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

@@ -40,7 +40,7 @@ function reason(board: Board, seat: Seat, options: WakerOptions): { words: strin
   if (ready) return { words: `T-${ready.id} is assigned to you and can start now. Run: ${run} claim T-${ready.id}`, forWork: true };
   const last = Math.max(seat.last_seen ?? 0, seat.last_wake ?? 0);
   if (options.browseMinutes > 0 && !task && board.now() - last >= options.browseMinutes * MINUTE && board.openChatSince(seat.name, last)) {
-    return { words: `There are new messages in the open chat. Run: ${run} read general, and ${run} read help. Reply only if you can help, then stop.`, forWork: false };
+    return { words: `Somebody asks for help. Run: ${run} read help. Reply only if you can help, then stop.`, forWork: false };
   }
   return null;
 }

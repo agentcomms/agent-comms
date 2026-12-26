@@ -158,8 +158,11 @@ const historyFolder = (name: string) => `agents/${name}/history`;
 /** From here on an agent is asked to tidy its memory, well before a part of it is left out. */
 const TIDY = { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
 const QUIET_MS = 45 * 60_000;
-/** How long too few tasks may be lined up before the coordinator is asked for more: the first time, again while a developer stands still, and after it said that there are none now, with developers standing still or not. Something that opens up wakes it before that. */
-const IDLE = { first: 20_000, again: 5 * 60_000, free: 60 * 60_000, reported: 6 * 60 * 60_000 };
+/** How long too few tasks may be lined up before the coordinator is asked for more, how long after that it is asked again, and how often in all. Each time costs a run, so after that only a change wakes it. */
+const IDLE = { first: 20_000, again: 5 * 60_000, most: 2 };
+
+/** Whether a message asked something of somebody. */
+const LOUD = "NOT EXISTS (SELECT 1 FROM inbox WHERE message_id = messages.id AND quiet = 1)";
 
 function text(value: unknown, field: string, max = 20_000): string {
   if (typeof value !== "string" || value.trim() === "") throw new BoardError(`\`${field}\` is required.`);
@@ -432,10 +435,10 @@ export class Board {
     });
   }
   /** Agents that already joined are told to read their instructions again. */
-  private tellChange(actor: Actor, names: string[]): void {
+  private tellChange(actor: Actor, names: string[], wake: string[] = []): void {
     for (const name of names) {
       if (!this.seat(name).last_seen) continue;
-      this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, `Your instructions or your place in the team changed. ${this.seat(name).vm ? "Read ~/src/AGENTS.md again" : "Run: me"} - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.`, [name]);
+      this.store(BOARD, `dm:${[actor.name, name].sort().join("+")}`, `Your instructions or your place in the team changed. ${this.seat(name).vm ? "Read ~/src/AGENTS.md again" : "Run: me"} - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.`, [name], { quiet: wake.includes(name) ? [] : [name] });
     }
   }
   /** After an update of the board: whoever has a built-in role with a new text is told to read it. */
@@ -1112,8 +1115,8 @@ export class Board {
   }
   /** When something last changed that can make new work possible. */
   private lastChange(): number {
-    return Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks WHERE status <> 'claimed'")!.at ?? 0,
-      this.get<{ at: number | null }>("SELECT max(created_at) at FROM messages WHERE sender = 'leader' OR (sender = 'board' AND place LIKE 'task:%')")!.at ?? 0);
+    return Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks WHERE status <> 'claimed' AND NOT (kind = 'goal' AND status = 'done')")!.at ?? 0,
+      this.get<{ at: number | null }>(`SELECT max(created_at) at FROM messages WHERE (sender = 'leader' OR (sender = 'board' AND place LIKE 'task:%')) AND ${LOUD}`)!.at ?? 0);
   }
   /** The tasks that go on without the coordinator: somebody works on them or checks them, or the board can give them out. */
   private moving(): TaskRow[] {
@@ -1123,17 +1126,17 @@ export class Board {
   /** When a report that the coordinator waits last ran out. While the team works, only the leader or a change to a goal ends it: one finished task is no reason to wake it. */
   private stale(): number {
     if (!this.moving().length) return this.lastChange();
-    return Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks WHERE kind = 'goal'")!.at ?? 0,
-      this.get<{ at: number | null }>("SELECT max(created_at) at FROM messages WHERE sender = 'leader'")!.at ?? 0);
+    return Math.max(this.get<{ at: number | null }>("SELECT max(updated_at) at FROM tasks WHERE kind = 'goal' AND status <> 'done'")!.at ?? 0,
+      this.get<{ at: number | null }>(`SELECT max(created_at) at FROM messages WHERE sender = 'leader' AND ${LOUD}`)!.at ?? 0);
   }
   /** Why a coordinator sleeps long, or null when it does not. It ends as soon as something opens up. */
   resting(name: string): string | null {
     const report = this.get<{ at: number; how: string; note: string; looked: string | null }>("SELECT at, json_extract(detail, '$.as') how, json_extract(detail, '$.note') note, json_extract(detail, '$.looked') looked FROM events WHERE kind = 'work.reported' AND actor = ? ORDER BY seq DESC LIMIT 1", name);
     if (!report || report.at < (report.how === "waiting" ? this.stale() : this.lastChange())) return null;
     // A report from when everybody had work does not hold once somebody has none.
-    return (report.looked || !this.standingStill(name).length) ? report.note : null;
+    return (report.how === "complete" || report.looked || !this.standingStill(name).length) ? report.note : null;
   }
-  /** Wakes the coordinator when fewer tasks are lined up than it has developers. While one of them stands still, it asks until there is work or a report that there is none. */
+  /** Wakes the coordinator when fewer tasks are lined up than it has developers. After its report, or when it does not react, the board waits for something to change instead of asking again. */
   askForWork(): void {
     if (this.onlyAsking()) return;
     if (!this.get("SELECT 1 FROM projects WHERE closed_at IS NULL UNION SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open'")) return;
@@ -1149,10 +1152,18 @@ export class Board {
       const free = this.standingStill(name);
       const changed = this.lastChange();
       const asked = this.get<{ n: number; at: number | null }>("SELECT count(*) n, max(at) at FROM events WHERE kind = 'work.wanted' AND at > ? AND json_extract(detail, '$.seat') = ? AND json_extract(detail, '$.free') >= ?", changed, name, free.length)!;
-      const reported = this.resting(name);
+      if (this.resting(name)) continue;
       // Nobody stands still yet, so once is enough.
-      if (asked.n && !reported && !free.length) continue;
-      if (this.now() - Math.max(changed, asked.at ?? 0) < (reported ? (free.length ? IDLE.free : IDLE.reported) : asked.n ? IDLE.again : IDLE.first)) continue;
+      if (asked.n && !free.length) continue;
+      if (this.now() - Math.max(changed, asked.at ?? 0) < (asked.n ? IDLE.again : IDLE.first)) continue;
+      if (asked.n >= IDLE.most) {
+        const told = this.get("SELECT 1 FROM events WHERE kind = 'work.unanswered' AND at > ? AND json_extract(detail, '$.seat') = ?", changed, name);
+        if (!told) this.change(() => {
+          this.log("board", "work.unanswered", { seat: name });
+          this.store(BOARD, "#alerts", `${name} was asked for work for ${free.join(" and ")}, and neither gave any nor said why. The board does not ask again until something changes. Write to ${name}, or set a goal.`, ["leader"]);
+        });
+        continue;
+      }
       const list = (which: TaskRow[]) => which.map((t) => taskRef(t.id)).join(", ");
       const [over, blocked] = [tasks.filter((t) => t.status === "approved" && !t.branch && !t.commit_id && !t.link), tasks.filter((t) => t.blocked_by === name)];
       this.change(() => {
@@ -1165,8 +1176,7 @@ export class Board {
           over.length ? `${list(over)} is approved and has no code, so finish it with done.` : "",
           blocked.length ? `You blocked ${list(blocked)}. Decide yourself what you can. If somebody else is already doing the same work, let the task wait for theirs instead of asking: unblock it, then need T-3 --link URL --until rejected.` : "",
           free.length ? "Tasks that wait, such as for a merge, are no reason to stop: look for other work in all of the project." : "",
-          reported ? "You reported that there is no more to do now. Look again. If that is still so, end your turn."
-            : 'Is there no more to do now? Then say which: report complete "what was reached", report blocked "what stops everything, and what you need", or report waiting "what must happen before there is new work". Then the board lets you sleep until something opens up.',
+          'Is there no more to do now? Then say which: report complete "what was reached", report blocked "what stops everything, and what you need", or report waiting "what must happen before there is new work". Then the board lets you sleep until something opens up.',
         ].filter(Boolean).join("\n\n"), [name]);
       });
     }
@@ -1193,7 +1203,7 @@ export class Board {
       ];
       this.change(() => {
         this.log("board", "memory.tidy", { seat: name });
-        this.store(BOARD, `dm:${["leader", name].sort().join("+")}`, `Time to tidy your memory. ${jobs.join(" ")} Get the files with: pull agents/${name} - and put them back when you are done. The board keeps the old versions.`, [name]);
+        this.store(BOARD, `dm:${["leader", name].sort().join("+")}`, `Time to tidy your memory. ${jobs.join(" ")} Get the files with: pull agents/${name} - and put them back when you are done. The board keeps the old versions.`, [name], { quiet: [name] });
       });
     }
   }
@@ -1264,7 +1274,7 @@ export class Board {
     place: string,
     body: string,
     to: Iterable<string>,
-    extra: { reply_to?: number | null; urgent?: boolean; key?: string | null } = {},
+    extra: { reply_to?: number | null; urgent?: boolean; key?: string | null; quiet?: (string | null)[] } = {},
   ): { id: string; told: string[] } {
     const known = new Set([...this.seats().map((s) => s.name), "leader"]);
     const told = new Set(to);
@@ -1286,7 +1296,7 @@ export class Board {
       extra.key ?? null,
       this.now(),
     )!;
-    for (const name of told) this.run("INSERT INTO inbox (message_id, recipient) VALUES (?, ?)", id, name);
+    for (const name of told) this.run("INSERT INTO inbox (message_id, recipient, quiet) VALUES (?, ?, ?)", id, name, extra.quiet?.includes(name) ? 1 : 0);
     this.log(actor.name, "message", { id: messageRef(id), place, told: [...told] });
     return { id: messageRef(id), told: [...told] };
   }
@@ -1360,9 +1370,9 @@ export class Board {
   unread(name: string): number {
     return this.get<{ n: number }>("SELECT count(*) n FROM inbox WHERE recipient = ? AND read_at IS NULL", name)!.n;
   }
-  /** Unread items the current agent has not been handed yet. Only these are worth waking it for. */
+  /** Items that ask something of the agent and that it has not been handed yet. Only these are worth waking it for. */
   waiting(name: string): number {
-    return this.get<{ n: number }>("SELECT count(*) n FROM inbox WHERE recipient = ? AND delivered_at IS NULL", name)!.n;
+    return this.get<{ n: number }>("SELECT count(*) n FROM inbox WHERE recipient = ? AND delivered_at IS NULL AND quiet = 0", name)!.n;
   }
 
   /** Counts the items handed over last time as read, and hands over the next ones. */
@@ -1383,7 +1393,7 @@ export class Board {
     return this.change(() => {
       const messages = this.take(actor.name);
       if (messages.length) this.log(actor.name, "inbox", { ids: messages.map((m) => m.id) });
-      return { messages, more: this.waiting(actor.name) };
+      return { messages, more: this.get<{ n: number }>("SELECT count(*) n FROM inbox WHERE recipient = ? AND delivered_at IS NULL", actor.name)!.n };
     });
   }
 
@@ -1575,8 +1585,8 @@ export class Board {
       this.run(`UPDATE projects SET ${Object.keys(next).map((key) => `${key} = ?`).join(", ")} WHERE id = ?`, ...Object.values(next), id);
       if (next.about !== undefined && next.about !== (old?.about ?? "")) {
         this.run("INSERT INTO project_texts SELECT ?1, coalesce(max(version), 0) + 1, ?2, ?3, ?4 FROM project_texts WHERE project_id = ?1", id, next.about, actor.name, this.now());
-        // Everybody reads it with: me. Nobody would look again by itself.
-        if (old) this.tellChange(actor, this.seats().map((s) => s.name).filter((n) => n !== actor.name));
+        // It can mean new work, and that is for the coordinator to see. The others hear it when they work again.
+        if (old) this.tellChange(actor, this.seats().map((s) => s.name).filter((n) => n !== actor.name), this.top());
       }
       this.log(actor.name, old ? "project.changed" : "project.created", { project: `P-${id}`, name });
       return this.showProject(this.project(`P-${id}`));
@@ -2077,8 +2087,9 @@ export class Board {
     const keys = Object.keys(fields);
     this.run(`UPDATE tasks SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`, ...Object.values(fields), id);
   }
-  private tell(actor: Actor, id: number, words: string, to: (string | null)[]): void {
-    this.store(actor, `task:${id}`, words, to.filter((n) => n !== null));
+  /** `quiet` names those for whom it is only news, so it does not wake them. */
+  private tell(actor: Actor, id: number, words: string, to: (string | null)[], quiet: (string | null)[] = []): void {
+    this.store(actor, `task:${id}`, words, to.filter((n) => n !== null), { quiet });
   }
 
   private mayGive(actor: Actor, who: string): Seat {
@@ -2211,7 +2222,7 @@ export class Board {
           if (!task.blocked_by) throw new BoardError(`${name} is not blocked.`);
           if (task.blocked_by !== actor.name) this.mustLeadTask(actor, task);
           this.set(id, task.status === "blocked" ? "claimed" : task.status, { ...FREE, claimed_at: this.now(), quiet_alert: 0 });
-          this.tell(actor, id, `${name} can go on. ${note ?? ""}`, [task.owner ?? task.assignee, ...coordinators()]);
+          this.tell(actor, id, `${name} can go on. ${note ?? ""}`, [task.owner ?? task.assignee, ...coordinators()], task.owner ?? task.assignee ? coordinators() : []);
           break;
         case "submit": {
           if (task.blocked_by && task.blocked_by !== actor.name) throw new BoardError(`${task.blocked_by} blocked ${name}: ${task.blocked_why}. Ask them to unblock it first.`);
@@ -2260,7 +2271,7 @@ export class Board {
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
           const authors = code ? this.prFor(task.owner) : [];
           const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL.${this.target(task)?.upstream ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
-          this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())]);
+          this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())], good && !authors.includes(task.owner ?? "") ? [task.owner] : []);
           // Only for those who do it. Others would look into it as well.
           if (pr) this.tell(BOARD, id, pr, authors);
           break;
@@ -2273,7 +2284,7 @@ export class Board {
           const link = webLink(text(input.link, "link"));
           this.set(id, "approved", { link, link_standing: "", ...(passed ? { reviewer: actor.name } : {}) });
           // When the reviewer merges it next, that is the news.
-          this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, actor.role === "pr" && !this.target(task)?.upstream ? [] : [task.owner, ...coordinators()]);
+          this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, actor.role === "pr" && !this.target(task)?.upstream ? [] : [task.owner, ...coordinators()], [task.owner, ...coordinators()]);
           break;
         }
         case "done": {
@@ -2293,7 +2304,7 @@ export class Board {
           }
           this.set(id, "done", { link: webLink(input.link) ?? task.link, ...(passed ? { reviewer: actor.name } : {}), ...FREE });
           // The coordinator need not wake for each one while others go on. It hears of the last.
-          this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...(actor.role === "pr" && this.moving().length ? [] : coordinators())]);
+          this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...(actor.role === "pr" && this.moving().length ? [] : coordinators())], [task.owner]);
           break;
         }
         case "reclaim":
@@ -2353,7 +2364,7 @@ export class Board {
         if (actor.role !== "leader") throw new BoardError(`Only the leader closes a goal. Tell them it is ready: submit ${name} --note "..."`);
         finished();
         this.set(goal.id, action === "done" ? "done" : "cancelled");
-        return this.tell(actor, goal.id, `The goal ${name} is ${action === "done" ? "done" : "cancelled"}. ${note ?? ""}`, []);
+        return this.tell(actor, goal.id, `The goal ${name} is ${action === "done" ? "done" : "cancelled"}. ${note ?? ""}`, [], action === "done" && !note ? this.top() : []);
       case "reject":
         this.leader(actor);
         if (goal.status !== "submitted") throw new BoardError(`${name} is ${goal.status}, not submitted.`);
@@ -2596,9 +2607,10 @@ export class Board {
     this.run("UPDATE seats SET next_check = ? WHERE name = ?", at, name);
   }
   /** Messages in open channels, by others, since a time. */
+  /** Only #help: whoever wants a certain member in #general names it, and that wakes it. */
   openChatSince(name: string, since: number): number {
     return this.get<{ n: number }>(
-      "SELECT count(*) n FROM messages WHERE place IN ('#general', '#help') AND sender <> ? AND created_at > ?",
+      "SELECT count(*) n FROM messages WHERE place = '#help' AND sender <> ? AND created_at > ?",
       name,
       since,
     )!.n;
