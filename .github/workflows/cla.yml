@@ -1,8 +1,10 @@
 name: CLA
 # Runs with write access, also for forks. So it must never check out or run anything of the pull request.
+# GitHub blocks pull_request_target in public repositories, so it follows the tests, which start with every pull request.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [Test]
+    types: [requested]
   issue_comment:
     types: [created]
 permissions:
@@ -14,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cla:
-    if: github.event_name == 'pull_request_target' || (github.event.issue.pull_request && contains(github.event.comment.body, 'I have read the CLA and I sign it'))
+    if: github.event.workflow_run.event == 'pull_request' || (github.event.issue.pull_request && contains(github.event.comment.body, 'I have read the CLA and I sign it'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -23,7 +25,10 @@ jobs:
           script: |
             const [branch, path, words, mark] = ['cla-signatures', 'signatures.json', 'I have read the CLA and I sign it', '<!-- cla -->'];
             const { owner, repo } = context.repo;
-            const number = context.issue.number;
+            const head = context.payload.workflow_run?.head_sha;
+            // GitHub does not say which pull request it was when it comes from a fork.
+            const number = head ? (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 })).find((p) => p.head.sha === head)?.number : context.issue.number;
+            if (!number) return;
             const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
             const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
             // Whoever wrote a commit signs, and whoever opened the pull request. The owner's own work and bots need nothing.
