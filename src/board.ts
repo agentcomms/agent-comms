@@ -171,6 +171,8 @@ const QUIET_MS = 45 * 60_000;
 /** An agent whose last step is this recent is at work. */
 const WORKING_MS = 10 * 60_000;
 /** How long too few tasks may be lined up before the coordinator is asked for more, how long after that it is asked again, and how often in all. Each time costs a run, so after that only a change wakes it. */
+/** What can be made before the code is there. */
+const CUT_OFF = "cut off from them what needs no code of others, and make it tasks now: each 3D model, picture, texture, sound, text or level is a file of its own, and somebody can make the real one today, not a draft of it.";
 const IDLE = { first: 20_000, again: 5 * 60_000, most: 2 };
 
 const ODD = "\n\nOdd, or not tried: ";
@@ -1244,7 +1246,7 @@ export class Board {
       const heard = this.get("SELECT 1 FROM events WHERE kind = 'work.none' AND at >= ? AND actor = ? AND json_extract(detail, '$.free') >= ?", this.lastChange(), actor.name, free.length);
       if (free.length && !(looked && heard)) {
         this.log(actor.name, "work.none", { free: free.length });
-        throw new BoardError(`${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do. That some tasks wait does not stop other work.${later.length ? ` ${list(later)} cannot start yet, so cut off from them what needs no code of others, and make it a task now: pictures, 3D models, textures, sounds, texts, levels, each in its own files.` : ""} Read the project again, look for new work in all of it, and create those tasks. Only if you find none that can start now: report ${input.as} "..." --looked "where you looked, what you found, and why none of it can start".`);
+        throw new BoardError(`${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do. That some tasks wait does not stop other work.${later.length ? ` ${list(later)} cannot start yet, so ${CUT_OFF}` : ""} Read the project again, look for new work in all of it, and create those tasks. Only if you find none that can start now: report ${input.as} "..." --looked "where you looked, what you found, and why none of it can start".`);
       }
     }
     return this.change(() => {
@@ -1358,6 +1360,9 @@ export class Board {
         continue;
       }
       const list = (which: TaskRow[]) => which.map((t) => taskRef(t.id)).join(", ");
+      const later = tasks.filter((t) => t.status === "open" && this.obstacles(t).length);
+      // One of the reviewers stays one.
+      const resting = !later.length ? [] : seats.filter((s) => s.role === "pr" && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.toReview(s.name).length).map((s) => s.name).slice(1);
       const [over, blocked] = [tasks.filter((t) => t.status === "approved" && !t.branch && !t.commit_id && !t.link), tasks.filter((t) => t.blocked_by === name)];
       this.change(() => {
         this.log("board", "work.wanted", { seat: name, free: free.length });
@@ -1368,7 +1373,8 @@ export class Board {
           `Line up at least ${team.length} tasks that bring the goal or project closer and can start now. Leave out --to: the board gives each one to the next developer who is free. Only new work counts. Reviewing what others made, or what is already checked, does not.`,
           over.length ? `${list(over)} is approved and has no code, so finish it with done.` : "",
           blocked.length ? `You blocked ${list(blocked)}. Decide yourself what you can. If somebody else is already doing the same work, let the task wait for theirs instead of asking: unblock it, then need T-3 --link URL --until rejected.` : "",
-          free.length ? "Tasks that wait, such as for a merge, are no reason to stop: look for other work in all of the project." : "",
+          free.length ? `Tasks that wait, such as for a merge, are no reason to stop: ${later.length ? `${list(later)} cannot start yet, so ${CUT_OFF}` : "look for other work in all of the project."}` : "",
+          resting.length ? `${resting.join(" and ")} ${resting.length > 1 ? "have" : "has"} nothing to review, and one reviewer is enough until more is handed in. Make a developer of ${resting.length > 1 ? "each" : "it"} meanwhile: seat ${resting[0]} --role dev.` : "",
           'Is there no more to do now? Then say which: report complete "what was reached", report blocked "what stops everything, and what you need", or report waiting "what must happen before there is new work". Then the board lets you sleep until something opens up.',
         ].filter(Boolean).join("\n\n"), [name]);
       });
