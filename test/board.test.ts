@@ -291,12 +291,15 @@ test("a reviewer is woken for what was handed in, also after it read the message
   assert.equal(runs.sent.length, 1);
 });
 
-test("a developer with nothing to do takes a review over when the reviewer has more than one", async () => {
+test("only reviewers review: they share the queue, and the coordinator hears when it stays too long", () => {
   const { board, lead, a, b, pass } = housed();
-  board.openSeat(LEADER, { name: "rev", role: "pr" });
-  board.addVm(LEADER, { name: "agent-9", address: "10.87.0.19" });
-  board.join({ code: (board.setVm(LEADER, { seat: "rev", vm: "agent-9" }) as { code: string }).code, thread: "vibe" }, "agent-9");
-  board.noteVm("agent-9", "ready");
+  const house = (name: string, vm: string, address: string) => {
+    board.openSeat(LEADER, { name, role: "pr", reports_to: "lead" });
+    board.addVm(LEADER, { name: vm, address });
+    board.join({ code: (board.setVm(LEADER, { seat: name, vm }) as { code: string }).code, thread: "vibe" }, vm);
+    board.noteVm(vm, "ready");
+  };
+  house("rev", "agent-9", "10.87.0.19");
   const rev: Actor = { name: "rev", role: "pr" };
   const handIn = (who: Actor, title: string) => {
     const { id } = board.createTask(lead, { summary: "s", title, body: "x", assignee: who.name, allow_overlap: true });
@@ -307,38 +310,33 @@ test("a developer with nothing to do takes a review over when the reviewer has m
     return id;
   };
   const first = handIn(a, "One");
-  board.shareReviews();
-  assert.deepEqual([board.toReview("rev"), board.toReview("dev-b")], [[first], []], "one task is no queue");
   const second = handIn(a, "Two");
   board.addOutput("rev", { kind: "tool", key: "k", title: `bash: git checkout b-${second}`, text: "" });
-  board.inbox(b);
+  board.inbox(lead);
   board.shareReviews();
-  assert.deepEqual([board.toReview("rev"), board.toReview("dev-b"), board.toReview("dev-a")], [[second], [first], []], "the reviewer keeps the one it is at");
-  assert.match(board.inbox(b).messages[0]!.text, /you review T-1 by dev-a[^]*pr T-1 --link/);
+  assert.deepEqual([board.toReview("rev"), board.toReview("dev-b")], [[first, second], []], "a developer gets no review");
+  assert.match(board.inbox(lead).messages.map((m) => m.text).join("\n"), /T-1 waits for rev, who is busy with T-2[^]*seat dev-[ab] --role reviewer/);
+  board.shareReviews();
+  assert.equal(board.inbox(lead).messages.length, 0, "it says so once");
+  assert.throws(() => board.update(b, { id: first, action: "pr", link: "https://github.com/a/b/pull/1", note: "used it" }), /reviewer, the coordinator/);
+  board.placeSeat(lead, { name: "dev-b", role: "pr" });
+  const second2: Actor = { name: "dev-b", role: "pr" };
+  board.inbox(second2);
+  board.shareReviews();
+  assert.deepEqual([board.toReview("rev"), board.toReview("dev-b")], [[second], [first]], "the reviewer keeps the one it is at");
+  assert.match(board.inbox(second2).messages[0]!.text, /you review T-1 by dev-a[^]*pr T-1 --link/);
   assert.throws(() => board.update(rev, { id: first, action: "reject", note: "no" }), /dev-b reviews T-1/);
-  assert.throws(() => board.update(b, { id: second, action: "pr", link: "https://github.com/a/b/pull/1", note: "used it" }), /reviewer, the coordinator/);
-  board.update(b, { id: first, action: "pr", link: "https://github.com/a/b/pull/1", note: "used it" });
-  assert.equal(board.update(b, { id: first, action: "done" }).status, "done");
-  const third = handIn(b, "Three");
+  board.update(second2, { id: first, action: "reject", note: "no" });
+  board.save(a, { id: first, done: "all", next: "hand in" });
+  board.update(a, { id: first, action: "submit", note: "ran it" });
+  assert.deepEqual(board.toReview("dev-b"), [first], "who sent it back checks it again");
+  board.placeSeat(lead, { name: "dev-b", role: "dev" });
   board.shareReviews();
-  assert.deepEqual(board.toReview("dev-a"), [third], "nobody reviews their own work");
-  board.update(rev, { id: second, action: "reject", note: "no" });
-  board.shareReviews();
-  assert.deepEqual([board.toReview("rev"), board.toReview("dev-a")], [[third], []], "its own work came back, and the reviewer is free");
-  board.save(a, { id: second, done: "all", next: "hand in" });
-  board.update(a, { id: second, action: "submit", note: "ran it" });
-  pass(1);
-  board.shareReviews();
-  assert.equal(board.toReview("rev").length, 1);
-  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
-  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
-  board.shareReviews();
-  assert.equal(board.toReview("rev").length, 2);
+  assert.deepEqual(board.toReview("rev").sort(), [first, second], "a developer again, so its review goes back");
 });
 
 test("a coordinator makes a developer of its team a reviewer, and back", () => {
   const { board, lead, a, b } = housed();
-  assert.match(board.guide("dev-a")["REVIEWER.md"]!, /only for a task that the board gave you[^]*You are dev-a, the reviewer/);
   const { id } = board.createTask(lead, { summary: "s", title: "One", body: "x", assignee: "dev-a" });
   const wait = board.createTask(lead, { summary: "s", title: "Two", body: "x", assignee: "dev-b" });
   board.update(a, { id, action: "claim" });
@@ -347,7 +345,6 @@ test("a coordinator makes a developer of its team a reviewer, and back", () => {
   assert.throws(() => board.placeSeat(a, { name: "dev-b", role: "pr" }));
   assert.equal(board.placeSeat(lead, { name: "dev-b", role: "pr" }).role, "pr");
   assert.equal(board.tasks().find((t) => t.id === wait.id)!.assignee, null);
-  assert.equal(board.guide("dev-b")["REVIEWER.md"], undefined);
   assert.match(board.guide("dev-b")["AGENTS.md"]!, /You are dev-b, the reviewer/);
   board.save(a, { id, done: "all", next: "hand in" });
   board.update(a, { id, action: "submit", note: "ran it" });

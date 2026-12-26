@@ -1291,7 +1291,7 @@ function taskParts(t) {
             ...(t.target?.upstream ? [el("dt", { textContent: "Pull requests go to" }), el("dd", { textContent: targetText(t.target.upstream) })] : []),
             ...(goal ? [] : [el("dt", { textContent: "Work branch" }), el("dd", {}, t.branch ? branchLink(t) : "None yet", t.commit ? el("div", { className: "muted", textContent: `Commit ${t.commit}` }) : null, changesLink(t))]),
             ...(goal ? [] : [el("dt", { textContent: "Pull request" }), el("dd", {}, t.link ? web(t.link, t.link.replace(/^https?:\/\/(github\.com\/)?/, "")) : "None yet")]),
-            ...(t.reviewer ? [el("dt", { textContent: "Approved by" }), el("dd", { textContent: you(t.reviewer) })] : []))),
+            ...(t.reviewer && !["open", "claimed"].includes(t.status) ? [el("dt", { textContent: t.status === "submitted" ? "Reviewer" : "Approved by" }), el("dd", { textContent: you(t.reviewer) })] : []))),
         part("Files",
           ...t.attached.map((path) => el("div", { className: "row spread nowrap" }, el("button", { className: "link cut", textContent: path, onclick: (event) => { openTask.node.close(); openFile(state.files.find((f) => f.path === path || f.path.startsWith(`${path}/`))?.path ?? null)(event); } }),
             isClosed ? null : el("button", { className: "tool", "aria-label": `Remove ${path}`, title: "Remove from this task", onclick: change("attach", { id: t.id, path, remove: true }) }, icon("close")))),
@@ -1807,7 +1807,8 @@ function outputRow(row, seat = null, atIt = false) {
     if (!atIt) return el("details", { id: `o-${row.id}`, className: "thinking", ontoggle: () => { if (!inside.firstChild) inside.append(...row.steps.map((step) => stepRow(step, `o-${row.id}-${step.id}`))); } }, summary, inside);
     const early = row.steps.slice(0, -STEPS);
     inside.append(...[early.length ? el("details", { id: `o-${row.id}-early` }, el("summary", {}, `${early.length} earlier step${early.length === 1 ? "" : "s"}`), el("div", { className: "steps-in" }, ...steps(early))) : null, ...steps(row.steps.slice(-STEPS))].filter(Boolean));
-    return el("details", { id: `o-${row.id}`, className: "thinking", open: !live.folded }, summary, inside);
+    // Its own id, so that the page does not keep it open when the agent is done.
+    return el("details", { id: `o-${row.id}-live`, className: "thinking", open: !live.folded }, summary, inside);
   }
   if (row.kind === "compacted") return el("details", { id: `o-${row.id}`, className: "thinking" },
     el("summary", {}, mark(STATUSES.Compacting[0]), el("span", { className: "at-work", textContent: row.worked ? "Compacted" : "Could not compact" })),
@@ -2387,6 +2388,7 @@ const HAPPENED = {
   "channel.changed": (d) => `changed the settings of ${d.channel}`,
   "agent.revived": (d) => `restarted ${d.seat}, because it did not react`,
   "review.shared": (d) => `gave the review of ${d.id} to ${d.to}`,
+  "review.queue": (d) => `told ${d.to} that ${d.waiting.join(", ")} ${d.waiting.length > 1 ? "wait" : "waits"} for ${d.seat}`,
   "review.returned": (d) => `gave the review of ${d.id} back to ${d.to}`,
   "instructions.changed": (d) => `changed the instructions of ${d.page === "theme" ? "the project" : d.page}`,
   "vm.added": (d) => `added the VM ${vmTitle(d.vm)}`,
