@@ -1,0 +1,74 @@
+name: CLA
+# Runs with write access, also for forks. So it must never check out or run anything of the pull request.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+permissions:
+  contents: write
+  pull-requests: write
+  statuses: write
+concurrency:
+  group: cla
+  cancel-in-progress: false
+jobs:
+  cla:
+    if: github.event_name == 'pull_request_target' || (github.event.issue.pull_request && contains(github.event.comment.body, 'I have read the CLA and I sign it'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const [branch, path, words, mark] = ['cla-signatures', 'signatures.json', 'I have read the CLA and I sign it', '<!-- cla -->'];
+            const { owner, repo } = context.repo;
+            const number = context.issue.number;
+            const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: number, per_page: 100 });
+            // Whoever wrote a commit signs, and whoever opened the pull request. The owner's own work and bots need nothing.
+            const people = new Map([[pull.user.id, pull.user]]);
+            const unknown = new Set();
+            for (const { author, commit } of commits) author ? people.set(author.id, author) : unknown.add(commit.author.name);
+            const trusted = 'NotoriousPyro';
+            const needed = [...people.values()].filter((u) => u.type !== 'Bot' && u.login !== trusted);
+
+            const load = async () => {
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path, ref: branch });
+                return { sha: data.sha, list: JSON.parse(Buffer.from(data.content, 'base64').toString('utf8')) };
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                return { sha: undefined, list: [] };
+              }
+            };
+            const { sha, list } = await load();
+            const signer = context.payload.comment?.user;
+            const said = context.payload.comment?.body.replace(/^[\s>]+|[\s.]+$/g, '') === words;
+            if (said && !list.some((s) => s.id === signer.id)) {
+              if (!sha) {
+                // The branch has a history of its own, with only the signatures.
+                const { data: blob } = await github.rest.git.createBlob({ owner, repo, content: '[]\n', encoding: 'utf-8' });
+                const { data: tree } = await github.rest.git.createTree({ owner, repo, tree: [{ path, mode: '100644', type: 'blob', sha: blob.sha }] });
+                const { data: first } = await github.rest.git.createCommit({ owner, repo, message: 'Start the list of signatures', tree: tree.sha, parents: [] });
+                await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${branch}`, sha: first.sha });
+              }
+              const now = await load();
+              now.list.push({ id: signer.id, login: signer.login, version: 1, signed_at: context.payload.comment.created_at, comment: context.payload.comment.html_url });
+              await github.rest.repos.createOrUpdateFileContents({ owner, repo, path, branch, sha: now.sha, message: `${signer.login} signed the CLA`, content: Buffer.from(JSON.stringify(now.list, null, 2) + '\n').toString('base64') });
+              list.push({ id: signer.id });
+            }
+
+            const missing = needed.filter((u) => !list.some((s) => s.id === u.id));
+            const good = !missing.length && !unknown.size;
+            await github.rest.repos.createCommitStatus({ owner, repo, sha: pull.head.sha, context: 'CLA', state: good ? 'success' : 'failure',
+              description: good ? 'Everyone signed the contributor agreement.' : 'Somebody has not signed the contributor agreement yet.', target_url: `https://github.com/${owner}/${repo}/blob/${pull.base.ref}/CLA.md` });
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const mine = comments.find((c) => c.user.type === 'Bot' && c.body.startsWith(mark));
+            if (good && !mine) return;
+            const body = [mark, good ? 'Thank you. Everyone here has signed the contributor agreement.' : [
+              missing.length ? `Thank you for this. Before it can be merged, ${missing.map((u) => `@${u.login}`).join(', ')} must sign the [contributor agreement](https://github.com/${owner}/${repo}/blob/${pull.base.ref}/CLA.md), once. You keep the copyright in your work. To sign, write this comment:\n\n> ${words}.` : '',
+              unknown.size ? 'Some commits have an email address that belongs to no GitHub account, so nobody can sign for them. Add that address to your account, or commit again with one that is in it.' : '',
+            ].filter(Boolean).join('\n\n')].join('\n');
+            if (mine) { if (mine.body !== body) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body }); }
+            else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });

@@ -24,7 +24,7 @@ test("what is written means the same as what was read", () => {
     "``a ` b`` <b>tag</b> ![pic](x.png) <https://example.com>",
   ];
   for (const text of texts) again(text);
-  for (const file of ["README.md", "AGENTS.md", "phase0/RESULTS.md"]) again(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+  for (const file of ["README.md", "AGENTS.md", "CONTRIBUTING.md"]) again(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
 });
 test("a list keeps its levels, boxes and code", () => {
   const [list] = parse("- a\n  - [x] b\n- c\n\n  more");

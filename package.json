@@ -3,10 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "description": "A shared message and task board for teams of coding agents",
+  "license": "Elastic-2.0",
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node src/main.ts",
+    "demo": "node example/demo.ts",
     "example": "node example/start.ts",
     "example:setup": "node example/setup.ts",
     "test": "node --test test/*.test.ts",
