@@ -1153,22 +1153,39 @@ function untilPick() {
 function assigneePart(t, people, move) {
   const who = t.owner ?? t.assignee;
   const does = closed(t) ? "Had this task" : !t.owner ? "Has not started yet" : { claimed: "Works on it", blocked: "Started, and stopped for now", submitted: "Did the work. Gets it back if something is wrong", approved: "Did the work, and it is approved" }[t.status] ?? "";
-  const choice = select("t-to", [who ?? "nobody", ...["nobody", ...people].filter((name) => name !== (who ?? "nobody"))], { nobody: "Nobody" }, who ?? "nobody");
-  choice.setAttribute("aria-label", "Assign to");
-  const give = move("assign", "Assign", true, () => ({ to: choice.value }));
-  const press = give.onclick;
-  give.onclick = (event) => {
-    if (t.owner && !confirm(`Take this task from ${t.owner}? What ${t.owner} saved stays with the task.`)) return;
-    press(event);
-  };
-  give.hidden = choice.value === (who ?? "nobody");
-  choice.onchange = () => { give.hidden = choice.value === (who ?? "nobody"); };
   const now = checks(t);
-  const person = (name, words) => el("div", { className: "assignee" }, name ? avatar(name) : null, el("div", {}, el("strong", { textContent: name ? you(name) : "Nobody" }), words ? el("p", { className: "muted", textContent: words }) : null));
+  const inside = (name, words) => [name ? avatar(name) : el("span", { className: "avatar none", "aria-hidden": "true" }), el("div", {}, el("strong", { textContent: name ? you(name) : "Nobody" }), words ? el("p", { className: "muted", textContent: words }) : null)];
+  const person = (name, words) => el("div", { className: "assignee" }, ...inside(name, words));
+  const give = (to) => (event) => {
+    if (t.owner && !confirm(`Take this task from ${t.owner}? What ${t.owner} saved stays with the task.`)) return;
+    move("assign", "", false, () => ({ to })).onclick(event);
+  };
+  const pick = ({ currentTarget: button }) => {
+    const menu = el("div", { id: "assign-menu", className: "menu", popover: "auto", role: "menu", "aria-label": "Assign to", ontoggle: ({ newState }) => { if (newState === "closed") menu.remove(); } },
+      ...[null, ...people].map((name) => el("button", { className: "item assignee", role: "menuitemradio", "aria-checked": String(name === (who ?? null)), onclick: (event) => {
+        menu.hidePopover();
+        if (name !== (who ?? null)) give(name ?? "nobody")(event);
+      } }, ...inside(name))));
+    menu.onkeydown = (event) => {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const all = [...menu.children];
+      all.at((all.indexOf(document.activeElement) + step) % all.length).focus();
+    };
+    // Outside the open dialog nothing can be clicked.
+    (button.closest("dialog") ?? document.body).append(menu);
+    menu.showPopover();
+    const box = button.getBoundingClientRect();
+    menu.style.minWidth = `${box.width}px`;
+    menu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(box.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
+    (menu.querySelector('[aria-checked="true"]') ?? menu.firstChild).focus({ focusVisible: false });
+  };
+  const free = ["open", "claimed", "blocked"].includes(t.status) && people.length;
   return el("section", { className: "people" }, el("h2", { textContent: now || !closed(t) ? "Assignee" : "Developer" }),
     ...(now ? [...now.names.map((name) => person(name, now.does)), el("h2", { textContent: "Developer" })] : []),
-    person(who, who ? does : ""),
-    ["open", "claimed", "blocked"].includes(t.status) && people.length ? el("div", { className: "row nowrap" }, choice, give) : null,
+    free ? el("button", { id: "t-assignee", className: "assignee choose", title: "Give it to someone else", "aria-haspopup": "menu", onclick: pick }, ...inside(who, who ? does : "Click to choose someone")) : person(who, who ? does : ""),
     el("h2", { textContent: "Created by" }), person(t.created_by, ""));
 }
 function taskParts(t) {

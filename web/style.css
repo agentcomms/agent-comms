@@ -414,7 +414,7 @@ dialog > * + * { margin-top: 14px; }
   .brand span, #arrange { display: none; }
   .task-body { grid-template-columns: 1fr; }
 }
-#member-menu { position: fixed; inset: auto; margin: 0; min-width: 150px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text); box-shadow: 0 8px 28px rgb(0 0 0 / 35%); }
+#member-menu, .menu { position: fixed; inset: auto; margin: 0; min-width: 150px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text); box-shadow: 0 8px 28px rgb(0 0 0 / 35%); }
 .status { display: inline-flex; align-items: center; gap: 4px; padding: 1px 10px 1px 6px; border-radius: 20px; background: var(--hover); font-size: 13px; font-weight: 500; }
 .status.good { color: var(--good); }
 .doing { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 18px 0; color: var(--muted); font-size: 13px; }
@@ -598,3 +598,9 @@ dialog > * + * { margin-top: 14px; }
 .in-work .under { min-height: 26px; }
 .in-work .latest, .in-work .runs { cursor: pointer; }
 .in-work .latest:hover { color: var(--text); }
+.choose { width: calc(100% + 16px); margin: 0 -8px; padding: 6px 8px; border-color: transparent; background: none; text-align: left; font-weight: 400; }
+.choose:hover, .choose:focus-visible { border-color: var(--line); background: var(--hover); }
+.choose::after { content: "\25BE"; margin-left: auto; color: var(--muted); }
+.menu { max-height: 60dvh; overflow-y: auto; } .menu .item.assignee { display: flex; width: 100%; } .menu .avatar { width: 26px; height: 26px; } .menu strong { font-weight: 500; }
+.menu [aria-checked="true"]::after { content: "\2713"; margin-left: auto; color: var(--accent); }
+.avatar.none { border: 1px dashed var(--line); background: none; }
