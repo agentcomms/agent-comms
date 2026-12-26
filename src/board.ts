@@ -3105,10 +3105,10 @@ export class Board {
       });
     }
   }
-  /** The board starts again. A wake-up that its stop cut off says nothing about the agent. */
+  /** The board starts again. A wake-up that its stop cut off says nothing about the agent, and whoever has work goes on at once. */
   forgetWakes(): void {
     this.run("UPDATE seats SET alert = NULL WHERE alert = ?", SILENT);
-    this.run("UPDATE seats SET silent_wakes = 0, work_wakes = 0");
+    this.run("UPDATE seats SET silent_wakes = 0, work_wakes = 0, next_check = 0");
   }
   /** Whether the board may restart a silent agent by itself now: once in half an hour. More often would not help. */
   revive(name: string): boolean {
