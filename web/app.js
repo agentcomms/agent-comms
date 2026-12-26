@@ -353,8 +353,8 @@ function atWork(seat) {
 /** The fold of an agent at work that has no thoughts to show yet. */
 const noThoughts = (seat) => el("details", { id: "o-work", className: "thinking" }, el("summary", {}, ...atWork(seat)), el("div", { className: "steps-in" }, el("p", { textContent: "No thoughts to show yet." })));
 /** One line of what it said or thought last, and one of its newest command. The second comes with its first command and then stays, so the message keeps its size while the agent works. The whole text is under Thinking. */
-function latest(thinking, writes = null) {
-  const said = writes ?? thinking?.steps.findLast((step) => step.text)?.text;
+function latest(thinking) {
+  const said = thinking?.steps.findLast((step) => step.text)?.text;
   const thought = thinking?.steps.at(-1)?.thoughts.trim().split(/\n{2,}/).at(-1) ?? "";
   const rows = [...live.rows.values()].sort((a, b) => a.id - b.id);
   // That it makes its conversation shorter stands in the status already.
@@ -1774,7 +1774,7 @@ function stepRow(step, id, atIt = false) {
   }
   const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
   // Folded it is one line, so that the message does not jump while the agent works. Open, all of it stands in that place.
-  if (step.text !== null) return el("details", { id, className: "step told" }, el("summary", {}, el("span", { className: "cut", textContent: named(short(step.text.replace(/[`*#>]/g, "").replace(/\s+/g, " ").trim(), 300)) }), formatted(step.text, links)), step.thoughts ? thoughts() : null);
+  if (step.text !== null) return el("details", { id, className: "step told" }, el("summary", {}, mark(step.thoughts ? BRAIN : STATUSES.Writing[0], "", atIt), el("span", { className: "cut", textContent: named(short(step.text.replace(/[`*#>]/g, "").replace(/\s+/g, " ").trim(), 300)) }), formatted(step.text, links)), step.thoughts ? thoughts() : null);
   return el("details", { id, className: "step" }, el("summary", {}, mark(BRAIN, "", atIt), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
 }
 /** So many steps show while an agent works. The earlier ones fold away, so the message does not grow for ever. */
@@ -1882,7 +1882,7 @@ function agentPage(seat) {
   keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
   const talk = [
-    ...spoken([...live.rows.values()]).map((row) => (["board", "note"].includes(row.kind) ? [row.at, null, null, null, { id: `o-${row.id}`, at: row.at, text: row.text.replace("[agent-comms board] ", ""), nudge: row.kind === "board", about: row.about }]
+    ...spoken([...live.rows.values()], working).map((row) => (["board", "note"].includes(row.kind) ? [row.at, null, null, null, { id: `o-${row.id}`, at: row.at, text: row.text.replace("[agent-comms board] ", ""), nudge: row.kind === "board", about: row.about }]
       : [row.at, (busy, atIt) => (busy || ["thinking", "agent"].includes(row.kind) ? outputRow(row, busy, atIt) : kept(`row-${row.id}`, row, () => outputRow(row))), ["thinking", "agent", "plan", "compacted"].includes(row.kind) ? row : null])),
     ...chat.history.map((m) => (m.from === "board" ? [+new Date(m.at), null, null, null, { id: `s-${m.id}`, message: m.id, at: m.at, text: m.text }]
       : [+new Date(m.at), () => kept(m.id, m, () => said(m.from, { id: m.id }, formatted(m.text, links), underIt(m.from, m.at, m.text, m.id))), null, m.from === seat.name ? m : null])),
@@ -1908,15 +1908,12 @@ function agentPage(seat) {
     const words = ({ own }) => own.text ?? own.steps?.findLast((step) => step.text)?.text;
     const last = parts.findLast(words);
     const answer = last && words(last);
-    // Nobody knows yet whether what it writes is its answer. So it stays grey, in the same place, until the agent is done.
     const thinking = parts.findLast((part) => part.own.kind === "thinking");
-    const newest = parts.at(-1);
     const bubble = () => said(seat.name, { rows: parts.filter((part) => part.own.kind !== "sent").map((part) => part.own.id).join(" "), kind: busy ? "in-work" : "" }, busy && !thinking ? noThoughts(seat) : null, ...parts.map((part) => {
       const node = part.draw(part === thinking ? busy : null, Boolean(busy));
-      // One line shows how it starts. The rest shows when Thinking is open, or when the agent is done.
-      if (part.own.kind === "agent") for (const name of ["still", "writing"]) node.classList.toggle(name, Boolean(busy));
+      if (part.own.kind === "agent") node.classList.toggle("still", Boolean(busy));
       return node;
-    }), ...(busy ? latest(thinking?.own, newest.own.kind === "agent" ? newest.own.text : null) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
+    }), ...(busy ? latest(thinking?.own) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
     return busy ? bubble() : kept(`bubble-${parts[0].own.id}`, parts.map((part) => part.own), bubble);
   });
   if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest(), underIt(seat.name, agent.since || Date.now(), "")));

@@ -40,6 +40,7 @@ test("what comes before an answer is one row with steps", () => {
 test("another model after the answer does not fold the answer away", () => {
   const rows = [{ id: 1, kind: "thought", text: "a" }, { id: 2, kind: "agent", text: "Done" }, { id: 3, kind: "tool", title: "Model changed to large", text: "" }];
   assert.deepEqual(spoken(rows).map((r: { kind: string }) => r.kind), ["thinking", "agent"]);
+  assert.deepEqual(spoken(rows, true).map((r: { kind: string }) => r.kind), ["thinking"], "while it works, its last words are one more step");
 });
 
 test("numbers of pull requests and issues are found in a text", () => {

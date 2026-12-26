@@ -612,8 +612,6 @@ dialog > * + * { margin-top: 14px; }
 .message.in-work .bubble { width: 100%; }
 .in-work p.latest { margin-top: 8px; color: var(--muted); font-size: 14px; line-height: 22px; white-space: nowrap; }
 .in-work .runs { height: 32px; }
-.in-work .writing { display: none; }
-.in-work .thinking[open] ~ .writing { display: block; }
 .in-work .under { min-height: 26px; }
 .in-work .latest, .in-work .runs { cursor: pointer; }
 .in-work .latest:hover { color: var(--text); }

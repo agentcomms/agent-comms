@@ -64,8 +64,9 @@ export const COMPACTS = /^(Compacting|Compacted|Compaction|Context compact)/;
 /**
  * What an agent says, without what it runs. All that comes before an answer is one row of kind "thinking".
  * Its steps are the updates it gave on the way, each with the thoughts that led to it, and what it ran in between.
+ * While it is `working`, nobody knows yet whether the last thing it says is its answer, so that is an update too.
  */
-export function spoken(all) {
+export function spoken(all, working = false) {
   const rows = [];
   // Vibe reports another model as something the agent ran, also when it is not working.
   const sorted = all.filter((row) => !(row.kind === "tool" && /^(Model|Thinking|Mode) changed to /.test(row.title ?? ""))).sort((a, b) => a.id - b.id);
@@ -94,7 +95,7 @@ export function spoken(all) {
     }
     if (row.kind !== "agent") { said = null; return void rows.push(row); }
     // When it goes on working after this, it was an update and not its answer.
-    if (!["tool", "thought", "agent", "plan"].includes(sorted[i + 1]?.kind)) return void rows.push(row);
+    if (!["tool", "thought", "agent", "plan"].includes(sorted[i + 1]?.kind) && !(working && i === sorted.length - 1)) return void rows.push(row);
     // Models sometimes say the same again after each command.
     if (said === row.text.trim()) return;
     said = row.text.trim();
