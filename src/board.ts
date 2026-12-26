@@ -2164,6 +2164,8 @@ export class Board {
       // The board knows by itself when a task is done, and nobody has to mark it.
       const known = link ? undefined : (JSON.parse(task.depends_on) as number[]).map(taskRef).find((t) => new RegExp(`\\b${t}\\b`).test(title));
       if (known) throw new BoardError(`${taskRef(id)} waits for ${known} already, and starts by itself when that is done.`);
+      const news = link || how || task.owner !== actor.name ? 0 : this.waiting(actor.name);
+      if (news) throw new BoardError(`You have ${news} new board item${news > 1 ? "s" : ""}, and what you wait for may be there. Run inbox first.`);
       const need = `N-${this.get<{ id: number }>("INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how, link, until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         id, title, actor.name, this.now(), how ? actor.name : null, how ? this.now() : null, how ?? "", link, until)!.id}`;
       this.log(actor.name, "task.need_added", { id: taskRef(id), title, ...(how ? { note: how } : {}) });
@@ -2495,8 +2497,10 @@ export class Board {
             if (!note) throw new BoardError("Say why it is done without a review: --note \"...\".");
           }
           this.set(id, "done", { link: webLink(input.link) ?? task.link, ...(passed ? { reviewer: actor.name } : {}), ...FREE });
+          const last = actor.role === "pr" && task.goal_id && !this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", task.goal_id);
+          const over = last ? `\n\nThat was the last task of ${taskRef(task.goal_id!)}. ${actor.name} tried it, so do not try it again. If nothing that the leader asked for is missing, submit ${taskRef(task.goal_id!)} now.` : "";
           // The coordinator need not wake for each one while others go on. It hears of the last.
-          this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}`, [task.owner, ...(actor.role === "pr" && this.moving().length ? [] : coordinators())], [task.owner]);
+          this.tell(actor, id, `${name} is done.${input.link ? ` ${input.link}` : ""} ${note ?? ""}${over}`, [task.owner, ...(actor.role === "pr" && !last && this.moving().length ? [] : coordinators())], [task.owner]);
           break;
         }
         case "reclaim":

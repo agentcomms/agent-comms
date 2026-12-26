@@ -883,6 +883,31 @@ test("a pull brings the newer version of what an agent already holds, also witho
   assert.deepEqual(got({ "projects/game/plan.md": 1 }), [2]);
   assert.deepEqual(got({}), []);
 });
+test("nobody waits for an answer that is already in the inbox", () => {
+  const { board, lead, a } = setup();
+  board.createTask(lead, { summary: "s", title: "Dates", body: "b", assignee: "dev-a" });
+  board.inbox(a);
+  board.update(a, { id: "T-1", action: "claim" });
+  board.post(lead, { to: "T-1", text: "Show 90 days." });
+  assert.throws(() => board.addNeed(a, { id: "T-1", title: "how many days" }), /Run inbox first/);
+  board.inbox(a);
+  assert.equal(board.addNeed(a, { id: "T-1", title: "something else" }).met, false);
+});
+test("after the review of the last task the coordinator is told to hand the goal in, not to try it again", () => {
+  const { board, enter, lead, a } = setup();
+  const pr = enter("rev", "pr");
+  board.createTask(LEADER, { kind: "goal", title: "App", body: "b" });
+  for (const title of ["One", "Two"]) board.createTask(lead, { summary: "s", title, body: "b", goal: "T-1", assignee: "dev-a" });
+  const finish = (id: string) => {
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "all", next: "hand in" });
+    board.update(a, { id, action: "submit", note: "ready", odd: "nothing" });
+    board.update(pr, { id, action: "done", note: "used it" });
+    return board.read(LEADER, { id }).messages!.at(-1)!.text;
+  };
+  assert.doesNotMatch(finish("T-2"), /last task/);
+  assert.match(finish("T-3"), /last task of T-1.*submit T-1 now/s);
+});
 test("the agent, the coordinator and the leader can block a task, and say why", () => {
   const { board, enter, lead, a } = setup();
   const b = enter("dev-z");
