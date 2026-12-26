@@ -2749,7 +2749,8 @@ export class Board {
     });
   }
   /** The files an agent needs: everyone's, and those of the task and its goal. Or one file or folder by path. */
-  pull(actor: Actor, input: { what?: unknown }) {
+  /** `have` is what the caller already holds, path to version. Asked for nothing special, it also gets the newer versions of those: without a task of its own it would keep an old plan and take it for the new one. */
+  pull(actor: Actor, input: { what?: unknown; have?: unknown }) {
     const what = String(input.what ?? "").trim();
     let paths: string[];
     if (what && !/^T-\d+$/i.test(what)) paths = [cleanPath(what)];
@@ -2757,7 +2758,8 @@ export class Board {
       const task = what ? this.task(ref(what, "T")) : this.current(actor.name);
       paths = [EVERYONE, memoryFile(actor.name), ...(task ? [`tasks/${taskRef(task.id)}`, ...this.attached(task.id)] : []), ...(task?.goal_id ? this.attached(task.goal_id) : []), ...(task && this.projectOf(task) ? [`projects/${this.projectOf(task)!.folder}`] : [])];
     }
-    const files = this.fileRows().filter((f) => paths.some((path) => within(f.path, path)));
+    const have = new Map(what || !input.have ? [] : Object.entries(input.have as Record<string, unknown>));
+    const files = this.fileRows().filter((f) => paths.some((path) => within(f.path, path)) || (have.has(f.path) && have.get(f.path) !== f.version));
     if (!files.length && what) throw new BoardError(`There are no files for ${what}.`);
     return { files: files.map((f) => ({ path: f.path, version: f.version, base64: this.content(f.id, f.version).toString("base64") })) };
   }

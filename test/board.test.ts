@@ -872,6 +872,17 @@ test("a task gets its repository, background and files from its project", () => 
   assert.equal(board.showTask(2).target!.repo, "https://github.com/me/new");
   assert.throws(() => board.saveProject(LEADER, { id: "P-1", closed: true }), /open goals/);
 });
+test("a pull brings the newer version of what an agent already holds, also without a task", () => {
+  const { board, lead, a } = setup();
+  const save = (text: string, base?: number) => board.saveFile(lead, { path: "projects/game/plan.md", base, base64: Buffer.from(text).toString("base64") });
+  save("one");
+  const got = (have: Record<string, number>, what?: string) => board.pull(a, { have, what }).files.filter((f) => f.path === "projects/game/plan.md").map((f) => f.version);
+  assert.deepEqual(got({}), []);
+  assert.deepEqual(got({ "projects/game/plan.md": 1 }), []);
+  save("two", 1);
+  assert.deepEqual(got({ "projects/game/plan.md": 1 }), [2]);
+  assert.deepEqual(got({}), []);
+});
 test("the agent, the coordinator and the leader can block a task, and say why", () => {
   const { board, enter, lead, a } = setup();
   const b = enter("dev-z");

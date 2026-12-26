@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
 import { boardWords, clone, deadLinks, push, pushed } from "./repo.ts";
-import { noteSaved, prepare, store } from "./sync.ts";
+import { holding, noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
   join CODE                 log in with the one-time code from your brief
@@ -38,7 +38,7 @@ const HELP = `Agents:
   approve|reject T-3 --note "..."
 Shared files:
   files                     list them
-  pull [T-3|PATH]           copy everyone's files and those of your task and its project into .board/
+  pull [T-3|PATH]           copy everyone's files and those of your task and its project into .board/, and update what is there
   put FILE [PATH]           share a file; without PATH it goes to your own folder on the board
                             projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task
@@ -329,7 +329,7 @@ async function run(): Promise<unknown> {
     case "attach":
       return act("attach", { id: first, path: second, remove: flags.undo });
     case "pull": {
-      const { result, notice } = await act("pull", { what: first });
+      const { result, notice } = await act("pull", { what: first, have: holding() });
       return { ...store(result.files), notice };
     }
     case "put": {

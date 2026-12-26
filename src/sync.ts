@@ -19,6 +19,11 @@ function remember(list: Known): void {
   writeFileSync(listFile(), JSON.stringify(list, null, 1));
 }
 
+/** The board files that are here, with their versions, so that the board can send the newer ones. */
+export function holding(): Record<string, number> {
+  return Object.fromEntries(Object.entries(known()).filter(([path]) => existsSync(join(root(), path))).map(([path, { version }]) => [path, version]));
+}
+
 /** Writes the pulled files, but never over a local change that was not put on the board. */
 export function store(files: Pulled[]) {
   const list = known();
