@@ -330,7 +330,7 @@ export class Board {
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?`,
       name,
     );
-    if (!seat) throw new BoardError(`There is no seat named "${name}".`);
+    if (!seat) throw new BoardError(`There is no seat named "${name}". There are: ${this.all<{ name: string }>("SELECT name FROM seats ORDER BY name").map((s) => s.name).join(", ")}.`);
     return seat;
   }
   seats(): Seat[] {
