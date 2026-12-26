@@ -100,12 +100,22 @@ export function machines(board: Board): Machines {
       tell();
       const mine = last.then(async () => {
         if (action === "add") {
-          const number = freeNumber(board.vms().map((vm) => vm.address));
-          // Named after its number, so two boards on this PC never want the same name.
-          const vm = board.nameForVm(name || `agent-${number}`);
+          const vm = board.nameForVm(name, job.seat);
           job.name = vm;
           tell();
-          const { address, hostKey } = await ask({ action, name: vm, number, sshKey: await sshKey(), processors: next.processors, memory: next.memory, dynamic: next.dynamic, disk: next.disk });
+          const used = board.vms().map((one) => one.address);
+          const make = async (): Promise<{ address: string; hostKey: string }> => {
+            const number = freeNumber(used);
+            try {
+              return (await ask({ action, name: vm, number, sshKey: await sshKey(), processors: next.processors, memory: next.memory, dynamic: next.dynamic, disk: next.disk })) as { address: string; hostKey: string };
+            } catch (error) {
+              // Another board on this PC has it.
+              if (!/^The number \d+ is taken/.test((error as Error).message)) throw error;
+              used.push(`10.87.0.${number}`);
+              return make();
+            }
+          };
+          const { address, hostKey } = await make();
           appendFileSync(join(KEYS, "known_hosts"), `${address} ${hostKey}\n`);
           return board.addVm(LEADER, { name: vm, address, design: next });
         }

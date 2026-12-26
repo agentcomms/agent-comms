@@ -147,6 +147,8 @@ function Add-AgentVM([string]$name, [int]$number, [string]$sshKey, $sizes) {
   $address = "10.87.0.$number"
   $internetMac = '00155D8701{0:X2}' -f $number
   $boardMac = '00155D8702{0:X2}' -f $number
+  # Several boards can have VMs on this PC, and each knows only its own.
+  if (Get-VM | Get-VMNetworkAdapter | Where-Object MacAddress -eq $boardMac) { throw "The number $number is taken by another VM." }
   $made = $false
   New-Item -ItemType Directory $folder | Out-Null
   try {
