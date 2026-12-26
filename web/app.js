@@ -1042,7 +1042,7 @@ function editTask(kind, old) {
   const upstream = el("input", { value: old?.own_upstream ? `${old.target.upstream.repo}${old.target.upstream.branch ? `#${old.target.upstream.branch}` : ""}` : "", placeholder: "https://github.com/original/game" });
   const steps = el("textarea", { rows: 3, placeholder: "add wheels" });
   const paths = el("textarea", { rows: 2, value: old?.paths.join("\n") ?? "", placeholder: "src/cars" });
-  const size = select("n-size", ["quick", "normal", "thorough"], { quick: "Quick: a first version soon, 1 developer", normal: "Normal: all of it, up to 3 developers", thorough: "Thorough: with detail and polish, up to 4 developers" }, old?.scale || "normal");
+  const size = select("n-size", ["quick", "normal", "thorough"], { quick: "Quick: a first version soon, 2 agents", normal: "Normal: all of it, up to 4 agents", thorough: "Thorough: with detail and polish, up to 6 agents" }, old?.scale || "normal");
   const openGoals = goals().filter((g) => !closed(g) || g.id === old?.goal);
   const ask = el("input", { type: "checkbox", checked: true });
   const under = select("n-goal", ["", ...openGoals.map((g) => g.id)], { "": "None", ...Object.fromEntries(openGoals.map((g) => [g.id, g.title])) },
@@ -2001,7 +2001,7 @@ function agentSettings(seat) {
         seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null)),
     el("div", { className: "body stack agent", "data-scroll": "agent" },
       needsVm(seat), vmProblem(seat),
-      el("section", { className: "sizes" }, nameForm(seat), label("Role", role), label("Reports to", boss), placeForm(seat),
+      el("section", { className: "sizes" }, nameForm(seat), label("Role", role, seat.role === "coordinator" ? "" : "The coordinator changes this as the work needs."), label("Reports to", boss), placeForm(seat),
         label("Model", picks.length ? el("span", { className: "row" }, ...picks, Object.keys(seat.own_choices ?? {}).length
           ? el("button", { type: "button", className: "link", textContent: `Use what role ${seat.role_name} has`, onclick: act(async () => { for (const id of Object.keys(seat.own_choices)) await call("agent_configure", { seat: seat.name, id, value: "" }); await refresh(); }) })
           : el("span", { className: "muted", textContent: `From role ${seat.role_name}` })) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
@@ -2080,19 +2080,18 @@ const bossField = (id, seat) => {
 };
 const roleField = (id, chosen) => select(id, state.roles.map((r) => String(r.id)), Object.fromEntries(state.roles.map((r) => [r.id, r.name])), String(chosen));
 function addMember(first = false, vm = "") {
-  const name = el("input", { required: true, maxLength: 31, placeholder: "dev-a" });
-  const role = roleField("s-role", first ? 1 : 2);
+  const name = el("input", { required: true, maxLength: 31, placeholder: "alex" });
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
   const free = freeVms().map((vm) => vm.name);
   const place = select("s-vm", [...free, ""], { "": "No VM yet", ...vmTitles() }, vm || free[0] || "");
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
-    const { seat } = await call("seat", { name: name.value.trim(), role: role.value, reports_to: boss.value });
+    const { seat } = await call("seat", { name: name.value.trim(), role: first ? "coordinator" : "dev", reports_to: boss.value });
     await openPlace(directPlace(seat))();
     if (place.value) await call("seat_vm", { seat, vm: place.value });
   },
-    el("p", { className: "muted", textContent: "A coordinator can add devs to its own team too. Just ask it." }),
-    label("Name", name), label("Role", role, "Make your own with New role."), label("Reports to", boss),
+    el("p", { className: "muted", textContent: first ? "It takes on the other agents and gives them their roles." : "It starts as a developer. The coordinator changes its role as the work needs. You can too, on its page." }),
+    label("Name", name), label("Reports to", boss),
     label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one for it next."));
 }
 function newRole(from = state.roles[0].id) {
@@ -2144,7 +2143,7 @@ function rolePage(role) {
       model ? el("div", { className: "keys" }, label("Usual model", model), label("Usual effort", level)) : el("p", { className: "muted", textContent: "Once an agent has started, you can choose the usual model and effort of this role here." }),
       model ? el("p", { className: "muted", textContent: "For every member with this role that has no choice of its own. It counts from their next turn." }) : null,
       el("div", { className: "keys" }, keyChoice("role", role.id, "github"), keyChoice("role", role.id, "mistral")),
-      el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member." }),
+      el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member. {base} stands for the built-in text." }),
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
         el("button", { type: "button", textContent: "Copy to a new role", onclick: () => newRole(role.id) }),
         role.changed ? el("button", { type: "button", textContent: "Restore default", onclick: act(async () => {
@@ -2388,6 +2387,8 @@ const HAPPENED = {
   "channel.changed": (d) => `changed the settings of ${d.channel}`,
   "agent.revived": (d) => `restarted ${d.seat}, because it did not react`,
   "review.shared": (d) => `gave the review of ${d.id} to ${d.to}`,
+  "role.created": (d) => `made the role ${d.name ?? ""}`,
+  "role.changed": (d) => `changed the role ${d.role}`,
   "review.queue": (d) => `told ${d.to} that ${d.waiting.join(", ")} ${d.waiting.length > 1 ? "wait" : "waits"} for ${d.seat}`,
   "review.returned": (d) => `gave the review of ${d.id} back to ${d.to}`,
   "instructions.changed": (d) => `changed the instructions of ${d.page === "theme" ? "the project" : d.page}`,

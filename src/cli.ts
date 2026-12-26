@@ -66,11 +66,12 @@ Coordinator:
   close T-3 --as already-done --note "where you saw it"    nobody has to work on it; or --as not-possible, or --as not-needed
   reopen T-3                a task that was closed that way
   assign T-3 --to dev-a     reclaim T-3
-  seat NAME [--role dev|reviewer] [--programs browser,ffmpeg] [--instructions "..."]    take on a member. The board makes its VM and starts it.
+  seat NAME [--role ROLE] [--programs browser,ffmpeg] [--instructions "..."]    take on a member. The board makes its VM and starts it.
                             for a member that you have: give it another role. It keeps its conversation
                             Programs: browser (to try web pages), docker, postgres, go, java, rust, dotnet, python:3.13 or any Ubuntu package.
                             For a member that is there already: a new agent takes its place
-  roles                     list the roles; the leader makes them
+  role "level designer" --like dev|reviewer --instructions "what it does besides"    make a role for this goal, or change one you made
+  roles                     list the roles
   check NAME                whether a member is alive, and what it does; the board reminds you to look again
   restart NAME              restart the program of a member that hangs; its conversation goes on
   new-vm NAME --note "why"  give a member a clean VM: after it saved, or when it hangs and a restart did not help
@@ -103,6 +104,7 @@ const options = {
   summary: { type: "string" },
   to: { type: "string" },
   role: { type: "string" },
+  like: { type: "string" },
   under: { type: "string" },
   programs: { type: "string" },
   as: { type: "string" },
@@ -340,6 +342,10 @@ async function run(): Promise<unknown> {
     case "seat": {
       const answer = await act("seat", { name: first, role: flags.role, reports_to: flags.under, instructions: words(flags.instructions), programs: flags.programs?.split(",").map((p) => p.trim()).filter(Boolean) });
       return answer.result.brief;
+    }
+    case "role": {
+      const { result } = await act("role_make", { name: first, like: flags.like, text: words(flags.instructions) });
+      return `The role ${result.name} is there. Give it to somebody: seat NAME --role "${result.name}"`;
     }
     case "new-vm":
       return act("new_vm", { seat: first, note: words(flags.note) });

@@ -352,6 +352,21 @@ test("a coordinator makes a developer of its team a reviewer, and back", () => {
   assert.equal(board.placeSeat(lead, { name: b.name, role: "dev" }).role, "dev");
 });
 
+test("a coordinator makes the roles that its goal needs, which may do no more than those they are like", () => {
+  const { board, lead, a } = housed();
+  assert.throws(() => board.makeRole(a, { name: "Level designer", text: "x" }));
+  assert.throws(() => board.makeRole(lead, { name: "Boss", like: "coordinator", text: "x" }), /Only the leader/);
+  assert.throws(() => board.makeRole(lead, { name: "Reviewer", text: "x" }), /leader decides/);
+  assert.equal(board.makeRole(lead, { name: "Level designer", like: "dev", text: "Each hole has its own idea." }).kind, "dev");
+  assert.equal(board.placeSeat(lead, { name: "dev-a", role: "level designer" }).role, "dev");
+  assert.match(board.guide("dev-a")["AGENTS.md"]!, /Role: Level designer[^]*You are dev-a, a developer[^]*Each hole has its own idea/);
+  board.makeRole(lead, { name: "Level designer", text: "Fewer walls." });
+  assert.match(board.roleText("dev-a"), /Fewer walls/);
+  assert.doesNotMatch(board.roleText("dev-a"), /its own idea/);
+  board.copyRole(LEADER, { name: "Artist", from: "dev" });
+  assert.throws(() => board.makeRole(lead, { name: "Artist", text: "x" }), /leader decides/);
+});
+
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy", "dev-a": "busy" });
@@ -1549,17 +1564,17 @@ test("a new VM gets a name that no other board has", () => {
   assert.match(board.nameForVm(undefined, "9lives"), /^agent-/);
 });
 
-test("the size of a goal says how many developers the coordinator may take on", () => {
+test("the size of a goal says how many agents the coordinator may take on", () => {
   const board = new Board(openDatabase(":memory:"));
   const lead = board.login(board.join({ code: board.openSeat(LEADER, { name: "lead", role: "coordinator" }).code, thread: "t" }).token);
   assert.throws(() => board.hire(lead, { name: "dev-a" }), /no open goal/);
   assert.throws(() => board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", scale: "huge" }), /quick, normal, thorough/);
   const goal = board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", scale: "quick" });
-  assert.match(goal.size!, /At most 1 developer/);
+  assert.match(goal.size!, /At most 2 agents/);
   assert.equal(board.hire(lead, { name: "dev-a" }), "dev-a");
   assert.equal(board.hire(lead, { name: "dev-a" }), "dev-a", "it can be tried again");
-  assert.throws(() => board.hire(lead, { name: "dev-b" }), /You have dev-a/);
   assert.equal(board.hire(lead, { name: "pr", role: "pr" }), "pr");
+  assert.throws(() => board.hire(lead, { name: "dev-b" }), /You have dev-a, pr/);
   board.editTask(LEADER, { id: goal.id, scale: "normal" });
   assert.equal(board.hire(lead, { name: "dev-b" }), "dev-b");
 });

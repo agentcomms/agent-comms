@@ -134,11 +134,11 @@ const ASK = { most: 5, rounds: 3, clear: 200 };
 type Questions = { rounds: number; answered: boolean; list: { question: string; choice: string; answer: string }[] };
 const questionsOf = (goal: TaskRow) => (goal.questions ? (JSON.parse(goal.questions) as Questions) : null);
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
-/** How much work a goal deserves, as the leader chose it, and how many developers the coordinator may take on for it. */
-const SCALES: Record<string, { developers: number; words: string }> = {
-  quick: { developers: 1, words: "Quick: a first version soon. Only what the leader named, in one to three big tasks. At most 1 developer." },
-  normal: { developers: 3, words: "Normal: everything the leader named, finished and pleasant to use. At most 3 developers." },
-  thorough: { developers: 4, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. At most 4 developers, with 2 reviewers." },
+/** How much work a goal deserves, as the leader chose it, and how many agents the coordinator may take on for it, whatever their roles. */
+const SCALES: Record<string, { agents: number; words: string }> = {
+  quick: { agents: 2, words: "Quick: a first version soon. Only what the leader named, in one to three big tasks. At most 2 agents: one makes it, one reviews." },
+  normal: { agents: 4, words: "Normal: everything the leader named, finished and pleasant to use. At most 4 agents, such as 3 developers and a reviewer." },
+  thorough: { agents: 6, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. At most 6 agents, such as 4 developers and 2 reviewers." },
 };
 function scale(value: unknown): string {
   const wanted = String(value || "normal");
@@ -419,7 +419,33 @@ export class Board {
     return this.change(() => {
       const from = this.role(input.from);
       const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", this.roleName(input.name), from.kind, from.text, JSON.stringify(from.choices))!;
-      this.log(actor.name, "role.created", { role: id, from: from.name });
+      this.log(actor.name, "role.created", { role: id, name: this.role(id).name, from: from.name });
+      return this.role(id);
+    });
+  }
+  /**
+   * A coordinator makes the roles that its goal needs. Such a role adds to what a developer or a reviewer is told, and may do no more than they may.
+   * It can change only the roles that a coordinator made.
+   */
+  makeRole(actor: Actor, input: { name?: unknown; like?: unknown; text?: unknown }) {
+    this.lead(actor);
+    return this.change(() => {
+      const words = text(input.text, "text", BRIEF.evidence);
+      const known = this.roles().find((r) => r.name.toLowerCase() === String(input.name ?? "").trim().toLowerCase());
+      if (known) {
+        const maker = this.get<{ actor: string }>("SELECT actor FROM events WHERE kind = 'role.created' AND json_extract(detail, '$.role') = ? ORDER BY seq DESC LIMIT 1", known.id)?.actor;
+        if (known.builtin || !maker || maker === "leader") throw new BoardError(`The leader decides what ${known.name} says. Make a role with another name.`);
+        if (input.like !== undefined && this.role(input.like).kind !== known.kind) throw new BoardError(`${known.name} is like ${known.kind === "pr" ? "reviewer" : "dev"}. Make a role with another name.`);
+        this.run("UPDATE roles SET text = ? WHERE id = ?", `{base}\n\n## As ${known.name}\n\n${words}`, known.id);
+        this.tellChange(actor, this.seats().filter((s) => s.role_id === known.id).map((s) => s.name));
+        this.log(actor.name, "role.changed", { role: known.name });
+        return this.role(known.id);
+      }
+      const like = this.role(input.like ?? "dev");
+      if (like.kind === "coordinator") throw new BoardError("Only the leader decides who coordinates. Use --like dev or --like reviewer.");
+      const name = this.roleName(input.name);
+      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", name, like.kind, `{base}\n\n## As ${name}\n\n${words}`, JSON.stringify(like.choices))!;
+      this.log(actor.name, "role.created", { role: id, name, from: like.name });
       return this.role(id);
     });
   }
@@ -648,12 +674,11 @@ export class Board {
     this.lead(actor);
     const name = String(input.name ?? "").replace(/^@/, "").toLowerCase();
     const others = this.seats().filter((s) => s.name !== name && s.duty === "on");
-    const kind = this.seats().find((s) => s.name === name)?.role ?? this.role(input.role ?? "dev").kind;
     const goals = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'");
     if (!goals.length) throw new BoardError("There is no open goal, so there is nothing to take somebody on for.");
-    const most = kind === "dev" ? Math.max(...goals.map((g) => SCALES[g.scale || "normal"]!.developers)) : 1;
-    const same = others.filter((s) => s.role === kind).map((s) => s.name);
-    if (same.length >= most) throw new BoardError(`You have ${same.join(", ")}, and the size that the leader chose allows no more. Give the work to them.`);
+    const most = Math.max(...goals.map((g) => SCALES[g.scale || "normal"]!.agents));
+    const same = others.filter((s) => s.role !== "coordinator").map((s) => s.name);
+    if (same.length >= most) throw new BoardError(`You have ${same.join(", ")}, and the size that the leader chose allows no more. Give the work to them, or give one of them another role: seat NAME --role ROLE.`);
     return this.openSeat(actor, { ...input, name }).seat;
   }
 
@@ -1099,11 +1124,14 @@ export class Board {
     const own = this.seats().filter((s) => (s.reports_to ?? (this.top().length === 1 ? this.top()[0] : null)) === seat.name && s.name !== seat.name).map((s) => s.name);
     return { name: seat.name, boss: boss || "the leader", team: own.join(", ") || "nobody yet", members: own };
   }
-  /** The text of a member's role, or of another one, as that member gets it. */
-  roleText(name: string, other?: Kind): string {
+  /** The text of a member's role, as that member gets it. */
+  roleText(name: string): string {
     const seat = this.seat(name);
     const fill = this.around(seat);
-    return this.role(other ?? seat.role_id).text.replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key as "name" | "boss" | "team"]);
+    const role = this.role(seat.role_id);
+    // A role that only adds to a built-in one follows that one when it changes.
+    const base = this.roles().find((r) => r.builtin && r.kind === role.kind)!.text;
+    return role.text.replace("{base}", () => base).replace(/\{(name|boss|team)\}/g, (_, key: string) => fill[key as "name" | "boss" | "team"]);
   }
   /** What a member noted for later. Only its beginning when it grew too long, because it costs room every time. */
   private memoryOf(name: string): string {
