@@ -1767,6 +1767,7 @@ function outputRow(row, seat = null) {
       el("div", { className: "steps-in" }, ...(updates.length ? row.steps.map((step) => kept(`step-${step.id}`, step, () => (step.text !== null && !step.thoughts ? formatted(step.text, links)
         : el("details", { id: `o-${row.id}-${step.id}` }, el("summary", {}, step.text === null ? "Before it answered" : formatted(step.text, links)), thoughts(step))))) : [thoughts(row.steps[0])])));
   }
+  if (row.kind === "compacted") return el("div", { className: "day", title: "Its conversation was full, so a summary took the place of the older part. You can still read all of it here" }, mark(STATUSES.Compacting[0]), `${row.text}, ${time(row.at)}`);
   if (row.kind === "you") return said("leader", { rows: String(row.id) }, formatted(row.text, links), underIt("leader", row.at, row.text));
   return el("div", { className: row.kind }, row.kind === "plan" ? el("strong", { textContent: "Plan" }) : null, formatted(row.text, links));
 }
