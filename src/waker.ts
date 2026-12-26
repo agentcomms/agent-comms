@@ -35,12 +35,13 @@ function reason(board: Board, runner: Runner, seat: Seat, options: WakerOptions)
   const waiting = board.waiting(seat.name);
   if (waiting) return { words: `You have ${waiting} new board item${waiting === 1 ? "" : "s"}. Run: ${run} inbox - and act on it.`, forWork: false };
   if (runner.cutOff?.(seat.name)) return { words: `Your last turn was cut off. Run: ${run} me - then go on where you stopped.`, forWork: false };
+  // Others wait for a review, so it goes before the own work.
+  const review = board.toReview(seat.name);
+  if (review.length) return { words: `${review.join(", ")} ${review.length > 1 ? "wait" : "waits"} for your review. Run: ${run} read ${review[0]}`, forWork: true };
   const task = board.current(seat.name);
   if (task?.status === "claimed" && !task.blocked_by && !board.waitsFor(task).length) {
     return { words: `You still hold T-${task.id}. Run: ${run} me - then continue from your last checkpoint, and save, submit or report a blocker.`, forWork: true };
   }
-  const review = board.toReview(seat.name);
-  if (review.length) return { words: `${review.join(", ")} ${review.length > 1 ? "wait" : "waits"} for your review. Run: ${run} read ${review[0]}`, forWork: true };
   const ready = task ? undefined : board.ready(seat.name);
   if (ready) return { words: `T-${ready.id} is assigned to you and can start now. Run: ${run} claim T-${ready.id}`, forWork: true };
   const last = Math.max(seat.last_seen ?? 0, seat.last_wake ?? 0);
@@ -89,6 +90,7 @@ export async function wakeRound(board: Board, runner: Runner, options: WakerOpti
   board.raiseQuietTasks();
   board.offerTasks();
   board.remindChecks();
+  board.shareReviews();
   board.askForWork();
   board.askToTidy();
   for (const seat of board.seats()) {

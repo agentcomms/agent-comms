@@ -275,6 +275,43 @@ test("a reviewer is woken for what was handed in, also after it read the message
   assert.equal(runs.sent.length, 1);
 });
 
+test("a developer with nothing to do takes a review over when the reviewer has more than one", async () => {
+  const { board, lead, a, b, pass } = housed();
+  board.openSeat(LEADER, { name: "rev", role: "pr" });
+  board.addVm(LEADER, { name: "agent-9", address: "10.87.0.19" });
+  board.join({ code: (board.setVm(LEADER, { seat: "rev", vm: "agent-9" }) as { code: string }).code, thread: "vibe" }, "agent-9");
+  board.noteVm("agent-9", "ready");
+  const rev: Actor = { name: "rev", role: "pr" };
+  const handIn = (who: Actor, title: string) => {
+    const { id } = board.createTask(lead, { summary: "s", title, body: "x", assignee: who.name, allow_overlap: true });
+    board.update(who, { id, action: "claim" });
+    board.save(who, { id, done: "all", next: "hand in" });
+    board.update(who, { id, action: "submit", note: "ran it", branch: `b-${id}` });
+    pass(1);
+    return id;
+  };
+  const first = handIn(a, "One");
+  board.shareReviews();
+  assert.deepEqual([board.toReview("rev"), board.toReview("dev-b")], [[first], []], "one task is no queue");
+  const second = handIn(a, "Two");
+  board.addOutput("rev", { kind: "tool", key: "k", title: `bash: git checkout b-${second}`, text: "" });
+  board.inbox(b);
+  board.shareReviews();
+  assert.deepEqual([board.toReview("rev"), board.toReview("dev-b"), board.toReview("dev-a")], [[second], [first], []], "the reviewer keeps the one it is at");
+  assert.match(board.inbox(b).messages[0]!.text, /you review T-1 by dev-a[^]*pr T-1 --link/);
+  assert.throws(() => board.update(rev, { id: first, action: "reject", note: "no" }), /dev-b reviews T-1/);
+  assert.throws(() => board.update(b, { id: second, action: "pr", link: "https://github.com/a/b/pull/1", note: "used it" }), /reviewer, the coordinator/);
+  board.update(b, { id: first, action: "pr", link: "https://github.com/a/b/pull/1", note: "used it" });
+  assert.equal(board.update(b, { id: first, action: "done" }).status, "done");
+  const third = handIn(b, "Three");
+  board.shareReviews();
+  assert.deepEqual(board.toReview("dev-a"), [third], "nobody reviews their own work");
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
+  board.shareReviews();
+  assert.deepEqual(board.toReview("rev"), [second, third]);
+});
+
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy", "dev-a": "busy" });
@@ -1078,12 +1115,12 @@ test("what a task needs first is apart from what blocks it", () => {
 test("agents write short on a task, and a change says what changed", () => {
   const { board, lead, a } = setup();
   board.createTask(lead, { summary: "s", title: "Car", body: "Build it. Paint it red.", assignee: "dev-a" });
-  assert.throws(() => board.post(a, { to: "T-1", text: "y".repeat(501) }), /501 characters, and 500/);
+  assert.throws(() => board.post(a, { to: "T-1", text: "y".repeat(751) }), /751 characters, and 500/);
   const { id } = board.post(a, { to: "T-1", text: "Short" });
-  assert.throws(() => board.post(a, { to: id, text: "y".repeat(501) }), /Too long/);
+  assert.throws(() => board.post(a, { to: id, text: "y".repeat(751) }), /Too long/);
   board.post(LEADER, { to: "T-1", text: "y".repeat(3000) });
   board.post(a, { to: "lead", text: "y".repeat(3000) });
-  assert.throws(() => board.update(lead, { id: "T-1", action: "block", as: "decision", note: "y".repeat(241) }), /Too long/);
+  assert.throws(() => board.update(lead, { id: "T-1", action: "block", as: "decision", note: "y".repeat(361) }), /Too long/);
   board.editTask(lead, { id: "T-1", body: "Build it. Paint it blue.", paths: ["src/a"] });
   assert.equal(board.history("task:1").at(-1)!.text, 'T-1 was changed. The details: Added: "Paint it blue.". Removed: "Paint it red.".\nThe files it changes: src/a (was nothing).');
   const before = board.history("task:1").length;
@@ -1094,7 +1131,7 @@ test("agents write short on a task, and a change says what changed", () => {
 test("an agent says in plain words what a task is about, for the leader", () => {
   const { board, lead } = setup();
   assert.throws(() => board.createTask(lead, { title: "Car", body: "x" }), /for the leader/);
-  assert.throws(() => board.createTask(lead, { title: "Car", summary: "y".repeat(401), body: "x" }), /Too long/);
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "y".repeat(601), body: "x" }), /Too long/);
   board.createTask(lead, { title: "Car", summary: "A red car.", body: "x" });
   assert.equal(board.showTask(1).summary, "A red car.");
   board.editTask(lead, { id: "T-1", summary: "A blue car." });
@@ -1113,7 +1150,7 @@ test("the page can show how a message starts instead of its number", () => {
 test("agents use paragraphs in what the leader reads", () => {
   const { board, lead, a } = setup();
   board.createTask(lead, { title: "Car", summary: "s", body: "x", assignee: "dev-a" });
-  const long = "word ".repeat(40).trim();
+  const long = "word ".repeat(50).trim();
   for (const to of ["T-1", "leader"]) {
     assert.throws(() => board.post(a, { to, text: `${long} ${long}` }), /Hard to read/);
     const { id } = board.post(a, { to, text: `${long}\n\n${long}` });

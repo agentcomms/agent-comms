@@ -186,12 +186,13 @@ function summary(actor: Actor, value: unknown): string {
 }
 /** What an agent writes on a task stays short, so that the leader can follow it. */
 function brief(actor: Actor, words: string | null, max: number): void {
-  if (!words || words.length <= max || actor.role === "leader") return;
+  // It is told the shorter length. One that goes a little over would spend minutes on cutting words.
+  if (!words || words.length <= max * 1.5 || actor.role === "leader") return;
   throw new BoardError(`Too long for a task: ${words.length} characters, and ${max} is the most. Start with the answer. Say only what is new, in plain words. Put details in a shared file with put, and name it.`);
 }
 /** A longer message from an agent that the leader reads needs paragraphs. */
 function paragraphs(actor: Actor, words: string): void {
-  if (actor.role === "leader" || !words.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).some((part) => part.length > 250)) return;
+  if (actor.role === "leader" || !words.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+\.)\s)/).some((part) => part.length > 400)) return;
   throw new BoardError("Hard to read: one paragraph is over 250 characters. Two short sentences are enough for one. Put an empty line between two thoughts, and use a list for three or more things. Send it from a file or with - to keep the lines.");
 }
 /** The start of a text. It ends after a whole word, and a link stays whole, because half a link leads nowhere. */
@@ -1156,7 +1157,7 @@ export class Board {
   /** The developers of a coordinator that have nothing to do, and get none of the tasks that wait for anybody. */
   private standingStill(name: string): string[] {
     const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL").filter((t) => !this.obstacles(t).length);
-    return this.seats().filter((s) => s.role === "dev" && s.vm && s.thread_id && s.duty !== "off" && !s.alert && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.ready(s.name)).map((s) => s.name).slice(open.length);
+    return this.seats().filter((s) => s.role === "dev" && s.vm && s.thread_id && s.duty !== "off" && !s.alert && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.ready(s.name) && !this.handedIn(s.name).length).map((s) => s.name).slice(open.length);
   }
   /** When something last changed that can make new work possible. */
   private lastChange(): number {
@@ -1686,15 +1687,57 @@ export class Board {
       (task) => this.obstacles(task).length === 0,
     );
   }
-  /** What was handed in and waits for this reviewer. */
+  private handedIn(name: string): TaskRow[] {
+    const pr = this.seat(name).role === "pr";
+    return this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status IN ('submitted', 'approved') AND blocked_by IS NULL ORDER BY updated_at, id")
+      // A developer that took a review over also merges it.
+      .filter((t) => (pr ? t.status === "submitted" && !t.reviewer && t.owner !== name && this.prFor(t.owner).includes(name) : this.tookOver(name, t) && !(t.status === "approved" && this.target(t)?.upstream)) && !this.waitsFor(t).length);
+  }
+  /** Whether the board gave the review of this task to this developer. Somebody who only said that it is good does not merge it. */
+  private tookOver(name: string, task: TaskRow): boolean {
+    return task.reviewer === name && this.get<{ to: string }>("SELECT json_extract(detail, '$.to') \"to\" FROM events WHERE kind = 'review.shared' AND json_extract(detail, '$.id') = ? ORDER BY seq DESC LIMIT 1", taskRef(task.id))?.to === name;
+  }
+  /** What was handed in and waits for this member to review it. */
   toReview(name: string): string[] {
-    if (this.seat(name).role !== "pr") return [];
-    return this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'submitted' AND blocked_by IS NULL ORDER BY id")
-      .filter((t) => t.owner !== name && this.prFor(t.owner).includes(name) && !this.waitsFor(t).length).map((t) => taskRef(t.id));
+    return this.handedIn(name).map((t) => taskRef(t.id));
+  }
+  /** While a reviewer has more than one task to check, developers with nothing to do each take one that somebody else made. */
+  shareReviews(): void {
+    const able = (s: Seat) => !!s.vm && !!s.thread_id && s.duty === "on" && !s.alert;
+    for (const t of this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'submitted' AND reviewer IS NOT NULL")) {
+      const one = this.seats().find((s) => s.name === t.reviewer);
+      if (!one || !able(one) || !this.tookOver(one.name, t)) this.change(() => this.set(t.id, "submitted", { reviewer: null }));
+    }
+    const free = this.seats().filter((s) => s.role === "dev" && able(s) && !this.current(s.name) && !this.ready(s.name) && !this.handedIn(s.name).length);
+    for (const { name } of this.seats().filter((s) => s.role === "pr" && able(s))) {
+      const queue = this.handedIn(name);
+      if (queue.length < 2) continue;
+      // Nobody says which one they check, but their commands name it.
+      const doing = this.all<{ title: string }>("SELECT title FROM output WHERE seat = ? AND kind = 'tool' AND at > ? ORDER BY id DESC LIMIT 60", name, this.now() - 20 * 60_000)
+        .map(({ title }) => queue.filter((t) => new RegExp(`\\bt-?${t.id}\\b`, "i").test(title))).find((found) => found.length === 1)?.[0] ?? queue[0]!;
+      for (const task of queue) {
+        if (task === doing || this.now() - task.updated_at < UNCLAIMED_MS) continue;
+        const at = free.findIndex((s) => s.name !== task.owner && this.prFor(s.name).includes(name));
+        if (at < 0) continue;
+        const [helper] = free.splice(at, 1);
+        this.change(() => {
+          this.set(task.id, "submitted", { reviewer: helper!.name });
+          this.log("board", "review.shared", { id: taskRef(task.id), to: helper!.name });
+          this.tell(BOARD, task.id, `${helper!.name}, you review ${taskRef(task.id)} by ${task.owner}, because ${name} has more to check and you have time.${where(task)} ${task.evidence}${this.howToReview(task)}`, [helper!.name]);
+          this.tell(BOARD, task.id, `${helper!.name} reviews ${taskRef(task.id)}, so leave it to them.`, [name], [name]);
+        });
+      }
+    }
+  }
+  private howToReview(task: TaskRow): string {
+    const name = taskRef(task.id);
+    return task.branch
+      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
+      : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
   /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */
   offerTasks(): void {
-    const free = this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.thread_id && !s.alert && !this.current(s.name) && !this.ready(s.name));
+    const free = this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.thread_id && !s.alert && !this.current(s.name) && !this.ready(s.name) && !this.handedIn(s.name).length);
     if (!free.length) return;
     const waiting = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", this.now() - UNCLAIMED_MS);
     for (const task of waiting) {
@@ -2253,6 +2296,10 @@ export class Board {
     const note = optional(input.note, "note");
     return this.change(() => {
       const task = this.task(id);
+      const review = ["approve", "reject", "pr", "done"].includes(String(input.action));
+      if (review && task.status === "submitted" && task.reviewer && task.reviewer !== actor.name && actor.role === "pr") throw new BoardError(`${task.reviewer} reviews ${taskRef(id)}. Take another one.`);
+      // For the task that it reviews, a developer may do what the reviewer may.
+      if (review && actor.role === "dev" && this.tookOver(actor.name, task)) actor = { ...actor, role: "pr" };
       brief(actor, note, input.action === "submit" ? BRIEF.evidence : BRIEF[input.action === "block" ? "reason" : "comment"]);
       const name = taskRef(id);
       const coordinators = () => this.leadersOf(task, actor.role === "leader" ? undefined : actor.name);
@@ -2337,10 +2384,7 @@ export class Board {
           this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: odd ? `${note}${ODD}${odd}` : note, reviewer: null, ...FREE });
           // One member checks it and merges it. The coordinator only does that when there is nobody for it.
           const reviewers = this.prFor(actor.name).filter((n) => n !== actor.name && this.seat(n).duty === "on");
-          const code = !input.no_code && !!branch;
-          const next = !reviewers.length ? "" : code
-            ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.target(task)?.upstream ? "" : ` Then merge it, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
-            : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
+          const next = reviewers.length ? this.howToReview({ ...this.task(id), branch: input.no_code ? null : branch }) : "";
           this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${odd ? `${ODD}${odd}` : ""}${next}`, reviewers.length ? reviewers : coordinators());
           break;
         }
@@ -2362,7 +2406,7 @@ export class Board {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          const authors = code ? this.prFor(task.owner) : [];
+          const authors = !code ? [] : this.tookOver(actor.name, task) ? [actor.name] : this.prFor(task.owner);
           const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL.${this.target(task)?.upstream ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())], good && !authors.includes(task.owner ?? "") ? [task.owner] : []);
           // Only for those who do it. Others would look into it as well.
