@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, select, ticked, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
 import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
@@ -385,7 +385,7 @@ function pictureForm(name) {
     if (file.files[0]) await use("picture", ((picture) => () => ({ name, picture }))(await smallPicture(file.files[0])))();
   }) });
   const from = (id, title, hint, type, action, key) => {
-    const box = field("input", id, "", { type, placeholder: hint, spellcheck: false, autocomplete: "off" });
+    const box = field("input", id, "", { type, placeholder: hint, spellcheck: false });
     return el("form", { onsubmit: act(async () => { await call(action, { [key]: box.value }); clear(id); say("Saved."); await refresh(); }) },
       label(title, el("span", { className: "row nowrap" }, box, el("button", { textContent: "Use" }))));
   };
@@ -1562,8 +1562,8 @@ function keyChoice(scope, target, kind) {
 }
 function keyForm(kind, old) {
   const name = el("input", { required: true, maxLength: 60, placeholder: kind === "github" ? "Fork, write" : "Agents" });
-  // A password field is not shown, and its value never comes back from the board.
-  const value = el("input", { type: "password", required: true, autocomplete: "off", spellcheck: false });
+  // Its value never comes back from the board.
+  const value = secret({ required: true });
   form(old ? `Replace ${old.name}` : `Add a ${KINDS[kind]} key`, old ? "Replace key" : "Save key",
     async () => {
       await call("key_save", old ? { id: old.id, kind, value: value.value } : { name: name.value, kind, value: value.value });
@@ -2285,7 +2285,7 @@ function instructionsForm(old) {
 }
 /** Adds or changes an MCP server. One box takes whatever the page of the server offers, and fills in the rest. */
 function mcpForm(old) {
-  const input = (value, more) => el("input", { value: value ?? "", spellcheck: false, autocomplete: "off", ...more });
+  const input = (value, more) => el("input", { value: value ?? "", spellcheck: false, ...more });
   const area = (value, rows, more) => el("textarea", { value: value ?? "", rows, spellcheck: false, ...more });
   const name = input(old?.name, { required: Boolean(old), maxLength: 40, pattern: "[a-z0-9_\\-]+", title: "Small letters, digits, - and _" });
   const run = input(old?.run, { required: Boolean(old), placeholder: "npx -y some-server@1.2.0, or https://..." });
