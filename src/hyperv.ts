@@ -1,11 +1,11 @@
 /** Makes the VMs with Hyper-V on this PC, through the helper that vm/install-helper.ps1 installs. */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { BoardError } from "./error.ts";
-import type { VmHost } from "./machines.ts";
+import type { Card, VmHost } from "./machines.ts";
 
 const EXCHANGE = join(process.env.ProgramData ?? "C:\\ProgramData", "agent-comms");
 const HELPER = join(process.env.ProgramFiles ?? "C:\\Program Files", "agent-comms", "helper.ps1");
@@ -39,14 +39,14 @@ async function updateHelper(): Promise<void> {
 }
 
 /** Leaves a request for the helper, starts it, and waits for its answer. */
-async function ask(request: object): Promise<Record<string, string>> {
+async function ask(request: object, minutes = 3): Promise<Record<string, string>> {
   const id = randomUUID();
   const file = join(EXCHANGE, "requests", id);
   writeFileSync(`${file}.new`, JSON.stringify(request));
   renameSync(`${file}.new`, `${file}.json`);
   await run("schtasks", ["/run", "/tn", "agent-comms VMs"], { windowsHide: true });
   const answer = join(EXCHANGE, "results", `${id}.json`);
-  for (let i = 0; i < 360; i++) {
+  for (let i = 0; i < minutes * 120; i++) {
     if (existsSync(answer)) {
       const { ok, result, error } = JSON.parse(readFileSync(answer, "utf8"));
       if (!ok) throw new BoardError(error);
@@ -54,7 +54,36 @@ async function ask(request: object): Promise<Record<string, string>> {
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  throw new BoardError("Windows did not finish this in three minutes. Look in Hyper-V Manager.");
+  throw new BoardError(`Windows did not finish this in ${minutes} minutes. Look in Hyper-V Manager.`);
+}
+
+/** Asks Windows something that needs no rights. Its answer comes as JSON. */
+async function windows<T extends unknown[]>(script: string): Promise<T> {
+  const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject @(${script})`], { windowsHide: true, maxBuffer: 2 ** 24 });
+  return JSON.parse(stdout) as T;
+}
+/** Only a card in a slot can be shared, not one that a program made up. Windows writes the size of its memory only here. */
+const CARDS = `$sizes = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue
+Get-CimInstance Win32_VideoController | Where-Object PNPDeviceID -like 'PCI\\*' | ForEach-Object { $one = $_; [pscustomobject]@{ id = $one.PNPDeviceID; name = $one.Name; version = $one.DriverVersion; bytes = ($sizes | Where-Object { $_.DriverDesc -eq $one.Name } | Select-Object -First 1).'HardwareInformation.qwMemorySize' } }`;
+const cards = () => windows<(Card & { version: string; bytes: number | null })[]>(`& { ${CARDS} }`);
+const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
+/** The driver of a card, as the VM needs it: its folders in the store of Windows, and the libraries that programs look for by name. */
+async function packDriver(card: string): Promise<NodeJS.ReadableStream> {
+  const root = process.env.SystemRoot ?? "C:\\Windows";
+  const found = await windows<string[]>(`Get-CimInstance Win32_VideoController | Where-Object PNPDeviceID -eq ${quoted(card)} | ForEach-Object { $_.InstalledDisplayDrivers -split ',' }`);
+  const folders = new Set(found.map((file) => /\\FileRepository\\([^\\]+)\\/i.exec(file)?.[1]).filter((name) => name !== undefined));
+  const parts = [...folders].map((name) => `System32/DriverStore/FileRepository/${name}`);
+  const size = (file: string) => statSync(file, { throwIfNoEntry: false })?.size;
+  // Windows put a copy of these where every program finds them.
+  const libraries = new Set(parts.flatMap((part) => readdirSync(join(root, part)).filter((name) => /\.dll$/i.test(name)).flatMap((name) =>
+    ["System32", "SysWOW64"].filter((place) => size(join(root, place, name)) === size(join(root, part, name))).map((place) => `${place}/${name}`))));
+  if (!parts.length) throw new BoardError("The driver of the graphics card was not found on this PC.");
+  const tar = spawn(join(root, "System32", "tar.exe"), ["-cf", "-", "-C", root, ...parts, ...libraries], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  let wrong = "";
+  tar.stderr.on("data", (data) => (wrong = `${wrong}${data}`.slice(-300)));
+  tar.on("error", (error) => tar.stdout.destroy(error));
+  tar.on("exit", (code) => { if (code) tar.stdout.destroy(new Error(`The driver could not be packed. ${wrong.trim()}`)); });
+  return tar.stdout;
 }
 
 export const hyperV: VmHost = {
@@ -67,4 +96,18 @@ export const hyperV: VmHost = {
   start: (name) => ask({ action: "start", name }),
   stop: (name) => ask({ action: "stop", name }),
   delete: (name) => ask({ action: "delete", name }),
+  viewer: {
+    system: "windows",
+    cards: async () => (await cards()).map(({ id, name, bytes }) => ({ id, name, memory: bytes ? Math.round(bytes / 2 ** 30) : null })),
+    // Writing Windows to a slow disk takes long.
+    add: async (order) => (await ask({ action: "add-3d", ...order }, 45)) as { address: string; hostKey: string },
+    driver: {
+      async version(card) {
+        const found = (await cards()).find((one) => one.id === card);
+        if (!found) throw new BoardError("The graphics card that the 3D machine shares is not in this PC any more.");
+        return found.version;
+      },
+      pack: packDriver,
+    },
+  },
 };

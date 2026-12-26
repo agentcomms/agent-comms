@@ -7,7 +7,7 @@ import { Board, LEADER } from "./board.ts";
 import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { McpUpdates, wire } from "./mcp.ts";
-import { machines } from "./machines.ts";
+import { machines, vmHost } from "./machines.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
 import { viewer } from "./viewer.ts";
@@ -33,7 +33,8 @@ board.tellNewRoles();
 board.forgetWakes();
 const agents = new Agents(board, (name, folder) => openVibe(board.vms().find((vm) => vm.name === name)!, folder), (name) => vms.deliver(name), undefined,
   async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))));
-const helper = machines(board);
+const threeD = viewer({ start: (vm) => vmHost.start(vm), driver: vmHost.viewer.driver });
+const helper = machines(board, vmHost, threeD);
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });
 
 const usage = new UsageWatch();
@@ -49,7 +50,6 @@ agents.onOutput(() => {
   if (leaving) setTimeout(() => { if (leaving && !agents.working().length) void stop(ON_PURPOSE); }, 500);
 });
 // The port also keeps a second copy from starting on the same database.
-const threeD = viewer();
 const server = await startServer(board, {
   port: Number(process.env.AGENT_COMMS_PORT ?? DEFAULT_PORT),
   leaderKey,

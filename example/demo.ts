@@ -143,5 +143,5 @@ const usage = {
 } as unknown as ServerOptions["usage"];
 board.noteMenu({ value: "medium", values: [{ value: "medium", name: "Mistral Medium" }, { value: "small", name: "Mistral Small" }] }, [{ value: "low", name: "Low" }, { value: "high", name: "High" }]);
 clock = started;
-await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, leave: { now() {}, whenQuiet() {}, stay() {}, leaving: false }, machines, usage, viewer: { state: () => ({ name: "3D machine", about: "Windows 11, 8 GB of memory, a share of the graphics card", address: "10.87.0.90", ready: true }), onChange() {} } });
+await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, leave: { now() {}, whenQuiet() {}, stay() {}, leaving: false }, machines, usage, viewer: { state: () => ({ name: "3D machine", about: "Windows 11, 8 GB of memory, a share of the graphics card", address: "10.87.0.90", ready: true, note: "", made: true, off: false }), onChange() {} } });
 console.log(`Demo: http://127.0.0.1:${PORT}/#demo\nNothing you do here is kept, and no agent answers.`);

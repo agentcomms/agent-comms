@@ -1763,7 +1763,7 @@ const updateHelper = act(async () => {
   await refresh();
 });
 const helperNotice = () => (state.vm_helper_old ? el("div", { className: "panel row spread" },
-  el("span", { textContent: "To change or delete VMs, the VM helper needs an update. Windows asks for your approval once." }), el("button", { type: "button", className: "main", textContent: "Update the helper", onclick: updateHelper })) : null);
+  el("span", { textContent: "To make, change or delete VMs, the VM helper needs an update. Windows asks for your approval once." }), el("button", { type: "button", className: "main", textContent: "Update the helper", onclick: updateHelper })) : null);
 function designPage() {
   const { usual, limits, packs, pythons } = state.vm_design;
   const vm = state.vms.find((v) => v.name === machine.open);
@@ -1824,11 +1824,56 @@ function designPage() {
       vm?.state === "ready" ? el("p", { className: "muted", textContent: "The PC keeps 10 GB for itself: a VM does not start when less would be left. A new size restarts the VM, which takes about half a minute. New programs are installed while it runs." }) : null)];
 }
 /** The machine with a graphics card that all agents share. Nobody lives there, so it has no agent and no settings. */
-const viewerCard = ({ name, about, address, ready }) => el("section", { className: "panel vm" },
-  el("div", { className: "row spread nowrap" }, el("h2", { textContent: name }), el("span", { className: `status ${ready ? "good" : "wait"}` }, ready ? null : el("span", { className: "spinner" }), ready ? "Running" : "No answer yet")),
-  el("p", { className: "muted", textContent: about || address }),
-  el("p", { textContent: "Every agent opens 3D pages here, to see how they look and how smoothly they run." }),
-  ready ? null : el("p", { className: "muted", textContent: "The board keeps trying. Until then, agents look at 3D pages in their own VM, which is slow." }));
+function viewerCard({ name, about, address, ready, note, made, off }) {
+  const job = state.vm_jobs.find((one) => one.action.endsWith("-3d") && !one.error);
+  const [word, look] = job ? [{ "stop-3d": "Shutting down", "delete-3d": "Deleting" }[job.action] ?? "Starting", "wait"] : off ? ["Off", ""] : ready ? ["Running", "good"] : ["Setting up", "wait"];
+  // Not awaited: the card shows how it goes.
+  const run = (action, question) => act(async () => { if (!question || confirm(question)) call("vm", { action }).catch((error) => say(error.message)).finally(update); });
+  return el("section", { className: "panel vm" },
+    el("div", { className: "row spread nowrap" }, el("h2", { textContent: name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
+    el("p", { className: "muted", textContent: about || address }),
+    el("p", { textContent: "Every agent opens 3D pages here, to see how they look and how smoothly they run." }),
+    ready || off || job ? null : el("p", { textContent: note ? `${note}.`.replace(/\.\.$/, ".") : "It does not answer yet. The board keeps trying." }),
+    ready ? null : el("p", { className: "muted", textContent: "Until it runs, agents look at 3D pages in their own VM, which is slow." }),
+    made && !job ? el("div", { className: "row" }, off ? el("button", { className: "main", textContent: "Start", onclick: run("start-3d") }) : el("button", { textContent: "Shut down", onclick: run("stop-3d") }),
+      el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: run("delete-3d", "Delete the 3D machine and its disk for good? You can make a new one at any time.") })) : null);
+}
+/** What it is made of. Only this PC knows its cards, so they are asked for when the window opens. */
+const add3d = act(async () => {
+  const { system, cards } = await call("vm", { action: "cards" });
+  if (!cards.length) return say("This PC has no graphics card that can be shared.");
+  const windows = system === "windows";
+  const card = select("d3-card", cards.map((c) => c.id), Object.fromEntries(cards.map((c) => [c.id, c.memory ? `${c.name}, ${c.memory} GB` : c.name])), cards[0].id);
+  const iso = field("input", "d3-iso", "", { required: true, placeholder: "D:\\Windows11.iso", spellcheck: false });
+  const share = select("d3-share", ["10", "15", "25", "50"], {}, "15");
+  // The same share is a different amount on each card.
+  const amounts = () => { const { memory } = cards.find((c) => c.id === card.value); for (const option of share.options) option.textContent = memory ? `${Math.round((memory * option.value) / 10) / 10} GB` : `${option.value} percent`; };
+  card.addEventListener("change", amounts);
+  amounts();
+  form("Add a 3D machine", "Add 3D machine", async () => {
+    await call("vm", { action: "add-3d", card: card.value, ...(windows ? { iso: iso.value, share: Number(share.value) } : {}) });
+  },
+  el("p", { textContent: "One more VM, with a share of your graphics card. All agents open 3D pages in it, to see them as you do and to measure how smoothly they run." }),
+  label("Graphics card", card),
+  windows ? label("Graphics memory for it", share, "The most it should take. Your own programs keep the rest.") : null,
+  windows ? label("Windows ISO", iso, "The whole path of the file on this PC. Windows 11 Pro, Enterprise or Education works best. You need a licence for it.") : null,
+  windows ? el("a", { href: "https://www.microsoft.com/software-download/windows11", target: "_blank", rel: "noreferrer", textContent: "Download Windows 11 from Microsoft" }) : null,
+  el("p", { className: "muted", textContent: windows ? "It takes 8 GB of memory while it runs, and up to 80 GB of disk space. The board does the rest by itself, in about ten minutes." : "It runs Ubuntu and takes up to 8 GB of memory while it runs. The board does the rest by itself, in about ten minutes." }));
+});
+const add3dJob = (job) => el("section", { className: `panel vm ${job.error ? "bad-edge" : ""}` },
+  el("div", { className: "row spread nowrap" }, el("h2", { textContent: "3D machine" }), el("span", { className: `status ${job.error ? "bad" : "wait"}` }, job.error ? null : el("span", { className: "spinner" }), job.error ? "Not made" : "Setting up")),
+  job.error ? el("p", { textContent: job.error }) : el("p", { className: "muted" }, "Making the VM and its disk. ", el("span", { "data-since": String(job.since), textContent: clock(job.since) }), " so far. It usually takes two to five minutes."),
+  job.error ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Try again", onclick: act(async () => { call("vm", { action: "again", id: job.id }).catch(() => {}).finally(update); await refresh(); }) }),
+    el("button", { textContent: "Settings", onclick: add3d }),
+    el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: job.id }); await refresh(); }) })) : null);
+function shared3d() {
+  const job = state.vm_jobs.find((one) => one.action === "add-3d");
+  if (!state.viewer && !state.vm_helper) return null;
+  return el("section", { className: "stack" }, el("h2", { textContent: "Shared by all agents" }),
+    el("div", { className: "seats" }, state.viewer ? viewerCard(state.viewer) : job ? add3dJob(job) : el("section", { className: "panel vm" }, el("h2", { textContent: "3D machine" }),
+      el("p", { textContent: "For games and other 3D pages. The VMs of the agents have no graphics card, so 3D is slow in them. This one shares yours." }),
+      el("div", { className: "row" }, el("button", { textContent: "Add 3D machine", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: add3d })))));
+}
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => job.action === "add" && !state.vms.some((vm) => vm.name === job.name));
@@ -1837,7 +1882,7 @@ function machinesPage() {
     el("div", { className: "body stack", "data-scroll": "vms" },
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
-      state.viewer ? el("section", { className: "stack" }, el("h2", { textContent: "Shared by all agents" }), el("div", { className: "seats" }, viewerCard(state.viewer))) : null,
+      shared3d(),
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
 async function loadAgent() {

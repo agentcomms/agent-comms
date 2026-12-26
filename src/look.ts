@@ -102,6 +102,8 @@ function chromium(): Chromium {
   }
 }
 
+/** The 3D machine runs this version, and Playwright refuses to work with another one. */
+export const PLAYWRIGHT = "1.66.1";
 /** The browser of the 3D machine, through the board. src/viewer.ts knows the same number. */
 const VIEWER = "127.0.0.1:47601";
 const viewerThere = () => fetch(`http://${VIEWER}/`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);

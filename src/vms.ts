@@ -25,7 +25,7 @@ export const login = () => [
 const target = (vm: Vm) => `agent@${vm.address}`;
 
 /** Runs one shell command in the VM. Input goes through stdin, so no secret shows up in a list of processes. */
-export function inVm(vm: Vm, command: string, input = "", seconds = 30, onOutput?: (all: string) => void): Promise<string> {
+export function inVm(vm: Vm, command: string, input: string | NodeJS.ReadableStream = "", seconds = 30, onOutput?: (all: string) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(SSH, ["-F", "none", ...login(), target(vm), command], { windowsHide: true });
     const timer = setTimeout(() => {
@@ -46,7 +46,8 @@ export function inVm(vm: Vm, command: string, input = "", seconds = 30, onOutput
       else reject(new Error((err || out).trim().slice(-400) || `The command in ${vm.name} ended with code ${code}.`));
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(input);
+    if (typeof input === "string") child.stdin.end(input);
+    else input.on("error", (error: Error) => { child.kill(); reject(error); }).pipe(child.stdin);
   });
 }
 
