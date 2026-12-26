@@ -224,6 +224,10 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .avatar { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; font-size: 13px; font-weight: 700; color: #fff; }
 .avatar { overflow: hidden; padding: 0; }
 .avatar > svg, .avatar > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.item .avatar, td .avatar { width: 20px; height: 20px; border-radius: 6px; font-size: 9px; }
+/* The name of an agent stays whole. What it does is cut short first. */
+.item[data-member] { gap: 6px; } .item[data-member] .label { flex: 1 0 auto; max-width: calc(100% - 50px); }
+.item[data-member] .status { min-width: 0; gap: 3px; padding: 0 8px 0 7px; font-size: 12px; } .item[data-member] .status .mark { width: 16px; font-size: 12px; }
 .avatar.board .icon { width: 55%; height: 55%; }
 .avatar.large { width: 84px; height: 84px; border-radius: 18px; }
 .faces { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

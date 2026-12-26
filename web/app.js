@@ -434,12 +434,17 @@ const dot = (seat) => {
   const { word, more } = condition(seat);
   return mark(STATUSES[word][0], [word, more].filter(Boolean).join(": "), AT_WORK.includes(word));
 };
+/** What an agent does now, with its sign. */
+const pill = (seat) => {
+  const { word, more } = condition(seat);
+  return el("span", { className: `status ${AT_WORK.includes(word) ? "good" : ""}`, title: more }, dot(seat), el("span", { className: "cut", textContent: word }));
+};
 const count = (n, hot = false) => (n ? el("span", { className: `count ${hot ? "hot" : ""}`, textContent: n }) : null);
 const heading = (title, note, ...actions) => el("header", { className: "top" },
   el("div", { className: "grow" }, el("h1", { textContent: title }), note ? el("p", { className: "muted", textContent: note }) : null),
   el("div", { className: "row" }, ...actions));
 const item = (label, current, onclick, { before, after, strong, member } = {}) =>
-  el("button", { className: `item ${strong ? "new" : ""}`, "aria-current": current, "data-member": member, title: label, onclick }, before, el("span", { className: "label", textContent: label }), after);
+  el("button", { className: `item ${strong ? "new" : ""}`, "aria-current": current, "data-member": member, title: label, onclick }, before, el("span", { className: "label", textContent: label }), ...[after].flat());
 /** `add` is what the + beside the title does. */
 const group = (title, items, add, tool) => (items.length || add ? el("section", {}, title ? el("h3", { className: add || tool ? "adds" : "" }, el("span", { textContent: title }),
   tool ?? null, add ? el("button", { className: "tool", title: add[0], "aria-label": add[0], onclick: () => add[1]() }, icon("plus")) : null) : null, ...items) : null);
@@ -717,8 +722,8 @@ function chatSide() {
   return list("chat", [],
     group("Agents", tree().map(({ seat: s, depth }) => {
       const unread = unreadIn(directPlace(s.name));
-      const node = item(s.name, chat.place === directPlace(s.name), openPlace(directPlace(s.name)), { member: s.name, before: dot(s), strong: unread > 0,
-        after: unread ? count(unread, true) : el("span", { className: "muted", textContent: condition(s).word }) });
+      const node = item(s.name, chat.place === directPlace(s.name), openPlace(directPlace(s.name)), { member: s.name, before: avatar(s.name), strong: unread > 0,
+        after: unread ? [count(unread, true), dot(s)] : pill(s) });
       node.title = condition(s).more;
       node.classList.add(`deep-${Math.min(depth, 4)}`);
       return node;
@@ -1597,8 +1602,8 @@ const deleteAgent = (seat) => act(async () => {
 });
 function agentsPage() {
   const rows = tree().map(({ seat, boss }) => el("tr", {},
-    el("td", {}, el("span", { className: "row nowrap" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }))),
-    el("td", { className: "why" }, condition(seat).word, el("p", { className: "muted" }, ...rich(condition(seat).more))), el("td", { textContent: seat.role_name }), el("td", { textContent: boss ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
+    el("td", {}, el("span", { className: "row nowrap" }, avatar(seat.name), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }))),
+    el("td", { className: "why" }, pill(seat), el("p", { className: "muted" }, ...rich(condition(seat).more))), el("td", { textContent: seat.role_name }), el("td", { textContent: boss ?? "You" }), el("td", { textContent: seat.vm ? vmTitle(seat.vm) : "No VM" }),
     el("td", {}, el("span", { className: "row nowrap" }, el("button", { textContent: "Open chat", onclick: agentPanel(seat.name, "") }), el("button", { className: "plain", textContent: "Delete", "aria-label": `Delete ${seat.name}`, onclick: deleteAgent(seat) })))));
   return [heading("Agents", "Everyone on your team", el("button", { className: "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length) })),
     el("div", { className: "body", "data-scroll": "setup" }, rows.length
@@ -2095,7 +2100,7 @@ function agentPage(seat) {
   return [
     el("header", { className: "top" }, avatar(seat.name),
       el("div", { className: "grow" },
-        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${AT_WORK.includes(now.word) ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
+        el("div", { className: "row" }, el("h1", { textContent: seat.name }), pill(seat)),
         el("p", { className: "muted", title: full ? "How much of its room for this conversation is used. When that is full, the agent sums up the older part by itself and goes on. Its memory file is not part of this." : "", textContent: `${seat.role_name}${full ? ` \u00B7 conversation ${full}% full` : ""}` })),
       el("div", { className: "row" }, toggle("commands", "code", "Commands"), toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
     talkWith(
@@ -2150,7 +2155,7 @@ function agentSettings(seat) {
   return [
     el("header", { className: "top" }, avatar(seat.name),
       el("div", { className: "grow" },
-        el("div", { className: "row" }, el("h1", { textContent: seat.name }), el("span", { className: `status ${AT_WORK.includes(now.word) ? "good" : ""}`, title: now.more }, dot(seat), now.word)),
+        el("div", { className: "row" }, el("h1", { textContent: seat.name }), pill(seat)),
         el("p", { className: "muted", textContent: `${now.more ? `${now.more} ` : ""}${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : ""}` })),
       el("div", { className: "row" },
         el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
@@ -2215,7 +2220,7 @@ function crewSide() {
   return list("crew-list", [],
     group("Team", [page("all", "Everyone")]),
     group("Agents", tree().map(({ seat: s, depth }) => {
-      const node = page(`seat ${s.name}`, s.name, { member: s.name, before: dot(s), after: el("span", { className: "muted", textContent: condition(s).word }) });
+      const node = page(`seat ${s.name}`, s.name, { member: s.name, before: avatar(s.name), after: pill(s) });
       node.title = condition(s).more;
       node.classList.add(`deep-${Math.min(depth, 4)}`);
       return node;
