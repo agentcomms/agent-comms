@@ -2048,6 +2048,24 @@ test("the size of a goal says how many agents the coordinator may take on", () =
   assert.equal(board.hire(lead, { name: "dev-b" }), "dev-b");
 });
 
+test("the leader says whether the coordinator may add VMs, and how many", () => {
+  const board = new Board(openDatabase(":memory:"));
+  const lead = board.login(board.join({ code: board.openSeat(LEADER, { name: "lead", role: "coordinator" }).code, thread: "t" }).token);
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x" });
+  assert.deepEqual(board.vmRule(), { may: "yes", most: 0 });
+  assert.throws(() => board.setVmRule(lead, { may: "yes" }), /leader/i);
+  assert.throws(() => board.setVmRule(LEADER, { may: "yes", most: 1.5 }), /whole number/);
+  board.setVmRule(LEADER, { may: "no" });
+  assert.throws(() => board.hire(lead, { name: "ann" }), /nobody can be taken on/);
+  board.setVmRule(LEADER, { may: "ask", most: "" });
+  assert.equal(board.hire(lead, { name: "ann" }), "ann");
+  assert.ok(texts(board.notifications() as never).some((words) => /wants to take on ann, who needs a VM/.test(words)));
+  assert.throws(() => board.hire(lead, { name: "ann" }), /was asked for a VM for ann/);
+  board.setVmRule(LEADER, { may: "yes", most: "1" });
+  board.addVm(LEADER, { name: "one", address: "10.87.0.21" });
+  assert.throws(() => board.hire(lead, { name: "bob" }), /allows 1 VM, and they are all there/);
+});
+
 test("alerts stay in the order they came, read or not", () => {
   const { board, a, b } = setup();
   board.post(a, { to: "leader", text: "first" });
