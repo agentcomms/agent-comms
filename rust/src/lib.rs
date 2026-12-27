@@ -1,5 +1,6 @@
 pub mod board;
 pub mod brief;
+pub mod changes;
 pub mod cli;
 pub mod db;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod home;
 pub mod http;
 pub mod js;
 pub mod leaks;
+pub mod look;
 pub mod mcp;
 pub mod paths;
 pub mod picture;

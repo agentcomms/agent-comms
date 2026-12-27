@@ -77,7 +77,9 @@ pub fn number(value: &Value) -> f64 {
             // Rust also reads "inf" and "nan".
             if words.is_empty() { 0.0 } else if words.chars().any(|c| !matches!(c, '0'..='9' | '.' | '-' | '+' | 'e' | 'E')) { f64::NAN } else { words.parse().unwrap_or(f64::NAN) }
         }
-        _ => f64::NAN,
+        // `Number([])` is 0, by way of its words.
+        Value::Array(_) => number(&Value::String(string(value))),
+        Value::Object(_) => f64::NAN,
     }
 }
 /// A whole number as JSON has it, so that 5 does not become 5.0.
@@ -143,6 +145,32 @@ pub fn iso(at: i64) -> String {
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z", rest / 3_600_000, rest / 60_000 % 60, rest / 1000 % 60, rest % 1000)
 }
+/// A pattern that is read once.
+#[macro_export]
+macro_rules! re {
+    ($words:literal) => {{
+        static ONE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| $crate::js::pattern($words));
+        &*ONE
+    }};
+}
+
+/// `Date.parse(words)` for the dates that services send, such as 2027-01-25T00:00:00Z. One without a zone counts as UTC.
+pub fn parse_date(words: &str) -> Option<i64> {
+    let found = re!(r"^(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?(?:Z|([+-])(\d\d):?(\d\d))?)?$").captures(words)?;
+    let n = |at: usize| found.get(at).map_or(0, |part| part.as_str().parse::<i64>().unwrap_or(0));
+    let (month, day) = (n(2), n(3));
+    if !(1..=12).contains(&month) || day < 1 || n(4) > 24 || n(5) > 59 || n(6) > 59 {
+        return None;
+    }
+    let start = month_start(n(1), month);
+    let date = start + (day - 1) * 86_400_000;
+    if date >= month_start(n(1), month + 1) {
+        return None;
+    }
+    let thousandths = found.get(7).map_or(0, |part| format!("{:0<3.3}", part.as_str()).parse().unwrap_or(0));
+    let zone = (n(9) * 60 + n(10)) * if found.get(8).is_some_and(|sign| sign.as_str() == "-") { -1 } else { 1 };
+    Some(date + ((n(4) * 60 + n(5) - zone) * 60 + n(6)) * 1000 + thousandths)
+}
 /// The first moment of a month. Months count from 1, and 13 is January of the next year.
 pub fn month_start(year: i64, month: i64) -> i64 {
     let (year, month) = (year + (month - 1).div_euclid(12), (month - 1).rem_euclid(12) + 1);
@@ -173,15 +201,6 @@ pub fn pattern(words: &str) -> Regex {
     }
     Regex::new(&out).unwrap()
 }
-/// A pattern that is read once.
-#[macro_export]
-macro_rules! re {
-    ($words:literal) => {{
-        static ONE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| $crate::js::pattern($words));
-        &*ONE
-    }};
-}
-
 /// Like `filter`, for a test that can fail.
 pub fn keep<T>(all: Vec<T>, mut test: impl FnMut(&T) -> crate::error::Res<bool>) -> crate::error::Res<Vec<T>> {
     let mut kept = Vec::new();
@@ -219,6 +238,8 @@ mod tests {
         assert_eq!((len("a\u{1f600}b"), slice("a\u{1f600}bc", 1, 4), cut("abc", 9), slice("abc", 2, 2)), (4, "\u{1f600}b", "abc", ""));
         assert_eq!([iso(0), iso(1_000_000_000_000), iso(951_782_400_000)], ["1970-01-01T00:00:00.000Z", "2001-09-09T01:46:40.000Z", "2000-02-29T00:00:00.000Z"]);
         assert_eq!([month_start(2001, 9), month_start(2001, 13)].map(iso), ["2001-09-01T00:00:00.000Z", "2002-01-01T00:00:00.000Z"]);
+        assert_eq!(["2001-09-09T01:46:40Z", "2001-09-09T03:46:40.0009+02:00", "2001-02-29T00:00:00Z", "soon"].map(parse_date), [Some(1_000_000_000_000), Some(1_000_000_000_000), None, None]);
+        assert_eq!(["2000-02-29", "2001-09-09T01:46:40.25Z"].map(parse_date), [Some(951_782_400_000), Some(1_000_000_000_250)]);
     }
     #[test]
     fn a_pattern_knows_only_plain_letters() {
