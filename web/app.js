@@ -924,13 +924,13 @@ function projectPage(project) {
   });
   const files = project ? state.files.filter((f) => f.path.startsWith(`${project.files}/`)) : [];
   const leave = act(async () => {
-    if (edited(panes.tasks.main) && !confirm("Leave without saving your changes?")) return;
+    if (edited(panes.tasks.main) && !(await sure("Leave without saving your changes?"))) return;
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
     await show(project?.id ?? "all")();
   });
   const archive = act(async () => {
     const typed = edited(panes.tasks.main) ? " What you typed here and did not save is lost." : "";
-    if (!project.closed && !confirm(`Archive ${project.name}? Nothing is deleted. It moves to Archived in the list on the left, and you can bring it back from there.${typed}`)) return;
+    if (!project.closed && !(await sure(`Archive ${project.name}? Nothing is deleted. It moves to Archived in the list on the left, and you can bring it back from there.${typed}`))) return;
     await call("project_save", { id: project.id, closed: !project.closed });
     say(project.closed ? `${project.name} is back.` : `${project.name} is archived. You find it on the left, under Archived.`);
     if (project.closed) return void (await refresh());
@@ -950,7 +950,7 @@ function projectPage(project) {
     let shown = null;
     versions.onchange = act(async () => {
       const text = $("j-about");
-      if (text.value !== (shown ?? text.dataset.original) && !confirm("Replace what you typed?")) return void (versions.value = versions.dataset.original);
+      if (text.value !== (shown ?? text.dataset.original) && !(await sure("Replace what you typed?"))) return void (versions.value = versions.dataset.original);
       const old = await call("project_text", { id: project.id, version: Number(versions.value) });
       text.value = shown = old.text;
       text.closest(".md").fill();
@@ -1128,6 +1128,18 @@ function flow() {
 }
 
 const label = (words, control, hint) => el("label", {}, words, hint ? el("span", { className: "muted", textContent: hint }) : null, control);
+/** Asks before something that cannot be undone or that stops somebody. The question ends at the first question mark, and the rest explains it. */
+function sure(words) {
+  const [, question, more] = /^(.*?\?)\s*(.*)$/s.exec(words);
+  const verb = /^(Shut down|Sign|\S+)/.exec(question)[1];
+  return new Promise((answer) => {
+    let yes = false;
+    const node = dialog("sure", el("h2", { textContent: question }), more ? el("p", { textContent: more }) : "",
+      el("div", { className: "row" }, el("button", { type: "button", className: verb === "Delete" ? "danger" : "main", textContent: verb === "Sign" ? "Sign out" : verb, onclick: () => { yes = true; node.close(); } }),
+        el("button", { type: "button", textContent: "Cancel", onclick: () => node.close() })));
+    node.addEventListener("close", () => answer(yes));
+  });
+}
 function form(title, button, work, ...fields) {
   const node = dialog("", el("h1", { textContent: title }), el("form", { className: "stack", onsubmit: act(async () => { await work(); node.close(); await refresh(); }) },
     ...fields,
@@ -1168,6 +1180,8 @@ function editTask(kind, old) {
   const who = select("n-to", ["", ...state.seats.map((s) => s.name)], { "": "The coordinator, or whoever is free" });
   const after = choices(state.tasks.filter((t) => t.kind === "task" && t.id !== old?.id && (!closed(t) || old?.depends_on.includes(t.id))).map((t) => [t.id, `${t.id} ${t.title}`]), old?.depends_on);
   const given = choices(attachable());
+  const marks = [...new Set(state.seats.flatMap((s) => JSON.parse(s.use_for ?? "[]")).filter((one) => one !== "reviews").concat(old?.marked_for ?? []))];
+  const mark = select("n-mark", ["", ...marks], { "": "Nothing special" }, old?.marked_for ?? "");
   const upload = el("input", { type: "file", multiple: true });
   form(old ? `Change ${old.id}` : goal ? "New goal" : "New task", old ? "Save" : goal ? "Set goal" : "Create task", async () => {
     const input = { kind, title: title.value, summary: about.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
@@ -1175,6 +1189,7 @@ function editTask(kind, old) {
     if (goal && !old) input.ask = ask.checked;
     if (goal || !under.value) input.project = project.value;
     if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: after.value() });
+    if (kind === "task" && marks.length) input.work = mark.value;
     if (old) return void await call("task_edit", { id: old.id, ...input });
     const { id } = await call("task_create", { ...input, steps: linesOf(steps), attach: given.value(), assignee: who.value });
     await uploadTo(upload.files, `tasks/${id}`);
@@ -1193,6 +1208,7 @@ function editTask(kind, old) {
     label("Pull requests go to", upstream, "Only if the repository above is a fork: paste the link to the original."),
     el("div", {}, el("button", { type: "button", className: "link", textContent: "How to give agents access to GitHub", onclick: githubGuide })),
     old || goal ? null : label("Assign to", who),
+    goal || !marks.length ? null : label("Marked for", mark, "It goes to an agent that you keep for that."),
     old || goal ? null : label("Steps, one per line", steps, "The agent can add more, and ticks them off."),
     old ? null : el("fieldset", {}, el("legend", { textContent: "Files to give" }), given.node.childElementCount ? given.node : null, label("Add new files from this PC", upload)),
     goal ? null : el("details", {}, el("summary", { textContent: "Order and overlap" }), el("div", { className: "stack pad" },
@@ -1271,8 +1287,8 @@ function assigneePart(t, people, move) {
   const now = checks(t);
   const inside = (name, words) => [name ? avatar(name) : el("span", { className: "avatar none", "aria-hidden": "true" }), el("div", {}, el("strong", { textContent: name ? you(name) : "Nobody" }), words ? el("p", { className: "muted", textContent: words }) : null)];
   const person = (name, words) => el("div", { className: "assignee" }, ...inside(name, words));
-  const give = (to) => (event) => {
-    if (t.owner && !confirm(`Take this task from ${t.owner}? What ${t.owner} saved stays with the task.`)) return;
+  const give = (to) => async (event) => {
+    if (t.owner && !(await sure(`Take this task from ${t.owner}? What ${t.owner} saved stays with the task.`))) return;
     move("assign", "", false, () => ({ to })).onclick(event);
   };
   const pick = ({ currentTarget: button }) => {
@@ -1390,6 +1406,7 @@ function taskParts(t) {
             field("input", "t-need", "", { required: true, maxLength: 400, placeholder: state.watches ? "Paste the link of a pull request, or write what must be there" : "Such as a pull request that must be merged", "aria-label": "Needed first", oninput: showUntil }), untilPick(), el("button", { textContent: "Add" }))),
         t.summary || t.created_by !== "leader" || t.checks ? el("details", { id: "t-details", className: "details" }, el("summary", { textContent: "Details for the agents" }), el("div", { className: "stack" },
           t.summary || t.created_by !== "leader" ? part("What to do", text(t.body)) : null, t.checks ? part("Done when", text(t.checks)) : null)) : null,
+        t.marked_for ? part("Marked for", el("p", { textContent: t.marked_why ? `${t.marked_for}: ${t.marked_why}` : t.marked_for })) : null,
         goal ? null : part("Steps",
           ...t.steps.map((s) => el("label", { className: "choice" },
             el("input", { type: "checkbox", checked: s.done, disabled: !canStep, onchange: (event) => change("tick", { id: s.id, done: event.target.checked })() }), el("span", { textContent: s.title }), el("span", { className: "muted", textContent: you(s.by) }))),
@@ -1545,10 +1562,10 @@ function statusGuide() {
 }
 
 /** Whether the open page of Settings or Agents may close. What was typed there is then forgotten, so it cannot end up on the next page. */
-function mayLeave(view) {
+async function mayLeave(view) {
   const { main } = panes[view];
   if (!edited(main)) return true;
-  if (!confirm("Leave without saving your changes?")) return false;
+  if (!(await sure("Leave without saving your changes?"))) return false;
   for (const node of main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
   return true;
 }
@@ -1562,14 +1579,14 @@ async function loadSetupFile() {
 }
 /** Opens a page of Settings. */
 const setupPage = (page) => act(async () => {
-  if (page !== team.page && !mayLeave("setup")) return;
+  if (page !== team.page && !(await mayLeave("setup"))) return;
   team.page = page;
   space.reveal("setup");
   await refresh();
 });
 /** Opens a page of Agents. */
 const crewPage = (page) => act(async () => {
-  if (page !== crew.page && !mayLeave("agents")) return;
+  if (page !== crew.page && !(await mayLeave("agents"))) return;
   crew.page = page;
   space.reveal("agents");
   await refresh();
@@ -1642,7 +1659,7 @@ function keyRow(seat) {
 /** Asks first, because there is no way back. */
 const deleteAgent = (seat) => act(async () => {
   const work = state.tasks.filter((t) => t.owner === seat.name && ["claimed", "blocked"].includes(t.status)).map((t) => t.id);
-  if (!confirm(`Delete ${seat.name}? It stops, and the record of its work in its chat is gone for good. Its messages and shared files stay.${work.length ? ` ${work.join(", ")} goes back to To do.` : ""}${seat.vm ? ` The VM ${vmTitle(seat.vm)} stays, free for another agent.` : ""}`)) return;
+  if (!(await sure(`Delete ${seat.name}? It stops, and the record of its work in its chat is gone for good. Its messages and shared files stay.${work.length ? ` ${work.join(", ")} goes back to To do.` : ""}${seat.vm ? ` The VM ${vmTitle(seat.vm)} stays, free for another agent.` : ""}`))) return;
   await call("seat_delete", { name: seat.name });
   if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", cites: [] });
   if (crew.page === `seat ${seat.name}`) crew.page = "all";
@@ -1667,7 +1684,7 @@ function keysPage() {
       el("div", {}, el("strong", { textContent: k.name }), el("p", { className: "muted", textContent: `${whoHas(k.id).length ? `For ${whoHas(k.id).join(", ")}` : "Nobody has it yet"}. Saved ${time(k.changed_at)}` })),
       el("div", { className: "row" }, el("button", { textContent: "Replace", onclick: () => keyForm(kind, k) }),
         el("button", { className: "plain", textContent: "Delete", onclick: act(async () => {
-          if (!confirm(`Delete ${k.name}? It is removed from the VMs that have it. To cut it off for certain, also delete it at ${KINDS[kind]}.`)) return;
+          if (!(await sure(`Delete ${k.name}? It is removed from the VMs that have it. To cut it off for certain, also delete it at ${KINDS[kind]}.`))) return;
           await call("key_delete", { id: k.id });
           await refresh();
         }) })))),
@@ -1826,10 +1843,10 @@ function vmCard(vm) {
       failed ? el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: failed.id }); await refresh(); }) }) : null,
       vm.problem ? el("button", { textContent: "Try again", onclick: run("retry") }) : null,
       seat && !vm.fresh ? moveButton(seat, vm) : null,
-      vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if (confirm(`Shut down ${vmTitle(vm.name)}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`)) await run("stop")(); }) })
+      vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if ((await sure(`Shut down ${vmTitle(vm.name)}?${vm.seat ? ` ${vm.seat} goes off duty.` : ""}`))) await run("stop")(); }) })
         : word === "Off" ? el("button", { textContent: "Start", onclick: run("start") }) : null,
       el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: act(async () => {
-        if (!confirm(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team. Afterwards you can move it into another VM.` : ""}`)) return;
+        if (!(await sure(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team. Afterwards you can move it into another VM.` : ""}`))) return;
         call("vm", { action: "delete", name: vm.name }).catch((error) => say(error.message)).finally(update);
       }) })) : null);
 }
@@ -1889,7 +1906,7 @@ function designPage() {
     };
     const mover = vm ? undefined : $("d-seat")?.value || undefined;
     const resized = vm && ["processors", "memory", "dynamic", "disk"].some((key) => input[key] !== vm[key]);
-    if (resized && vm.state === "ready" && seat?.agent?.state === "busy" && !confirm(`${seat.name} is working right now. Restart ${vmTitle(vm.name)} anyway? It goes on afterwards.`)) return;
+    if (resized && vm.state === "ready" && seat?.agent?.state === "busy" && !(await sure(`Restart ${vmTitle(vm.name)} now? ${seat.name} is working. It carries on afterwards.`))) return;
     if (!vm) machine.last = input;
     if (vm && $("d-label").value.trim() !== vmTitle(vm.name)) await call("vm", { action: "rename", name: vm.name, label: $("d-label").value });
     // Not awaited: the card shows how it goes, also what goes wrong.
@@ -1923,7 +1940,7 @@ function viewerCard({ name, about, address, ready, note, made, off }) {
   const job = state.vm_jobs.find((one) => one.action.endsWith("-3d") && !one.error);
   const [word, look] = job ? [{ "stop-3d": "Shutting down", "delete-3d": "Deleting" }[job.action] ?? "Starting", "wait"] : off ? ["Off", ""] : ready ? ["Running", "good"] : ["Setting up", "wait"];
   // Not awaited: the card shows how it goes.
-  const run = (action, question) => act(async () => { if (!question || confirm(question)) call("vm", { action }).catch((error) => say(error.message)).finally(update); });
+  const run = (action, question) => act(async () => { if (!question || (await sure(question))) call("vm", { action }).catch((error) => say(error.message)).finally(update); });
   return el("section", { className: "panel vm" },
     el("div", { className: "row spread nowrap" }, el("h2", { textContent: name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
     el("p", { className: "muted", textContent: about || address }),
@@ -2091,7 +2108,7 @@ function programPick(seat, id) {
   node.disabled = ["busy", "starting"].includes(seat.agent?.state);
   node.onchange = act(async () => {
     const program = node.value;
-    if (seat.started && !confirm(`Run ${seat.name} on ${state.programs[program].name}? The conversation it has now ends. A new one goes on from the last save on the board.`)) return void (node.value = seat.program);
+    if (seat.started && !(await sure(`Switch ${seat.name} to ${state.programs[program].name}? A new conversation will begin from the last save.${state.programs[program].ways?.length ? ` It stops until you sign in to ${state.programs[program].name} and choose a model.` : ""}`))) return void (node.value = seat.program);
     node.dataset.original = program;
     try { await call("agent_program", { seat: seat.name, program }); } finally { await refresh(); }
     say(`${seat.name} runs on ${state.programs[program].name} now.`);
@@ -2179,7 +2196,7 @@ function programsPage() {
           : s.access.state === "out" ? el("button", { className: "main", textContent: "Sign in", "aria-label": `Sign in ${s.name}`, onclick: () => signIn(s.name) })
             : el("span", { className: "row nowrap" }, el("span", { className: `status ${access[s.access.state][0]}`, textContent: access[s.access.state][1] }),
               s.access.state === "ready" ? el("button", { className: "plain", textContent: "Sign out", "aria-label": `Sign out ${s.name}`, onclick: act(async () => {
-                if (!confirm(`Sign ${s.name} out of ${state.programs[id].name}? The login is taken out of its VM, and it cannot work until you sign in again.`)) return;
+                if (!(await sure(`Sign ${s.name} out of ${state.programs[id].name}? The login is taken out of its VM, and it cannot work until you sign in again.`))) return;
                 await call("access_end", { seat: s.name });
                 say(`${s.name} is signed out.`);
                 await refresh();
@@ -2207,7 +2224,7 @@ const modelChoices = (seat, id) => (seat.vm ? seat.agent?.options ?? [] : []).ma
   return el("span", { className: "pick", title: later ? `${name}. It changes when this turn ends` : name }, icon(o.id === "thinking" ? "gauge" : "spark"), node, later ? el("span", { className: "muted", textContent: "after this turn" }) : null);
 });
 const agentRun = (seat, action) => act(async () => {
-  if (action === "agent_start" && seat.started && !confirm(`Start a new agent as ${seat.name}? The conversation it has now ends. The new one goes on from the last save on the board.`)) return;
+  if (action === "agent_start" && seat.started && !(await sure(`Start ${seat.name} over? A new conversation will begin from the last save.`))) return;
   await call(action, { seat: seat.name });
   await refresh();
 });
@@ -2226,7 +2243,7 @@ function vmProblem(seat) {
       moveButton(seat, vm)) : null);
 }
 const moveButton = (seat, vm) => el("button", { textContent: vm.problem ? "Move to a new VM" : "Reset", title: vm.problem ? "" : "Gives its agent a clean VM with the same settings", onclick: act(async () => {
-  if (!confirm(`Give ${seat.name} a clean VM with the same settings? It goes on there from its last save. What it did not save or push stays behind in ${vmTitle(vm.name)}, which is switched off and kept until you delete it.`)) return;
+  if (!(await sure(`Give ${seat.name} a clean VM with the same settings? A new conversation will begin from the last save. Files that it did not push to GitHub stay behind in ${vmTitle(vm.name)}, which is switched off and kept until you delete it.`))) return;
   await call("new_vm", { seat: seat.name });
   await refresh();
 }) });
@@ -2385,10 +2402,11 @@ function agentSettings(seat) {
         el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
         !seat.vm || seat.chooses || seat.access.state === "out" ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Ends its turn now, and the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
         seat.vm && started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
-        seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null)),
+        seat.vm && started ? el("button", { textContent: "Start over", title: "A new conversation will begin from the last save", onclick: agentRun(seat, "agent_start") }) : null)),
     el("div", { className: "body stack agent", "data-scroll": "agent" },
       needsVm(seat), vmProblem(seat), accessNotice(seat),
       el("section", { className: "sizes" }, nameForm(seat), label("Role", role, seat.role === "coordinator" ? "" : "The coordinator changes this as the work needs."), label("Reports to", boss), placeForm(seat),
+        useField(seat),
         label("Program", el("span", { className: "row" }, programPick(seat, "m-pick"))),
         label("Model", picks.length ? el("span", { className: "row" }, ...picks, !roleChooses ? null : Object.keys(seat.own_choices ?? {}).length
           ? el("button", { type: "button", className: "link", textContent: `Same as role ${seat.role_name}`, onclick: act(async () => { for (const id of Object.keys(seat.own_choices)) await call("agent_configure", { seat: seat.name, id, value: "" }); await refresh(); }) })
@@ -2404,13 +2422,33 @@ function agentSettings(seat) {
         el("p", { className: "muted", textContent: "Its messages, shared files and VM stay. The record of its work in its chat is deleted for good." }),
         el("div", {}, el("button", { className: "danger", textContent: `Delete ${seat.name}`, onclick: deleteAgent(seat) }))))];
 }
+/** What the leader keeps an agent for. */
+function useField(seat) {
+  // A board from before this has no such list.
+  if (seat.role === "coordinator" || seat.use_for === undefined) return "";
+  const use = JSON.parse(seat.use_for);
+  const now = !use.length ? "" : use[0] === "reviews" ? "reviews" : use.length === 1 && use[0] === "hard tasks" ? "hard" : "some";
+  const kinds = field("input", `m-kinds-${seat.name}`, now === "some" ? use.join(", ") : "", { maxLength: 300, placeholder: "3D models, sound", "aria-label": "Kinds of work" });
+  const pick = select(`m-use-${seat.name}`, ["", "hard", "reviews", "some"], { "": "Everything", hard: "Only hard tasks", reviews: "Only reviews", some: "Only certain work" }, now);
+  const save = act(async () => {
+    const wanted = pick.value === "some" ? kinds.value.split(",").map((one) => one.trim()).filter(Boolean) : pick.value ? [pick.value] : [];
+    if (pick.value === "some" && !wanted.length) return void kinds.focus();
+    for (const node of [pick, kinds]) node.dataset.original = node.value;
+    await call("seat_use", { seat: seat.name, use: wanted });
+    say("Saved.");
+    await refresh();
+  });
+  const more = el("span", { className: "row nowrap", hidden: now !== "some" }, kinds, el("button", { type: "button", textContent: "Save", onclick: save }));
+  pick.onchange = () => { more.hidden = pick.value !== "some"; if (more.hidden) save(); else kinds.focus(); };
+  return label("Use it for", el("span", { className: "stack" }, pick, more), now === "hard" || now === "some" ? "The coordinator marks such tasks, and they wait for it." : "");
+}
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function nameForm(seat) {
   const name = field("input", `m-name-${seat.name}`, seat.name, { required: true, maxLength: 31, spellcheck: false });
   return el("form", { className: "stack", onsubmit: act(async () => {
     const wanted = name.value.trim().toLowerCase();
     if (wanted === seat.name) return;
-    if (seat.agent?.state === "busy" && !confirm(`${seat.name} is working right now. Rename it anyway? It stops for a moment and then goes on.`)) return;
+    if (seat.agent?.state === "busy" && !(await sure(`Rename ${seat.name} now? It is working. It stops for a moment, then carries on.`))) return;
     const { seat: to } = await call("seat_rename", { name: seat.name, to: wanted });
     name.dataset.original = name.value;
     if (chat.place === directPlace(seat.name)) chat.place = directPlace(to);
@@ -2427,8 +2465,8 @@ function placeForm(seat) {
   const place = select(`m-vm-${seat.name}`, names, { "": "No VM", ...vmTitles() }, seat.vm ?? "");
   return el("form", { className: "stack", onsubmit: act(async () => {
     if (place.value === (seat.vm ?? "")) return;
-    if (!place.value && !confirm(`Take ${seat.name} out of ${vmTitle(seat.vm)}? It stops, and stays on your team. The VM stays too.`)) return;
-    if (place.value && seat.vm && seat.last_seen && !confirm(`Move ${seat.name} to ${vmTitle(place.value)}? The agent it has now is locked out, and a new one goes on from its last save.`)) return;
+    if (!place.value && !(await sure(`Take ${seat.name} out of ${vmTitle(seat.vm)}? It stops, and stays on your team. The VM stays too.`))) return;
+    if (place.value && seat.vm && seat.last_seen && !(await sure(`Move ${seat.name} to ${vmTitle(place.value)}? A new conversation will begin from the last save. Files that it did not push to GitHub stay in the old VM.`))) return;
     place.dataset.original = place.value;
     await moveIn(seat, place.value);
   }) }, label("Runs in", el("span", { className: "row nowrap" }, place, free.length || seat.vm ? el("button", { textContent: "Change" }) : null), free.length ? "" : "No other VM is free."));
@@ -2554,13 +2592,13 @@ function rolePage(role) {
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
         el("button", { type: "button", textContent: "Copy to a new role", onclick: () => newRole(role.id) }),
         role.changed ? el("button", { type: "button", textContent: "Restore default", onclick: act(async () => {
-          if (!confirm(`Replace your text for ${role.name} with the built-in one?`)) return;
+          if (!(await sure(`Replace your text for ${role.name} with the built-in one?`))) return;
           await call("role_edit", { id: role.id, restore: true });
           clear("r-text");
           await refresh();
         }) }) : null,
         role.builtin ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
-          if (!confirm(`Delete the role ${role.name}?`)) return;
+          if (!(await sure(`Delete the role ${role.name}?`))) return;
           await call("role_delete", { id: role.id });
           crew.page = "all";
           await refresh();
@@ -2643,7 +2681,7 @@ function toolsPage() {
         s.newer ? el("button", { className: failed.length ? "" : "main", textContent: `Update to ${s.newer}`, onclick: act(async () => { await call("mcp_update", { id: s.id }); say(`Every VM installs ${s.name} ${s.newer} now.`); await refresh(); }) }) : null,
         el("button", { textContent: "Edit", onclick: () => (kind === "mcp" ? mcpForm : instructionsForm)(s) }),
         el("button", { className: "plain", textContent: "Remove", onclick: act(async () => {
-          if (!confirm(kind === "mcp" ? `Remove ${s.name} from every agent?` : `Remove ${s.name}? New agents do not get it any more. It stays in the VMs that have it.`)) return;
+          if (!(await sure(kind === "mcp" ? `Remove ${s.name} from every agent?` : `Remove ${s.name}? New agents do not get it any more. It stays in the VMs that have it.`))) return;
           await call(`${all}_delete`, { id: s.id });
           await refresh();
         }) })));
@@ -2737,8 +2775,8 @@ function githubGuide() {
 
 // ---- files ----
 
-const openFile = (path) => go("files", () => {
-  if (path !== files.path && $("f-text") && edited(panes.files.main) && !confirm("Leave without saving your changes?")) return;
+const openFile = (path) => go("files", async () => {
+  if (path !== files.path && $("f-text") && edited(panes.files.main) && !(await sure("Leave without saving your changes?"))) return;
   if ($("f-text")) clear("f-text");
   Object.assign(files, { path, version: null, open: null });
 });
@@ -2763,7 +2801,7 @@ async function uploadTo(chosen, folder) {
   for (const file of chosen) {
     const path = `${folder ? `${folder}/` : ""}${file.name.replace(/[<>:"|?*\\/]/g, "-")}`;
     const old = state.files.find((f) => f.path.toLowerCase() === path.toLowerCase());
-    if (old && !confirm(`Replace ${old.path}? The old version is kept.`)) continue;
+    if (old && !(await sure(`Replace ${old.path}? The old version is kept.`))) continue;
     await call("file_save", { path, base64: await base64(file), base: old?.version });
   }
 }
@@ -2814,7 +2852,7 @@ function filesMain() {
   versions.onchange = act(async () => {
     const wanted = Number(versions.value);
     versions.dataset.original = versions.value;
-    if ($("f-text") && $("f-text").value !== $("f-text").dataset.original && !confirm("Leave without saving your changes?")) return;
+    if ($("f-text") && $("f-text").value !== $("f-text").dataset.original && !(await sure("Leave without saving your changes?"))) return;
     if ($("f-text")) clear("f-text");
     files.version = wanted === file.latest ? null : wanted;
     files.open = null;
@@ -2855,7 +2893,7 @@ function fileTools(file) {
       setTimeout(() => URL.revokeObjectURL(href), 10_000);
     } }),
     el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
-      if (!confirm(`Delete ${file.path}?`)) return;
+      if (!(await sure(`Delete ${file.path}?`))) return;
       await call("file_delete", { path: file.path });
       if ($("f-text")) clear("f-text");
       await refresh();
@@ -2875,6 +2913,7 @@ const HAPPENED = {
   "seat.created": (d) => `added ${d.seat}`,
   "seat.deleted": (d) => `deleted ${d.seat}`,
   "seat.replaced": (d) => `gave the place of ${d.seat} to a new agent`,
+  "seat.use": (d) => `uses ${d.seat} for ${d.use.length ? d.use.join(" and ") : "everything"}`,
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
   "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
   "seat.program": (d) => `put ${d.seat} on ${d.program}`,

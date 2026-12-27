@@ -222,6 +222,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     overrule: (actor, input) => board.overrule(actor, input),
     dismiss_all: (actor, input) => board.dismissAll(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
+    seat_use: (actor, input) => board.useFor(actor, input),
     seat_rename(actor, input) {
       const { name, to } = board.newName(actor, input);
       if (name === to) return { seat: to };

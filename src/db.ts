@@ -435,6 +435,12 @@ ALTER TABLE tasks ADD COLUMN not_secret TEXT;
 ALTER TABLE seats ADD COLUMN program TEXT NOT NULL DEFAULT 'vibe';
 ALTER TABLE roles ADD COLUMN program TEXT NOT NULL DEFAULT 'vibe';
 `,
+  `
+-- The kinds of work that the leader keeps a member for, as a JSON list. Empty: everything. And the kind that a task is, with the reason in one line.
+ALTER TABLE seats ADD COLUMN use_for TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tasks ADD COLUMN work TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN work_why TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

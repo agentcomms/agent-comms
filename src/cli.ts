@@ -67,7 +67,8 @@ Coordinator:
        [--repo LINK]       its repository, if not that of the goal or project
        [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
-  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK]
+       [--for hard --why "..."]    only when the leader keeps an agent for such work
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK] [--for hard --why "..." | --for none]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals
@@ -138,6 +139,8 @@ const options = {
   about: { type: "string" },
   repo: { type: "string" },
   shared: { type: "string" },
+  for: { type: "string" },
+  why: { type: "string" },
   upstream: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
@@ -354,6 +357,7 @@ async function run(): Promise<unknown> {
         goal: flags.goal, project: flags.project,
         target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         checks: words(flags.check),
         steps: flags.step,
         attach: flags.attach,
@@ -373,6 +377,7 @@ async function run(): Promise<unknown> {
         goal: flags.goal, project: flags.project,
         target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         paths: flags.path,
         depends_on: flags.after, anyway: flags.anyway,
       });

@@ -417,6 +417,7 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 
 dialog { width: min(720px, 94vw); max-height: 88dvh; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--text); box-shadow: 0 12px 48px rgb(0 0 0 / 35%); }
 dialog:focus-visible { outline: none; }
+dialog.sure { width: min(440px, 94vw); }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }
 dialog > * + * { margin-top: 14px; }
 @media (max-width: 1400px) { .wide-only { display: none; } }
