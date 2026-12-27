@@ -115,7 +115,7 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   go(b, "approve", { note: "ran the tests" });
   assert.equal(board.waiting("pr-1"), 1);
   assert.match(board.inbox(pr).messages[0]!.text, /Branch t-1-export\. Commit def/);
-  assert.throws(() => go(b, "done"), /The reviewer/);
+  assert.throws(() => go(b, "done"), /when a reviewer approved it/);
   assert.throws(() => go(pr, "pr", { link: "javascript:alert(1)" }), /https/);
   assert.equal(go(pr, "pr", { link: "https://example.test/1" }).status, "approved");
   const closed = go(pr, "done");
@@ -325,7 +325,7 @@ test("only reviewers review: they share the queue, and the coordinator hears whe
   board.inbox(second2);
   board.shareReviews();
   assert.deepEqual([board.toReview("rev"), board.toReview("dev-b")], [[second], [first]], "the reviewer keeps the one it is at");
-  assert.match(board.inbox(second2).messages[0]!.text, /you review T-1 by dev-a[^]*pr T-1 --link/);
+  assert.match(board.inbox(second2).messages[0]!.text, /you review T-1 by dev-a[^]*approve T-1 --note/);
   assert.throws(() => board.update(rev, { id: first, action: "reject", note: "no" }), /dev-b reviews T-1/);
   board.update(second2, { id: first, action: "reject", note: "no" });
   board.save(a, { id: first, done: "all", next: "hand in" });
@@ -526,15 +526,15 @@ test("what goes online when it is merged waits for the leader", () => {
   assert.throws(() => go(pr, "publish"), /leader/);
   // Sent back, it needs a new yes.
   assert.equal(go(LEADER, "publish").to_publish, false);
-  assert.match(told(pr), /says yes to T-2: put it online now\. Merge/);
+  assert.match(told(a), /says yes to T-2: put it online now\. Merge it: merge T-2/, "who made it merges it");
   go(LEADER, "reject");
   if (board.showTask(2).status === "open") go(a, "claim");
   handIn();
   assert.throws(() => go(pr, "done", { link }), /has not said yes/);
   go(pr, "pr", { link, changes: "a better page", compared: "The page is there, and a stranger would call it a page." });
   go(LEADER, "publish");
-  assert.throws(() => go(pr, "done", { note: "" }), /where it is online/);
-  assert.equal(go(pr, "done").status, "done");
+  assert.throws(() => go(a, "done", { note: "" }), /where it is online/);
+  assert.equal(go(a, "done").status, "done");
 });
 
 test("a project says how to try its work and how to publish it", () => {
@@ -559,7 +559,7 @@ test("a project says how to try its work and how to publish it", () => {
   assert.equal(go(pr, "pr", { link, changes: "a page", preview: "https://example.test/preview/", compared: "The page is there, and a stranger would call it a page." }).preview, "https://example.test/preview/");
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /Try it: https:\/\/example\.test\/preview\/[^]*What is new: a page/);
   go(LEADER, "publish");
-  assert.match(told(pr), /Merge it, then make a release\./);
+  assert.match(told(a), /Merge it, then make a release\./);
 });
 
 test("a key in the work stops it, and one of the team also reaches the leader", () => {
@@ -1203,22 +1203,19 @@ test("a reviewer with nothing to do takes a task that waits, and what it approve
   const waits = add("Four");
   const roles = () => board.seats().filter((s) => s.role === "pr").map((s) => s.name);
   pass(2);
-  assert.match(board.idle(reviewer)!.why, /approved T-1 and still has to merge it/);
+  assert.match(board.idle("dev-a")!.why, /T-1 is approved, and it still has to merge it/);
+  board.inbox(a);
   board.remindMerges();
-  assert.match(texts(board.inbox(rev).messages).join(), /you approved T-1, and it is not merged yet/);
+  assert.match(texts(board.inbox(a).messages).join(), /T-1 is approved and not merged yet/);
   board.remindMerges();
-  assert.equal(board.inbox(rev).messages.length, 0, "it says so once");
+  assert.equal(board.inbox(a).messages.length, 0, "it says so once");
   board.offerTasks();
   const taken = board.showTask(4).assignee!;
-  assert.ok(taken.startsWith("rev-") && taken !== reviewer, waits);
+  assert.ok(taken.startsWith("rev-"), waits);
   assert.equal(board.seat(taken).role, "dev");
-  const later = add("Five");
+  board.update(a, { id: first, action: "done" });
+  add("Five");
   pass(1);
-  board.offerTasks();
-  assert.equal(board.showTask(5).assignee, null, `${later}: two stay reviewers for more than three developers while one is busy`);
-  assert.equal(roles().length, 2);
-  board.update(rev, { id: first, action: "done", note: "merged" });
-  for (const name of roles()) board.inbox({ name, role: "pr" });
   board.offerTasks();
   assert.notEqual(board.showTask(5).assignee, null, "with nothing to review, one is enough");
   assert.equal(roles().length, 1);
@@ -1714,7 +1711,7 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
     return id;
   };
   const id = handIn("Track", { branch: "track", commit: "abc1234", pushed: true });
-  assert.match(texts(board.inbox(reviewer).messages)[0]!, /ready for review[^]*The car sticks to walls[^]*reject T-1[^]*pr T-1 --link URL --note [^]*Then merge it/);
+  assert.match(texts(board.inbox(reviewer).messages)[0]!, /ready for review[^]*The car sticks to walls[^]*reject T-1[^]*approve T-1 --note [^]*dev-a then merges it/);
   assert.equal(board.waiting("lead"), 0, "the coordinator does not review it too");
   assert.throws(() => board.createTask(lead, { title: `Merge ${id}`, summary: "s", body: "x", assignee: "rev" }), /No task is needed/);
   assert.throws(() => board.update(a, { id, action: "pr", link: "https://github.com/me/game/pull/1" }), /The reviewer/);
@@ -1736,6 +1733,45 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   const plain = handIn("Look it up", { no_code: true });
   assert.throws(() => board.update(reviewer, { id: plain, action: "done" }), /what you checked/);
   assert.equal(board.update(reviewer, { id: plain, action: "done", note: "read it" }).status, "done");
+});
+
+test("who made it opens the pull request, a reviewer approves it, and who made it merges it", () => {
+  const { board, enter, lead, a } = setup();
+  const rev = enter("rev", "reviewer");
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  const link = "https://github.com/me/game/pull/1";
+  board.createTask(LEADER, { kind: "goal", title: "Real Car", body: "x", target: "https://github.com/me/game" });
+  const make = (title: string) => board.createTask(lead, { goal: "T-1", title, summary: "s", body: "x" }).id;
+  const id = make("Real Car assets: packed vehicle and character models with headlights");
+  make("Police");
+  const branch = "T-1-real-car/T-2-assets-packed-vehicle-and-character";
+  assert.equal(board.showTask(2).work_branch, branch, "every goal has its own folder of branches");
+  assert.equal(board.showTask(1).work_branch, null);
+  const handIn = () => {
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "x", next: "y" });
+    return board.update(a, { id, action: "submit", note: "drove it", odd: "nothing", decided: ["nothing"], pushed: true, branch, link });
+  };
+  assert.equal(handIn().link, link);
+  assert.match(told(rev), /approve T-2 --note [^]*do not merge it yourself/);
+  assert.throws(() => board.update(a, { id, action: "done" }), /when a reviewer approved it/);
+  assert.throws(() => board.update(a, { id, action: "approve", note: "good" }), /author|reviewer/i);
+  board.update(rev, { id, action: "reject", note: "no lights" });
+  if (board.showTask(2).status === "open") handIn();
+  else board.save(a, { id, done: "lights", next: "hand in" });
+  if (board.showTask(2).status === "claimed") board.update(a, { id, action: "submit", note: "lights", odd: "nothing", decided: ["nothing"], pushed: true, branch, link });
+  told(a);
+  assert.deepEqual([board.update(rev, { id, action: "approve", note: "Drove at night." }).status, board.showTask(2).link], ["approved", link]);
+  assert.match(told(a), /dev-a, rev approved T-2\. Drove at night\.[^]*merge T-2/);
+  assert.equal(board.update(a, { id, action: "done", link }).status, "done");
+  // When who made it is gone, the reviewer merges.
+  const other = make("Weather");
+  board.update(a, { id: other, action: "claim" });
+  board.save(a, { id: other, done: "x", next: "y" });
+  board.update(a, { id: other, action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true, branch: "x", link });
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  board.update(rev, { id: other, action: "approve", note: "It rains." });
+  assert.match(board.idle("rev")!.why, /T-4 is approved, and it still has to merge it/);
 });
 
 test("the leader searches everything, or one conversation", () => {

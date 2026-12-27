@@ -62,7 +62,7 @@ function shared(board: Board, { cli, agents, keeper, machines, leaks }: ServerOp
     finished: (_, input) => board.finished(input),
     task_create: (actor, input) => board.createTask(actor, input),
     async task_update(actor, input) {
-      if (leaks && ["submit", "pr", "publish"].includes(String(input.action)) && !input.no_code) {
+      if (leaks && ["submit", "pr", "approve", "publish"].includes(String(input.action)) && !input.no_code) {
         const task = board.showTask(Number(String(input.id).replace(/^T-/i, "")) || 0);
         const branch = typeof input.branch === "string" && input.branch ? input.branch : task.branch;
         if (task.kind === "task" && task.target && branch) board.noteLeaks(actor, input, await leaks(task.target.repo, task.target.branch, branch));

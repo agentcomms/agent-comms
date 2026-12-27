@@ -1350,7 +1350,7 @@ export class Board {
       const review = this.toReview(name);
       if (review.length) return { waits: false, why: `${review.join(", ")} can be reviewed. The board wakes it for that.` };
       const merge = this.toMerge(name);
-      if (merge.length) return { waits: false, why: `It approved ${some(merge)} and still has to merge ${merge.length > 1 ? "them" : "it"}.` };
+      if (merge.length) return { waits: false, why: `${some(merge)} is approved, and it still has to merge ${merge.length > 1 ? "them" : "it"}.` };
       const coming = open.filter((t) => t.status === "claimed");
       return coming.length ? { waits: false, why: `Nothing to review until somebody hands in. ${coming.slice(0, 3).map((t) => `${t.owner} works on ${named(t)}`).join(". ")}.` } : { waits: false, why: "Nothing to review, and nobody works on a task." };
     }
@@ -1358,6 +1358,8 @@ export class Board {
       const moving = this.moving();
       return moving.length ? { waits: false, why: `All work is handed out, and the team works on ${some(moving)}. The board wakes it when work runs out or somebody needs it.` } : { waits: false, why: "Nothing to plan." };
     }
+    const merge = this.toMerge(name);
+    if (merge.length) return { waits: false, why: `${some(merge)} is approved, and it still has to merge ${merge.length > 1 ? "them" : "it"}.` };
     const mine = open.filter((t) => t.owner === name && t.status === "submitted");
     const handed = mine.length ? ` It handed in ${mine.map((t) => `${named(t)}, and ${who(t)}`).join("; ")}.` : "";
     const next = open.filter((t) => t.status === "open" && (!t.assignee || t.assignee === name));
@@ -2182,7 +2184,7 @@ export class Board {
     const last = this.lastOf(task);
     const beside = last ? `\n\nThis is the last task of ${taskRef(last.id)}, so you also judge the whole. Take pictures of it and put them beside the words of the leader:\n\n${last.body.slice(0, 4000)}\n\nGo through them one by one. Is it there, and would a stranger who sees the picture call it that? "It runs without errors" does not answer that. What is missing or poor goes back. Add to your pr: --compared "for each thing that was asked, what you saw".` : "";
     return task.branch
-      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) ? "" : this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}${beside}`
+      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: ${this.target(task)?.upstream ? `open its pull request and run: pr ${name} --link URL` : `approve ${name}`} --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) || this.target(task)?.upstream ? "" : ` ${task.owner} then merges it, so do not merge it yourself.`}${goesInto(this.target(task))}${beside}`
       : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
   /** A reviewer with nothing to do, when enough others can review: one with nothing to do either, or else two for more than three developers. Who became a reviewer last goes back first. */
@@ -2194,6 +2196,15 @@ export class Board {
     const free = reviewers.filter((s) => !this.handedIn(s.name).length && !this.toMerge(s.name).length && !this.waiting(s.name) && !this.turnOpen(s.name));
     if (reviewers.length - 1 < (free.length < 2 && seats.filter((s) => s.role === "dev").length + 1 > 3 ? 2 : 1)) return null;
     return free.filter((s) => this.role(s.role_id).builtin).map((s) => s.name).sort((x, y) => since(y) - since(x))[0] ?? null;
+  }
+  /** Every goal has its own folder of branches, such as T-67-real-car/T-121-car-models. */
+  private workBranch(task: TaskRow): string | null {
+    if (task.kind !== "task") return null;
+    const slug = (words: string) => words.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean).reduce((all, word) => (`${all}-${word}`.length > 40 ? all : `${all}-${word}`), "");
+    const goal = task.goal_id ? this.task(task.goal_id) : null;
+    // The folder says already which goal it is.
+    const title = goal && task.title.toLowerCase().startsWith(goal.title.toLowerCase()) ? task.title.slice(goal.title.length) : task.title;
+    return `${goal ? `${taskRef(goal.id)}${slug(goal.title)}/` : ""}${taskRef(task.id)}${slug(title)}`;
   }
   /** Whether merging this puts it online, and the leader has not said yes. Reviewing and publishing are two things. */
   private held(task: TaskRow): boolean {
@@ -2213,7 +2224,7 @@ export class Board {
   /** What the reviewer adds, so that the leader can try it and decide. */
   private handOver(task: TaskRow): string {
     const preview = this.projectOf(task)?.preview;
-    return `--changes "what is new for the people who use it, and what to try"${preview ? " --preview URL" : ""}. Everyone will see it, so look first for what is not for everyone: names, addresses, private links, notes about the work, also in pictures. Do not merge it: it goes online only when the leader says yes, and the board tells you.${preview ? `\n\nBefore you run pr, put it where the leader can try it. The leader wrote how:\n${preview}` : ""}`;
+    return `--changes "what is new for the people who use it, and what to try"${preview ? " --preview URL" : ""}. Everyone will see it, so look first for what is not for everyone: names, addresses, private links, notes about the work, also in pictures. Do not merge it: it goes online only when the leader says yes, and the board tells you.${preview ? `\n\nBefore you approve it, put it where the leader can try it. The leader wrote how:\n${preview}` : ""}`;
   }
   /** Keys and passwords that were found in what is handed on. A key of the team is never let through. The others can be a mistake of the search, so somebody may say so. */
   noteLeaks(actor: Actor, input: Record<string, unknown>, { leaks, missed }: LeakCheck): void {
@@ -2228,17 +2239,17 @@ export class Board {
   private alertOnce(id: number, words: string): void {
     if (!this.get("SELECT 1 FROM messages WHERE place = ? AND text = ?", `task:${id}`, words)) this.change(() => this.tell(BOARD, id, words, ["leader"]));
   }
-  /** What this member approved and did not merge yet. */
+  /** What is approved, and this member has to merge. */
   private toMerge(name: string): TaskRow[] {
-    return this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' AND reviewer = ? AND link IS NOT NULL ORDER BY id", name).filter((t) => !this.target(t)?.upstream && !this.held(t));
+    return this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' AND (link IS NOT NULL OR branch IS NOT NULL) ORDER BY id").filter((t) => this.mergerOf(t) === name && !this.target(t)?.upstream && !this.held(t));
   }
   /** Something can come between the approval and the merge, such as a restart. It says so once, because some projects leave the merge to the leader. */
   remindMerges(): void {
-    for (const seat of this.seats().filter((s) => s.role === "pr" && s.duty === "on" && !this.turnOpen(s.name))) for (const task of this.toMerge(seat.name)) {
+    for (const seat of this.seats().filter((s) => s.duty === "on" && !this.turnOpen(s.name))) for (const task of this.toMerge(seat.name)) {
       if (this.now() - task.updated_at < MERGE_MS || this.get("SELECT 1 FROM events WHERE kind = 'merge.reminded' AND at >= ? AND json_extract(detail, '$.id') = ?", task.updated_at, taskRef(task.id))) continue;
       this.change(() => {
         this.log("board", "merge.reminded", { id: taskRef(task.id), to: seat.name });
-        this.tell(BOARD, task.id, `${seat.name}, you approved ${taskRef(task.id)}, and it is not merged yet: ${task.link}. Merge it when it works together with the newest main branch, then run: done ${taskRef(task.id)}. Leave it only if the project says that the leader merges.`, [seat.name]);
+        this.tell(BOARD, task.id, `${seat.name}, ${taskRef(task.id)} is approved and not merged yet: ${task.link ?? task.branch}. Run: merge ${taskRef(task.id)}. Leave it only if the project says that the leader merges.`, [seat.name]);
       });
     }
   }
@@ -2317,6 +2328,7 @@ export class Board {
       own_target: task.target_repo !== null,
       own_upstream: task.upstream_repo !== null,
       branch: task.branch,
+      work_branch: task.branch ?? this.workBranch(task),
       status: task.status,
       blocked: task.blocked_by ? { by: task.blocked_by, as: task.blocked_as || null, why: task.blocked_why } : null,
       closed: task.closed_as ? { as: task.closed_as, by: task.closed_by, why: task.closed_why } : null,
@@ -3108,6 +3120,36 @@ export class Board {
     return true;
   }
 
+  /** The reviewer finds it good. Who made it merges it, unless the leader decides first when it goes online. */
+  private signOff(actor: Actor, task: TaskRow, input: Record<string, unknown>, link: string | null, note: string | null, passed: boolean): void {
+    const [id, name] = [task.id, taskRef(task.id)];
+    const whole = passed ? this.lastOf(task) : null;
+    const compared = optional(input.compared, "compared");
+    if (whole && (compared?.length ?? 0) < 40) throw new BoardError(`This is the last task of ${taskRef(whole.id)}. Take pictures of the whole and put them beside what the leader asked for, then add: --compared "for each thing that was asked, what you saw". Read it with: read ${taskRef(whole.id)}. If something is missing or poor, reject ${name} instead.`);
+    if (whole) this.tell(actor, whole.id, `I put the result beside what you asked for:\n\n${compared}`, this.leadersOf(task).filter((n) => n !== actor.name), this.leadersOf(task).filter((n) => n !== actor.name));
+    const [preview, changes] = [webLink(input.preview) ?? task.preview, optional(input.changes, "changes") ?? task.changes];
+    if (actor.role !== "leader" && this.held({ ...task, link })) {
+      if (!changes) throw new BoardError("The leader decides whether this goes online. Say what is new for the people who use it, and what to try: --changes \"...\".");
+      if (!preview && this.projectOf(task)?.preview) throw new BoardError(`The leader wants to try it first. Add where: --preview URL. How to put it there:\n${this.projectOf(task)!.preview}`);
+    }
+    this.set(id, "approved", { link, link_standing: "", preview, changes, ...(passed ? { reviewer: actor.name } : {}) });
+    const [now, bosses] = [this.task(id), this.leadersOf(task).filter((n) => n !== actor.name)];
+    // The merge is the news for the others.
+    this.tell(actor, id, `${name} is approved.${link ? ` ${link}` : ""} ${note ?? ""}`, actor.role === "pr" && !this.target(task)?.upstream ? [] : [task.owner, ...bosses], [task.owner, ...bosses]);
+    if (this.held(now)) {
+      if (actor.role === "leader") return;
+      this.tell(BOARD, id, `${name} is checked and ready to go online: ${task.title}. ${preview ? `Try it: ${preview}` : "Press Playtest it"}, then press Publish, or send it back.\n\nWhat is new: ${changes}`, ["leader"]);
+      this.tell(BOARD, id, `${actor.name}, do not merge ${name}. It goes online only when the leader says yes. The board tells who merges it, so go on with other work or end your turn.`, [actor.name]);
+      return;
+    }
+    const merger = this.mergerOf(now);
+    if (merger && merger !== actor.name && !this.target(task)?.upstream) this.tell(BOARD, id, `${merger}, ${actor.name} approved ${name}. ${note ?? ""}\n\nMerge it now, before you go on with other work: merge ${name}. That also finishes it.`, [merger]);
+  }
+  /** Who merges an approved task: who made it, or its reviewer when that member is gone or off duty. */
+  private mergerOf(task: TaskRow): string | null {
+    const here = this.seats().find((s) => s.name === task.owner);
+    return here && here.duty === "on" && !here.alert && here.role !== "coordinator" ? here.name : task.reviewer;
+  }
   /** Whether this reviewer sent it back and nothing happened to it since, so that they can still change their mind. */
   private sentBackBy(actor: Actor, task: TaskRow): boolean {
     const last = task.status === "claimed" && this.get<{ actor: string; kind: string }>("SELECT actor, kind FROM events WHERE kind LIKE 'task.%' AND json_extract(detail, '$.id') = ? ORDER BY seq DESC LIMIT 1", taskRef(task.id));
@@ -3215,7 +3257,7 @@ export class Board {
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
           // One member checks it and merges it. The coordinator only does that when there is nobody for it.
           const reviewer = this.reviewerFor(actor.name, task.reviewer);
-          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: odd ? `${note}${ODD}${odd}` : note, reviewer, go_live: 0, preview: null, changes: "", ...FREE });
+          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, link: webLink(input.link) ?? task.link, evidence: odd ? `${note}${ODD}${odd}` : note, reviewer, go_live: 0, preview: null, changes: "", ...FREE });
           const next = reviewer ? this.howToReview({ ...this.task(id), branch: input.no_code ? null : branch }) : "";
           this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${odd ? `${ODD}${odd}` : ""}${next}`, reviewer ? [reviewer] : coordinators());
           break;
@@ -3228,6 +3270,10 @@ export class Board {
           if (task.owner === actor.name) throw new BoardError("Someone other than the author must review it.");
           if (!note) throw new BoardError("Say what you checked or what must change: --note \"...\".");
           const good = input.action === "approve";
+          if (good && actor.role === "pr" && task.branch && !this.target(task)?.upstream && this.passes(actor, task)) {
+            this.signOff(actor, task, input, task.link, note, true);
+            break;
+          }
           // Without a branch there is nothing to open a pull request from, so the approval is the end of it.
           const code = good && !!(task.branch || task.commit_id || task.link);
           // An approval tells the reviewer to go on, so nothing may hold the task any more.
@@ -3251,22 +3297,7 @@ export class Board {
           if (task.status !== "approved" && !passed) throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
           if (passed && !note) throw new BoardError("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
           const link = webLink(text(input.link, "link"));
-          const whole = passed ? this.lastOf(task) : null;
-          const compared = optional(input.compared, "compared");
-          if (whole && (compared?.length ?? 0) < 40) throw new BoardError(`This is the last task of ${taskRef(whole.id)}. Take pictures of the whole and put them beside what the leader asked for, then add: --compared "for each thing that was asked, what you saw". Read it with: read ${taskRef(whole.id)}. If something is missing or poor, reject ${name} instead.`);
-          if (whole) this.tell(actor, whole.id, `I put the result beside what you asked for:\n\n${compared}`, coordinators(), coordinators());
-          const [preview, changes] = [webLink(input.preview) ?? task.preview, optional(input.changes, "changes") ?? task.changes];
-          if (actor.role !== "leader" && this.held({ ...task, link })) {
-            if (!changes) throw new BoardError("The leader decides whether this goes online. Say what is new for the people who use it, and what to try: --changes \"...\".");
-            if (!preview && this.projectOf(task)?.preview) throw new BoardError(`The leader wants to try it first. Add where: --preview URL. How to put it there:\n${this.projectOf(task)!.preview}`);
-          }
-          this.set(id, "approved", { link, link_standing: "", preview, changes, ...(passed ? { reviewer: actor.name } : {}) });
-          // When the reviewer merges it next, that is the news.
-          this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, actor.role === "pr" && !this.target(task)?.upstream ? [] : [task.owner, ...coordinators()], [task.owner, ...coordinators()]);
-          if (this.held(this.task(id)) && actor.role !== "leader") {
-            this.tell(BOARD, id, `${name} is checked and ready to go online: ${task.title}. ${preview ? `Try it: ${preview}` : "Press Playtest it"}, then press Publish, or send it back.\n\nWhat is new: ${changes}`, ["leader"]);
-            this.tell(BOARD, id, `${actor.name}, do not merge ${name}. It goes online only when the leader says yes. The board tells you, so go on with other work or end your turn.`, [actor.name]);
-          }
+          this.signOff(actor, task, input, link, note, passed);
           break;
         }
         case "publish":
@@ -3275,10 +3306,11 @@ export class Board {
           if (this.stillOpen(task.goal_id).length) throw new BoardError(`Answer the open questions of ${taskRef(task.goal_id!)} first. An answer can still change this.`);
           this.set(id, "approved", { go_live: 1 });
           this.tell(actor, id, `${name} may go online.${note ? ` ${note}` : ""}`, []);
-          this.tell(BOARD, id, `The leader says yes to ${name}: put it online now. ${this.projectOf(task)?.publish ? `The leader wrote how:\n${this.projectOf(task)!.publish}\n\nIts pull request: ${task.link}\nThen look` : `Merge ${task.link} when it works together with the newest main branch, then look`} at it online yourself, and run: done ${name} --note "where it is online, and what you saw there".`, [task.reviewer ?? this.leadersOf(task)[0] ?? null]);
+          this.tell(BOARD, id, `The leader says yes to ${name}: put it online now. ${this.projectOf(task)?.publish ? `The leader wrote how:\n${this.projectOf(task)!.publish}\n\nIts pull request: ${task.link}\nThen look` : `Merge it: merge ${name} --note "where it is online". Then look`} at it online yourself, and run: done ${name} --note "where it is online, and what you saw there".`, [this.mergerOf(task) ?? this.leadersOf(task)[0] ?? null]);
           break;
         case "done": {
-          if (actor.role === "dev") throw new BoardError("The reviewer, the coordinator or the leader closes tasks. Tick off your own steps with: tick S-3");
+          const merges = task.owner === actor.name && task.status === "approved" && this.mergerOf(task) === actor.name;
+          if (actor.role === "dev" && !merges) throw new BoardError("A task of yours is done when a reviewer approved it and you merged it: merge T-3. Tick off your own steps with: tick S-3");
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
           if (actor.role === "coordinator") this.mustLeadTask(actor, task);
           if (actor.role !== "leader" && this.held({ ...task, link: webLink(input.link) ?? task.link })) throw new BoardError(`What is merged in this project goes online, and the leader has not said yes to ${name}. Do not merge it. Add its pull request with: pr ${name} --link URL. The board then asks the leader.`);

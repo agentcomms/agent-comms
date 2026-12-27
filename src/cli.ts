@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
 import { findLeaks, leakList } from "./leaks.ts";
-import { boardWords, clone, deadLinks, push, pushed } from "./repo.ts";
+import { boardWords, clone, deadLinks, mergePull, openPull, push, pushed, sayOnPull } from "./repo.ts";
 import { holding, noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -22,12 +22,13 @@ const HELP = `Agents:
   claim T-3
   clone T-3                 get the repository of this task, in ~/src/PROJECT
   push T-3                  send the branch you are on to the repository of this task; you may always do that
+  merge T-3                 a reviewer approved it: merges your pull request and finishes the task
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
   tick S-4 [--undo]         tick a step off, or open it again
   submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" --decided "What they see there. What did you choose yourself? | your choice"... [--branch NAME --commit ID]
-                            push the branch first; --no-code if there is none. --decided: what the leader would notice and nobody asked for, or: nothing
+                            push the branch first; --no-code if there is none. It opens the pull request. --decided: what the leader would notice and nobody asked for, or: nothing
   question T-3 "You shoot for a while with the gun. Does it run out of ammo? | Yes, after 12 shots"
                             the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. Nobody is asked. Only the coordinator asks the leader, and only for what nobody else can give: --needs account|key|money|permission --looked "what the brief and the answers say about it", with --holds T-9 for a task that cannot start before. --instead "old question": say it in other words
   question T-1 --told "their words"   the leader told you to stop asking, in these words: your open questions become choices of the team. Change those that do not fit what the leader wrote
@@ -49,12 +50,13 @@ Shared files:
                             projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task
 Reviewer (checks what is handed in; reject sends it back):
-  pr T-3 --link URL --note "what you did with it, and the worst you found"
-                                 it is good, and this is its pull request
+  approve T-3 --note "what you did with it, and the worst you found"
+                                 it is good. Who made it then merges it
+  pr T-3 --link URL --note "..."  the same, for a pull request to the repository of somebody else, which you open
      [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
      [--compared "for each thing that was asked, what you saw"]    for the last task of a goal
      [--not-secret "what it is"]    also for push and submit: what looked like a key or a password is none
-  done T-3 [--note "what you checked"]    it is merged
+  done T-3 [--note "what you checked"]    it is merged, or has no code
 Coordinator:
   ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5.
                             After the answers: ask what they leave open, or --none "how you understood them"
@@ -297,11 +299,12 @@ async function run(): Promise<unknown> {
         const dead = await deadLinks(`${task.body}\n${words(flags.note) ?? ""}`);
         if (dead.length) throw new Error(`The leader cannot open this yet:\n${dead.join("\n")}\nA branch or an open pull request is not online. Make it work, open each link yourself, then hand it in. A page can need a few minutes after a merge. If a link is not meant to open, add --anyway.`);
       }
-      const branch = flags.branch ?? task?.branch;
+      const branch = flags.branch ?? task?.branch ?? (task?.target?.upstream ? null : task?.work_branch);
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
       if (commit && !flags.anyway) standsAlone(task.target.branch);
-      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
+      const link = commit ? await openPull(task.target, branch, task.title, words(flags.note) ?? "").catch((error: Error) => { console.error(`The pull request could not be opened, and is made when you merge: ${error.message.slice(0, 300)}`); return null; }) : null;
+      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
     }
     case "ask":
       return act("ask", { id: first, questions: flags.question, none: words(flags.none), leaves: flags["leaves-out"] });
@@ -309,8 +312,6 @@ async function run(): Promise<unknown> {
     case "release":
     case "block":
     case "unblock":
-    case "approve":
-    case "reject":
     case "done":
     case "assign":
     case "reclaim":
@@ -318,10 +319,29 @@ async function run(): Promise<unknown> {
     case "close":
     case "reopen":
       return move(command);
+    case "reject": {
+      const answer = await move(command);
+      const { link } = (await act("read", { id: first })).result.task;
+      if (link && flags.note) await sayOnPull(link, false, words(flags.note)!);
+      return answer;
+    }
+    case "merge": {
+      const { task } = (await act("read", { id: first })).result;
+      if (task?.status !== "approved") throw new Error(`${first} is ${task?.status ?? "no task"}. It is merged after a reviewer approved it.`);
+      if (task.to_publish) throw new Error("The leader decides when this goes online, and has not said yes. The board tells you.");
+      const link = task.link ?? await openPull(task.target, task.branch, task.title, task.summary ?? "");
+      if (!link) throw new Error(`Nothing to merge was found for ${first}. Give its pull request to the reviewer.`);
+      await mergePull(link, first!);
+      return act("task_update", { id: first, action: "done", link, note: words(flags.note) });
+    }
+    case "approve":
     case "pr": {
       const dead = flags.preview ? await deadLinks(flags.preview) : [];
       if (dead.length && !flags.anyway) throw new Error(`The leader cannot open this preview yet:\n${dead.join("\n")}\nIt can need a few minutes. Open it yourself, then run this again. If it opens only for the leader, add --anyway.`);
-      return move(command);
+      const answer = await move(command);
+      const { link } = command === "approve" ? (await act("read", { id: first })).result.task : { link: null };
+      if (link) await sayOnPull(link, true, words(flags.note) ?? "");
+      return answer;
     }
     case "task":
       return act("task_create", {
@@ -361,14 +381,14 @@ async function run(): Promise<unknown> {
       const into = target.upstream ?? target;
       const next = target.upstream
         ? "This is a fork. Start your branches from the upstream remote, so they hold its latest work, and push them to origin."
-        : "Make your own branches here as you need them.";
+        : `Make your branch from the newest main branch: git switch -c ${result.task.work_branch}`;
       return { ...place, next, pull_requests_go_into: `${into.repo}, ${into.branch ?? "the default branch"}`, notice };
     }
     case "push": {
       const { task } = (await act("read", { id: first })).result;
       if (!task?.target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
       if (!flags["not-secret"]) holdsNoKeys(task.target.branch);
-      return push(task.target, process.cwd(), flags.branch);
+      return push(task.target, process.cwd(), flags.branch ?? (task.target.upstream ? undefined : task.work_branch ?? undefined));
     }
     case "question":
       if (flags.told) return act("stop_asking", { id: first, told: words(flags.told) });

@@ -127,6 +127,39 @@ export async function startOf(folder: string): Promise<string | null> {
   return /^-(\w+)$/m.exec(await git("-C", folder, "rev-list", "--boundary", "HEAD", "--not", "--remotes"))?.[1] ?? null;
 }
 
+/** Texts on GitHub stand on their own, so they do not name the tasks of the board. */
+const forGitHub = (words: string) => words.replace(/\s*\(?\b[TMS]-\d+\b\)?/g, "").trim();
+/** The open pull request of a branch, made when there is none. Null when the repository is not on GitHub or belongs to somebody else's project. */
+export async function openPull(target: Code, branch: string, title: string, body: string): Promise<string | null> {
+  const name = onGitHub(target.repo);
+  if (!name || target.upstream) return null;
+  const open = await gh("pr", "list", "-R", name, "--head", branch, "--state", "open", "--json", "url", "-q", ".[0].url");
+  if (open) return open;
+  const said = await gh("pr", "create", "-R", name, "--head", branch, "--base", target.branch ?? await gh("api", `repos/${name}`, "-q", ".default_branch"), "--title", forGitHub(title) || branch, "--body", forGitHub(body) || "-");
+  return said.match(/https:\/\/\S+\/pull\/\d+/)?.[0] ?? null;
+}
+/** What the reviewer says, on the pull request too. GitHub lets nobody approve what the same account opened, so then it is a comment. */
+export async function sayOnPull(link: string, good: boolean, words: string): Promise<void> {
+  const body = `${good ? "Approved" : "Needs changes"}. ${forGitHub(words)}`;
+  await gh("pr", "review", link, good ? "--approve" : "--request-changes", "--body", body).catch(() => gh("pr", "comment", link, "--body", body)).catch(() => {});
+}
+/** The files that this branch and the main branch both changed since they parted. */
+export function bothChanged(mine: string[], theirs: string[]): string[] {
+  const other = new Set(theirs);
+  return mine.filter((file) => other.has(file));
+}
+/** Merges an approved pull request. When others changed the same files meanwhile, it must be tried together with theirs first. */
+export async function mergePull(link: string, task: string): Promise<void> {
+  const pull = JSON.parse(await gh("pr", "view", link, "--json", "state,headRefOid,baseRefName,url")) as { state: string; headRefOid: string; baseRefName: string; url: string };
+  if (pull.state === "MERGED") return;
+  if (pull.state !== "OPEN") throw new Error(`${link} was closed without a merge. Find out why.`);
+  const name = pull.url.split("/").slice(3, 5).join("/");
+  const files = async (from: string, to: string) => (await gh("api", `repos/${name}/compare/${encodeURIComponent(from)}...${encodeURIComponent(to)}`, "-q", ".files[].filename")).split("\n").filter(Boolean);
+  const again = `Bring the newest main branch into yours: git fetch origin && git merge origin/${pull.baseRefName}. Solve what clashes, test it, push ${task}, then again: merge ${task}.`;
+  const both = bothChanged(await files(pull.baseRefName, pull.headRefOid), await files(pull.headRefOid, pull.baseRefName));
+  if (both.length) throw new Error(`Not merged. Others changed the same files meanwhile: ${both.slice(0, 8).join(", ")}. ${again}`);
+  await gh("pr", "merge", link, "--merge", "--match-head-commit", pull.headRefOid).catch((error: Error) => { throw new Error(`GitHub did not merge it: ${error.message.split("\n").slice(1).join(" ").trim().slice(0, 300) || error.message.slice(0, 300)}. ${again}`); });
+}
 /** Pushes the branch that is checked out to the repository of a task, and makes sure that it is there. */
 export async function push(target: Code, folder: string, wanted?: string) {
   const branch = wanted ? branchName(wanted) : await git("-C", folder, "branch", "--show-current");
