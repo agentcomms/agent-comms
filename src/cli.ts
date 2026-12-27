@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
 import { findLeaks, leakList } from "./leaks.ts";
+import { countLooks, endLooks } from "./look.ts";
 import { boardWords, clone, deadLinks, fitsMain, mergePull, openPull, push, pushed, sayOnPull } from "./repo.ts";
 import { holding, noteSaved, prepare, store } from "./sync.ts";
 
@@ -291,6 +292,7 @@ async function run(): Promise<unknown> {
     case "post":
       return act("post", { to: first, text: words(second), urgent: flags.urgent, key: randomUUID() });
     case "save":
+      if (first) countLooks(first);
       return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
     case "report":
       return act("report", { as: first, note: words(second), looked: words(flags.looked) });
@@ -310,11 +312,17 @@ async function run(): Promise<unknown> {
       if (commit && !flags.anyway) standsAlone(task.target.branch);
       const link = commit ? await openPull(task.target, branch, task.title, words(flags.note) ?? "").catch((error: Error) => { console.error(`The pull request could not be opened, and is made when you merge: ${error.message.slice(0, 300)}`); return null; }) : null;
       if (link) await fitsMain(link, first!);
-      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
+      const handed = await act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
+      endLooks();
+      return handed;
     }
     case "ask":
       return act("ask", { id: first, questions: flags.question, none: words(flags.none), leaves: flags["leaves-out"] });
-    case "claim":
+    case "claim": {
+      const claimed = await move(command);
+      countLooks(first!, true);
+      return claimed;
+    }
     case "release":
     case "block":
     case "unblock":
