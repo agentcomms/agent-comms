@@ -1523,6 +1523,18 @@ impl Agents {
         }
     }
 
+    /// What is left when the board is killed: nothing more is written or said. For the tests.
+    #[doc(hidden)]
+    pub fn vanish(&self) {
+        let _board = self.board();
+        let live = self.with(|inner| {
+            inner.stopping = true;
+            inner.text.clear();
+            std::mem::take(&mut inner.live)
+        });
+        live.into_values().filter_map(|live| live.link).for_each(|link| link.close());
+    }
+
     // ---- for the wake-ups. An agent whose process is not running can be woken: that starts it. ----
 
     /// Whether its last turn broke off, such as by a restart of its VM, and it did not go on by itself soon after.
