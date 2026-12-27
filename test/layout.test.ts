@@ -44,6 +44,7 @@ test("a stored arrangement never shows a view twice", () => {
   const box = { x: 1, y: 2, w: 400, h: 300 };
   const floats = [{ view: "chat", ...box }, { view: "tasks", ...box }, { view: "tasks", ...box }, { view: "nope", ...box }, { view: "team", x: "1" }];
   assert.deepEqual(restored({ tree: "chat", floats, boxes: { team: box, nope: box } }, known), { tree: "chat", floats: [{ view: "tasks", ...box }], boxes: { team: box } });
+  assert.deepEqual(restored({ tree: { dir: "row", at: 0.5, a: "gone", b: "chat" } }, known)!.tree, "chat");
   assert.equal(restored({ tree: null, floats: [{ view: "chat", ...box }] }, known).floats.length, 1);
   for (const bad of [null, {}, { tree: "nope" }, { tree: null, floats: "x" }]) assert.equal(restored(bad, known), null);
 });

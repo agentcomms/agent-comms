@@ -479,6 +479,9 @@ dialog > * + * { margin-top: 14px; }
 .beside.commands { overflow: hidden; padding-bottom: 0; }
 .commands .follow { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; overflow: auto; padding-bottom: 16px; }
 .beside.activity { overflow: auto; }
+.beside.agent { gap: 18px; }
+.beside.agent .sizes { grid-template-columns: minmax(0, 1fr); }
+.beside.agent h2 { font-size: 15px; }
 .activity .follow { min-height: 240px; }
 .commands .follow > * { flex: none; min-width: 0; }
 .agent > * { flex: none; max-width: 860px; }
