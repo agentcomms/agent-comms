@@ -1,6 +1,9 @@
+pub mod acp;
 pub mod board;
 pub mod brief;
+pub mod claude;
 pub mod cli;
+pub mod codex;
 pub mod db;
 pub mod error;
 pub mod exec;
@@ -13,6 +16,8 @@ pub mod leaks;
 pub mod mcp;
 pub mod paths;
 pub mod picture;
+pub mod program;
+pub mod programs;
 pub mod repo;
 pub mod results;
 pub mod roles;
