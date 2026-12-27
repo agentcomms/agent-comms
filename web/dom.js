@@ -257,12 +257,15 @@ function choosing(root) {
   }, 150);
   return true;
 }
-/** The open step that somebody reads in a chat, and how high it stands on the screen. */
+/** The open step that somebody reads in a chat, or the comment in a task, and how high it stands on the screen. */
 function readsIn(root) {
-  const chat = root.querySelector(".messages");
+  const chat = root.querySelector(".messages, .task-body");
   if (!chat) return null;
   const { top, bottom } = chat.getBoundingClientRect();
-  for (const step of chat.querySelectorAll("details.step[open][id]")) {
+  // At the start of the comments a new one may push the others down, because that is where it is read.
+  const comments = [...chat.querySelectorAll(".comment[id]")];
+  const past = comments.length && comments[0].getBoundingClientRect().top < top ? comments : [];
+  for (const step of [...chat.querySelectorAll("details.step[open][id]"), ...past]) {
     const at = step.getBoundingClientRect();
     if (at.height && at.bottom > top && at.top < bottom) return { id: step.id, top: at.top };
   }
@@ -303,7 +306,7 @@ export function redraw(root, subject, build) {
   for (const s of scrollers(root)) {
     const was = scrolls.get(s.dataset.scroll);
     const follow = s.matches(".messages, .follow") && (!same || !was || was.end);
-    const step = reads && s.matches(".messages") ? $(reads.id) : null;
+    const step = reads && s.matches(".messages, .task-body") ? $(reads.id) : null;
     // What is read stays where it is, also when more comes above or below it.
     if (step && s.contains(step) && step.getClientRects().length) {
       s.scrollTop = was?.top ?? s.scrollTop;

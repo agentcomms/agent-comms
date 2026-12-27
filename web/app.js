@@ -1216,10 +1216,11 @@ function showTask(id) {
 async function loadLog() {
   const { id } = openTask;
   const place = `task:${id.slice(2)}`;
+  const newest = (list) => [...list].sort((a, b) => new Date(b.at) - new Date(a.at));
   const [log, comments, mentions] = await Promise.all([call("task_log", { id }), call("history", { place }), call("task_mentions", { id })]);
   if (openTask?.id !== id) return;
   // That it was made stands in its history.
-  Object.assign(openTask, { log, comments: comments.filter((m) => !/^New (task|goal) T-\d+: /.test(m.text)), mentions });
+  Object.assign(openTask, { log, comments: newest(comments.filter((m) => !/^New (task|goal) T-\d+: /.test(m.text))), mentions: newest(mentions) });
   if (document.visibilityState === "visible" && unreadIn(place)) {
     await call("seen", { place });
     for (const n of state.notifications) if (n.place === place) n.unread = false;
@@ -1320,7 +1321,7 @@ function taskParts(t) {
   const free = attachable().filter(([path]) => !t.attached.includes(path));
   const people = state.seats.map((s) => s.name);
   const tab = (name, title, all) => el("button", { id: `t-${name}`, "aria-pressed": openTask.tab === name, onclick: () => { openTask.tab = name; drawTask(); } }, title, count(all.length));
-  const comment = (m, where = null) => el("article", { className: "comment" }, avatar(m.from),
+  const comment = (m, where = null) => el("article", { id: `c-${m.id ?? m.row}`, className: "comment" }, avatar(m.from),
     el("div", {}, el("p", {}, el("strong", { textContent: you(m.from) }), " ", el("span", { className: "muted", textContent: time(m.at) }), where ? [" ", where] : null), ...folded(m.id ?? `o${m.row}`, m.text)));
   /** A long comment shows its start until you ask for the rest. */
   const folded = (id, words) => {
@@ -1337,7 +1338,7 @@ function taskParts(t) {
     clear("t-note");
     if (openTask) openTask.tab = "comments";
     await refresh();
-    openTask?.node.querySelector(".comment:last-of-type")?.scrollIntoView({ block: "nearest" });
+    openTask?.node.querySelector(".comment")?.scrollIntoView({ block: "nearest" });
   });
   return [
     el("header", { className: "row spread" },
