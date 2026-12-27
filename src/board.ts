@@ -148,6 +148,8 @@ type Question = {
   scene?: string;
   /** Who raised it, at which task, and which tasks cannot start before the answer. */
   by?: string; at?: string; holds?: number[];
+  /** What only the leader can give, so the team cannot choose. */
+  needs?: string;
   /** The leader did not understand it, so it waits for other words. */
   unclear?: boolean;
   /** The words that the leader did not understand, when these came in their place. */
@@ -160,6 +162,8 @@ const asChosen = (q: Question) => q.answer === DISMISSED || q.answer.toLowerCase
 const inWords = (q: Question) => `- ${whole(q)} ${q.answer === DISMISSED ? `You decide. So it is: ${q.choice}` : q.answer}`;
 /** So many questions of a goal may wait for the leader at once, while the work goes on. */
 const OPEN = 3;
+/** Once the work goes on, the leader is asked for nothing else. Everything else the team chooses, as the brief suggests. */
+const ONLY_LEADER = ["account", "key", "money", "permission"];
 /** An answer that says that the question was not understood is no answer. */
 const LOST = /^\W*(?:(?:sorry|huh|what|i|i'm|im|am|have|got|idk|really|just|still|but|also|honestly|lol|wtf|absolutely|literally)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no (?:idea|clue)\W*(?:$|what (?:you|this|that|it|the question)\b)|(?:lost|confused)\W*$|(?:does|is) (?:this|that|it) (?:even )?mean|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$/i;
 type Questions = {
@@ -2492,10 +2496,10 @@ export class Board {
     return asked?.meanwhile && !asked.answered ? asked.list : [];
   }
   /** What a member decided itself becomes a question for the leader. The work goes on with that choice. */
-  openQuestion(actor: Actor, input: { id?: unknown; questions?: unknown; holds?: unknown; instead?: unknown }) {
+  openQuestion(actor: Actor, input: { id?: unknown; questions?: unknown; holds?: unknown; instead?: unknown; needs?: unknown; looked?: unknown }) {
     return this.change(() => this.addQuestions(actor, input));
   }
-  private addQuestions(actor: Actor, input: { id?: unknown; questions?: unknown; holds?: unknown; instead?: unknown }) {
+  private addQuestions(actor: Actor, input: { id?: unknown; questions?: unknown; holds?: unknown; instead?: unknown; needs?: unknown; looked?: unknown }) {
     const task = this.task(ref(input.id, "T"));
     const goal = this.task(task.kind === "goal" ? task.id : task.goal_id ?? 0);
     const instead = optional(input.instead, "instead");
@@ -2514,18 +2518,23 @@ export class Board {
     const more = this.questionLines(input.questions).map(plainly).filter((q) => !known.includes(plain(q.question)));
     if (more.length > 3) throw new BoardError("At most 3 at once: those that the leader would notice most. What the goal answers, such as with 'realistic', is no question: build it that way.");
     if (!more.length) return this.showTask(goal.id);
-    // Only the coordinator knows the whole, so only they take the time of the leader.
-    if (this.seat(actor.name).role !== "coordinator") {
-      if (holds.length) throw new BoardError("Only the coordinator lets a task wait for the leader. Tell them why it must.");
+    const needs = optional(input.needs, "needs");
+    if (needs && !ONLY_LEADER.includes(needs)) throw new BoardError(`--needs is one of: ${ONLY_LEADER.join(", ")}. Anything else you choose yourselves, as the brief suggests.`);
+    const boss = this.seat(actor.name).role === "coordinator";
+    if (needs && !boss) throw new BoardError("Only the coordinator asks the leader. Tell them what you need.");
+    // The brief is there to choose by. The leader is not asked for every decision.
+    if (!needs) {
+      if (holds.length) throw new BoardError("No task waits for a choice that the team can make. Choose as the brief suggests, and go on.");
       this.set(goal.id, goal.status, { questions: JSON.stringify({ ...old, chosen: [...(old.chosen ?? []), ...more.map((q) => ({ ...q, by: actor.name, at: taskRef(task.id) }))] } satisfies Questions) });
       this.log(actor.name, "goal.chose", { id: taskRef(goal.id), note: more.map((q) => `${q.question} ${q.choice}`).join("; ") });
       const bosses = this.leadersOf(task, actor.name);
-      this.tell(actor, task.id, `I chose this myself:\n\n${more.map((q) => `- ${whole(q)} ${q.choice}`).join("\n")}\n\nIt stands in ${taskRef(goal.id)}, where the leader can change it. Coordinator: ask the leader only if something they asked for is now missing or different.`, bosses, bosses);
+      this.tell(actor, task.id, `I chose this myself:\n\n${more.map((q) => `- ${whole(q)} ${q.choice}`).join("\n")}\n\nIt stands in ${taskRef(goal.id)}, where the leader can change it. Coordinator: check it against the brief and what the leader answered already. If it does not fit, have it built as they say.`, bosses, bosses);
       return this.showTask(goal.id);
     }
+    if (!optional(input.looked, "looked")) throw new BoardError(`First read ${taskRef(goal.id)} again: the brief, and what the leader answered already. Does it follow from that? Then build it so, and ask nothing. If not, ask again with --looked "what they say about it, and why that is not enough".`);
     const open = this.stillOpen(goal.id).length;
-    if (open + more.length > OPEN) throw new BoardError(`${open} questions wait for the leader already, and more than ${OPEN} are too many. Choose yourself, as a good maker would. Keep this one only if it matters more than all of those.`);
-    this.leaveOpen(goal, old, more.map((q) => ({ ...q, by: actor.name, at: taskRef(task.id), ...(holds.length ? { holds } : {}) })));
+    if (open + more.length > OPEN) throw new BoardError(`${open} questions wait for the leader already, and more than ${OPEN} are too many. Go on with what does not need this.`);
+    this.leaveOpen(goal, old, more.map((q) => ({ ...q, by: actor.name, at: taskRef(task.id), needs, ...(holds.length ? { holds } : {}) })));
     this.log(actor.name, "goal.raised", { id: taskRef(goal.id), note: more.map((q) => q.question).join(" ") });
     this.tell(actor, goal.id, `${more.length === 1 ? "An open question" : "Open questions"} from ${taskRef(task.id)}:\n\n${more.map((q) => `- ${whole(q)} I chose: ${q.choice}`).join("\n")}\n\nThe work goes on with that. Answer in the goal, which is not finished before.`, ["leader"]);
     return this.showTask(goal.id);
@@ -2578,7 +2587,7 @@ export class Board {
     const askers = new Map<string, Question[]>();
     for (const q of lost) for (const name of q.by && here.has(q.by) ? [q.by] : this.top()) askers.set(name, [...(askers.get(name) ?? []), q]);
     for (const [name, all] of askers) {
-      this.tell(actor, id, `${actor.name === BOARD.name ? "The board sends back" : "I do not understand"} ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${whole(q)}${questions.get(q.question) ? ` I wrote: ${questions.get(q.question)}` : ""}`).join("\n")}\n\n${actor.name === BOARD.name ? "Nothing says where it comes up in the result. " : ""}Read the goal first: if it gives the answer, build that, also when it is more work, and make it your choice. Say it again as you would to somebody who only uses the result and has never seen your work. What would they see or hear? question ${taskRef(id)} "What they see there. What? | your choice" --instead "the old question"`, [name]);
+      this.tell(actor, id, `${actor.name === BOARD.name ? "The board sends back" : "I do not understand"} ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${whole(q)}${questions.get(q.question) ? ` I wrote: ${questions.get(q.question)}` : ""}`).join("\n")}\n\n${actor.name === BOARD.name ? "Nothing says where it comes up in the result. " : ""}Read the goal first: if it gives the answer, build that, also when it is more work, and make it your choice. Say it again as you would to somebody who only uses the result and has never seen your work. Once the work goes on, it then stands in the goal as your choice, and the leader is not asked again. question ${taskRef(id)} "What they see there. What? | your choice" --instead "the old question"`, [name]);
     }
   }
   /** Other words for a question that the leader did not understand. Nobody but the leader takes a question away or changes it. */
@@ -2596,6 +2605,13 @@ export class Board {
     if (asked.list.some((q) => q !== one && plain(q.question) === plain(again.question))) throw new BoardError("That question is open already.");
     if (plain(again.question) === plain(one.question)) throw new BoardError("Those are the words that the leader did not understand.");
     const { unclear: _, ...rest } = one;
+    // Asking a second time takes the time of the leader twice. What the team can choose, it chooses now.
+    if (asked.meanwhile && !one.needs && !one.question.startsWith("May I")) {
+      const left = asked.list.filter((q) => q !== one);
+      this.set(goal.id, goal.status, { questions: JSON.stringify({ ...asked, answered: !left.length, meanwhile: left.length > 0, list: left, chosen: [...(asked.chosen ?? []), { ...rest, ...again, holds: undefined, was: one.question }] } satisfies Questions) });
+      this.log(actor.name, "goal.chose", { id: taskRef(goal.id), note: `${again.question} ${again.choice}` });
+      return this.showTask(goal.id);
+    }
     const list = asked.list.map((q) => (q === one ? { ...rest, ...again, was: one.question } : q));
     this.set(goal.id, goal.status, { questions: JSON.stringify({ ...asked, list } satisfies Questions) });
     this.log(actor.name, "goal.reworded", { id: taskRef(goal.id), note: `${again.question} Before: ${one.question}` });
