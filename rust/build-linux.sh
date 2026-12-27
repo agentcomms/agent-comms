@@ -40,7 +40,7 @@ if ! command -v musl-gcc > /dev/null; then
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clinker-flavor=ld.lld -Clink-self-contained=yes"
 fi
 
-export CARGO_TARGET_DIR=$folder/target CARGO_BUILD_JOBS=4 CARGO_PROFILE_RELEASE_STRIP=true
+export CARGO_TARGET_DIR=$folder/target CARGO_BUILD_JOBS=4
 nice -n 19 taskset -c 0-3 cargo build --release --locked --target "$target" --bin agent-comms
 # First beside it, so that a board never finds half a file.
 cp "$CARGO_TARGET_DIR/$target/release/agent-comms" "$to.new"
