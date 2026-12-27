@@ -15,7 +15,7 @@ export type Step = { from: string; to: string; tag: string };
 export type Outcome = { from: string; to: string; failed?: string };
 
 export const version = (root = ROOT): string => (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version?: string }).version ?? "unknown";
-export const changes = (root = ROOT): string => readFileSync(join(root, "CHANGELOG.md"), "utf8").replaceAll("\r\n", "\n").replace(/^# .*\n+/, "");
+export const changelog = (root = ROOT): string => readFileSync(join(root, "CHANGELOG.md"), "utf8").replaceAll("\r\n", "\n").replace(/^# .*\n+/, "");
 
 /** Whether version `a` is newer than `b`. Both are three numbers. */
 export function above(a: string, b: string): boolean {

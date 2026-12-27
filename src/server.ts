@@ -14,7 +14,7 @@ import { githubPicture, gravatarPicture } from "./picture.ts";
 import { changes } from "./changes.ts";
 import { commands, fromRepository, read, repository } from "./mcp.ts";
 import type { McpUpdates } from "./mcp.ts";
-import { above, changes, prepare, released, version } from "./release.ts";
+import { above, changelog, prepare, released, version } from "./release.ts";
 import type { Release, Step } from "./release.ts";
 import { seal, unseal } from "./secret.ts";
 import { design, limits, packs, PYTHONS } from "./vm-design.ts";
@@ -338,7 +338,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       setTimeout(input.now === true ? options.leave.now : options.leave.whenQuiet, 100);
       return { working };
     },
-    changes: () => ({ text: changes() }),
+    changes: () => ({ text: changelog() }),
     release_look: look,
     release_check: (actor, input) => board.setReleaseCheck(actor, input),
     release_seen: (actor) => board.seenUpdate(actor),

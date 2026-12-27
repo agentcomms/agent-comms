@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Board, LEADER } from "../src/board.ts";
 import { openDatabase } from "../src/db.ts";
-import { above, changes, prepare, released, version, watchReleases } from "../src/release.ts";
+import { above, changelog, prepare, released, version, watchReleases } from "../src/release.ts";
 import { unit } from "../src/service.ts";
 
 const answers = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
@@ -22,11 +22,11 @@ test("only whole public versions count, newest first", async () => {
 });
 
 test("the list of changes begins with this version", () => {
-  assert.equal(/^## (\S+)/.exec(changes())?.[1], version());
+  assert.equal(/^## (\S+)/.exec(changelog())?.[1], version());
   // As Git writes it on Windows.
   const at = mkdtempSync(join(folder, "crlf-"));
   writeFileSync(join(at, "CHANGELOG.md"), "# Changes\r\n\r\n## 1.0.0\r\n");
-  assert.equal(changes(at), "## 1.0.0\n");
+  assert.equal(changelog(at), "## 1.0.0\n");
   assert.equal((JSON.parse(readFileSync(join(import.meta.dirname, "..", "package-lock.json"), "utf8")) as { version: string }).version, version());
 });
 
