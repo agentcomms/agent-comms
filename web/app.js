@@ -1708,7 +1708,8 @@ function light(className) {
 }
 /** In a chat: that there are questions, and the way to them. */
 function questionsHint(goal) {
-  const count = waiting(goal).length;
+  // The same number as in the goal. When all were sent back, there is no hurry.
+  const count = waiting(goal).length && unanswered(goal).length;
   return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, light("glow"), light("edge"), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
 }
 /** The questions of the team about a goal, with a field for each. */
