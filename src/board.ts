@@ -144,6 +144,8 @@ const BRIEF = { reason: 240, summary: 400, comment: 500, evidence: 1500 };
 const ASK = { most: 5, rounds: 5, clear: 200 };
 type Question = {
   question: string; choice: string; answer: string;
+  /** What the leader sees or hears where it comes up. They have not seen the work. */
+  scene?: string;
   /** Who raised it, at which task, and which tasks cannot start before the answer. */
   by?: string; at?: string; holds?: number[];
   /** The leader did not understand it, so it waits for other words. */
@@ -153,8 +155,9 @@ type Question = {
 };
 /** How the leader dismisses a question: the choice that came with it stands. */
 const DISMISSED = "You decide";
+const whole = (q: Question) => `${q.scene ? `${q.scene} ` : ""}${q.question}`;
 const asChosen = (q: Question) => q.answer === DISMISSED || q.answer.toLowerCase() === q.choice.toLowerCase();
-const inWords = (q: Question) => `- ${q.question} ${q.answer === DISMISSED ? `You decide. So it is: ${q.choice}` : q.answer}`;
+const inWords = (q: Question) => `- ${whole(q)} ${q.answer === DISMISSED ? `You decide. So it is: ${q.choice}` : q.answer}`;
 /** An answer that says that the question was not understood is no answer. */
 const LOST = /^\W*(?:(?:sorry|huh|what|i|idk|really|just|still|but|also)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no idea what|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$/i;
 type Questions = {
@@ -171,12 +174,16 @@ type Questions = {
   meanwhile?: boolean;
 };
 const mayI = (line: string): Question => ({ question: `May I leave this out or limit it? ${line}`, choice: "Yes, that is all right", answer: "" });
+/** How an open question looks: where it comes up, the question, and the choice. */
+const EXAMPLE = `"You shoot in the street and people stand nearby. How close must they be for the police to come? | Across the street"`;
 /** The leader uses the result and does not know how it is made, so a question must make sense without that. */
 function plainly(q: Question): Question {
-  const inside = /\bT-\d+\b|\b[\w-]+\.(?:js|ts|css|html|json|md|py|rs)\b|\b[a-z]+[A-Z]\w*|\b\w+_\w+|\b(?:waypoints?|occlusion|pinned|exponential|triggers?|arrays?|null|malformed|Key[A-Z]|spawn\w*|seed(?:ed|s)?|nodes?|mesh(?:es)?|shaders?|schema|instances?|API|JSON|enum|boolean|callback|refactor\w*)\b/.exec(`${q.question} ${q.choice}`)?.[0];
+  const inside = /\bT-\d+\b|\b[\w-]+\.(?:js|ts|css|html|json|md|py|rs)\b|\b[a-z]+[A-Z]\w*|\b\w+_\w+|\b(?:waypoints?|occlusion|pinned|radii|radius|vignette|tint|cycles|exponential|triggers?|arrays?|null|malformed|Key[A-Z]|spawn\w*|seed(?:ed|s)?|nodes?|mesh(?:es)?|shaders?|schema|instances?|API|JSON|enum|boolean|callback|refactor\w*)\b/.exec(`${q.scene ?? ""} ${q.question} ${q.choice}`)?.[0];
   if (inside) throw new BoardError(`"${inside}" says how it is made. Ask as you would ask somebody who only uses the result, such as "Do people walk on country roads? | On some of them". If they would not notice the difference, it is no question for the leader: decide it yourself.`);
   // Such as "Fog density: near or far?"
   if (/\bor\b/i.test(q.question) && !/^(?:(?:and|if|when|in|on|at|from|for|to|with|by|until|after|before)\b.*)?\b(?:who|whose|what|when|where|which|why|how|is|are|was|were|do|does|did|can|could|may|might|should|shall|will|would|has|have|must)\b/i.test(q.question.split(":")[0]!)) throw new BoardError(`"${q.question.slice(0, 80)}" is a note, not a question. Write a whole sentence that somebody understands who has not seen your work, such as "Does the camera move closer when a building hides the car? | Yes".`);
+  if (!q.scene || q.scene.length < 25) throw new BoardError(`"${q.question.slice(0, 80)}" is too vague: the leader has not seen your work and does not know where this comes up. Say first what they would see or hear there, then ask one thing, then your choice: ${EXAMPLE}`);
+  if (q.scene.length > 220) throw new BoardError(`The part before the question is too long. One or two short sentences about what the leader would see: ${EXAMPLE}`);
   if (q.question.length > 140 || q.choice.length > 100) throw new BoardError(`Too long: "${(q.question.length > 140 ? q.question : q.choice).slice(0, 60)}...". One short question, and your choice in a few words: "Do people walk on country roads? | On some of them". How it is built belongs in the task.`);
   return q;
 }
@@ -2505,7 +2512,7 @@ export class Board {
     if (!more.length) return this.showTask(goal.id);
     this.leaveOpen(goal, old, more.map((q) => ({ ...q, by: actor.name, at: taskRef(task.id), ...(holds.length ? { holds } : {}) })));
     this.log(actor.name, "goal.raised", { id: taskRef(goal.id), note: more.map((q) => q.question).join(" ") });
-    this.tell(actor, goal.id, `${more.length === 1 ? "An open question" : "Open questions"} from ${taskRef(task.id)}:\n\n${more.map((q) => `- ${q.question} I chose: ${q.choice}`).join("\n")}\n\nThe work goes on with that. Answer in the goal, which is not finished before.`, ["leader"]);
+    this.tell(actor, goal.id, `${more.length === 1 ? "An open question" : "Open questions"} from ${taskRef(task.id)}:\n\n${more.map((q) => `- ${whole(q)} I chose: ${q.choice}`).join("\n")}\n\nThe work goes on with that. Answer in the goal, which is not finished before.`, ["leader"]);
     return this.showTask(goal.id);
   }
   /** The leader does not understand these. They stay open, and whoever asked says them again. */
@@ -2531,7 +2538,7 @@ export class Board {
     const askers = new Map<string, Question[]>();
     for (const q of lost) for (const name of q.by && here.has(q.by) ? [q.by] : this.top()) askers.set(name, [...(askers.get(name) ?? []), q]);
     for (const [name, all] of askers) {
-      this.tell(actor, id, `I do not understand ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${q.question}${questions.get(q.question) ? ` I wrote: ${questions.get(q.question)}` : ""}`).join("\n")}\n\nSay it again as you would to somebody who only uses the result and has never seen your work. What would they see or hear? question ${taskRef(id)} "What? | your choice" --instead "the old question"`, [name]);
+      this.tell(actor, id, `${actor.name === BOARD.name ? "The leader cannot judge" : "I do not understand"} ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${whole(q)}${questions.get(q.question) ? ` I wrote: ${questions.get(q.question)}` : ""}`).join("\n")}\n\nSay it again as you would to somebody who only uses the result and has never seen your work. What would they see or hear? question ${taskRef(id)} "What they see there. What? | your choice" --instead "the old question"`, [name]);
     }
   }
   /** Other words for a question that the leader did not understand. Nobody but the leader takes a question away or changes it. */
@@ -2544,7 +2551,7 @@ export class Board {
     if (one.by !== actor.name) this.mustLeadTask(actor, goal);
     const [again, more] = this.questionLines(questions).map(plainly);
     if (more) throw new BoardError("One question in place of one.");
-    if (!again) throw new BoardError(`Only the leader can take a question away. Say it in other words: question ${taskRef(goal.id)} "What? | your choice" --instead "${one.question}"`);
+    if (!again) throw new BoardError(`Only the leader can take a question away. Say it in other words: question ${taskRef(goal.id)} "What they see there. What? | your choice" --instead "${one.question}"`);
     if (!one.unclear) throw new BoardError("The leader may be answering this one right now, so it stays as it is.");
     if (asked.list.some((q) => q !== one && plain(q.question) === plain(again.question))) throw new BoardError("That question is open already.");
     if (plain(again.question) === plain(one.question)) throw new BoardError("Those are the words that the leader did not understand.");
@@ -2552,19 +2559,30 @@ export class Board {
     const list = asked.list.map((q) => (q === one ? { ...rest, ...again, was: one.question } : q));
     this.set(goal.id, goal.status, { questions: JSON.stringify({ ...asked, list } satisfies Questions) });
     this.log(actor.name, "goal.reworded", { id: taskRef(goal.id), note: `${again.question} Before: ${one.question}` });
-    this.tell(actor, goal.id, `In other words: ${again.question} I chose: ${again.choice}`, ["leader"]);
+    this.tell(actor, goal.id, `In other words: ${whole(again)} I chose: ${again.choice}`, ["leader"]);
     return this.showTask(goal.id);
   }
   private questionLines(value: unknown): Question[] {
     return this.lines(value, "question").map((line) => {
-      const [question = "", ...rest] = line.split("|").map((part) => part.trim());
+      const [first = "", ...rest] = line.split("|").map((part) => part.trim());
+      // What stands before the last sentence says where it comes up.
+      const cut = /^([^]*[.!:;])\s+([^.!]*\?)$/.exec(first);
+      const [scene, question] = cut ? [cut[1]!, cut[2]!] : [undefined, first];
       // The board says "I would choose" itself.
       const said = rest.join(" | ").replace(/^I(?: would|'d) choose:?\s+/i, "");
       const choice = said.charAt(0).toUpperCase() + said.slice(1);
       if (!question || !choice) throw new BoardError(`Give what you would choose with each question: "How long is a race? | three laps, about two minutes".`);
       if (/\bor\b|[|?]/i.test(choice)) throw new BoardError(`"${choice.slice(0, 80)}" leaves it open again. The leader can take over your choice as it stands, and then it is what gets made. Put the possibilities in the question, and choose one of them after the only |.`);
-      return { question, choice, answer: "" };
+      return { question, choice, answer: "", ...(scene ? { scene } : {}) };
     });
+  }
+  /** Questions from before they had to say where they come up go back to whoever asked. */
+  clearUpQuestions(): void {
+    const here = new Set(this.seats().map((s) => s.name));
+    for (const goal of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' AND questions IS NOT NULL")) {
+      const vague = this.stillOpen(goal.id).filter((q) => !q.scene && !q.unclear && q.by && here.has(q.by) && !q.question.startsWith("May I"));
+      if (vague.length) this.change(() => this.sendBack(BOARD, goal.id, new Map(vague.map((q) => [q.question, ""]))));
+    }
   }
   /** What the coordinator does with new answers: ask what they leave open, or say how it understood them. */
   private howToDecide(id: number, asked: Questions): string {
@@ -2605,16 +2623,16 @@ export class Board {
       }
       const before = [...(asked.before ?? []), ...asked.list];
       const plain = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-      const questions = this.questionLines(input.questions).map(({ question, choice }) => {
+      const questions = this.questionLines(input.questions).map(({ question, choice, scene }) => {
         const known = before.find((q) => plain(q.question) === plain(question));
         if (known) throw new BoardError(`The leader has answered "${known.question}" already: "${known.answer}". Leave it out, or ask only what that answer leaves open.`);
-        return { question, choice, answer: "" };
+        return { question, choice, answer: "", ...(scene ? { scene } : {}) };
       });
       if (!questions.length || questions.length > ASK.most) throw new BoardError(`Ask 1 to ${ASK.most} questions: those whose answer changes most what you make.`);
       this.set(id, goal.status, { questions: JSON.stringify({ ...(asked.leaves ? { leaves: asked.leaves } : {}), rounds: asked.rounds + 1, answered: false, list: questions, before } satisfies Questions) });
       this.log(actor.name, "goal.asked", { id: taskRef(id) });
       const opening = !asked.rounds ? `Before I plan ${taskRef(id)}:` : `${questions.length === 1 ? "One more question" : `${questions.length} more questions`} about ${taskRef(id)}. Your answers left this open:`;
-      this.tell(actor, id, `${opening}\n\n${questions.map((q, n) => `${n + 1}. ${q.question} I would choose: ${q.choice}`).join("\n")}\n\nAnswer them in the goal. Nobody starts before that.`, ["leader"]);
+      this.tell(actor, id, `${opening}\n\n${questions.map((q, n) => `${n + 1}. ${whole(q)} I would choose: ${q.choice}`).join("\n")}\n\nAnswer them in the goal. Nobody starts before that.`, ["leader"]);
       return this.showTask(id);
     });
   }

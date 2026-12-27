@@ -1727,7 +1727,7 @@ function questionsPart(goal) {
     field.dataset.original = "";
     return field;
   });
-  const about = (q) => [q.was && `Before: ${q.was}`, q.by && `From ${q.by}`, q.at && q.at !== goal.id && `at ${q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", ");
+  const about = (q) => [q.was && `Before: ${q.was}`, q.by && `From ${q.by}`, q.at && q.at !== goal.id && `about ${taskOf(q.at)?.title ?? q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", ");
   const title = !count ? `${goal.title}: ${back.length === 1 ? "a question is" : "questions are"} being put in other words`
     : questions.meanwhile ? `${goal.title}: ${count === 1 ? "an open question" : `${count} open questions`}` : leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts`;
   const done = async (sent, gone) => {
@@ -1742,7 +1742,7 @@ function questionsPart(goal) {
   }) },
     el("strong", { textContent: title }),
     count && (again || questions.meanwhile) ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer. If a question is not clear, press I don't understand. You can write in its box first what is unclear, but need not." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
-    ...open.map((q, i) => el("div", { className: "question" }, label(q.question, fields[i], about(q)),
+    ...open.map((q, i) => el("div", { className: "question" }, q.scene ? el("p", { className: "scene", textContent: q.scene }) : null, label(q.question, fields[i], about(q)),
       el("div", { className: "row" },
         el("button", { type: "button", className: "main", textContent: "Answer", title: "Sends only this answer", onclick: act(async () => {
           const field = $(fields[i].id);
