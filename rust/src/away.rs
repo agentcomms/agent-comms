@@ -22,8 +22,8 @@ pub const HOLD: &str = "AGENT_COMMS_HOLD";
 pub const ONCE: &str = "AGENT_COMMS_ONCE";
 /// A kept command ends with this when the board went away again. It stays kept.
 pub const STILL_AWAY: i32 = 75;
-/// How long a restart may take before the board counts as away.
-pub const RESTART: Duration = Duration::from_secs(120);
+/// How long a restart may take before the board counts as away. A command says nothing while it waits for that, and agents end a silent command after some 20 seconds. Then nobody keeps it.
+pub const RESTART: Duration = Duration::from_secs(15);
 /// After this many commands in one turn, only one answer is left: end your turn.
 const ENOUGH: usize = 2;
 

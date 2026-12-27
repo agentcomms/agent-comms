@@ -626,7 +626,7 @@ pub fn main(args: Vec<String>, line: Line) -> i32 {
     let (place, again) = (Place::mine(), std::env::var_os(ONCE).is_some());
     if let Some(place) = place.as_ref().filter(|_| !again) {
         // What was kept while the board was away goes first.
-        for _ in 0..60 {
+        for _ in 0..15 {
             if place.board() != Standing::Here || !place.holds_some() {
                 break;
             }
