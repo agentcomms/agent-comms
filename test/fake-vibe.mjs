@@ -9,6 +9,8 @@ let turn = null;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") return say({ id, result: { protocolVersion: 1 } });
+  // Nobody may look into the folder of another account.
+  if (method === "session/new" && !params.cwd.startsWith("/home/agent/")) return say({ id, error: { code: -1, message: `no access to ${params.cwd}` } });
   if (method === "session/new") return say({ id, result: { sessionId: `s-${process.pid}`, configOptions: configOptions() } });
   if (method === "session/resume") {
     update(params.sessionId, { sessionUpdate: "agent_message_chunk", messageId: "old", content: { type: "text", text: "old history" } });

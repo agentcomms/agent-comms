@@ -98,8 +98,11 @@ fn make(board: &Arc<Shared>, vm: &Arc<Vm>) -> Arc<Agents> {
     }).unwrap()
 }
 fn setup() -> Team {
+    setup_at("10.87.0.11")
+}
+fn setup_at(address: &str) -> Team {
     let board = Board::new(open_database(":memory:").unwrap());
-    v(board.add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    v(board.add_vm(&LEADER, &json!({ "name": "agent-1", "address": address })));
     v(board.open_seat(&LEADER, &json!({ "name": ME })));
     let code = v(board.set_vm(&LEADER, &json!({ "seat": ME, "vm": "agent-1" })))["code"].clone();
     let key = v(board.save_key(&LEADER, &json!({ "name": "m", "kind": "mistral", "sealed": "x" })))["id"].clone();
@@ -611,6 +614,12 @@ fn a_message_that_the_program_never_got_is_sent_again_and_one_that_it_got_is_not
     team.agents.resume(ME);
     wait(300);
     assert_eq!((team.said().len(), team.started()), (2, 1));
+}
+#[test]
+fn an_agent_in_a_shared_vm_works_in_its_own_folder_and_a_start_that_fails_says_why() {
+    let team = setup_at("agent-2@10.87.0.11").ready();
+    let wrong = team.agents.say(ME, "you", "hi").unwrap_err().to_string();
+    assert_eq!(wrong, "no access to /home/agent-2/src");
 }
 #[test]
 fn an_older_holder_is_replaced_once_its_agent_has_nothing_to_do() {

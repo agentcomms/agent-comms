@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex, ReentrantMutexGuard};
 use serde_json::{Map, Value, json};
 
-use crate::board::{Actor, Board, CHOICES, Piece};
+use crate::board::{Actor, Board, CHOICES, Piece, account_at};
 use crate::error::{Error, Res};
 use crate::hold::{CLOSED, Link, Way};
 use crate::js::{Fields, len, slice, string, trim, truthy};
@@ -23,7 +23,6 @@ use crate::timer::later;
 use crate::waker::{Runner, Shared, State as Seen};
 
 const CUT_IN: &str = "\n\n[agent-comms board] The leader interrupted you to say this. Act on it, then go on with what you were doing, unless this changes it.";
-const WORK: &str = "/home/agent/src";
 /// How long an agent has to save and stop by itself when work is paused. After that the board ends its turn between two commands.
 pub const GRACE: Duration = Duration::from_secs(60);
 /// Nobody hears when a turn ends that the board did not start. After this long without a word or a running command, it has.
@@ -714,6 +713,8 @@ impl Agents {
             let _board = self.board();
             if self.live(seat, |live| live.number == number) == Some(true) {
                 if result.is_err() {
+                    // Before `close`, which has no reason to tell.
+                    ready.tell(result.clone());
                     if self.live(seat, |live| live.link.is_some()) == Some(true) {
                         self.close(seat);
                     } else {
@@ -859,7 +860,9 @@ impl Agents {
             "protocolVersion": 1, "clientInfo": { "name": "agent-comms", "version": env!("CARGO_PKG_VERSION") },
             "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
         }))?;
-        let cwd = if folder.is_empty() { WORK.to_string() } else { format!("{WORK}/{folder}") };
+        let address = self.board().vms().map_err(wrong)?.into_iter().find(|one| one.name == vm).map(|vm| vm.address).unwrap_or_default();
+        let work = format!("/home/{}/src", account_at(&address).0);
+        let cwd = if folder.is_empty() { work } else { format!("{work}/{folder}") };
         let servers = (self.needs.servers)(vm).map_err(wrong)?;
         let mut opened = None;
         if let Some(session) = &session {
