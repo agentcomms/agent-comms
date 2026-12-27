@@ -159,7 +159,19 @@ export class Agents {
     for (const listener of this.listeners) listener(seat);
   }
   of(seat: string): AgentStatus {
-    return { ...(this.status.get(seat) ?? OFF), waiting: this.queue.get(seat)?.length ?? 0 };
+    const status = this.status.get(seat) ?? OFF;
+    return { ...status, options: status.options.length ? status.options : this.offered(seat), waiting: this.queue.get(seat)?.length ?? 0 };
+  }
+  /** Before its program runs, such as after a restart of the board: what that program offered last. */
+  private offered(seat: string): Option[] {
+    // A member that was just renamed or deleted.
+    if (!this.board.seats().some((s) => s.name === seat)) return [];
+    const { program, choices } = this.board.agentOf(seat);
+    const { models, levels } = this.board.agentMenu(program);
+    if (!models.length) return [];
+    const model = choices.model ?? models[0]!.value;
+    const efforts = levels[model] ?? Object.values(levels)[0] ?? [];
+    return [{ id: "model", name: "Model", value: model, values: models }, ...(efforts.length ? [{ id: "thinking", name: "Thinking", value: choices.thinking ?? efforts[0]!.value, values: efforts }] : [])];
   }
   private set(seat: string, change: Partial<AgentStatus>): void {
     const old = this.status.get(seat) ?? OFF;
@@ -558,7 +570,8 @@ export class Agents {
     const option = this.of(seat).options.find((o) => o.id === id);
     if (!option?.values.some((v) => v.value === value)) throw new BoardError("The agent does not have this choice. Start it first.");
     // A turn keeps the model it began with. The next one starts with the new one.
-    if (this.of(seat).state !== "busy") await this.choose(seat, await this.connect(seat), id, value);
+    // One that does not run gets it when it starts.
+    if (this.of(seat).state !== "busy" && this.status.get(seat)?.options.length) await this.choose(seat, await this.connect(seat), id, value);
     this.board.setChoice(seat, id, value);
   }
   /** Ends the process. The conversation stays in the VM. */
@@ -588,15 +601,21 @@ export class Agents {
   }
   /** Whether it runs on a plan of the leader, who has not chosen a model and pressed Start yet. */
   private mustChoose(seat: string): boolean {
-    if (this.chooses(seat)) return true;
-    if (!programs[this.board.seat(seat).program].signIn || this.board.agentOf(seat).choices.model) return false;
+    if (!programs[this.board.seat(seat).program].signIn) return false;
+    if (this.choosing.has(seat)) return true;
+    if (this.board.agentOf(seat).choices.model) return false;
     this.awaitStart(seat, true);
     this.write(seat, "note", null, "Choose its model, then press Start. It uses nothing of your plan before that.");
     return true;
   }
   /** The leader has to choose a model before it starts. */
   chooses(seat: string): boolean {
-    return this.choosing.has(seat) && !!programs[this.board.seat(seat).program].signIn;
+    return !!programs[this.board.seat(seat).program].signIn && this.of(seat).state !== "busy" && (this.choosing.has(seat) || !this.board.agentOf(seat).choices.model);
+  }
+  /** The leader chose a model for an agent that worked before. It goes on in the same conversation. */
+  chosen(seat: string): void {
+    this.awaitStart(seat, false);
+    this.goOn(seat);
   }
   /** The leader took it off duty: its turn ends now, not when it is done. */
   stop(seat: string): void {

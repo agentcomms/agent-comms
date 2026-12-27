@@ -104,6 +104,8 @@ const BOARD: Actor = { name: "board", role: "leader" };
 const NEWS = "#announcements";
 /** How long a coordinator has to give a task to someone, before the board gives it to a developer who is free. */
 const UNCLAIMED_MS = 15_000;
+/** Whoever is off duty this long comes back later than others can wait for the task. */
+const AWAY_MS = 10 * 60_000;
 /** How long a reviewer may leave something that it approved, once it has stopped working. */
 const MERGE_MS = 60_000;
 /** So many submissions for each reviewer are too many. */
@@ -2354,6 +2356,24 @@ export class Board {
         this.log("board", "merge.reminded", { id: taskRef(task.id), to: seat.name });
         this.tell(BOARD, task.id, `${seat.name}, ${taskRef(task.id)} is approved and not merged yet: ${task.link ?? task.branch}. Run: merge ${taskRef(task.id)}. Leave it only if the project says that the leader merges.`, [seat.name]);
       });
+    }
+  }
+  /** The leader took a developer off duty in the middle of a task. Others wait for it, so it goes to somebody who works. */
+  passOnWork(): void {
+    const devs = this.seats().filter((s) => s.role === "dev");
+    // With nobody on duty the leader stopped the work, and everybody goes on with their own later.
+    if (!devs.some((s) => s.duty === "on" && s.vm && !s.alert)) return;
+    for (const { name } of devs.filter((s) => s.duty === "off")) {
+      const since = this.get<{ at: number | null }>("SELECT max(at) at FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ?", name)!.at;
+      if (since === null || this.now() - since < AWAY_MS) continue;
+      for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", name)) {
+        this.change(() => {
+          this.set(task.id, "open", { owner: null, assignee: null });
+          this.log("board", "task.passed_on", { id: taskRef(task.id), from: name });
+          const begun = task.status === "claimed" ? ` What ${name} pushed is on the branch ${this.workBranch(task)}: look there first, and go on from it if it is any good.` : "";
+          this.tell(BOARD, task.id, `${name} is off duty, so ${taskRef(task.id)} is free for somebody else.${begun}`, [name, ...this.leadersOf(task)], []);
+        });
+      }
     }
   }
   /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */
