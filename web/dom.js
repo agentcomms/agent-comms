@@ -105,9 +105,17 @@ export function field(tag, id, value = "", props = {}) {
 /** A field for a key. It shows dots, but it is no password field: browsers offer to save those, whatever the page says. */
 export const secret = (props = {}) => el("input", { type: CSS.supports("-webkit-text-security", "disc") ? "text" : "password", className: "secret", spellcheck: false, autocapitalize: "off", ...props });
 export function clear(...ids) {
-  for (const id of ids) $(id).value = $(id).dataset.original;
+  for (const id of ids) {
+    $(id).value = $(id).dataset.original;
+    if ($(id).dataset.draft) localStorage.removeItem($(id).dataset.draft);
+  }
 }
 const fieldsIn = (root) => [...root.querySelectorAll("input[id]:not([type=file]):not([type=checkbox]), textarea[id], select[id]")];
+/** What is typed in a field with `data-draft` is still there after a reload. */
+addEventListener("input", ({ target }) => {
+  const name = target.dataset?.draft;
+  if (name) target.value ? localStorage.setItem(name, target.value) : localStorage.removeItem(name);
+});
 export const edited = (root) => fieldsIn(root).some((f) => f.value !== f.dataset.original);
 
 /** Redraws a part of the page, but keeps what is typed, unfolded, focused and scrolled in it. */
@@ -272,6 +280,7 @@ export function redraw(root, subject, build) {
   for (const f of fieldsIn(root)) {
     const before = old.get(f.id);
     if (before && before.value !== before.dataset.original) f.value = before.value;
+    else if (!before && f.dataset.draft) f.value = localStorage.getItem(f.dataset.draft) ?? f.value;
   }
   for (const d of root.querySelectorAll("details[id]")) if (folds.has(d.id) && d.open !== folds.get(d.id)) d.open = folds.get(d.id);
   for (const editor of root.querySelectorAll(".md")) if (!same || !editors.has(editor)) editor.fill();

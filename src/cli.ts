@@ -29,7 +29,7 @@ const HELP = `Agents:
   submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" --decided "What did you choose yourself? | your choice"... [--branch NAME --commit ID]
                             push the branch first; --no-code if there is none. --decided: what the leader would notice and nobody asked for, or: nothing
   question T-3 "Does the gun run out of ammo? | No" [--holds T-9]
-                            the leader did not say it, and would notice it. Go on with your choice. --holds: a task that cannot start before the answer
+                            the leader did not say it, and would notice it. Go on with your choice. --holds: a task that cannot start before the answer. --instead "old question": say it in other words
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
@@ -109,6 +109,7 @@ const options = {
   odd: { type: "string" },
   decided: { type: "string", multiple: true },
   holds: { type: "string", multiple: true },
+  instead: { type: "string" },
   short: { type: "string" },
   none: { type: "string" },
   "leaves-out": { type: "string", multiple: true },
@@ -367,7 +368,7 @@ async function run(): Promise<unknown> {
       return push(task.target, process.cwd(), flags.branch);
     }
     case "question":
-      return act("raise", { id: first, questions: second ? [second] : flags.question, holds: flags.holds });
+      return act("raise", { id: first, questions: second ? [second] : flags.question, holds: flags.holds, instead: words(flags.instead) });
     case "step":
       return act("step", { id: first, title: second });
     case "need":
