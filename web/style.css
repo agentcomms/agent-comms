@@ -171,12 +171,33 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .questions label { display: block; margin-top: 16px; }
 .questions textarea { min-height: 0; max-height: 40vh; field-sizing: content; resize: none; margin-top: 5px; padding: 8px 10px; }
 .notice.questions > .row { margin-top: 16px; }
-.questions .question .row { margin-top: 4px; gap: 16px; }
-.questions .question .link { font-size: 13px; font-weight: 500; }
+.questions .question .row { margin-top: 6px; gap: 8px; }
+.questions .question button { padding: 4px 10px; font-size: 13px; }
 .questions .question.back { margin-top: 16px; }
 .questions .question.back p { margin: 0; }
-.to-questions { display: flex; align-items: center; gap: 12px; text-align: left; white-space: normal; border: 0; }
+/* Easy to see, and apart from the messages below it. A light travels around its edge at an even speed, and its ground glows slowly. */
+@property --warm { syntax: "<percentage>"; inherits: false; initial-value: 5%; }
+button.to-questions {
+  position: relative; flex: none; display: flex; align-items: center; gap: 12px; margin: 14px 16px; padding: 11px 14px; border: 0; border-radius: 8px; text-align: left; white-space: normal;
+  background: color-mix(in srgb, var(--accent) var(--warm), var(--raised));
+  animation: warm 3s ease-in-out infinite alternate;
+}
+button.to-questions + .to-questions { margin-top: 0; }
 .to-questions strong { color: var(--accent); }
+.to-questions .edge, .to-questions .glow { position: absolute; inset: 0; border-radius: 8px; pointer-events: none; }
+/* Only the rim of it shows. */
+.to-questions .edge { overflow: hidden; padding: 2px; background: color-mix(in srgb, var(--accent) 40%, transparent); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.to-questions .glow { z-index: -1; filter: blur(7px); }
+.to-questions :is(.edge, .glow)::before {
+  content: ""; position: absolute; width: 220px; height: 60px; background: radial-gradient(closest-side, var(--accent), transparent);
+  offset-path: border-box; offset-rotate: auto; animation: around 9s linear infinite;
+}
+.to-questions .edge::before { background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 55%, #fff) 20%, var(--accent) 50%, transparent); }
+.to-questions .glow::before { height: 16px; }
+.main-part:has(> .to-questions) { position: relative; z-index: 0; }
+@keyframes around { to { offset-distance: 100%; } }
+@keyframes warm { to { --warm: 20%; } }
+@media (prefers-reduced-motion: reduce) { .to-questions, .to-questions ::before { animation: none !important; } }
 .task-body > .questions { grid-column: 1 / -1; margin: 0; }
 #status { z-index: 9; position: fixed; bottom: 20px; left: 50%; translate: -50% 0; max-width: 90vw; padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
 #status:empty { display: none; }

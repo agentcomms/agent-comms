@@ -2103,8 +2103,8 @@ test("a question that the leader does not understand goes back, and only the lea
   assert.throws(() => ask(a, "Does it move? | Yes", "Does the camera pull in?"), /stays as it is/);
   told(a);
   assert.throws(() => board.unclear(lead, { id: "T-1", question: "Does the camera pull in?" }), /leader/);
-  board.unclear(LEADER, { id: "T-1", question: "Does the camera pull in?" });
-  assert.match(told(a), /do not understand this question:\n- Does the camera pull in\?/);
+  board.unclear(LEADER, { id: "T-1", question: "Does the camera pull in?", note: "Pull what in?" });
+  assert.match(told(a), /do not understand this question:\n- Does the camera pull in\? I wrote: Pull what in\?/);
   // Typed as an answer it means the same, and the other answers count.
   const one = board.answer(LEADER, { id: "T-1", questions: ["How loud is a click?", "When it rains, do people run or walk?"], answers: ["idk understand this question", "Walk"] });
   assert.match(one.body, /run or walk\? Walk/);
@@ -2118,7 +2118,7 @@ test("a question that the leader does not understand goes back, and only the lea
   assert.deepEqual(list().map((q) => [q.by, q.was, q.unclear]), [["dev-a", "Does the camera pull in?", undefined], ["dev-a", "How loud is a click?", undefined]]);
   told(lead);
   const end = board.answer(LEADER, { id: "T-1", answers: ["You decide", "You decide"] });
-  assert.match(end.body, /make a sound\? You decide\. So it stays: A quiet one/);
+  assert.match(end.body, /make a sound\? You decide\. So it is: A quiet one/);
   assert.match(told(lead), /what was chosen, so go on/);
   assert.equal(end.questions!.answered, true);
 });
@@ -2127,10 +2127,40 @@ test("before the plan, an answer that says the question is unclear keeps the oth
   const { board, lead } = setup();
   const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "A car game", ask: true, target: "https://github.com/me/game" });
   board.ask(lead, { id, questions: ["What is the pace? | Fast", "How long is a race? | Two minutes"] });
-  board.answer(LEADER, { id, answers: ["I don't understand", "One minute"] });
+  board.answer(LEADER, { id, questions: ["How long is a race?"], answers: ["One minute"] });
+  assert.equal(board.showTask(1).questions!.answered, false, "one at a time");
+  board.answer(LEADER, { id, questions: ["What is the pace?"], answers: ["I don't understand"] });
   assert.deepEqual(board.showTask(1).questions!.list.map((q) => [q.answer, q.unclear]), [["", true], ["One minute", undefined]]);
   board.openQuestion(lead, { id, questions: ["Are the cars quick? | Yes"], instead: "What is the pace?" });
   const done = board.answer(LEADER, { id, questions: ["Are the cars quick?"], answers: ["I do not get cars that are slow, so yes"] });
   assert.equal(done.questions!.answered, true);
   assert.match(done.body, /quick\? I do not get cars[^]*race\? One minute/);
+});
+
+test("when reviews pile up, the board asks for no more work and a free developer reviews", () => {
+  const { board, lead, a, pass } = housed();
+  const make = (title: string, more = {}) => board.createTask(lead, { summary: "s", title, body: "x", allow_overlap: true, ...more }).id;
+  const handIn = (title: string) => {
+    const id = make(title, { assignee: "dev-a" });
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "all", next: "hand in" });
+    board.update(a, { id, action: "submit", note: "ran it", branch: `b-${id}` });
+    pass(1);
+    return id;
+  };
+  const two = [handIn("One"), handIn("Two")];
+  const next = make("Next");
+  make("Later", { assignee: "dev-a", depends_on: [two[1]] });
+  pass(1);
+  assert.equal(board.seat("dev-b").role, "dev", "two are not too many");
+  const third = handIn("Three");
+  board.offerTasks();
+  assert.equal(board.seats().filter((s) => s.role === "pr").length, 1, "one of them helps, the other goes on");
+  const helper = board.seats().find((s) => s.role === "pr")!.name;
+  assert.equal(helper, "dev-b", "the one who can check it, because the rest is by dev-a");
+  assert.equal(board.toReview("dev-b")[0], two[1], "first what others wait for");
+  assert.equal(board.reviewing("dev-b"), null);
+  board.addOutput("dev-b", { kind: "tool", key: "k", title: `bash: git checkout b-${third.slice(2)}`, text: "" });
+  assert.equal(board.reviewing("dev-b"), third);
+  assert.equal(board.showTask(Number(next.slice(2))).owner ?? board.showTask(Number(next.slice(2))).assignee, "dev-a");
 });

@@ -102,6 +102,8 @@ const NEWS = "#announcements";
 const UNCLAIMED_MS = 15_000;
 /** How long a reviewer may leave something that it approved, once it has stopped working. */
 const MERGE_MS = 60_000;
+/** So many submissions for each reviewer are too many. */
+const FLOOD = 3;
 /** So long the board does not tell a coordinator again that reviews pile up. */
 const REVIEWS_AGAIN = 20 * 60_000;
 export const SILENT = "it does not react to wake-ups";
@@ -151,6 +153,8 @@ type Question = {
 };
 /** How the leader dismisses a question: the choice that came with it stands. */
 const DISMISSED = "You decide";
+const asChosen = (q: Question) => q.answer === DISMISSED || q.answer.toLowerCase() === q.choice.toLowerCase();
+const inWords = (q: Question) => `- ${q.question} ${q.answer === DISMISSED ? `You decide. So it is: ${q.choice}` : q.answer}`;
 /** An answer that says that the question was not understood is no answer. */
 const LOST = /^\W*(?:(?:sorry|huh|what|i|idk|really|just|still|but|also)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no idea what|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$/i;
 type Questions = {
@@ -1398,7 +1402,7 @@ export class Board {
       if (this.now() - (this.seat(name).last_seen ?? 0) < (this.turnOpen(name) ? 10 * 60_000 : 30_000)) continue;
       const team = seats.filter((s) => s.role === "dev" && this.bosses(s.name).includes(name)).map((s) => s.name);
       const lined = ready.filter((t) => !t.assignee || team.includes(t.assignee));
-      if (!team.length || lined.length >= team.length) continue;
+      if (!team.length || lined.length >= team.length || this.flooded()) continue;
       const free = this.standingStill(name);
       const changed = this.lastChange();
       const asked = this.get<{ n: number; at: number | null }>("SELECT count(*) n, max(at) at FROM events WHERE kind = 'work.wanted' AND at > ? AND json_extract(detail, '$.seat') = ? AND json_extract(detail, '$.free') >= ?", changed, name, free.length)!;
@@ -2087,7 +2091,31 @@ export class Board {
   private handedIn(name: string): TaskRow[] {
     if (this.seat(name).role !== "pr") return [];
     return this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'submitted' AND blocked_by IS NULL ORDER BY updated_at, id")
-      .filter((t) => (!t.reviewer || t.reviewer === name) && t.owner !== name && this.prFor(t.owner).includes(name) && !this.waitsFor(t).length);
+      .filter((t) => (!t.reviewer || t.reviewer === name) && t.owner !== name && this.prFor(t.owner).includes(name) && !this.waitsFor(t).length)
+      .map((t) => ({ t, holds: this.holdsUp(t.id) })).sort((x, y) => y.holds - x.holds).map(({ t }) => t);
+  }
+  /** How many tasks cannot go on before this one is done. */
+  private holdsUp(id: number): number {
+    return this.all<{ id: number }>("SELECT id FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND id <> ? AND depends_on <> '[]'", id).filter((t) => this.leadsTo(t.id, id)).length;
+  }
+  /** The task that a reviewer is at. Nobody says which one they check, but their commands name it. */
+  reviewing(name: string): string | null {
+    const queue = this.handedIn(name);
+    const now = this.namedIn(name, queue) ?? (queue.length === 1 ? queue[0]! : null);
+    return now && taskRef(now.id);
+  }
+  private namedIn(name: string, queue: TaskRow[]): TaskRow | null {
+    if (!queue.length) return null;
+    return this.all<{ title: string }>("SELECT title FROM output WHERE seat = ? AND kind = 'tool' AND at > ? ORDER BY id DESC LIMIT 60", name, this.now() - 20 * 60_000)
+      .map(({ title }) => queue.filter((t) => new RegExp(`(?:\\b(?:t|rc|b)-?)${t.id}\\b`, "i").test(title))).find((found) => found.length === 1)?.[0] ?? null;
+  }
+  private reviewers(): Seat[] {
+    return this.seats().filter((s) => s.role === "pr" && !!s.vm && !!s.thread_id && s.duty === "on" && !s.alert);
+  }
+  /** Whether so much waits for a review that more work would only make the queue longer. */
+  private flooded(): boolean {
+    const waiting = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'submitted' AND blocked_by IS NULL").filter((t) => !this.waitsFor(t).length).length;
+    return waiting >= FLOOD * Math.max(1, this.reviewers().length);
   }
   /** What was handed in and waits for this member to review it. */
   toReview(name: string): string[] {
@@ -2100,8 +2128,7 @@ export class Board {
   }
   /** Only reviewers review. One with nothing to check takes a task from one who has several. When all of them have too much, the coordinator hears who could become a reviewer too. */
   shareReviews(): void {
-    const able = (s: Seat) => s.role === "pr" && !!s.vm && !!s.thread_id && s.duty === "on" && !s.alert;
-    const reviewers = this.seats().filter(able).map((s) => s.name);
+    const reviewers = this.reviewers().map((s) => s.name);
     const give = (task: TaskRow, to: string, why: string, from: string[]) => this.change(() => {
       this.set(task.id, "submitted", { reviewer: to });
       this.log("board", "review.shared", { id: taskRef(task.id), to });
@@ -2116,9 +2143,7 @@ export class Board {
     for (const name of reviewers) {
       const queue = this.handedIn(name);
       if (queue.length < 2) continue;
-      // Nobody says which one they check, but their commands name it.
-      const doing = this.all<{ title: string }>("SELECT title FROM output WHERE seat = ? AND kind = 'tool' AND at > ? ORDER BY id DESC LIMIT 60", name, this.now() - 20 * 60_000)
-        .map(({ title }) => queue.filter((t) => new RegExp(`\\bt-?${t.id}\\b`, "i").test(title))).find((found) => found.length === 1)?.[0] ?? queue[0]!;
+      const doing = this.namedIn(name, queue) ?? queue[0]!;
       const waiting = queue.filter((t) => t !== doing && this.now() - t.updated_at >= UNCLAIMED_MS);
       for (const task of waiting) {
         const free = this.prFor(task.owner).find((n) => n !== task.owner && reviewers.includes(n) && !this.handedIn(n).length);
@@ -2204,6 +2229,20 @@ export class Board {
   /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */
   offerTasks(): void {
     const free = this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.thread_id && !s.alert && !this.current(s.name) && !this.ready(s.name));
+    // More work would only make the queue of reviews longer, so who is free reviews. Who has nothing to review any more goes back below.
+    const own = (name: string) => this.get<{ n: number }>("SELECT count(*) n FROM tasks WHERE status = 'submitted' AND owner = ?", name)!.n;
+    const devs = this.seats().filter((s) => s.role === "dev" && !!s.vm && s.duty === "on" && !s.alert);
+    const helps = devs.length > 1 && this.flooded() ? free.filter((s) => s.vm && this.role(s.role_id).builtin).sort((x, y) => own(x.name) - own(y.name))[0] : undefined;
+    if (helps) {
+      const role = this.role("pr");
+      this.change(() => {
+        this.run("UPDATE seats SET role = ?, role_id = ? WHERE name = ?", role.kind, role.id, helps.name);
+        this.log("board", "seat.placed", { seat: helps.name, role: role.name, reports_to: helps.reports_to ?? "leader" });
+        this.tellChange(LEADER, [helps.name]);
+      });
+      this.shareReviews();
+      free.splice(free.indexOf(helps), 1);
+    }
     const waiting = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", this.now() - UNCLAIMED_MS);
     for (const task of waiting) {
       if (this.obstacles(task).length) continue;
@@ -2470,28 +2509,29 @@ export class Board {
     return this.showTask(goal.id);
   }
   /** The leader does not understand these. They stay open, and whoever asked says them again. */
-  unclear(actor: Actor, input: { id?: unknown; question?: unknown }) {
+  unclear(actor: Actor, input: { id?: unknown; question?: unknown; note?: unknown }) {
     this.leader(actor);
     return this.change(() => {
       const id = ref(input.id, "T");
       const asked = questionsOf(this.task(id));
       const one = asked && !asked.answered ? asked.list.find((q) => q.question === input.question) : null;
       if (!one) throw new BoardError("This question is not open any more.");
-      if (!one.unclear) this.sendBack(actor, id, [one.question]);
+      if (!one.unclear) this.sendBack(actor, id, new Map([[one.question, String(input.note ?? "").trim().slice(0, 1000)]]));
       return this.showTask(id);
     });
   }
-  private sendBack(actor: Actor, id: number, questions: string[]): void {
+  /** `questions` holds what the leader wrote about each. */
+  private sendBack(actor: Actor, id: number, questions: Map<string, string>): void {
     const goal = this.task(id);
     const asked = questionsOf(goal)!;
-    const lost = asked.list.filter((q) => questions.includes(q.question));
+    const lost = asked.list.filter((q) => questions.has(q.question));
     this.set(id, goal.status, { questions: JSON.stringify({ ...asked, list: asked.list.map((q) => (lost.includes(q) ? { ...q, answer: "", unclear: true } : q)) } satisfies Questions) });
     this.log(actor.name, "goal.unclear", { id: taskRef(id), note: lost.map((q) => q.question).join(" ") });
     const here = new Set(this.seats().map((s) => s.name));
     const askers = new Map<string, Question[]>();
     for (const q of lost) for (const name of q.by && here.has(q.by) ? [q.by] : this.top()) askers.set(name, [...(askers.get(name) ?? []), q]);
     for (const [name, all] of askers) {
-      this.tell(actor, id, `I do not understand ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${q.question}`).join("\n")}\n\nSay it again as you would to somebody who only uses the result and has never seen your work. What would they see or hear? question ${taskRef(id)} "What? | your choice" --instead "the old question"`, [name]);
+      this.tell(actor, id, `I do not understand ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${q.question}${questions.get(q.question) ? ` I wrote: ${questions.get(q.question)}` : ""}`).join("\n")}\n\nSay it again as you would to somebody who only uses the result and has never seen your work. What would they see or hear? question ${taskRef(id)} "What? | your choice" --instead "the old question"`, [name]);
     }
   }
   /** Other words for a question that the leader did not understand. Nobody but the leader takes a question away or changes it. */
@@ -2589,25 +2629,31 @@ export class Board {
       // More questions can come while the leader writes, so each answer names its question.
       const to = Array.isArray(input.questions) ? input.questions.map(String) : asked.list.map((q) => q.question);
       const lost = to.filter((q, n) => LOST.test(answers[n] ?? "") && answers[n]!.length < 200 && asked.list.some((one) => one.question === q));
+      const back = new Map(lost.map((q) => [q, answers[to.indexOf(q)]!]));
       const said = asked.list.map((q) => ({ ...q, answer: (lost.includes(q.question) ? "" : answers[to.indexOf(q.question)]) || q.answer }));
       if (asked.meanwhile) {
-        if (lost.length) this.sendBack(actor, id, lost);
+        if (lost.length) this.sendBack(actor, id, back);
         if (lost.length && !said.some((q) => q.answer)) return this.showTask(id);
         return this.answerSome(actor, id, questionsOf(this.task(id))!, said);
       }
       if (lost.length) {
         // The other answers are kept until this one can be given.
         this.set(id, "open", { questions: JSON.stringify({ ...asked, list: said } satisfies Questions) });
-        this.sendBack(actor, id, lost);
+        this.sendBack(actor, id, back);
         return this.showTask(id);
       }
       const open = said.filter((q) => !q.answer);
+      // One at a time: the coordinator hears it when all are there.
+      if (open.length && Array.isArray(input.questions) && said.some((q, n) => q.answer !== asked.list[n]!.answer)) {
+        this.set(id, "open", { questions: JSON.stringify({ ...asked, list: said } satisfies Questions) });
+        return this.showTask(id);
+      }
       if (open.length) throw new BoardError(`Answer every question first. Still empty: ${open.map((q) => q.question).join(" ")}`);
       const list = said;
-      const words = list.map((q) => `- ${q.question} ${q.answer}`).join("\n");
+      const words = list.map(inWords).join("\n");
       const goal = this.task(id);
       // The coordinator's own suggestions leave nothing open.
-      const decided = list.every((q) => q.answer.toLowerCase() === q.choice.toLowerCase());
+      const decided = list.every(asChosen);
       this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list, decided } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered${asked.rounds > 1 ? " to the follow-up questions" : ""}:\n${words}` });
       this.log(actor.name, "goal.answered", { id: taskRef(id) });
       const next = decided ? "I took over all that you suggested, so plan it."
@@ -2622,8 +2668,8 @@ export class Board {
     const [said, open] = [all.filter((q) => q.answer), all.filter((q) => !q.answer)];
     if (!said.length) throw new BoardError("Answer at least one of them.");
     const goal = this.task(id);
-    const words = said.map((q) => `- ${q.question} ${q.answer === DISMISSED ? `You decide. So it stays: ${q.choice}` : q.answer}`).join("\n");
-    const other = said.filter((q) => ![q.choice.toLowerCase(), DISMISSED.toLowerCase()].includes(q.answer.toLowerCase()));
+    const words = said.map(inWords).join("\n");
+    const other = said.filter((q) => !asChosen(q));
     this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: !open.length, meanwhile: open.length > 0, list: open.length ? open : said, before: [...(asked.before ?? []), ...(open.length ? said : [])] } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered to open questions:\n${words}` });
     this.log(actor.name, "goal.answered", { id: taskRef(id) });
     const held = said.flatMap((q) => q.holds ?? []).map((one) => this.task(one)).map((t) => t.owner ?? t.assignee);

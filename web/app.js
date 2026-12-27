@@ -1475,7 +1475,7 @@ const AT_WORK = ["Thinking", "Working", "Writing", "Compacting"];
 function condition(seat) {
   const vm = seat.vm && state.vms.find((v) => v.name === seat.vm);
   const task = state.tasks.find((t) => t.id === `T-${seat.task}`);
-  const on = task ? ` on ${task.id}` : "";
+  const on = task ? ` on ${task.id}` : seat.reviews ? ` on the review of ${seat.reviews}` : "";
   const say = (word, more = "") => ({ word, more, on });
   if (!vm) return movesSoon(seat) ? say("Starting", "Its new VM is being made.") : say("No VM", "It needs a VM to run in.");
   if (vm.problem) return say("VM problem", vm.problem);
@@ -1485,8 +1485,8 @@ function condition(seat) {
   if (seat.agent?.state === "busy") {
     const doing = seat.agent.doing || "Thinking";
     if (COMPACTS.test(doing)) return say("Compacting", on.trim());
-    // Anything else is the name of what it runs.
-    return AT_WORK.includes(doing) ? say(doing, on.trim()) : say("Working", `${doing}${on}`);
+    // Anything else is the name of what it runs. The chat with the agent shows that.
+    return say(AT_WORK.includes(doing) ? doing : "Working", on.trim());
   }
   if (!seat.started) return say("Not started", "Open it and press Start.");
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
@@ -1684,7 +1684,7 @@ const unanswered = (goal) => (goal.questions && !goal.questions.answered ? goal.
 /** In a chat: that there are questions, and the way to them. */
 function questionsHint(goal) {
   const count = unanswered(goal).length;
-  return count ? el("button", { className: "notice ask to-questions", onclick: () => showTask(goal.id) }, el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
+  return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, el("span", { className: "glow", "aria-hidden": "true" }), el("span", { className: "edge", "aria-hidden": "true" }), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
 }
 /** The questions of the team about a goal, with a field for each. */
 function questionsPart(goal) {
@@ -1719,13 +1719,18 @@ function questionsPart(goal) {
     await done(call("answer", { id: goal.id, questions: open.map((q) => q.question), answers: fields.map((field) => $(field.id)?.value ?? "") }), fields);
   }) },
     el("strong", { textContent: title }),
-    count && (again || questions.meanwhile) ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer, and you can answer one at a time." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
+    count && (again || questions.meanwhile) ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer. If a question is not clear, press I don't understand. You can write in its box first what is unclear, but need not." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
     ...open.map((q, i) => el("div", { className: "question" }, label(q.question, fields[i], about(q)),
       el("div", { className: "row" },
-        el("button", { type: "button", className: "link", textContent: "I don't understand", title: "Sends it back, to be said in plain words. It stays open.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question }), [fields[i]])) }),
-        questions.meanwhile ? el("button", { type: "button", className: "link", textContent: "Dismiss", title: "Takes this question away. The team decides it.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) }) : null))),
+        el("button", { type: "button", className: "main", textContent: "Answer", title: "Sends only this answer", onclick: act(async () => {
+          const field = $(fields[i].id);
+          if (!field.value.trim()) return void field.focus();
+          await done(call("answer", { id: goal.id, questions: [q.question], answers: [field.value] }), [fields[i]]);
+        }) }),
+        el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
+        el("button", { type: "button", textContent: "Dismiss", title: "Takes the question away. The grey text is what gets made.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) })))),
     ...back.map((q) => el("div", { className: "question back" }, el("p", { textContent: q.question }), el("p", { className: "muted", textContent: `Sent back${q.by ? ` to ${q.by}` : ""}. It comes again in plain words.` }))),
-    count ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
+    count > 1 ? el("div", { className: "row" }, el("button", { textContent: "Send all answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => open.forEach((q, i) => {
         const field = $(fields[i].id);
         if (field.value) return;
