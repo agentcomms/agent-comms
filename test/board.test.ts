@@ -2164,6 +2164,19 @@ test("an agent that the leader keeps for hard tasks gets only those, and they wa
   assert.deepEqual(JSON.parse(board.seat("dev-a").use_for), []);
 });
 
+test("a large answer asks the database each thing once, and says the same", () => {
+  const { board, a } = housed();
+  for (const title of ["Road", "Sky", "Sea"]) board.createTask(LEADER, { title, body: "x" });
+  board.update(a, { id: "T-1", action: "claim" });
+  const look = () => [board.tasks(), board.seats().map((s) => [board.idle(s.name), board.resting(s.name), board.reviewing(s.name)])];
+  assert.deepEqual(board.reading(look), look());
+  board.reading(() => {
+    assert.equal(board.tasks().length, 3);
+    board.createTask(LEADER, { title: "Moon", body: "x" });
+    assert.equal(board.tasks().length, 4, "a change is seen at once");
+  });
+});
+
 test("a task stays with who is at work on it", () => {
   const { board, pass } = housed();
   const lead = { name: "lead", role: "coordinator" as const };
