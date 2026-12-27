@@ -1751,7 +1751,7 @@ function questionsPart(goal) {
           if (!field.value.trim()) return void field.focus();
           await done(call("answer", { id: goal.id, questions: [q.question], answers: [field.value] }), [fields[i]]);
         }) }),
-        q.unclear ? null : el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
+        q.unclear ? el("button", { type: "button", disabled: true, textContent: "Sent back" }) : el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
         el("button", { type: "button", textContent: "Dismiss", title: "Takes the question away. The grey text is what gets made.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) })))),
     count > 1 ? el("div", { className: "row" }, el("button", { textContent: "Send all answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => open.forEach((q, i) => {
