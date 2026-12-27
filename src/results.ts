@@ -86,7 +86,7 @@ export class Results {
       res.end(req.method === "HEAD" ? undefined : body);
     };
     const folder = this.shown.get(/^(t-\d+)\.localhost:\d+$/.exec(req.headers.host ?? "")?.[1] ?? "");
-    if (!folder) return end(404, "This is not open any more. Press \"Open it\" on the board again.");
+    if (!folder) return end(404, "This is not open any more. Press \"Playtest it\" on the board again.");
     if (req.method !== "GET" && req.method !== "HEAD") return end(405, "This only shows files.");
     try {
       const root = realpathSync(folder);

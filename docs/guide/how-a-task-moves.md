@@ -33,7 +33,7 @@ Every project has its own way. Open the project under Kanban, choose **Settings*
 - **The reviewer merges it after my yes.** For a website that shows whatever is merged.
 - **After my yes, as I describe.** Write the steps, such as a release or a copy to another repository.
 
-With the second and the third, the reviewer checks the work and the bell tells you that it is ready. The task shows what is new, and where to try it. **Open it** shows it on your own computer. If you would rather have a link, write under **How I can try it first** how to put a preview online, and the agents do that before they ask you.
+With the second and the third, the reviewer checks the work and the bell tells you that it is ready. The task shows what is new, and where to try it. **Playtest it** shows it on your own computer. If you would rather have a link, write under **How I can try it first** how to put a preview online, and the agents do that before they ask you.
 
 Then press **Publish**, or write what is wrong and press **Ask for changes**. Work that was sent back needs a new yes. After your yes the agent does the rest, looks at the result online, and closes the task.
 

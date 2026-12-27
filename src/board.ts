@@ -2897,7 +2897,7 @@ export class Board {
           // When the reviewer merges it next, that is the news.
           this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, actor.role === "pr" && !this.target(task)?.upstream ? [] : [task.owner, ...coordinators()], [task.owner, ...coordinators()]);
           if (this.held(this.task(id)) && actor.role !== "leader") {
-            this.tell(BOARD, id, `${name} is checked and ready to go online: ${task.title}. ${preview ? `Try it: ${preview}` : "Open it"}, then press Publish, or send it back.\n\nWhat is new: ${changes}`, ["leader"]);
+            this.tell(BOARD, id, `${name} is checked and ready to go online: ${task.title}. ${preview ? `Try it: ${preview}` : "Press Playtest it"}, then press Publish, or send it back.\n\nWhat is new: ${changes}`, ["leader"]);
             this.tell(BOARD, id, `${actor.name}, do not merge ${name}. It goes online only when the leader says yes. The board tells you, so go on with other work or end your turn.`, [actor.name]);
           }
           break;

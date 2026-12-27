@@ -928,7 +928,7 @@ function projectPage(project) {
     await show("all")();
   });
   const ways = select("j-live", ["", "yes", "steps"], { "": "The reviewer merges it", yes: "The reviewer merges it after my yes", steps: "After my yes, as I describe" }, project?.publish ? "steps" : project?.live ? "yes" : "");
-  const preview = label("How I can try it first", field("textarea", "j-preview", project?.preview ?? "", { rows: 3, placeholder: "Push it to the branch preview. It then shows at https://example.com/preview/" }), "The agents do this before they ask you, and give you the link. Leave it empty to use Open it on the task.");
+  const preview = label("How I can try it first", field("textarea", "j-preview", project?.preview ?? "", { rows: 3, placeholder: "Push it to the branch preview. It then shows at https://example.com/preview/" }), "The agents do this before they ask you, and give you the link. Leave it empty to use Playtest it on the task.");
   const steps = label("What to do after my yes", field("textarea", "j-publish", project?.publish ?? "", { rows: 4, placeholder: "1. Merge the pull request\n2. Make a release with the next number\n3. Check that the page shows it" }), "Do not write keys here.");
   const yours = el("div", { className: "stack" }, preview, steps);
   ways.onchange = () => { yours.hidden = !ways.value; steps.hidden = ways.value !== "steps"; steps.querySelector("textarea").required = ways.value === "steps"; };
@@ -1054,7 +1054,7 @@ const opener = (t, className = "") => (!state.opens || !t.target?.repo.startsWit
     tab.opener = null;
     tab.document.body.textContent = "Getting it from GitHub...";
     try { tab.location.replace((await call("result_open", { id: t.id })).url); } catch (error) { tab.close(); throw error; }
-  }) }, icon("out"), "Open it"));
+  }) }, icon("out"), "Playtest it"));
 const handedIn = (t) => t.branch && t.evidence;
 function branchLink(t) {
   const repo = github(t.target);
