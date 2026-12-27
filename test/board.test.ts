@@ -2094,6 +2094,29 @@ test("a coordinator hears who is free before it may wait", () => {
   assert.equal(board.resting("lead"), "For T-1.");
 });
 
+test("the task of a developer who is off duty goes to somebody who works", () => {
+  const { board, pass } = housed();
+  const a = { name: "dev-a", role: "dev" as const };
+  board.createTask(LEADER, { title: "Road", body: "x", assignee: "dev-a" });
+  board.createTask(LEADER, { title: "Sky", body: "x", assignee: "dev-a" });
+  board.update(a, { id: "T-1", action: "claim" });
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  pass(9);
+  board.passOnWork();
+  assert.equal(board.current("dev-a")?.id, 1, "a short break changes nothing");
+  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
+  pass(2);
+  board.passOnWork();
+  assert.equal(board.current("dev-a")?.id, 1, "nor does a stop of everybody");
+  board.setDuty(LEADER, { seat: "dev-b", duty: "on" });
+  board.passOnWork();
+  assert.equal(board.current("dev-a"), undefined);
+  pass(1);
+  board.offerTasks();
+  assert.deepEqual(board.tasks().map((t) => [t.id, t.status, t.assignee]).sort(), [["T-1", "open", "dev-b"], ["T-2", "open", null]]);
+  assert.match(board.history("task:1").map((m) => m.text).join(" "), /dev-a is off duty, so T-1 is free.*pushed is on the branch/);
+});
+
 test("a task stays with who is at work on it", () => {
   const { board, pass } = housed();
   const lead = { name: "lead", role: "coordinator" as const };
