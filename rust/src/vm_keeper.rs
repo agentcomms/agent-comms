@@ -100,6 +100,11 @@ impl Inner {
             }
             return Ok(());
         }
+        // Nobody works, so whoever turned it off keeps it off. It starts when work goes on.
+        if self.board.lock().paused()? {
+            self.outages.lock().remove(name);
+            return Ok(());
+        }
         // A new VM is watched until it was ready once, also without a member.
         let lived_in = self.lived_in(vm)?;
         if !lived_in && !self.board.lock().is_fresh(name, &vm.state)? {

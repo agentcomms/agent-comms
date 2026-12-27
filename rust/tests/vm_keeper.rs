@@ -119,6 +119,20 @@ fn a_vm_stays_off_when_its_member_is_off_duty_or_it_has_none() {
 }
 
 #[test]
+fn no_vm_is_started_while_work_is_paused() {
+    let kept = kept(|_| None);
+    kept.board().pause(&LEADER, true).unwrap();
+    kept.note("agent-1", "ready", "");
+    kept.note("agent-1", "offline", "Shut down.");
+    kept.pass(1800);
+    assert!(kept.did().is_empty());
+    assert_eq!(kept.problem(), "");
+    kept.board().pause(&LEADER, false).unwrap();
+    kept.pass(60);
+    assert_eq!(kept.did(), ["start agent-1"]);
+}
+
+#[test]
 fn a_new_vm_without_a_member_is_watched_until_it_was_ready_once() {
     let kept = kept(|_| None);
     let fresh = || kept.board().is_fresh("agent-1", s(&kept.vm("agent-1")["state"])).unwrap();
