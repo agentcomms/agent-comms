@@ -311,6 +311,23 @@ test("an agent started while its VM is down starts when it is up", async () => {
   agents.closeAll();
 });
 
+test("a pause does not wait for a wait, nor forever for a command", async () => {
+  for (const [text, atOnce] of [["wait", true], ["hang", false]] as const) {
+    const { agents, ready, until } = setup();
+    ready();
+    try {
+      await agents.send("dev-a", you(text));
+      await until(() => agents.of("dev-a").doing !== "");
+      agents.pause(LEADER);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(agents.working().length, atOnce ? 0 : 1, text);
+      await until(() => !agents.working().length);
+    } finally {
+      agents.closeAll();
+    }
+  }
+});
+
 test("a pause lets a command finish, starts nothing new, and loses nothing over a restart", async () => {
   const { board, agents, ready, until, said } = setup();
   ready();

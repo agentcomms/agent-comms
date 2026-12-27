@@ -1,11 +1,12 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
 import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
 
 let state = null;
+const sofar = nothingYet();
 const VIEWS = {
   chat: { title: "Chat", icon: "chat", side: chatSide, main: chatMain, subject: () => `${chat.place} ${chat.panel}` },
   tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => `${board.filter} ${board.edit}` },
@@ -141,7 +142,7 @@ if (!alone) for (const [view, { bar }] of Object.entries(panes)) space.draggable
 let opened;
 async function refresh() {
   const before = state;
-  state = await call("state");
+  state = merged(sofar, await call("state", { have: have(sofar) }));
   opened ??= state.page;
   if (state.release?.last?.failed) news.updating = null;
   for (const vm of state.vms) if (vm.state === "ready" && before?.vms.some((old) => old.name === vm.name && old.fresh)) say(`${vmTitle(vm.name)} is ready.`);
@@ -1230,8 +1231,9 @@ async function loadLog() {
   const { id } = openTask;
   const place = `task:${id.slice(2)}`;
   const newest = (list) => [...list].sort((a, b) => new Date(b.at) - new Date(a.at));
-  const [log, comments, mentions] = await Promise.all([call("task_log", { id }), call("history", { place }), call("task_mentions", { id })]);
+  const [log, comments, mentions, whole] = await Promise.all([call("task_log", { id }), call("history", { place }), call("task_mentions", { id }), state.tasks.some((t) => t.id === id && t.light) ? call("read", { id }) : null]);
   if (openTask?.id !== id) return;
+  if (whole) Object.assign(state.tasks.find((t) => t.id === id), whole.task, { light: false });
   // That it was made stands in its history.
   Object.assign(openTask, { log, comments: newest(comments.filter((m) => !/^New (task|goal) T-\d+: /.test(m.text))), mentions: newest(mentions) });
   if (document.visibilityState === "visible" && unreadIn(place)) {
@@ -1486,7 +1488,8 @@ const STATUSES = {
   Compacting: ["\u{1F5DC}\uFE0F", "Its conversation is full, so it makes a summary of the older part. Then it goes on."],
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
-  Pausing: ["\u23F8\uFE0F", "Has a task, but is between two turns. The board wakes it by itself."],
+  Paused: ["\u23F8\uFE0F", "You paused all work. It goes on where it was."],
+  "Between turns": ["\u{1F504}", "Has a task and just ended a turn. The board starts the next one by itself."],
   Waiting: ["\u23F3", "It has work that cannot start before somebody else is done. The board wakes it then."],
   Sleeping: ["\u{1F4A4}", "Has nothing to do now. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
@@ -1513,7 +1516,8 @@ function condition(seat) {
   if (!seat.started) return say("Not started", "Open it and press Start.");
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
-  if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
+  if (state.paused) return say("Paused", `It goes on${on} when work goes on.`);
+  if (task?.status === "claimed") return say("Between turns", `The next one${on} starts by itself.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
   const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter((goal) => asks(goal) && waiting(goal).length) : [];
   if (asking.length) return say("Waits for you", `Answer the ${asking.every((g) => g.questions.round > 1) ? "follow-up " : ""}questions about ${asking.map((g) => g.title).join(" and ")}.`);
@@ -1705,26 +1709,11 @@ function addExisting(movers, vm) {
 const unanswered = (goal) => (goal.questions && !goal.questions.answered ? goal.questions.list.filter((q) => !q.answer) : []);
 /** Those that wait for the leader, and not for other words. */
 const waiting = (goal) => unanswered(goal).filter((q) => !q.unclear);
-/** A light on the edge of a box. Several strokes on top of each other, each shorter than the one before, give it soft ends. */
-function light(className) {
-  const make = (tag, props) => {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [key, value] of Object.entries(props)) node.setAttribute(key, value);
-    return node;
-  };
-  const svg = make("svg", { class: `light ${className}`, "aria-hidden": "true" });
-  for (let long = 40; long > 0; long -= 2) {
-    const stroke = make("rect", { pathLength: 100, "stroke-dasharray": `${long} ${100 - long}` });
-    stroke.style.setProperty("--middle", `${long / 2}px`);
-    svg.append(stroke);
-  }
-  return svg;
-}
 /** In a chat: that there are questions, and the way to them. */
 function questionsHint(goal) {
   // The same number as in the goal. When all were sent back, there is no hurry.
   const count = waiting(goal).length && unanswered(goal).length;
-  return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, light("glow"), light("edge"), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
+  return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
 }
 /** The questions of the team about a goal, with a field for each. */
 function questionsPart(goal) {
@@ -1988,6 +1977,15 @@ function shared3d() {
       el("p", { textContent: "For games and other 3D pages. The VMs of the agents have no graphics card, so 3D is slow in them. This one shares yours." }),
       el("div", { className: "row" }, el("button", { textContent: "Add 3D machine", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: add3d })))));
 }
+/** Whether the coordinator may have VMs made by itself. */
+function vmRule() {
+  const { may, most } = state.vm_rule;
+  const choice = select("vm-may", ["yes", "ask", "no"], { yes: "Yes", ask: "Ask me first", no: "No" }, may);
+  const limit = el("input", { id: "vm-most", type: "number", min: 1, max: 99, placeholder: "As many as fit", value: most || "" });
+  const save = act(async () => { await call("vm_rule", { may: choice.value, most: limit.value }); await refresh(); });
+  choice.onchange = limit.onchange = save;
+  return el("div", { className: "keys" }, label("The coordinator may add VMs", choice, "For the agents that it takes on. Moving an agent off a broken VM is always allowed."), label("VMs at most", limit, "You can still add more yourself."));
+}
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => job.action === "add" && !state.vms.some((vm) => vm.name === job.name));
@@ -1997,6 +1995,7 @@ function machinesPage() {
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
       shared3d(),
+      state.vm_helper && state.vm_rule ? vmRule() : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
 async function loadAgent() {
@@ -2358,17 +2357,19 @@ function addMember(first = false, vm = "") {
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
   const free = freeVms().map((vm) => vm.name);
-  const place = select("s-vm", [...free, ""], { "": "No VM yet", ...vmTitles() }, vm || free[0] || "");
+  const place = select("s-vm", [...free, ...(state.vm_helper ? ["+"] : []), ""], { "+": "A new VM", "": "No VM yet", ...vmTitles() }, vm || free[0] || (state.vm_helper ? "+" : ""));
   const [model, level] = defaultPicks({}, "s", "As its role has it");
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
     const { seat } = await call("seat", { name: name.value.trim(), role: first ? "coordinator" : "dev", reports_to: boss.value, choices: model ? { model: model.value, thinking: level.value } : {} });
     await openPlace(directPlace(seat))();
-    if (place.value) await call("seat_vm", { seat, vm: place.value });
+    // Making it takes minutes. The page of the agent shows how far it is, and why it failed.
+    if (place.value === "+") call("vm", { action: "add", name: "", seat }).catch((error) => say(error.message)).finally(update);
+    else if (place.value) await call("seat_vm", { seat, vm: place.value });
   },
     el("p", { className: "muted", textContent: first ? "It takes on the other agents and gives them their roles." : "It starts as a developer. The coordinator changes its role as the work needs. You can too, on its page." }),
     label("Name", name), label("Reports to", boss),
     model ? el("div", { className: "keys" }, label("Model", model), label("Effort", level)) : null,
-    label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one next."));
+    label("Runs in", place, "It starts there by itself. A new VM takes some minutes."));
 }
 function newRole(from = state.roles[0].id) {
   const name = el("input", { required: true, maxLength: 40, placeholder: "Team coord" });
@@ -2791,6 +2792,7 @@ const HAPPENED = {
   "vm.added": (d) => `added the VM ${vmTitle(d.vm)}`,
   "vm.deleted": (d) => `deleted the VM ${vmTitle(d.vm)}`,
   "vm.changed": (d) => `changed the VM ${vmTitle(d.vm)}: ${sizeOf(d)}`,
+  "vm.rule": (d) => `chose whether the coordinator may add VMs: ${{ yes: "yes", ask: "ask first", no: "no" }[d.may]}${d.most ? `, at most ${d.most}` : ""}`,
   "vm.usual": (d) => `chose what new VMs get: ${sizeOf(d)}`,
   "vm.start": (d) => `started the VM ${vmTitle(d.vm)}`,
   "vm.stop": (d) => `shut down the VM ${vmTitle(d.vm)}`,

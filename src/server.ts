@@ -11,6 +11,7 @@ import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
 import { githubPicture, gravatarPicture } from "./picture.ts";
+import { changes } from "./changes.ts";
 import { commands, fromRepository, read, repository } from "./mcp.ts";
 import type { McpUpdates } from "./mcp.ts";
 import { above, changes, prepare, released, version } from "./release.ts";
@@ -123,6 +124,7 @@ function shared(board: Board, { cli, agents, keeper, machines, leaks }: ServerOp
         const { programs } = design({ programs: input.programs }, board.usualDesign());
         if (machines.room() <= 0) throw new BoardError("No more VMs fit on this PC. Plan with the team that you have, and give each member more than one part. Do not try again.");
         const seat = board.hire(actor, input);
+        if (board.vmRule().may === "ask") return { seat, started: false, brief: `The leader decides whether ${seat} gets a VM. It starts by itself when it has one. Until then, plan with the team that you have.` };
         agents.mustHaveKey(seat);
         // Not awaited: it takes minutes, and the coordinator plans on meanwhile.
         machines.act({ action: "add", seat, programs }).then(
@@ -276,6 +278,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       if (member && input.action === "delete") agents?.drop(member);
       return done;
     },
+    vm_rule: (actor, input) => board.setVmRule(actor, input),
     key_save: async (actor, input) => board.saveKey(actor, { id: input.id, name: input.name, kind: input.kind, sealed: await seal(keyValue(input.kind, input.value)) }),
     key_delete: (actor, input) => board.deleteKey(actor, input),
     setup_save: (actor, input) => board.saveSetup(actor, input),
@@ -373,12 +376,12 @@ export async function startServer(board: Board, options: ServerOptions) {
     glimpses: (_, input) => board.glimpses(input),
     find: (_, input) => board.find(input),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
-    state: () => ({
+    state: () => board.reading(() => ({
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
       seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
-      tasks: board.tasks({ all: true }),
+      tasks: board.tasks({ all: true }).map(light),
       channels: board.channels(),
       places: board.places(),
       files: board.files(),
@@ -401,12 +404,23 @@ export async function startServer(board: Board, options: ServerOptions) {
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
       vm_helper_old: options.machines?.outdated() ?? false,
+      vm_rule: board.vmRule(),
       vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs(), pythons: PYTHONS },
       events: board.events(100),
-    }),
+    })),
+  };
+
+  const { state: whole } = leader;
+  leader.state = async (actor, input) => {
+    const now = await whole!(actor, input);
+    return input.have ? changes(now as Parameters<typeof changes>[0], input.have) : now;
   };
 
   const streams = new Set<http.ServerResponse>();
+  /** The page gets every task each time something changes. The long texts of a finished one come when somebody opens it. */
+  function light<T extends { kind: string; status: string; evidence: unknown }>(task: T) {
+    return task.kind === "task" && ["done", "cancelled"].includes(task.status) ? { ...task, body: "", checks: "", last_checkpoint: null, evidence: task.evidence ? "..." : null, light: true } : task;
+  }
   const changed = () => {
     for (const stream of streams) stream.write("data: changed\n\n");
   };

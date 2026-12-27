@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { place } from "./github.ts";
 import type { Standing } from "./github.ts";
 import { BoardError } from "./error.ts";
@@ -102,6 +102,8 @@ const BOARD: Actor = { name: "board", role: "leader" };
 const NEWS = "#announcements";
 /** How long a coordinator has to give a task to someone, before the board gives it to a developer who is free. */
 const UNCLAIMED_MS = 15_000;
+/** Whoever is off duty this long comes back later than others can wait for the task. */
+const AWAY_MS = 10 * 60_000;
 /** How long a reviewer may leave something that it approved, once it has stopped working. */
 const MERGE_MS = 60_000;
 /** So many submissions for each reviewer are too many. */
@@ -352,14 +354,45 @@ export class Board {
 
   // ---- plumbing ----
 
+  /** The database takes longer to read a query than to answer most of them. */
+  private readonly statements = new Map<string, StatementSync>();
+  private statement(sql: string): StatementSync {
+    let known = this.statements.get(sql);
+    if (!known) {
+      // A few queries are put together from a list, so there is no end to them.
+      if (this.statements.size > 1000) this.statements.clear();
+      this.statements.set(sql, known = this.db.prepare(sql));
+    }
+    return known;
+  }
+  /** What the database answered during `reading`. */
+  private known: Map<string, unknown> | undefined;
+  private once<T>(sql: string, kind: string, args: SQLInputValue[], ask: () => T): T {
+    if (!this.known) return ask();
+    const key = `${kind} ${sql} ${JSON.stringify(args)}`;
+    if (!this.known.has(key)) this.known.set(key, ask());
+    return this.known.get(key) as T;
+  }
+  /** Asks the database each thing only once while `work` puts a large answer together. The rows are shared, so `work` must not change them. */
+  reading<T>(work: () => T): T {
+    if (this.known) return work();
+    this.known = new Map();
+    try {
+      return work();
+    } finally {
+      this.known = undefined;
+    }
+  }
   private get<T>(sql: string, ...args: SQLInputValue[]): T | undefined {
-    return this.db.prepare(sql).get(...args) as T | undefined;
+    return this.once(sql, "get", args, () => this.statement(sql).get(...args) as T | undefined);
   }
   private all<T>(sql: string, ...args: SQLInputValue[]): T[] {
-    return this.db.prepare(sql).all(...args) as T[];
+    // Whoever sorts the list must not change it for the next one.
+    return this.once(sql, "all", args, () => this.statement(sql).all(...args) as T[]).slice();
   }
   private run(sql: string, ...args: SQLInputValue[]): number {
-    return Number(this.db.prepare(sql).run(...args).changes);
+    this.known?.clear();
+    return Number(this.statement(sql).run(...args).changes);
   }
 
   /** Runs one change as a whole or not at all, then tells the web page. */
@@ -831,6 +864,16 @@ export class Board {
     const most = Math.max(...goals.map((g) => SCALES[g.scale || "normal"]!.agents));
     const same = others.filter((s) => s.role !== "coordinator").map((s) => s.name);
     if (same.length >= most) throw new BoardError(`You have ${same.join(", ")}, and the size that the leader chose allows no more. Give the work to them, or give one of them another role: seat NAME --role ROLE.`);
+    const { may, most: vms } = this.vmRule();
+    const go = "Plan with the team that you have, and give each member more than one part. Do not try again.";
+    if (may === "no") throw new BoardError(`The leader makes the VMs, so nobody can be taken on. ${go}`);
+    if (vms && this.vms().length >= vms) throw new BoardError(`The leader allows ${vms} VM${vms > 1 ? "s" : ""}, and they are all there. ${go}`);
+    if (may === "ask") {
+      if (this.seats().some((s) => s.name === name)) throw new BoardError(`The leader was asked for a VM for ${name}, and decides. Go on with the team that you have.`);
+      const { seat } = this.openSeat(actor, { ...input, name });
+      this.change(() => this.store(BOARD, "#alerts", `${actor.name} wants to take on ${seat}, who needs a VM. Open ${seat} under Agents to give it one, or delete it there.`, ["leader"]));
+      return seat;
+    }
     return this.openSeat(actor, { ...input, name }).seat;
   }
 
@@ -894,6 +937,21 @@ export class Board {
     this.change(() => {
       this.run("INSERT INTO settings (key, value) VALUES ('vm', ?) ON CONFLICT DO UPDATE SET value = excluded.value", JSON.stringify(next));
       this.log(actor.name, "vm.usual", next);
+    });
+  }
+  /** Whether the coordinator may take on members that need a new VM, and how many VMs there may be at most (0: as many as fit). */
+  vmRule(): { may: "yes" | "ask" | "no"; most: number } {
+    return { may: "yes", most: 0, ...JSON.parse(this.setting("vm-rule") || "{}") };
+  }
+  setVmRule(actor: Actor, input: { may?: unknown; most?: unknown }): void {
+    this.leader(actor);
+    const may = String(input.may) as "yes" | "ask" | "no";
+    const most = Number(input.most || 0);
+    if (!["yes", "ask", "no"].includes(may)) throw new BoardError("Choose yes, ask or no.");
+    if (!Number.isInteger(most) || most < 0 || most > 99) throw new BoardError("Give a whole number of VMs, or leave it empty.");
+    this.change(() => {
+      this.run("INSERT INTO settings (key, value) VALUES ('vm-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", JSON.stringify({ may, most }));
+      this.log(actor.name, "vm.rule", { may, most });
     });
   }
   /** Notes what a VM is made of. Its programs are installed, or tried again, after this. */
@@ -1853,7 +1911,7 @@ export class Board {
       if (name !== "leader") this.seat(name);
       else paragraphs(actor, body);
       if (name === actor.name) throw new BoardError("You cannot message yourself.");
-      const whose = actor.role !== "leader" && name !== "leader" && this.seat(name).role === "dev" ? this.whose(body, name) : "";
+      const whose = actor.role !== "leader" && name !== "leader" && this.seat(name).role !== "coordinator" ? this.whose(body, name) : "";
       return this.store(actor, `dm:${[actor.name, name].sort().join("+")}`, body + whose, [name], extra);
     });
   }
@@ -2188,6 +2246,19 @@ export class Board {
     const can = this.prFor(owner).filter((n) => n !== owner && this.seat(n).duty === "on");
     return can.find((n) => n === before) ?? can.sort((x, y) => this.handedIn(x).length - this.handedIn(y).length)[0] ?? null;
   }
+  /** The coordinator gives a review to another reviewer, unless somebody is at it already. */
+  private moveReview(actor: Actor, task: TaskRow, to: string): void {
+    const name = taskRef(task.id);
+    this.mayGive(actor, to);
+    const before = task.reviewer;
+    if (before === to) throw new BoardError(`${to} reviews ${name} already.`);
+    if (to === task.owner || !this.prFor(task.owner).includes(to)) throw new BoardError(`${to} cannot review ${name}. Give it to another reviewer.`);
+    if (before && actor.role !== "leader" && this.reviewing(before) === name && this.now() - this.lastOutput(before) < AT_IT_MS)
+      throw new BoardError(`${before} reviews ${name} right now. Leave it there. The board gives ${to} the next one.`);
+    this.set(task.id, "submitted", { reviewer: to });
+    this.tell(actor, task.id, `${to}, you review ${name} by ${task.owner}.${where(task)} ${task.evidence}${this.howToReview({ ...task, reviewer: to })}`, [to]);
+    if (before) this.tell(BOARD, task.id, `${to} reviews ${name}, so leave it to them.`, [before], [before]);
+  }
   /** Only reviewers review. One with nothing to check takes a task from one who has several. When all of them have too much, the coordinator hears who could become a reviewer too. */
   shareReviews(): void {
     const reviewers = this.reviewers().map((s) => s.name);
@@ -2340,6 +2411,24 @@ export class Board {
       });
     }
   }
+  /** The leader took a developer off duty in the middle of a task. Others wait for it, so it goes to somebody who works. */
+  passOnWork(): void {
+    const devs = this.seats().filter((s) => s.role === "dev");
+    // With nobody on duty the leader stopped the work, and everybody goes on with their own later.
+    if (!devs.some((s) => s.duty === "on" && s.vm && !s.alert)) return;
+    for (const { name } of devs.filter((s) => s.duty === "off")) {
+      const since = this.get<{ at: number | null }>("SELECT max(at) at FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ?", name)!.at;
+      if (since === null || this.now() - since < AWAY_MS) continue;
+      for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", name)) {
+        this.change(() => {
+          this.set(task.id, "open", { owner: null, assignee: null });
+          this.log("board", "task.passed_on", { id: taskRef(task.id), from: name });
+          const begun = task.status === "claimed" ? ` What ${name} pushed is on the branch ${this.workBranch(task)}: look there first, and go on from it if it is any good.` : "";
+          this.tell(BOARD, task.id, `${name} is off duty, so ${taskRef(task.id)} is free for somebody else.${begun}`, [name, ...this.leadersOf(task)], []);
+        });
+      }
+    }
+  }
   /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */
   offerTasks(): void {
     const free = this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.thread_id && !s.alert && !this.current(s.name) && !this.ready(s.name));
@@ -2358,8 +2447,9 @@ export class Board {
       free.splice(free.indexOf(helps), 1);
     }
     const waiting = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", this.now() - UNCLAIMED_MS);
-    for (const task of waiting) {
-      if (this.obstacles(task).length) continue;
+    // What others wait for goes first.
+    const first = waiting.filter((task) => !this.obstacles(task).length).map((task) => ({ task, holds: this.holdsUp(task.id) })).sort((x, y) => y.holds - x.holds);
+    for (const { task } of first) {
       const maker = this.names("coordinator").includes(task.created_by) ? task.created_by : null;
       const can = free.filter((s) => !maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name));
       if (!can.length) {
@@ -3171,7 +3261,10 @@ export class Board {
     const ids = [...new Set([...words.matchAll(/\bT-(\d{1,12})\b/g)].map((found) => Number(found[1])))];
     const others = ids.map((id) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status IN ('open', 'claimed', 'blocked')", id))
       .filter((task) => task && (task.owner ?? task.assignee) !== reader).map((task) => `${taskRef(task!.id)} is assigned to ${task!.owner ?? task!.assignee ?? "nobody"}`);
-    return others.length ? `\n\n(Board: ${others.join(", ")}. Work only on what the board assigns to you.)` : "";
+    // Two reviewers would else check the same.
+    const reviews = this.seat(reader).role !== "pr" ? [] : ids.map((id) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status = 'submitted' AND reviewer IS NOT NULL AND reviewer <> ?", id, reader))
+      .filter((task) => !!task).map((task) => `${task.reviewer} reviews ${taskRef(task.id)}`);
+    return others.length || reviews.length ? `\n\n(Board: ${[...others, ...reviews].join(", ")}. Work only on what the board ${reviews.length ? "gives" : "assigns to"} you.)` : "";
   }
 
   private giveTo(actor: Actor, id: number, who: string): void {
@@ -3286,6 +3379,10 @@ export class Board {
       switch (input.action) {
         case "assign":
           this.mustLeadTask(actor, task);
+          if (task.status === "submitted" && input.to && input.to !== "nobody") {
+            this.moveReview(actor, task, String(input.to).replace(/^@/, ""));
+            break;
+          }
           if (!["open", "claimed", "blocked"].includes(task.status)) throw new BoardError(`${name} is ${task.status}, so it stays with ${task.owner ?? "nobody"}.`);
           if (task.owner && task.owner === String(input.to ?? "").replace(/^@/, "")) throw new BoardError(`${name} is with ${task.owner} already.`);
           if (input.to !== "nobody") this.mayGive(actor, String(input.to ?? ""));
@@ -3306,6 +3403,9 @@ export class Board {
           if (this.seat(actor.name).duty === "off") throw new BoardError("You are off duty, so you cannot claim work.");
           const held = this.current(actor.name);
           if (held) throw new BoardError(`Finish or release ${taskRef(held.id)} first: one task at a time.`);
+          // Approved work that lies around clashes with what others merge, and those who wait for it stand still.
+          const merge = this.toMerge(actor.name).find((t) => !t.blocked_by);
+          if (merge) throw new BoardError(`${taskRef(merge.id)} is approved, so merge it first: merge ${taskRef(merge.id)}. Then claim ${name}. If only the leader may merge it: block ${taskRef(merge.id)} --as decision --note "why".`);
           const obstacles = this.obstacles(task);
           if (obstacles.length) throw new BoardError(`${name} cannot start yet: ${obstacles.join("; ")}.`);
           this.set(id, "claimed", { owner: actor.name, claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
@@ -3391,8 +3491,9 @@ export class Board {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          const authors = !code ? [] : this.prFor(task.owner).includes(actor.name) ? [actor.name] : this.prFor(task.owner);
-          const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.target(task)?.upstream || this.held(task) ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
+          const own = code && this.authorMerges(task) && !this.held(task);
+          const authors = !code ? [] : own ? [task.owner!] : this.prFor(task.owner).includes(actor.name) ? [actor.name] : this.prFor(task.owner);
+          const pr = own ? `Merge ${name} now, before you go on with other work: merge ${name}. That also finishes it.` : authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.target(task)?.upstream || this.held(task) ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())], good && !authors.includes(task.owner ?? "") ? [task.owner] : []);
           // Only for those who do it. Others would look into it as well.
           if (pr) this.tell(BOARD, id, pr, authors);
@@ -3726,7 +3827,7 @@ export class Board {
   lastOutput(name: string): number {
     return this.get<{ at: number }>("SELECT at FROM output WHERE seat = ? ORDER BY rev DESC LIMIT 1", name)?.at ?? 0;
   }
-  /** Tells the coordinator about claimed work with no saved progress for a long time. */
+  /** Claimed work with no saved progress for a long time: an agent at work is told to save, and only for a silent one the coordinator and the leader hear of it. */
   raiseQuietTasks(): void {
     const limit = this.now() - QUIET_MS;
     const quiet = this.all<TaskRow>(
@@ -3740,6 +3841,7 @@ export class Board {
       if (working && waited < 2 * QUIET_MS / 60_000) continue;
       this.change(() => {
         this.run("UPDATE tasks SET quiet_alert = 1 WHERE id = ?", task.id);
+        if (working) return void this.tell(BOARD, task.id, `You work on ${taskRef(task.id)} for ${waited} minutes without a save. Push what you have and save it now: save ${taskRef(task.id)} --done "..." --next "...". Then hand in as soon as it works.`, [task.owner!]);
         this.store({ name: "board", role: "leader" }, "#alerts", `${taskRef(task.id)} (${task.owner}) has no saved progress for ${waited} minutes.`, [
           "leader",
           ...this.leadersOf(task),
