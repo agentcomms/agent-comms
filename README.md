@@ -31,10 +31,10 @@ You describe what you want in your own words. A coordinator asks what your brief
 - Windows 10 or 11 Pro, Enterprise or Education, where the VMs run in Hyper-V. Or Linux with KVM, which is new and tried on Ubuntu 24.04
 - [Node](https://nodejs.org) 24 or newer
 - 32 GB of memory or more for a team of four, and 80 GB of free disk space
-- A [Mistral](https://chat.mistral.ai) key: the agents are [Mistral Vibe](https://github.com/mistralai/mistral-vibe). A plan works, you do not have to pay for each call
+- A [Mistral](https://chat.mistral.ai) key for agents on [Mistral Vibe](https://github.com/mistralai/mistral-vibe), or a Claude account for agents on [Claude Code](https://code.claude.com/docs). A plan works, you do not have to pay for each call
 - A GitHub token for the repository that they work in
 
-Other agent programs are planned.
+You choose the program of each agent: [Agent programs](docs/guide/agent-programs.md). Codex is planned.
 
 ## Start
 

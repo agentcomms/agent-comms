@@ -62,6 +62,8 @@ export type Program = {
     /** Says whether somebody is signed in. `signedIn` reads its answer, and nothing else of it is kept. It ends with code 0 in both cases. */
     status: string;
     signedIn(answer: string): boolean;
+    /** Signs out, and takes the login out of the VM. */
+    out: string;
     /** The program's own ways to sign in. They run in a terminal in the VM that is connected straight to the leader's page. */
     ways: { id: string; name: string; about: string; command: string }[];
   };

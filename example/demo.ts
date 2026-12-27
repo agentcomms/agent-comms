@@ -137,9 +137,9 @@ board.setSession("luna", "demo-luna");
 board.setProgram(LEADER, { seat: "orion", program: "claude" });
 /** Plays the sign-in of an agent program. Any code will do, and nobody is asked for a real one. */
 const LOGIN = `process.stdout.write("Opening browser to sign in\\u2026\\r\\nIf the browser didn't open, visit:\\r\\n\\x1b[94mhttps://example.com/authorize?this=is-only-a-demo&${"nothing-happens-there&".repeat(5)}end=1\\x1b[39m\\r\\n\\r\\nPaste code here if prompted > ");
-process.stdin.on("data", (keys) => { for (const key of String(keys)) { if (key === "\\x03") process.exit(1); if (key === "\\r") { process.stdout.write("\\r\\n\\x1b[32mLogin successful.\\x1b[39m\\r\\n"); process.exitCode = 0; process.stdin.pause(); return setTimeout(() => {}, 300); } process.stdout.write("*"); } });`;
+process.stdin.on("data", (keys) => { for (const key of String(keys)) { if (key === "\\x03") process.exit(1); if (key === "\\r") { process.stdout.write("\\r\\n\\x1b[32mLogin successful.\\x1b[39m\\r\\n"); return setTimeout(() => process.exit(0), 300); } process.stdout.write("*"); } });`;
 const inside = new Set([board.seat("luna").vm]);
-const signIns = new SignIns(async (vm) => JSON.stringify({ loggedIn: inside.has(vm) }), (vm) => {
+const signIns = new SignIns(async (vm, command) => (command.endsWith("auth logout") && inside.delete(vm), JSON.stringify({ loggedIn: inside.has(vm) })), (vm) => {
   const child = spawn(process.execPath, ["-e", LOGIN], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   child.on("close", (code) => { if (code === 0) inside.add(vm); });
   return child;
@@ -153,6 +153,7 @@ const agents = {
   unread: () => [],
   onOutput: () => () => {},
   leave: () => {},
+  close: () => {},
   start: () => {},
   mustHaveKey: () => {},
   working: () => Object.keys(doing).filter((name) => doing[name as Name]),

@@ -17,6 +17,7 @@ agent-comms runs a team of coding agents on your own PC. You write a brief. They
 - [The team](the-team.md): coordinator, developers, reviewers and your own roles
 - [How a task moves](how-a-task-moves.md): from brief to merged code
 - [VMs](vms.md): what they may do, and how to change them
+- [Agent programs](agent-programs.md): Mistral Vibe and Claude Code
 - [Keys](keys.md): GitHub and Mistral
 - [Tools](tools.md): MCP servers, and anything else that agents should have
 - [3D pages](3d-pages.md): a VM with a graphics card

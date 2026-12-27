@@ -11,7 +11,7 @@ function setup() {
   let broken = "";
   const [ran, opened, ready]: [string[], string[], string[]] = [[], [], []];
   const signIns = new SignIns(async (vm, command) => {
-    ran.push(command.includes("install.sh") ? "install" : "status");
+    ran.push(command.includes("install.sh") ? "install" : command.endsWith("auth logout") ? "logout" : "status");
     if (broken) throw new Error(broken);
     return answer;
   }, (vm, command) => (opened.push(command), spawn(process.execPath, ["-e", LOOP], { stdio: "pipe" })), (vm) => ready.push(vm), () => now);
@@ -60,6 +60,20 @@ test("a sign-in that Claude Code refuses counts as out until somebody signs in a
   await new Promise((done) => child.once("close", done));
   await new Promise((done) => setTimeout(done, 20));
   assert.equal(signIns.of("vm", "claude"), "ready");
+});
+
+test("signing out uses the command of Claude Code itself", async () => {
+  const { signIns, ran, say } = setup();
+  await signIns.look("vm", "claude");
+  await assert.rejects(signIns.signOut("vm", "claude"), /Nobody is signed in/);
+  await assert.rejects(signIns.signOut("vm", "vibe"), /Nobody is signed in/);
+  say('{"loggedIn": true}');
+  signIns.again("vm");
+  await signIns.look("vm", "claude");
+  say('{"loggedIn": false}');
+  await signIns.signOut("vm", "claude");
+  assert.deepEqual(ran.slice(-2), ["logout", "status"]);
+  assert.equal(signIns.of("vm", "claude"), "out");
 });
 
 test("the terminal runs only the ways to sign in, takes keys, and ends with its page", async () => {
