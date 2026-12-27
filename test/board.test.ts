@@ -2125,6 +2125,7 @@ test("a question that the leader does not understand goes back, and only the lea
   assert.match(one.body, /run or walk\? Walk/);
   assert.doesNotMatch(one.body, /understand/);
   assert.deepEqual(list().map((q) => q.unclear), [true, true]);
+  assert.match(told(lead), /Read the goal first/);
   assert.throws(() => ask(lead, undefined, "How loud is a click?"), /Only the leader can take a question away/);
   assert.throws(() => ask(lead, "You play the game for a while. How loud is a click? | Loud", "how loud is a click"), /did not understand/);
   assert.throws(() => ask(b, "You play the game for a while. Do buttons make a sound? | A quiet one", "How loud is a click?"), /coordinator|lead/i);
@@ -2143,8 +2144,9 @@ test("a question that the leader does not understand goes back, and only the lea
   told(lead);
   board.clearUpQuestions();
   board.clearUpQuestions();
-  assert.equal(told(lead).match(/The leader cannot judge this question:\n- Is it dark\?/g)?.length, 1);
+  assert.equal(told(lead).match(/The board sends back this question:\n- Is it dark\?/g)?.length, 1);
   assert.equal(list()[0]!.unclear, true);
+  assert.equal(board.answer(LEADER, { id: "T-1", questions: ["Is it dark?"], answers: ["At night"] }).questions!.answered, true, "the leader need not wait for other words");
 });
 
 test("before the plan, an answer that says the question is unclear keeps the others", () => {
