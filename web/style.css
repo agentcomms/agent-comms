@@ -553,6 +553,8 @@ dialog > * + * { margin-top: 14px; }
 .sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: end; }
 .sizes label { align-self: stretch; display: flex; flex-direction: column; }
 .sizes select { margin-top: auto; }
+.side-by-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; } .side-by-side > .panel { max-width: none; align-content: start; }
+.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .programs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 16px; }
 
 /* Markdown, formatted or raw */
