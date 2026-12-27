@@ -404,6 +404,7 @@ fn a_pause_lets_a_command_finish_starts_nothing_new_and_loses_nothing_over_a_res
     eq!(rows.iter().find(|row| row["kind"] == "tool").unwrap()["status"], "completed");
     matches(s(&rows.last().unwrap()["text"]), "Paused");
     assert!(team.open(), "so the board wakes it to go on");
+    assert!(team.agents.cut_off(ME), "and need not wait whether it goes on by itself");
     team.say("hi");
     eq!(team.agents.of(ME)["waiting"], 1);
     team.agents.close_all(true);

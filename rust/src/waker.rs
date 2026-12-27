@@ -81,7 +81,7 @@ fn reason(board: &Board, runner: &dyn Runner, seat: &Seat, options: &WakerOption
         return why(false, format!("You have {waiting} new board item{}. Run: {run} inbox - and act on it.", if waiting == 1 { "" } else { "s" }));
     }
     if runner.cut_off(&seat.name) {
-        return why(false, format!("Your last turn was cut off. Run: {run} me - then go on where you stopped."));
+        return why(false, format!("You stopped in the middle of your work. Run: {run} me - then go on from there."));
     }
     // Others wait for a review, so it goes before the own work.
     let review = board.to_review(&seat.name)?;

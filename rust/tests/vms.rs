@@ -3,7 +3,7 @@ mod common;
 use agent_comms::exec;
 use agent_comms::mcp_check::check;
 use agent_comms::program::ProgramId;
-use agent_comms::vms::{Input, agent_command, link_options, login, mcp_result, place_commands, read_linux_program, run_tool, talk, way, why_not};
+use agent_comms::vms::{Input, agent_command, free_ports, link_options, login, mcp_result, place_commands, read_linux_program, run_tool, talk, way, why_not};
 use common::*;
 use serde_json::json;
 use std::fs;
@@ -59,6 +59,9 @@ fn ssh_checks_who_it_talks_to_and_opens_only_the_ways_back_that_are_meant() {
     matches(&login, "UserKnownHostsFile=\"[^\\\\]*/known_hosts\"");
     assert_eq!(link_options(47620, 5000, None).join(" "), "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:47620:127.0.0.1:5000");
     assert_eq!(link_options(47600, 5000, Some(6000)).join(" "), "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:47600:127.0.0.1:5000 -R 127.0.0.1:47601:127.0.0.1:6000");
+    // One in a shared VM leaves the port of the 3D machine alone: that belongs to the first.
+    assert_eq!(free_ports("agent@10.0.0.2", true), "sudo -n fuser -k 47600/tcp 47601/tcp >/dev/null 2>&1; true");
+    assert_eq!(free_ports("agent-2@10.0.0.2", false), "sudo -n fuser -k 47620/tcp >/dev/null 2>&1; true");
 }
 #[test]
 fn the_board_connects_to_the_holder_of_an_agent_with_its_keys_and_programs() {

@@ -391,6 +391,10 @@ pub fn link_options(there: u16, board_port: u16, viewer_port: Option<u16>) -> Ve
     own.extend(viewer_port.into_iter().flat_map(|port| ["-R".to_string(), format!("127.0.0.1:47601:127.0.0.1:{port}")]));
     own
 }
+/// Frees those ports in the VM. After a board that was killed, or a PC that lost its power, the old connection can hold them for hours, and no new one gets in.
+pub fn free_ports(address: &str, viewer: bool) -> String {
+    format!("sudo -n fuser -k {}/tcp{} >/dev/null 2>&1; true", board_port_of(address), if viewer { " 47601/tcp" } else { "" })
+}
 fn connect<'a>(vm: &Vm, board_port: u16, viewer_port: Option<u16>, signal: &'a Stop) -> Res<Link<'a>> {
     // The 3D machine has one port in the VM, which the first agent brings for all.
     let viewer_port = viewer_port.filter(|_| vm.inside.is_none());
@@ -564,7 +568,7 @@ impl Inner {
     /// Sets a VM up, and stays connected to it until something breaks.
     fn hold(self: &Arc<Self>, vm: &Vm, port: u16) -> Res<()> {
         let name = vm.name.as_str();
-        quiet(vm, "true", "", 30)?;
+        quiet(vm, &free_ports(&vm.address, vm.inside.is_none()), "", 30)?;
         if find(&self.board, name)?.state == "offline" {
             self.board.lock().note_vm(name, "offline", GETTING_READY)?;
         }

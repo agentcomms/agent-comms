@@ -83,6 +83,8 @@ impl State {
 struct Status {
     state: State,
     since: i64,
+    /// It stopped early because it was told to, so nothing goes on by itself.
+    told_to_stop: bool,
     /// What it does in this turn, in a few words.
     doing: String,
     options: Vec<Value>,
@@ -413,6 +415,7 @@ impl Agents {
             change(status);
             if status.state != before {
                 status.doing.clear();
+                status.told_to_stop = false;
                 status.since = now;
             }
         });
@@ -1116,6 +1119,7 @@ impl Agents {
             return;
         }
         self.set_state(seat, State::Idle);
+        self.set(seat, |status| status.told_to_stop = goes_on);
         if stale {
             self.close(seat);
         }
@@ -1550,11 +1554,11 @@ impl Agents {
 
     // ---- for the wake-ups. An agent whose process is not running can be woken: that starts it. ----
 
-    /// Whether its last turn broke off, such as by a restart of its VM, and it did not go on by itself soon after.
+    /// Whether its last turn ended early. One that broke off, such as by a restart of its VM, gets some time to go on by itself.
     pub fn cut_off(&self, seat: &str) -> bool {
         let board = self.board();
-        let (state, since) = self.with(|inner| inner.status.get(seat).map_or((State::Off, 0), |one| (one.state, one.since)));
-        state == State::Idle && board.now() - since > self.needs.quiet.as_millis() as i64 && board.turn_open(seat).unwrap_or(false)
+        let (state, since, told) = self.with(|inner| inner.status.get(seat).map_or((State::Off, 0, false), |one| (one.state, one.since, one.told_to_stop)));
+        state == State::Idle && (told || board.now() - since > self.needs.quiet.as_millis() as i64) && board.turn_open(seat).unwrap_or(false)
     }
     pub fn is_busy(&self, seat: &str) -> bool {
         let board = self.board();
