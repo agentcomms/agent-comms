@@ -5,6 +5,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { BoardError, keyValue, LEADER } from "./board.ts";
 import type { Actor, Board } from "./board.ts";
+import type { LeakCheck } from "./leaks.ts";
 import type { UsageWatch } from "./usage.ts";
 import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
@@ -21,7 +22,7 @@ type Input = Record<string, unknown>;
 import type { ViewerWatch } from "./viewer.ts";
 
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ results?: { open(id: string, repo: string, branch: string | null): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ /** Looks for keys and passwords in a branch. */ leaks?(repo: string, base: string | null, branch: string): Promise<LeakCheck>; results?: { open(id: string, repo: string, branch: string | null): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -48,7 +49,7 @@ function same(a: string, b: string): boolean {
 }
 
 /** Actions open to agents and to the leader. The board checks the role on each. */
-function shared(board: Board, { cli, agents, keeper, machines }: ServerOptions, settle: (actor: Actor, input: Input) => unknown): Record<string, (actor: Actor, input: Input) => unknown> {
+function shared(board: Board, { cli, agents, keeper, machines, leaks }: ServerOptions, settle: (actor: Actor, input: Input) => unknown): Record<string, (actor: Actor, input: Input) => unknown> {
   return {
     post: (actor, input) => board.post(actor, input),
     read: (actor, input) => board.read(actor, input),
@@ -56,7 +57,14 @@ function shared(board: Board, { cli, agents, keeper, machines }: ServerOptions, 
     tasks: (_, input) => board.tasks(input),
     finished: (_, input) => board.finished(input),
     task_create: (actor, input) => board.createTask(actor, input),
-    task_update: (actor, input) => board.update(actor, input),
+    async task_update(actor, input) {
+      if (leaks && ["submit", "pr", "publish"].includes(String(input.action)) && !input.no_code) {
+        const task = board.showTask(Number(String(input.id).replace(/^T-/i, "")) || 0);
+        const branch = typeof input.branch === "string" && input.branch ? input.branch : task.branch;
+        if (task.kind === "task" && task.target && branch) board.noteLeaks(actor, input, await leaks(task.target.repo, task.target.branch, branch));
+      }
+      return board.update(actor, input);
+    },
     ask: (actor, input) => board.ask(actor, input),
     task_edit: (actor, input) => board.editTask(actor, input),
     task_log: (_, input) => board.taskLog(input),
@@ -438,17 +446,17 @@ export async function startServer(board: Board, options: ServerOptions) {
       return send(res, 200, (await leader[action]!(LEADER, input)) ?? {});
     }
     if (scope === "agent") {
-      const { status, body } = forAgent(action, input, req, null);
+      const { status, body } = await forAgent(action, input, req, null);
       return send(res, status, body);
     }
     return send(res, 404, { error: "Not found." });
   }
   /** `from` is the VM the call came from, or null for this PC. */
-  function forAgent(action: string, input: Input, req: http.IncomingMessage, from: string | null): { status: number; body: unknown } {
+  async function forAgent(action: string, input: Input, req: http.IncomingMessage, from: string | null): Promise<{ status: number; body: unknown }> {
     if (action === "join") return { status: 200, body: board.join(input, from) };
     if (!Object.hasOwn(agent, action)) return { status: 404, body: { error: "Unknown action." } };
     const actor = board.login(/^Bearer ([\w-]+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "", from);
-    const result = agent[action]!(actor, input);
+    const result = await agent[action]!(actor, input);
     // Every answer says whether something is waiting, so a busy agent finds out early.
     const waiting = board.waiting(actor.name);
     const notice = agents?.pauseNote(actor.name) ?? (waiting ? `You have ${waiting} new board item(s). Run inbox.` : null);
@@ -460,7 +468,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     if (req.method !== "POST" || scope !== "agent" || req.headers.origin) return send(res, 404, { error: "Not found." });
     const input = await readInput(req, action);
     if (!input) return send(res, 413, { error: "Too long." });
-    const { status, body } = forAgent(action, input, req, vm);
+    const { status, body } = await forAgent(action, input, req, vm);
     return send(res, status, body);
   }
 

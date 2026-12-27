@@ -4,6 +4,8 @@ import { place } from "./github.ts";
 import type { Standing } from "./github.ts";
 import { BoardError } from "./error.ts";
 import { cleanPath, EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, within } from "./files.ts";
+import { leakList } from "./leaks.ts";
+import type { LeakCheck } from "./leaks.ts";
 import { overlaps } from "./paths.ts";
 import { checkPicture } from "./picture.ts";
 import { branchName, parseTarget } from "./repo.ts";
@@ -41,12 +43,16 @@ export type Seat = {
   alert: string | null;
 };
 type ProjectRow = {
-  id: number; name: string; folder: string; about: string; closed_at: number | null; live: number;
+  id: number; name: string; folder: string; about: string; closed_at: number | null; live: number; preview: string; publish: string;
   target_repo: string | null; target_branch: string | null; upstream_repo: string | null; upstream_branch: string | null;
 };
 type TaskStatus = "open" | "claimed" | "blocked" | "submitted" | "approved" | "done" | "cancelled";
 type TaskRow = {
   go_live: number;
+  preview: string | null;
+  changes: string;
+  leaks: string;
+  not_secret: string | null;
   blocked_by: string | null;
   blocked_why: string;
   blocked_as: string;
@@ -1964,7 +1970,7 @@ export class Board {
 
   private showProject(p: ProjectRow) {
     const link = (repo: string | null, branch: string | null) => (repo ? `${repo}${branch ? `#${branch}` : ""}` : "");
-    return { id: `P-${p.id}`, name: p.name, about: p.about, repo: link(p.target_repo, p.target_branch), upstream: link(p.upstream_repo, p.upstream_branch), files: `projects/${p.folder}`, closed: p.closed_at !== null, live: !!p.live };
+    return { id: `P-${p.id}`, name: p.name, about: p.about, repo: link(p.target_repo, p.target_branch), upstream: link(p.upstream_repo, p.upstream_branch), files: `projects/${p.folder}`, closed: p.closed_at !== null, live: !!p.live, preview: p.preview, publish: p.publish };
   }
   projects() {
     return this.all<ProjectRow>("SELECT * FROM projects ORDER BY closed_at IS NOT NULL, name").map((p) => this.showProject(p));
@@ -1998,10 +2004,10 @@ export class Board {
     return row.id;
   }
   /** The leader makes, renames and closes projects. A coordinator may fill in the rest, such as a repository that was just made. */
-  saveProject(actor: Actor, input: { id?: unknown; name?: unknown; about?: unknown; target?: unknown; upstream?: unknown; closed?: unknown; live?: unknown }) {
+  saveProject(actor: Actor, input: { id?: unknown; name?: unknown; about?: unknown; target?: unknown; upstream?: unknown; closed?: unknown; live?: unknown; preview?: unknown; publish?: unknown }) {
     this.lead(actor);
     const old = input.id ? this.project(input.id) : null;
-    if (!old || input.name !== undefined || input.closed !== undefined || input.live !== undefined) this.leader(actor);
+    if (!old || input.name !== undefined || input.closed !== undefined || input.live !== undefined || input.preview !== undefined || input.publish !== undefined) this.leader(actor);
     return this.change(() => {
       const name = input.name === undefined && old ? old.name : text(input.name, "name", 60);
       if (this.get("SELECT 1 FROM projects WHERE name = ? AND id <> ?", name, old?.id ?? 0)) throw new BoardError(`There is already a project named ${name}.`);
@@ -2018,6 +2024,7 @@ export class Board {
       if (input.about !== undefined) next.about = optional(input.about, "about") ?? "";
       for (const field of ["target", "upstream"] as const) if (input[field] !== undefined) Object.assign(next, this.linkFields(input[field], field));
       if (input.live !== undefined) next.live = input.live ? 1 : 0;
+      for (const field of ["preview", "publish"] as const) if (input[field] !== undefined) next[field] = optional(input[field], field) ?? "";
       if (input.closed !== undefined) {
         if (input.closed && this.tasks().some((t) => t.project?.id === `P-${id}`)) throw new BoardError("Finish or cancel its open goals and tasks first.");
         next.closed_at = input.closed ? this.now() : null;
@@ -2104,7 +2111,7 @@ export class Board {
   private howToReview(task: TaskRow): string {
     const name = taskRef(task.id);
     return task.branch
-      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found".${this.held(task) ? ` Do not merge it: that puts it online, and the leader decides about that. The board tells you when.` : this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
+      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) ? "" : this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
       : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
   /** A reviewer with nothing to do, when enough others can review: one, or two for more than three developers. Who became a reviewer last goes back first. */
@@ -2120,6 +2127,24 @@ export class Board {
   /** Whether merging this puts it online, and the leader has not said yes. Reviewing and publishing are two things. */
   private held(task: TaskRow): boolean {
     return task.kind === "task" && !task.go_live && !!(task.branch || task.commit_id || task.link) && !this.target(task)?.upstream && !!this.projectOf(task)?.live;
+  }
+  /** What the reviewer adds, so that the leader can try it and decide. */
+  private handOver(task: TaskRow): string {
+    const preview = this.projectOf(task)?.preview;
+    return `--changes "what is new for the people who use it, and what to try"${preview ? " --preview URL" : ""}. Everyone will see it, so look first for what is not for everyone: names, addresses, private links, notes about the work, also in pictures. Do not merge it: it goes online only when the leader says yes, and the board tells you.${preview ? `\n\nBefore you run pr, put it where the leader can try it. The leader wrote how:\n${preview}` : ""}`;
+  }
+  /** Keys and passwords that were found in what is handed on. A key of the team is never let through. The others can be a mistake of the search, so somebody may say so. */
+  noteLeaks(actor: Actor, input: Record<string, unknown>, { leaks, missed }: LeakCheck): void {
+    const task = this.task(Number(String(input.id).replace(/^T-/i, "")) || 0);
+    const name = taskRef(task.id);
+    const said = optional(input.not_secret, "not_secret") ?? (input.action === "publish" ? task.not_secret : null);
+    const ours = leaks.filter((l) => l.ours);
+    if (ours.length) this.alertOnce(task.id, `A key of your team is on GitHub: ${leakList(ours)}, in the branch of ${name}. Make a new one and delete the old one now. Taking it out of the files is not enough.`);
+    if (ours.length || (leaks.length && !said)) throw new BoardError(`Not handed on. The branch of ${name} holds ${leakList(ours.length ? ours : leaks)}. Whoever can see the repository can read it, also in older commits. Make a new branch without it, from the main branch, and tell the leader which key must be replaced.${ours.length ? "" : ` If you looked and it is no secret, add --not-secret "what it is".`}`);
+    this.change(() => this.run("UPDATE tasks SET leaks = ?, not_secret = ? WHERE id = ?", missed ? `Not searched: ${missed}.` : leaks.length ? `Found ${leakList(leaks)}. Said to be no secret: ${said}` : "None found in its commits.", leaks.length ? said : null, task.id));
+  }
+  private alertOnce(id: number, words: string): void {
+    if (!this.get("SELECT 1 FROM messages WHERE place = ? AND text = ?", `task:${id}`, words)) this.change(() => this.tell(BOARD, id, words, ["leader"]));
   }
   /** What this member approved and did not merge yet. */
   private toMerge(name: string): TaskRow[] {
@@ -2207,6 +2232,9 @@ export class Board {
       commit: task.commit_id,
       evidence: task.evidence,
       link: task.link,
+      preview: task.preview,
+      changes: task.changes,
+      leaks: task.leaks,
       to_publish: task.status === "approved" && !!task.link && this.held(task),
       last_checkpoint: last
         ? { by: last.seat, done: last.done, next: last.next, blocker: last.blocker, commit: last.commit_id, at: new Date(last.created_at).toISOString() }
@@ -2729,7 +2757,7 @@ export class Board {
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
   update(
     actor: Actor,
-    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown; odd?: unknown; short?: unknown },
+    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown; odd?: unknown; short?: unknown; preview?: unknown; changes?: unknown },
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
@@ -2824,7 +2852,7 @@ export class Board {
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
           // One member checks it and merges it. The coordinator only does that when there is nobody for it.
           const reviewer = this.reviewerFor(actor.name, task.reviewer);
-          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: odd ? `${note}${ODD}${odd}` : note, reviewer, go_live: 0, ...FREE });
+          this.set(id, "submitted", { commit_id: optional(input.commit, "commit"), branch, evidence: odd ? `${note}${ODD}${odd}` : note, reviewer, go_live: 0, preview: null, changes: "", ...FREE });
           const next = reviewer ? this.howToReview({ ...this.task(id), branch: input.no_code ? null : branch }) : "";
           this.tell(actor, id, `${name} is ready for review.${where({ branch, commit_id: optional(input.commit, "commit") })} ${note}${odd ? `${ODD}${odd}` : ""}${next}`, reviewer ? [reviewer] : coordinators());
           break;
@@ -2848,7 +2876,7 @@ export class Board {
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
           const authors = !code ? [] : this.prFor(task.owner).includes(actor.name) ? [actor.name] : this.prFor(task.owner);
-          const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL.${this.target(task)?.upstream || this.held(task) ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
+          const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.target(task)?.upstream || this.held(task) ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())], good && !authors.includes(task.owner ?? "") ? [task.owner] : []);
           // Only for those who do it. Others would look into it as well.
           if (pr) this.tell(BOARD, id, pr, authors);
@@ -2860,12 +2888,17 @@ export class Board {
           if (task.status !== "approved" && !passed) throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
           if (passed && !note) throw new BoardError("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
           const link = webLink(text(input.link, "link"));
-          this.set(id, "approved", { link, link_standing: "", ...(passed ? { reviewer: actor.name } : {}) });
+          const [preview, changes] = [webLink(input.preview) ?? task.preview, optional(input.changes, "changes") ?? task.changes];
+          if (actor.role !== "leader" && this.held({ ...task, link })) {
+            if (!changes) throw new BoardError("The leader decides whether this goes online. Say what is new for the people who use it, and what to try: --changes \"...\".");
+            if (!preview && this.projectOf(task)?.preview) throw new BoardError(`The leader wants to try it first. Add where: --preview URL. How to put it there:\n${this.projectOf(task)!.preview}`);
+          }
+          this.set(id, "approved", { link, link_standing: "", preview, changes, ...(passed ? { reviewer: actor.name } : {}) });
           // When the reviewer merges it next, that is the news.
           this.tell(actor, id, `The pull request for ${name} is open: ${link} ${note ?? ""}`, actor.role === "pr" && !this.target(task)?.upstream ? [] : [task.owner, ...coordinators()], [task.owner, ...coordinators()]);
           if (this.held(this.task(id)) && actor.role !== "leader") {
-            this.tell(BOARD, id, `${name} is checked and ready to go online: ${task.title}. Open it, then press Publish, or send it back.`, ["leader"]);
-            this.tell(BOARD, id, `${actor.name}, do not merge ${name}. What is merged in this project goes online, and the leader decides about that. The board tells you when, so go on with other work or end your turn.`, [actor.name]);
+            this.tell(BOARD, id, `${name} is checked and ready to go online: ${task.title}. ${preview ? `Try it: ${preview}` : "Open it"}, then press Publish, or send it back.\n\nWhat is new: ${changes}`, ["leader"]);
+            this.tell(BOARD, id, `${actor.name}, do not merge ${name}. It goes online only when the leader says yes. The board tells you, so go on with other work or end your turn.`, [actor.name]);
           }
           break;
         }
@@ -2874,13 +2907,14 @@ export class Board {
           if (task.status !== "approved" || !this.held(task)) throw new BoardError(`${name} does not wait to go online.`);
           this.set(id, "approved", { go_live: 1 });
           this.tell(actor, id, `${name} may go online.${note ? ` ${note}` : ""}`, []);
-          this.tell(BOARD, id, `The leader says yes: merge ${task.link ?? name} now when it works together with the newest main branch, look at it online, then run: done ${name}.`, [task.reviewer ?? this.leadersOf(task)[0] ?? null]);
+          this.tell(BOARD, id, `The leader says yes to ${name}: put it online now. ${this.projectOf(task)?.publish ? `The leader wrote how:\n${this.projectOf(task)!.publish}\n\nIts pull request: ${task.link}\nThen look` : `Merge ${task.link} when it works together with the newest main branch, then look`} at it online yourself, and run: done ${name} --note "where it is online, and what you saw there".`, [task.reviewer ?? this.leadersOf(task)[0] ?? null]);
           break;
         case "done": {
           if (actor.role === "dev") throw new BoardError("The reviewer, the coordinator or the leader closes tasks. Tick off your own steps with: tick S-3");
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
           if (actor.role === "coordinator") this.mustLeadTask(actor, task);
           if (actor.role !== "leader" && this.held({ ...task, link: webLink(input.link) ?? task.link })) throw new BoardError(`What is merged in this project goes online, and the leader has not said yes to ${name}. Do not merge it. Add its pull request with: pr ${name} --link URL. The board then asks the leader.`);
+          if (actor.role !== "leader" && task.go_live && !note) throw new BoardError("Say where it is online and what you saw there: --note \"...\".");
           const passed = this.passes(actor, task);
           if (passed) {
             if ((task.branch || task.commit_id) && !input.link && !task.link) throw new BoardError(`Open its pull request and merge it first: pr ${name} --link URL.`);

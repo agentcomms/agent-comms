@@ -14,7 +14,7 @@ import type { Delivery } from "./vm-keys.ts";
 export const KEYS = join(HOME, "vms");
 export const SSH = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe") : "ssh";
 /** The files of the command line. The rest of the board stays on this PC. */
-const TOOL = ["cli.ts", "error.ts", "files.ts", "home.ts", "look.ts", "mcp-check.ts", "repo.ts", "sync.ts", "vm-keys.ts"];
+export const TOOL = ["cli.ts", "error.ts", "files.ts", "home.ts", "leaks.ts", "look.ts", "mcp-check.ts", "repo.ts", "sync.ts", "vm-keys.ts"];
 const SETUP = join(import.meta.dirname, "..", "vm", "setup.sh");
 
 export const login = () => [

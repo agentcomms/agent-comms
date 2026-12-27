@@ -25,10 +25,22 @@ A **blocked** task is broken or needs a decision, often yours. The bell tells yo
 
 To work on somebody else's project, give a fork as the repository, and fill in where pull requests go. Branches stay in your fork, and the owners of the other project decide about the pull request.
 
-## Try it before it goes online
+## How finished work goes out
 
-For some projects, such as a website, merging puts the work online. Open the project under Kanban, choose **Settings**, and set **When work is merged** to **It goes online at once, so ask me first**.
+Every project has its own way. Open the project under Kanban, choose **Settings**, and look for **Publishing**:
 
-The reviewer then checks the work but does not merge it, and the bell tells you that it is ready. Press **Open it** to try it on your own computer. Then press **Publish**, or write what is wrong and press **Ask for changes**. Work that was sent back needs a new yes.
+- **The reviewer merges it.** For work that nobody outside sees until you do something with it.
+- **The reviewer merges it after my yes.** For a website that shows whatever is merged.
+- **After my yes, as I describe.** Write the steps, such as a release or a copy to another repository.
 
-The board asks the agents to wait, and does not let them finish the task without your yes. It cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
+With the second and the third, the reviewer checks the work and the bell tells you that it is ready. The task shows what is new, and where to try it. **Open it** shows it on your own computer. If you would rather have a link, write under **How I can try it first** how to put a preview online, and the agents do that before they ask you.
+
+Then press **Publish**, or write what is wrong and press **Ask for changes**. Work that was sent back needs a new yes. After your yes the agent does the rest, looks at the result online, and closes the task.
+
+The board does not let the agents finish the task without your yes, but it cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
+
+## Keys and passwords
+
+The board searches every commit of a branch on GitHub when it is handed in, when it is ready for you, and when you press Publish. It knows the common kinds of keys, and the keys that you gave the team. If it finds one, the work is not handed on. If one of your own keys is on GitHub, the bell tells you to replace it. The agents' `push` command searches as well, before anything leaves the VM.
+
+A search misses things, such as a password in a picture, a file that is not text or a very large change. The task says when it could not search. So the reviewer also looks for names, addresses and private links before the work goes online.

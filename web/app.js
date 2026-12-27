@@ -907,7 +907,7 @@ const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), live: $("j-live").value === "yes" });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
     say("Saved.");
     await show(saved.id)();
@@ -927,6 +927,12 @@ function projectPage(project) {
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
     await show("all")();
   });
+  const ways = select("j-live", ["", "yes", "steps"], { "": "The reviewer merges it", yes: "The reviewer merges it after my yes", steps: "After my yes, as I describe" }, project?.publish ? "steps" : project?.live ? "yes" : "");
+  const preview = label("How I can try it first", field("textarea", "j-preview", project?.preview ?? "", { rows: 3, placeholder: "Push it to the branch preview. It then shows at https://example.com/preview/" }), "The agents do this before they ask you, and give you the link. Leave it empty to use Open it on the task.");
+  const steps = label("What to do after my yes", field("textarea", "j-publish", project?.publish ?? "", { rows: 4, placeholder: "1. Merge the pull request\n2. Make a release with the next number\n3. Check that the page shows it" }), "Do not write keys here.");
+  const yours = el("div", { className: "stack" }, preview, steps);
+  ways.onchange = () => { yours.hidden = !ways.value; steps.hidden = ways.value !== "steps"; steps.querySelector("textarea").required = ways.value === "steps"; };
+  ways.onchange();
   const saved = state.project_versions.filter((v) => v.project === project?.id);
   const versions = saved.length > 1 ? select("j-version", saved.map((v) => String(v.version)), Object.fromEntries(saved.map((v) => [v.version, `Version ${v.version}, ${you(v.by)}, ${time(v.at)}`]))) : null;
   if (versions) {
@@ -947,7 +953,9 @@ function projectPage(project) {
       el("div", { className: "stack" }, el("div", { className: "row spread" }, el("strong", { textContent: "What agents need to know" }), versions), markdown("j-about", project?.about ?? "", { "aria-label": "What agents need to know" })),
       label("Repository", field("input", "j-repo", project?.repo ?? "", { placeholder: "https://github.com/you/game" }), "Paste its link. If it does not exist yet, leave this empty: the agents make a private one and fill it in."),
       label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
-      label("When work is merged", select("j-live", ["", "yes"], { "": "Nothing goes online", yes: "It goes online at once, so ask me first" }, project?.live ? "yes" : ""), "Choose the second for a website that shows whatever is merged. You then open each change and press Publish."),
+      el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Publishing" }),
+        label("How finished work goes out", ways, "Nothing goes online before your yes when you choose the second or the third."),
+        yours),
       project ? el("section", { className: "stack" }, el("h2", { textContent: "Shared files" }),
         el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
         ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
@@ -1005,7 +1013,7 @@ function tasksMain() {
 /** Who has handed-in work now: the reviewers of the nearest team that has one, or the coordinator. The developer stays its owner, because it goes back to them if something is wrong. */
 function checks(t) {
   if (t.kind !== "task" || !["submitted", "approved"].includes(t.status)) return null;
-  if (t.reviewer) return { names: [t.reviewer], does: t.to_publish ? "Merges it when you press Publish" : t.status === "approved" ? "Merges it" : "Reviews it" };
+  if (t.reviewer) return { names: [t.reviewer], does: t.to_publish ? "Puts it online after you press Publish" : t.status === "approved" ? "Merges it" : "Reviews it" };
   const seat = (name) => state.seats.find((s) => s.name === name);
   const reviews = state.seats.filter((s) => s.role === "pr" && s.name !== t.owner);
   let near = [];
@@ -1337,6 +1345,9 @@ function taskParts(t) {
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
       questionsPart(t, "task"),
       el("div", { className: "stack" },
+        t.to_publish ? part("Ready for you to try", el("div", { className: "stack" }, text(t.changes || "The reviewer did not say what is new."),
+          el("div", { className: "row" }, t.preview ? web(t.preview, "Open the preview") : opener(t)),
+          el("p", { className: "muted", textContent: `Keys and passwords: ${t.leaks || "Not searched."}` }))) : null,
         ...(t.summary ? [part("In short", text(t.summary))] : t.created_by === "leader" ? [part("What to do", text(t.body))]
           : [part("In short", el("p", { className: "muted", textContent: `${t.created_by} has not written this part yet.` }))]),
         goal || isClosed ? null : part("What blocks it", t.blocked ? el("div", { className: "stopped" }, el("div", { className: "grow" },

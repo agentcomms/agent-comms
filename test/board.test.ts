@@ -512,9 +512,10 @@ test("what goes online when it is merged waits for the leader", () => {
   go(a, "claim");
   handIn();
   assert.match(told(pr), /Do not merge it/);
+  assert.throws(() => go(pr, "pr", { link }), /--changes/);
   assert.throws(() => go(pr, "done", { link }), /has not said yes/);
   assert.throws(() => go(LEADER, "publish"), /does not wait/);
-  assert.equal(go(pr, "pr", { link }).to_publish, true);
+  assert.equal(go(pr, "pr", { link, changes: "a new page" }).to_publish, true);
   assert.match(told(pr), /do not merge T-2/);
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /ready to go online/);
   board.remindMerges();
@@ -524,14 +525,56 @@ test("what goes online when it is merged waits for the leader", () => {
   assert.throws(() => go(pr, "publish"), /leader/);
   // Sent back, it needs a new yes.
   assert.equal(go(LEADER, "publish").to_publish, false);
-  assert.match(told(pr), /says yes: merge/);
+  assert.match(told(pr), /says yes to T-2: put it online now\. Merge/);
   go(LEADER, "reject");
   if (board.showTask(2).status === "open") go(a, "claim");
   handIn();
   assert.throws(() => go(pr, "done", { link }), /has not said yes/);
-  go(pr, "pr", { link });
+  go(pr, "pr", { link, changes: "a better page" });
   go(LEADER, "publish");
+  assert.throws(() => go(pr, "done", { note: "" }), /where it is online/);
   assert.equal(go(pr, "done").status, "done");
+});
+
+test("a project says how to try its work and how to publish it", () => {
+  const { board, enter, lead, a } = setup();
+  const pr = enter("pr-1", "pr");
+  const link = "https://github.com/me/site/pull/1";
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  const project = board.saveProject(LEADER, { name: "Site", target: "https://github.com/me/site", live: true, preview: "Push it to the branch preview.", publish: "Merge it, then make a release." });
+  assert.throws(() => board.saveProject(lead, { id: project.id, publish: "Just merge." }), /leader/);
+  board.createTask(LEADER, { kind: "goal", title: "Site", body: "x", project: project.id });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Page", body: "x" });
+  const go = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-2", action, note: "tried it", ...more });
+  go(a, "claim");
+  board.save(a, { id: "T-2", done: "x", next: "y", branch: "page" });
+  go(a, "submit", { odd: "nothing", pushed: true });
+  const asked = told(pr);
+  assert.match(asked, /--preview URL/);
+  assert.match(asked, /Push it to the branch preview\./);
+  assert.doesNotMatch(asked, /make a release/);
+  assert.throws(() => go(pr, "pr", { link, changes: "a page" }), /--preview URL/);
+  assert.throws(() => go(pr, "pr", { link, changes: "a page", preview: "javascript:alert(1)" }), /https/);
+  assert.equal(go(pr, "pr", { link, changes: "a page", preview: "https://example.test/preview/" }).preview, "https://example.test/preview/");
+  assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /Try it: https:\/\/example\.test\/preview\/[^]*What is new: a page/);
+  go(LEADER, "publish");
+  assert.match(told(pr), /Merge it, then make a release\./);
+});
+
+test("a key in the work stops it, and one of the team also reaches the leader", () => {
+  const { board, lead, a } = setup();
+  board.createTask(lead, { summary: "s", title: "Page", body: "x" });
+  const leak = (ours: boolean) => ({ leaks: [{ what: "a GitHub key", file: "x.js", commit: "abc1234", ours }] });
+  const alerts = () => texts(board.read(LEADER, { id: "task:1" }).messages!).filter((t) => /A key of your team/.test(t)).length;
+  const input = { id: "T-1", action: "submit" };
+  assert.throws(() => board.noteLeaks(a, input, leak(false)), /Not handed on.*x\.js \(commit abc1234\)/);
+  board.noteLeaks(a, { ...input, not_secret: "an example from the manual" }, leak(false));
+  assert.match(board.showTask(1).leaks, /an example from the manual/);
+  assert.equal(alerts(), 0);
+  for (let i = 0; i < 2; i++) assert.throws(() => board.noteLeaks(a, { ...input, not_secret: "really" }, leak(true)), /Not handed on/);
+  assert.equal(alerts(), 1);
+  board.noteLeaks(a, input, { leaks: [], missed: "GitHub did not answer" });
+  assert.match(board.showTask(1).leaks, /Not searched/);
 });
 
 test("a branch shows on the board as soon as it is saved", () => {
