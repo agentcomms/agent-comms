@@ -737,7 +737,9 @@ function chatSide() {
       const unread = unreadIn(directPlace(s.name));
       const node = item(s.name, chat.place === directPlace(s.name), openPlace(directPlace(s.name)), { member: s.name, before: avatar(s.name), strong: unread > 0,
         after: unread ? [count(unread, true), dot(s)] : pill(s) });
-      node.title = condition(s).more;
+      const runs = runsOn(s);
+      if (runs) node.append(el("span", { className: "two" }, el("span", {}, ...[...node.children].slice(1)), el("small", { className: "cut", textContent: runs })));
+      node.title = [condition(s).more, runs].filter(Boolean).join("\n");
       node.classList.add(`deep-${Math.min(depth, 4)}`);
       return node;
     }), ["Add an agent", () => addMember(!state.seats.length)]),
@@ -2237,6 +2239,8 @@ const modelChoices = (seat, id) => (seat.vm ? seat.agent?.options ?? [] : []).ma
   node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); await refresh(); });
   return el("span", { className: "pick", title: later ? `${name}. It changes when this turn ends` : name }, icon(o.id === "thinking" ? "gauge" : "spark"), node, later ? el("span", { className: "muted", textContent: "after this turn" }) : null);
 });
+/** Its model and effort in a few words, for the list of agents. */
+const runsOn = (seat) => (seat.agent?.options ?? []).map((o) => o.values.find((v) => v.value === o.value)?.name ?? "").filter(Boolean).map((name) => plainModel(name)).join(", ");
 const agentRun = (seat, action) => act(async () => {
   if (action === "agent_start" && seat.started && !(await sure(`Start ${seat.name} over? A new conversation will begin from the last save.`))) return;
   await call(action, { seat: seat.name });
