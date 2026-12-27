@@ -170,7 +170,13 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .notice.ask .row { margin-top: 8px; }
 .questions label { display: block; margin-top: 16px; }
 .questions textarea { min-height: 0; max-height: 40vh; field-sizing: content; resize: none; margin-top: 5px; padding: 8px 10px; }
-.notice.questions .row { margin-top: 16px; }
+.notice.questions > .row { margin-top: 16px; }
+.questions .question .row { margin-top: 4px; gap: 16px; }
+.questions .question .link { font-size: 13px; font-weight: 500; }
+.questions .question.back { margin-top: 16px; }
+.questions .question.back p { margin: 0; }
+.to-questions { display: flex; align-items: center; gap: 12px; text-align: left; white-space: normal; border: 0; }
+.to-questions strong { color: var(--accent); }
 .task-body > .questions { grid-column: 1 / -1; margin: 0; }
 #status { z-index: 9; position: fixed; bottom: 20px; left: 50%; translate: -50% 0; max-width: 90vw; padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
 #status:empty { display: none; }

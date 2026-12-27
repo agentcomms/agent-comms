@@ -2087,3 +2087,50 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   assert.match(told(lead), /what was chosen, so go on/);
   assert.equal(hand().status, "submitted");
 });
+
+test("a question that the leader does not understand goes back, and only the leader dismisses one", () => {
+  const { board, lead, a, b } = setup();
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "Add guns.", target: "https://github.com/me/game" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Camera", body: "x" });
+  const ask = (actor: Actor, line?: string, instead?: string) => board.openQuestion(actor, { id: "T-2", questions: line ? [line] : undefined, instead });
+  const list = () => board.showTask(1).questions!.list;
+  assert.throws(() => ask(a, "Camera pull: near or far? | Near"), /not a question/);
+  assert.throws(() => ask(a, "Fog density as near or thick? | Near"), /not a question/);
+  ask(a, "Does the camera pull in? | Yes");
+  ask(a, "How loud is a click? | Quiet");
+  ask(a, "When it rains, do people run or walk? | Run");
+  assert.throws(() => ask(a, "Does it move? | Yes", "Does the camera pull in?"), /stays as it is/);
+  told(a);
+  assert.throws(() => board.unclear(lead, { id: "T-1", question: "Does the camera pull in?" }), /leader/);
+  board.unclear(LEADER, { id: "T-1", question: "Does the camera pull in?" });
+  assert.match(told(a), /do not understand this question:\n- Does the camera pull in\?/);
+  // Typed as an answer it means the same, and the other answers count.
+  const one = board.answer(LEADER, { id: "T-1", questions: ["How loud is a click?", "When it rains, do people run or walk?"], answers: ["idk understand this question", "Walk"] });
+  assert.match(one.body, /run or walk\? Walk/);
+  assert.doesNotMatch(one.body, /understand/);
+  assert.deepEqual(list().map((q) => q.unclear), [true, true]);
+  assert.throws(() => ask(a, undefined, "How loud is a click?"), /Only the leader can take a question away/);
+  assert.throws(() => ask(a, "How loud is a click? | Loud", "how loud is a click"), /did not understand/);
+  assert.throws(() => ask(b, "Do buttons make a sound? | A quiet one", "How loud is a click?"), /coordinator|lead/i);
+  ask(a, "Do buttons make a sound? | A quiet one", "How loud is a click?");
+  ask(lead, "Does the camera come closer when a house hides the car? | Yes", "Does the camera pull in?");
+  assert.deepEqual(list().map((q) => [q.by, q.was, q.unclear]), [["dev-a", "Does the camera pull in?", undefined], ["dev-a", "How loud is a click?", undefined]]);
+  told(lead);
+  const end = board.answer(LEADER, { id: "T-1", answers: ["You decide", "You decide"] });
+  assert.match(end.body, /make a sound\? You decide\. So it stays: A quiet one/);
+  assert.match(told(lead), /what was chosen, so go on/);
+  assert.equal(end.questions!.answered, true);
+});
+
+test("before the plan, an answer that says the question is unclear keeps the others", () => {
+  const { board, lead } = setup();
+  const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "A car game", ask: true, target: "https://github.com/me/game" });
+  board.ask(lead, { id, questions: ["What is the pace? | Fast", "How long is a race? | Two minutes"] });
+  board.answer(LEADER, { id, answers: ["I don't understand", "One minute"] });
+  assert.deepEqual(board.showTask(1).questions!.list.map((q) => [q.answer, q.unclear]), [["", true], ["One minute", undefined]]);
+  board.openQuestion(lead, { id, questions: ["Are the cars quick? | Yes"], instead: "What is the pace?" });
+  const done = board.answer(LEADER, { id, questions: ["Are the cars quick?"], answers: ["I do not get cars that are slow, so yes"] });
+  assert.equal(done.questions!.answered, true);
+  assert.match(done.body, /quick\? I do not get cars[^]*race\? One minute/);
+});

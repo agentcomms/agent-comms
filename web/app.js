@@ -155,6 +155,8 @@ async function refresh() {
   if (shown.includes("files")) await loadFile();
   if (shown.includes("setup")) await loadSetupFile();
   if (openTask) await loadLog();
+  // An old page works less and less well with a new board. Nobody is looking, and nothing is half written.
+  if (state.page !== opened && document.hidden && !document.querySelector("dialog[open]") && !edited(document)) return location.reload();
   render();
 }
 function render() {
@@ -792,7 +794,7 @@ function chatMain() {
   });
   const talk = [
     heading(task ? `${task.id} ${task.title}` : placeName(place), note, channel ? el("button", { className: "with-icon", "aria-pressed": chat.panel === "settings", onclick: () => { chat.panel = chat.panel === "settings" ? "" : "settings"; render(); } }, icon("sliders"), "Settings") : task ? el("button", { textContent: "Open task", onclick: () => showTask(task.id) }) : null),
-    task ? questionsPart(task, "talk") : null,
+    task ? questionsHint(task) : null,
     el("div", { className: "messages", tabIndex: 0, "data-scroll": "messages" }, ...(items.length ? items : [empty("No messages yet", "What the team says here appears here.")])),
     place === "#alerts" ? null : composer(`Message ${placeName(place)}${place.startsWith("#") ? ". Use @name to notify someone" : ""}`, (text, id) => call("post", { to: id ?? to, text })),
   ];
@@ -1344,7 +1346,7 @@ function taskParts(t) {
       el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? blockName(t) : index === at && waitsFor(t).length ? "Waiting" : TRACK[key] }))),
     t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
-      questionsPart(t, "task"),
+      questionsPart(t),
       el("div", { className: "stack" },
         t.to_publish ? part("Ready for you to try", el("div", { className: "stack" }, text(t.changes || "The reviewer did not say what is new."),
           el("div", { className: "row" }, t.preview ? web(t.preview, "Open the preview") : opener(t)),
@@ -1491,7 +1493,7 @@ function condition(seat) {
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
   if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
-  const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter(asks) : [];
+  const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter((goal) => asks(goal) && unanswered(goal).length) : [];
   if (asking.length) return say("Waits for you", `Answer the ${asking.every((g) => g.questions.round > 1) ? "follow-up " : ""}questions about ${asking.map((g) => g.title).join(" and ")}.`);
   if (state.paused) return say("Sleeping", "You paused all work.");
   if (seat.idle) return say(seat.idle.waits ? "Waiting" : "Sleeping", seat.idle.why);
@@ -1677,15 +1679,23 @@ function addExisting(movers, vm) {
   const who = select("x-seat", movers.map((s) => s.name), {}, movers[0].name);
   form(`Add an existing agent to ${vmTitle(vm.name)}`, "Add", () => moveIn(movers.find((s) => s.name === who.value), vm.name), label("Agent", who, "Agents on your team that have no VM. The one you add starts working right away."));
 }
-/** On the page of a member without a VM: what is missing, and the ways to fix it. */
-/** What the coordinator asks before it plans a goal. Nobody starts before the answers are there. */
-function questionsPart(goal, where) {
+/** The questions of a goal that the leader can answer now. */
+const unanswered = (goal) => (goal.questions && !goal.questions.answered ? goal.questions.list.filter((q) => !q.answer && !q.unclear) : []);
+/** In a chat: that there are questions, and the way to them. */
+function questionsHint(goal) {
+  const count = unanswered(goal).length;
+  return count ? el("button", { className: "notice ask to-questions", onclick: () => showTask(goal.id) }, el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
+}
+/** The questions of the team about a goal, with a field for each. */
+function questionsPart(goal) {
   const { questions } = goal;
   if (!questions || questions.answered) return null;
-  const [count, again] = [questions.list.length, questions.round > 1];
+  const open = unanswered(goal);
+  const back = questions.list.filter((q) => q.unclear);
+  const [count, again] = [open.length, questions.round > 1];
   const leavesOut = questions.list.every((q) => q.question.startsWith("May I leave this out"));
-  const fields = questions.list.map((q, i) => {
-    const field = el("textarea", { id: `q-${where}-${goal.id}-${questions.meanwhile ? encodeURIComponent(q.question) : `${goal.updated}-${i}`}`, rows: 1, placeholder: q.choice, required: !questions.meanwhile, onkeydown: (event) => {
+  const fields = open.map((q) => {
+    const field = el("textarea", { id: `q-${goal.id}-${encodeURIComponent(q.question)}`, "data-draft": `answer ${goal.id} ${q.question}`, rows: 1, placeholder: q.choice, required: !questions.meanwhile, onkeydown: (event) => {
       // Tab takes over the suggestion once. With something in the field it moves on, as everywhere.
       if (event.key !== "Tab" || event.shiftKey || field.value) return;
       event.preventDefault();
@@ -1695,25 +1705,36 @@ function questionsPart(goal, where) {
     field.dataset.original = "";
     return field;
   });
-  return el("form", { className: "notice ask questions", onsubmit: act(async (event) => {
-    event.preventDefault();
-    await call("answer", { id: goal.id, questions: questions.list.map((q) => q.question), answers: fields.map((field) => $(field.id)?.value ?? "") });
-    for (const field of fields) if ($(field.id)) clear(field.id);
+  const about = (q) => [q.was && `Before: ${q.was}`, q.by && `From ${q.by}`, q.at && q.at !== goal.id && `at ${q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", ");
+  const title = !count ? `${goal.title}: ${back.length === 1 ? "a question is" : "questions are"} being put in other words`
+    : questions.meanwhile ? `${goal.title}: ${count === 1 ? "an open question" : `${count} open questions`}` : leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts`;
+  const done = async (sent, gone) => {
+    await sent;
+    for (const { id } of gone) if ($(id)) clear(id);
     await refresh();
     if (openTask) drawTask();
+  };
+  return el("form", { className: "notice ask questions", onsubmit: act(async (event) => {
+    event.preventDefault();
+    await done(call("answer", { id: goal.id, questions: open.map((q) => q.question), answers: fields.map((field) => $(field.id)?.value ?? "") }), fields);
   }) },
-    el("strong", { textContent: questions.meanwhile ? `${goal.title}: ${count === 1 ? "an open question" : `${count} open questions`}` : leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts` }),
-    again || questions.meanwhile ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer, and you can answer one at a time." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
-    ...questions.list.map((q, i) => label(q.question, fields[i], [q.by && `From ${q.by}`, q.at && q.at !== goal.id && `at ${q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", "))),
-    el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
-      el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => questions.list.forEach((q, i) => {
+    el("strong", { textContent: title }),
+    count && (again || questions.meanwhile) ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer, and you can answer one at a time." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
+    ...open.map((q, i) => el("div", { className: "question" }, label(q.question, fields[i], about(q)),
+      el("div", { className: "row" },
+        el("button", { type: "button", className: "link", textContent: "I don't understand", title: "Sends it back, to be said in plain words. It stays open.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question }), [fields[i]])) }),
+        questions.meanwhile ? el("button", { type: "button", className: "link", textContent: "Dismiss", title: "Takes this question away. The team decides it.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) }) : null))),
+    ...back.map((q) => el("div", { className: "question back" }, el("p", { textContent: q.question }), el("p", { className: "muted", textContent: `Sent back${q.by ? ` to ${q.by}` : ""}. It comes again in plain words.` }))),
+    count ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
+      el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => open.forEach((q, i) => {
         const field = $(fields[i].id);
         if (field.value) return;
         field.value = q.choice;
         field.dispatchEvent(new Event("input", { bubbles: true }));
       }) }),
-      el("span", { className: "muted", textContent: "Or press Tab in an empty field to use its suggestion." })));
+      el("span", { className: "muted", textContent: "Or press Tab in an empty field to use its suggestion." })) : null);
 }
+/** On the page of a member without a VM: what is missing, and the ways to fix it. */
 function needsVm(seat) {
   if (seat.vm || movesSoon(seat)) return null;
   const free = freeVms();
@@ -2135,7 +2156,7 @@ function agentPage(seat) {
       el("div", { className: "row" }, toggle("commands", "code", "Commands"), toggle("activity", "pulse", "Activity"), el("button", { className: "with-icon", onclick: crewPage(`seat ${seat.name}`) }, icon("sliders"), "Settings"))),
     talkWith(
       el("div", { className: "main-part" },
-        ...(seat.role === "coordinator" && !seat.reports_to ? goals().map((goal) => questionsPart(goal, "chat")) : []),
+        ...(seat.role === "coordinator" && !seat.reports_to ? goals().map(questionsHint) : []),
         needsVm(seat),
         vmProblem(seat),
         seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
