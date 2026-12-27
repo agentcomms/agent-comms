@@ -2118,7 +2118,7 @@ test("a question that the leader does not understand goes back, and only the lea
   assert.deepEqual(list().map((q) => [q.by, q.was, q.unclear]), [["dev-a", "Does the camera pull in?", undefined], ["dev-a", "How loud is a click?", undefined]]);
   told(lead);
   const end = board.answer(LEADER, { id: "T-1", answers: ["You decide", "You decide"] });
-  assert.match(end.body, /make a sound\? You decide\. So it stays: A quiet one/);
+  assert.match(end.body, /make a sound\? You decide\. So it is: A quiet one/);
   assert.match(told(lead), /what was chosen, so go on/);
   assert.equal(end.questions!.answered, true);
 });
@@ -2127,7 +2127,9 @@ test("before the plan, an answer that says the question is unclear keeps the oth
   const { board, lead } = setup();
   const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "A car game", ask: true, target: "https://github.com/me/game" });
   board.ask(lead, { id, questions: ["What is the pace? | Fast", "How long is a race? | Two minutes"] });
-  board.answer(LEADER, { id, answers: ["I don't understand", "One minute"] });
+  board.answer(LEADER, { id, questions: ["How long is a race?"], answers: ["One minute"] });
+  assert.equal(board.showTask(1).questions!.answered, false, "one at a time");
+  board.answer(LEADER, { id, questions: ["What is the pace?"], answers: ["I don't understand"] });
   assert.deepEqual(board.showTask(1).questions!.list.map((q) => [q.answer, q.unclear]), [["", true], ["One minute", undefined]]);
   board.openQuestion(lead, { id, questions: ["Are the cars quick? | Yes"], instead: "What is the pace?" });
   const done = board.answer(LEADER, { id, questions: ["Are the cars quick?"], answers: ["I do not get cars that are slow, so yes"] });

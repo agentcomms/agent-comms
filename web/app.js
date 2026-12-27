@@ -1719,13 +1719,18 @@ function questionsPart(goal) {
     await done(call("answer", { id: goal.id, questions: open.map((q) => q.question), answers: fields.map((field) => $(field.id)?.value ?? "") }), fields);
   }) },
     el("strong", { textContent: title }),
-    count && (again || questions.meanwhile) ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer, and you can answer one at a time. If a question is not clear, press I don't understand. You can write in its box first what is unclear, but need not." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
+    count && (again || questions.meanwhile) ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer. If a question is not clear, press I don't understand. You can write in its box first what is unclear, but need not." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
     ...open.map((q, i) => el("div", { className: "question" }, label(q.question, fields[i], about(q)),
       el("div", { className: "row" },
+        el("button", { type: "button", className: "main", textContent: "Answer", title: "Sends only this answer", onclick: act(async () => {
+          const field = $(fields[i].id);
+          if (!field.value.trim()) return void field.focus();
+          await done(call("answer", { id: goal.id, questions: [q.question], answers: [field.value] }), [fields[i]]);
+        }) }),
         el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
-        questions.meanwhile ? el("button", { type: "button", textContent: "Dismiss", title: "Takes the question away. The grey text is what gets made.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) }) : null))),
+        el("button", { type: "button", textContent: "Dismiss", title: "Takes the question away. The grey text is what gets made.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) })))),
     ...back.map((q) => el("div", { className: "question back" }, el("p", { textContent: q.question }), el("p", { className: "muted", textContent: `Sent back${q.by ? ` to ${q.by}` : ""}. It comes again in plain words.` }))),
-    count ? el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
+    count > 1 ? el("div", { className: "row" }, el("button", { textContent: "Send all answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => open.forEach((q, i) => {
         const field = $(fields[i].id);
         if (field.value) return;

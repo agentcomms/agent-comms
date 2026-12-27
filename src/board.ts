@@ -153,6 +153,8 @@ type Question = {
 };
 /** How the leader dismisses a question: the choice that came with it stands. */
 const DISMISSED = "You decide";
+const asChosen = (q: Question) => q.answer === DISMISSED || q.answer.toLowerCase() === q.choice.toLowerCase();
+const inWords = (q: Question) => `- ${q.question} ${q.answer === DISMISSED ? `You decide. So it is: ${q.choice}` : q.answer}`;
 /** An answer that says that the question was not understood is no answer. */
 const LOST = /^\W*(?:(?:sorry|huh|what|i|idk|really|just|still|but|also)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no idea what|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$/i;
 type Questions = {
@@ -2641,12 +2643,17 @@ export class Board {
         return this.showTask(id);
       }
       const open = said.filter((q) => !q.answer);
+      // One at a time: the coordinator hears it when all are there.
+      if (open.length && Array.isArray(input.questions) && said.some((q, n) => q.answer !== asked.list[n]!.answer)) {
+        this.set(id, "open", { questions: JSON.stringify({ ...asked, list: said } satisfies Questions) });
+        return this.showTask(id);
+      }
       if (open.length) throw new BoardError(`Answer every question first. Still empty: ${open.map((q) => q.question).join(" ")}`);
       const list = said;
-      const words = list.map((q) => `- ${q.question} ${q.answer}`).join("\n");
+      const words = list.map(inWords).join("\n");
       const goal = this.task(id);
       // The coordinator's own suggestions leave nothing open.
-      const decided = list.every((q) => q.answer.toLowerCase() === q.choice.toLowerCase());
+      const decided = list.every(asChosen);
       this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list, decided } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered${asked.rounds > 1 ? " to the follow-up questions" : ""}:\n${words}` });
       this.log(actor.name, "goal.answered", { id: taskRef(id) });
       const next = decided ? "I took over all that you suggested, so plan it."
@@ -2661,8 +2668,8 @@ export class Board {
     const [said, open] = [all.filter((q) => q.answer), all.filter((q) => !q.answer)];
     if (!said.length) throw new BoardError("Answer at least one of them.");
     const goal = this.task(id);
-    const words = said.map((q) => `- ${q.question} ${q.answer === DISMISSED ? `You decide. So it stays: ${q.choice}` : q.answer}`).join("\n");
-    const other = said.filter((q) => ![q.choice.toLowerCase(), DISMISSED.toLowerCase()].includes(q.answer.toLowerCase()));
+    const words = said.map(inWords).join("\n");
+    const other = said.filter((q) => !asChosen(q));
     this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: !open.length, meanwhile: open.length > 0, list: open.length ? open : said, before: [...(asked.before ?? []), ...(open.length ? said : [])] } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered to open questions:\n${words}` });
     this.log(actor.name, "goal.answered", { id: taskRef(id) });
     const held = said.flatMap((q) => q.holds ?? []).map((one) => this.task(one)).map((t) => t.owner ?? t.assignee);
