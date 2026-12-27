@@ -184,6 +184,10 @@ const WORKING_MS = 10 * 60_000;
 /** How long too few tasks may be lined up before the coordinator is asked for more, how long after that it is asked again, and how often in all. Each time costs a run, so after that only a change wakes it. */
 /** What can be made before the code is there. */
 const CUT_OFF = "cut off from them what needs no code of others, and make it tasks now: each 3D model, picture, texture, sound, text or level is a file of its own, and somebody can make the real one today, not a draft of it.";
+/** Somebody who did something this recently is at work, so the task stays there. */
+const AT_IT_MS = 5 * 60_000;
+/** How long a coordinator that was asked for work may answer that it looked and found none. */
+const HEARD_MS = 15 * 60_000;
 const IDLE = { first: 20_000, again: 5 * 60_000, most: 2 };
 
 const ODD = "\n\nOdd, or not tried: ";
@@ -1253,8 +1257,8 @@ export class Board {
       const free = this.standingStill(actor.name);
       // Waiting for one thing is no reason for others to do nothing.
       const later = tasks.filter((t) => t.status === "open" && this.obstacles(t).length);
-      // It must have heard who is free, or it says that it looked without knowing for whom.
-      const heard = this.get("SELECT 1 FROM events WHERE kind = 'work.none' AND at >= ? AND actor = ? AND json_extract(detail, '$.free') >= ?", this.lastChange(), actor.name, free.length);
+      // It must have been asked, or it says that it looked without knowing that somebody is free. In a team at work something changes all the time, so that is no reason to ask again: it would only make work up.
+      const heard = this.get("SELECT 1 FROM events WHERE kind IN ('work.none', 'work.wanted') AND at >= ? AND json_extract(detail, '$.free') > 0 AND coalesce(json_extract(detail, '$.seat'), actor) = ?", Math.min(this.lastChange(), this.now() - HEARD_MS), actor.name);
       if (free.length && !(looked && heard)) {
         this.log(actor.name, "work.none", { free: free.length });
         throw new BoardError(`${free.join(" and ")} ${free.length > 1 ? "have" : "has"} nothing to do. That some tasks wait does not stop other work.${later.length ? ` ${list(later)} cannot start yet, so ${CUT_OFF}` : ""} Read the project again, look for new work in all of it, and create those tasks. Only if you find none that can start now: report ${input.as} "..." --looked "where you looked, what you found, and why none of it can start".`);
@@ -2741,6 +2745,8 @@ export class Board {
           if (!["open", "claimed", "blocked"].includes(task.status)) throw new BoardError(`${name} is ${task.status}, so it stays with ${task.owner ?? "nobody"}.`);
           if (task.owner && task.owner === String(input.to ?? "").replace(/^@/, "")) throw new BoardError(`${name} is with ${task.owner} already.`);
           if (input.to !== "nobody") this.mayGive(actor, String(input.to ?? ""));
+          if (task.status === "claimed" && !task.blocked_by && actor.role !== "leader" && input.to !== "nobody" && this.now() - this.lastOutput(task.owner!) < AT_IT_MS)
+            throw new BoardError(`${task.owner} works on ${name} right now. Leave it there, and give ${String(input.to).replace(/^@/, "")} something else. When it goes wrong, write to ${task.owner}.`);
           if (task.owner) {
             // The last save stays, so the next one goes on from there.
             this.set(id, "open", { owner: null, assignee: null, ...(task.blocked_by === task.owner ? FREE : {}) });
