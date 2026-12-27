@@ -1,29 +1,36 @@
 //! One program: `agent-comms start` runs the board, as src/main.ts does, and everything else is a command for it.
-//!
-//! The agents and their VMs are not ported, so this board runs none.
 
-use agent_comms::board::{Board, LEADER};
+use agent_comms::agents::{Agents, GRACE, Needs, QUIET, Woken};
+use agent_comms::board::{Board, LEADER, Vm};
 use agent_comms::cli::{self, new_key, write_private};
 use agent_comms::db::open_database;
-use agent_comms::error::Res;
+use agent_comms::error::{Error, Res};
 use agent_comms::exec;
 use agent_comms::home::{DEFAULT_PORT, home, server_file};
 use agent_comms::js::Fields;
 use agent_comms::leaks::check_branch;
+use agent_comms::machines::{Machines, VmHost, vm_host};
 use agent_comms::mcp::{self, Followed, McpUpdates};
 use agent_comms::results::Results;
 use agent_comms::secret::unseal;
-use agent_comms::server::{Leave, NoPort, ServerOptions, start_server};
-use agent_comms::usage::UsageWatch;
-use agent_comms::waker::Shared;
+use agent_comms::refuse;
+use agent_comms::server::{Leave, Machines as _, NoPort, ServerOptions, start_server};
+use agent_comms::sign_in::{SignIns, Ways};
+use agent_comms::timer::{every, later};
+use agent_comms::usage::{Members, Plan, UsageWatch, Window};
+use agent_comms::viewer::{Driver, ThreeD, ViewerHost, ViewerWatch};
+use agent_comms::vm_keeper::{KeeperOptions, VmKeeper};
+use agent_comms::vms::{self, VmOptions, Vms};
+use agent_comms::waker::{Shared, WakerOptions, start_waker};
 use agent_comms::watcher::start_watcher;
 use parking_lot::ReentrantMutex;
 use serde_json::{Value, json};
 use std::fs;
 use std::process::exit;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 /// The tray app starts the board again after any other end than this one.
 const ON_PURPOSE: i32 = 3;
@@ -37,14 +44,75 @@ fn show_page(port: u16, key: &str) {
     }
 }
 
+/// The parts that need each other. Each is there before anything runs.
+#[derive(Default)]
+struct Parts {
+    agents: OnceLock<Arc<Agents>>,
+    vms: OnceLock<Vms>,
+}
+/// What this PC does for the 3D machine.
+struct Host(Arc<dyn VmHost>);
+impl ViewerHost for Host {
+    fn start(&self, vm: &str) -> Res<()> {
+        self.0.start(vm)
+    }
+    fn driver(&self) -> Option<&dyn Driver> {
+        self.0.driver()
+    }
+}
+/// The members whose program tells how much of its plan is used.
+struct Planned(Arc<Agents>);
+impl Members for Planned {
+    fn planned(&self) -> Vec<String> {
+        self.0.planned()
+    }
+    fn plan(&self, seat: &str) -> Res<Option<Plan>> {
+        let plan = self.0.plan(seat)?;
+        let words = |value: &Value| value.as_str().map(String::from);
+        Ok(plan.is_object().then(|| Plan {
+            plan: words(&plan["plan"]),
+            windows: plan["windows"].as_array().into_iter().flatten().filter_map(|one| Some(Window { name: words(&one["name"])?, percent: one["percent"].clone(), resets_at: words(&one["resets_at"]) })).collect(),
+        }))
+    }
+}
+fn vm_of(board: &Shared, name: &str) -> Res<Vm> {
+    match board.lock().vms()?.into_iter().find(|vm| vm.name == name) {
+        Some(vm) => Ok(vm),
+        None => refuse!("There is no VM {name}."),
+    }
+}
+/// Runs a command in a VM and gives what it says.
+fn ask_vm(board: &Shared, name: &str, command: &str, seconds: u64) -> Res<String> {
+    let vm = vm_of(board, name)?;
+    vms::in_vm(&vm.name, &vm.address, command, "".into(), seconds, &mut |_| {})
+}
+
 struct End {
     board: Arc<Shared>,
     results: Arc<Results>,
+    parts: Arc<Parts>,
+    sign_ins: Arc<SignIns>,
+    three_d: Arc<ViewerWatch>,
     leaving: AtomicBool,
+    closing: AtomicBool,
 }
 impl End {
-    fn stop(&self, code: i32) -> ! {
+    /// With `AGAIN`, the agents go on while the board is away.
+    fn stop(&self, code: i32) {
+        if self.closing.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.results.close();
+        self.sign_ins.close_all();
+        if let Some(agents) = self.parts.agents.get() {
+            agents.close_all(code != AGAIN);
+        }
+        // The last words to the holders go through these connections.
+        thread::sleep(Duration::from_secs(1));
+        if let Some(vms) = self.parts.vms.get() {
+            vms.stop();
+        }
+        self.three_d.stop();
         // Whoever holds the board finishes first.
         let board = self.board.lock();
         // It paused only to stop, so the next start goes on by itself.
@@ -52,6 +120,11 @@ impl End {
             let _ = board.pause(&LEADER, false);
         }
         exit(code)
+    }
+    fn stop_if_quiet(&self) {
+        if self.leaving() && self.parts.agents.get().is_none_or(|agents| agents.working().is_empty()) {
+            self.stop(ON_PURPOSE);
+        }
     }
 }
 impl Leave for End {
@@ -63,7 +136,7 @@ impl Leave for End {
     }
     fn when_quiet(&self) {
         self.leaving.store(true, Ordering::SeqCst);
-        self.stop(ON_PURPOSE)
+        self.stop_if_quiet();
     }
     fn stay(&self) {
         self.leaving.store(false, Ordering::SeqCst);
@@ -97,21 +170,136 @@ fn start() -> Res<()> {
             })
         }
     };
+    let cli = std::env::current_exe()?.to_string_lossy().into_owned();
+    let parts = Arc::new(Parts::default());
+    let sign_ins = Arc::new(SignIns::new(
+        Box::new({
+            let board = board.clone();
+            move |vm, command, seconds| ask_vm(&board, vm, command, seconds)
+        }),
+        Box::new({
+            let board = board.clone();
+            move |vm, command| {
+                let vm = vm_of(&board, vm)?;
+                vms::open_terminal(&vm, command)
+            }
+        }),
+        Box::new({
+            let parts = parts.clone();
+            move |vm| {
+                if let Some(agents) = parts.agents.get() {
+                    agents.signed_in(vm);
+                }
+            }
+        }),
+        Box::new(agent_comms::away::now),
+    ));
+    let agents = Agents::new(
+        board.clone(),
+        Needs {
+            open: Box::new({
+                let board = board.clone();
+                move |vm, program| {
+                    let vm = vm_of(&board, vm)?;
+                    vms::open_agent(&vm, program)
+                }
+            }),
+            keys: Box::new({
+                let parts = parts.clone();
+                move |vm| parts.vms.get().map_or(Ok(()), |vms| vms.deliver(vm))
+            }),
+            servers: Box::new({
+                let board = board.clone();
+                move |vm| {
+                    let servers = board.lock().mcp_for(vm)?;
+                    let mut wired = Vec::new();
+                    for server in servers {
+                        let env = if server.sealed.is_empty() { json!({}) } else { serde_json::from_str(&unseal(&server.sealed)?)? };
+                        wired.push(mcp::wire(&server.name, &server.run, env.as_object().unwrap_or(&serde_json::Map::new())));
+                    }
+                    Ok(Value::Array(wired))
+                }
+            }),
+            access: sign_ins.clone(),
+            quiet: QUIET,
+            grace: GRACE,
+        },
+    )?;
+    let _ = parts.agents.set(agents.clone());
+    let host = vm_host();
+    let three_d = Arc::new(ViewerWatch::new(Some(Box::new(Host(host.clone()))), None)?);
+    let helper = Arc::new(Machines::new(
+        board.clone(),
+        host,
+        Some(three_d.clone() as Arc<dyn ThreeD>),
+        Box::new({
+            let agents = agents.clone();
+            move |seat| agents.is_busy(seat)
+        }),
+    ));
+    let keeper = Arc::new(VmKeeper::new(
+        board.clone(),
+        KeeperOptions {
+            act: helper.installed().then(|| -> Box<agent_comms::vm_keeper::Act> {
+                let helper = helper.clone();
+                Box::new(move |action, name| {
+                    let done = helper.act(&if action == "add" { json!({ "action": action, "like": name }) } else { json!({ "action": action, "name": name }) })?;
+                    Ok(done["vm"].as_str().map(String::from))
+                })
+            }),
+            agents: Some(agents.clone()),
+            cli: cli.clone(),
+        },
+    ));
     let results = Arc::new(Results::new(home().join("results"), Box::new(agent_comms::http::load)));
     let usage = Arc::new(UsageWatch::default());
     let servers = board.clone();
     let updates = Arc::new(McpUpdates::new(move || servers.lock().mcp().unwrap_or_default().iter().map(Followed::of).collect(), |server| mcp::newer(&server.run, &server.install, &mcp::get)));
     let port = match std::env::var("AGENT_COMMS_PORT") {
-        Ok(port) => port.trim().parse().map_err(|_| agent_comms::error::Error::Other("AGENT_COMMS_PORT is no port.".into()))?,
+        Ok(port) => port.trim().parse().map_err(|_| Error::Other("AGENT_COMMS_PORT is no port.".into()))?,
         Err(_) => DEFAULT_PORT,
     };
+    let end = Arc::new(End {
+        board: board.clone(),
+        results: results.clone(),
+        parts: parts.clone(),
+        sign_ins: sign_ins.clone(),
+        three_d: three_d.clone(),
+        leaving: AtomicBool::new(false),
+        closing: AtomicBool::new(false),
+    });
+    agents.on_output({
+        let (end, helper) = (end.clone(), helper.clone());
+        let soon = Arc::new(AtomicBool::new(false));
+        move |_| {
+            // Later, so that the end of the turn is written down first. Once for all that comes until then.
+            if !soon.swap(true, Ordering::SeqCst) {
+                let (end, helper, soon) = (end.clone(), helper.clone(), soon.clone());
+                later(Duration::from_millis(500), move || {
+                    soon.store(false, Ordering::SeqCst);
+                    end.stop_if_quiet();
+                    helper.due();
+                });
+            }
+        }
+    });
+    helper.on_change(Box::new({
+        let agents = agents.clone();
+        move || agents.go_ahead()
+    }));
     // The port also keeps a second copy from starting on the same database.
     let server = start_server(
         board.clone(),
         ServerOptions {
             port,
             leader_key: leader_key.clone(),
-            cli: std::env::current_exe()?.to_string_lossy().into_owned(),
+            cli: cli.clone(),
+            machines: Some(helper.clone()),
+            agents: Some(agents.clone()),
+            keeper: Some(keeper.clone()),
+            sign_ins: Some(sign_ins.clone()),
+            programs: Some(Arc::new(Ways)),
+            viewer: Some(three_d.clone()),
             usage: Some(usage.clone()),
             updates: Some(updates.clone()),
             leaks: Some(Box::new({
@@ -126,8 +314,7 @@ fn start() -> Res<()> {
                 let results = results.clone();
                 move |id, repo, branch, product| results.open(id, repo, branch, &|| opened("github"), product)
             })),
-            leave: Some(Arc::new(End { board: board.clone(), results, leaving: AtomicBool::new(false) })),
-            ..ServerOptions::default()
+            leave: Some(end),
         },
     );
     let server = match server {
@@ -139,10 +326,43 @@ fn start() -> Res<()> {
             }
             return Ok(());
         }
-        Err(NoPort::Other(words)) => return Err(agent_comms::error::Error::Other(words)),
+        Err(NoPort::Other(words)) => return Err(Error::Other(words)),
     };
     write_private(&server_file(), &json!({ "port": server.port, "leaderKey": leader_key }).to_string())?;
-    let _timers = (updates.start(), start_watcher(board.clone(), unseal), usage.start(board, unseal, None));
+    let server = Arc::new(server);
+    let browse_minutes = std::env::var("AGENT_COMMS_BROWSE_MINUTES").ok().and_then(|words| words.parse().ok()).unwrap_or(30.0);
+    let woken = Woken {
+        agents: agents.clone(),
+        end_sleep: Box::new({
+            let board = board.clone();
+            // It finds none when the sleep is still short, and that is fine.
+            move |vm| ask_vm(&board, vm, "pkill -x -u agent -O 60 sleep || true", 60).map(drop)
+        }),
+    };
+    let watching = vms::start_vms(
+        board.clone(),
+        VmOptions {
+            viewer_port: Some(three_d.start()?),
+            open_port: Box::new({
+                let server = server.clone();
+                move |vm| server.open_port(vm)
+            }),
+            keys_changed: Some(Box::new({
+                let agents = agents.clone();
+                move |vm| agents.keys_changed(vm)
+            })),
+            sign_ins: Some(sign_ins),
+        },
+    )?;
+    let _ = parts.vms.set(watching);
+    let _timers = (
+        updates.start(),
+        start_waker(board.clone(), Arc::new(woken), WakerOptions { browse_minutes, cli }),
+        keeper.start(),
+        every(Duration::from_secs(15), Duration::from_secs(15), move || helper.due()),
+        start_watcher(board.clone(), unseal),
+        usage.start(board, unseal, Some(Arc::new(Planned(agents)))),
+    );
     show_page(server.port, &leader_key);
     println!("agent-comms is running on http://127.0.0.1:{}", server.port);
     println!("Your link: agent-comms open");
@@ -153,6 +373,9 @@ fn start() -> Res<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = vms::run_tool(&args) {
+        exit(code);
+    }
     let line = cli::parse(&args).unwrap_or_else(|error| {
         eprintln!("board: {error}");
         exit(1)
