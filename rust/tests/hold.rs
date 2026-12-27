@@ -154,7 +154,7 @@ fn commands_are_kept_once_and_the_agent_hears_what_became_of_them() {
     one.open();
     drop(one);
     until("it is away", || place.board() == Board::Away);
-    let run = |args: &[&str]| place.answer(&Kept { args: args.iter().map(ToString::to_string).collect(), cwd: "/x".into(), stdin: None, once: args.join("-") }).unwrap();
+    let run = |args: &[&str]| place.answer(&Kept { args: args.iter().map(ToString::to_string).collect(), cwd: "/x".into(), stdin: None, once: args.join("-"), begun: false }).unwrap();
     let save = run(&["save", "T-1", "--done", "x"]);
     assert!(save.contains("Nothing is wrong with your work. Your command was kept") && save.contains("Do not run it again"), "{save}");
     let claim = run(&["claim", "T-2"]);
