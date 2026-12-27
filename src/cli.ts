@@ -1,13 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
 import { findLeaks, leakList } from "./leaks.ts";
 import { countLooks, endLooks } from "./look.ts";
-import { boardWords, clone, deadLinks, fitsMain, mergePull, openPull, push, pushed, sayOnPull } from "./repo.ts";
+import { boardWords, clone, deadLinks, fitsMain, mergePull, openPull, push, pushed, sayOnPull, unloaded } from "./repo.ts";
 import { holding, noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -223,6 +223,20 @@ function standsAlone(base: string | null): void {
   const found = boardWords(added);
   if (found.length) throw new Error(`What you made must stand on its own, but it names this board or its tasks:\n${found.slice(0, 8).join("\n")}\nSay what the code does and why, without them. Commit, push, and hand in again. If these words belong there, add --anyway.`);
 }
+/** A part that no page loads is finished for nobody. */
+function isLoaded(base: string | null): void {
+  const run = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe", maxBuffer: 50_000_000 }).trim();
+  let missing: string[];
+  try {
+    const added = run("diff", "--name-only", "--diff-filter=A", run("merge-base", "HEAD", `origin/${base ?? "HEAD"}`), "HEAD").split("\n");
+    const home = run("rev-parse", "--show-toplevel");
+    const files = run("ls-files", "--full-name", home).split("\n").filter((path) => /\.(html|[mc]?[jt]sx?|css|vue|svelte|json)$/.test(path));
+    missing = unloaded(added, files.map((path) => join(home, path)).flatMap((file, i) => (existsSync(file) && statSync(file).size < 2_000_000 ? [{ path: files[i]!, text: readFileSync(file, "utf8") }] : [])));
+  } catch {
+    return; // Not in the clone. The reviewer looks too.
+  }
+  if (missing.length) throw new Error(`Nothing loads ${missing.slice(0, 8).join(", ")}, so nobody would see it in the real page. Loading it belongs to your task, also when the page is a file that others change or the task names only other files. Add it, try the real page, commit, push, and hand in again. If you know that something else loads it, add --anyway.`);
+}
 /** A key that was pushed once must be replaced, so this looks before it leaves the VM. */
 function holdsNoKeys(base: string | null): void {
   let added: string;
@@ -306,7 +320,10 @@ async function run(): Promise<unknown> {
       const branch = flags.branch ?? task?.branch ?? (task?.target?.upstream ? null : task?.work_branch);
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
-      if (commit && !flags.anyway) standsAlone(task.target.branch);
+      if (commit && !flags.anyway) {
+        standsAlone(task.target.branch);
+        isLoaded(task.target.branch);
+      }
       const link = commit ? await openPull(task.target, branch, task.title, words(flags.note) ?? "").catch((error: Error) => { console.error(`The pull request could not be opened, and is made when you merge: ${error.message.slice(0, 300)}`); return null; }) : null;
       if (link) await fitsMain(link, first!);
       const handed = await act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });

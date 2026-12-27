@@ -66,6 +66,20 @@ export function boardWords(diff: string): string[] {
   return found;
 }
 
+/** Scripts and styles that a change adds to something with a web page, and that nothing there loads. Their name counts only in quotes or as an address, not in a comment. `files` are all files with their text. */
+export function unloaded(added: string[], files: { path: string; text: string }[]): string[] {
+  const top = (path: string) => (path.includes("/") ? path.split("/")[0]! : "");
+  const pages = new Set(files.filter((f) => f.path.endsWith(".html")).map((f) => top(f.path)));
+  return added.filter((path) => {
+    const name = path.match(/([^/]+)\.(?:m?js|css)$/)?.[1];
+    if (!name || !pages.has(top(path)) || /(^|\/)(tests?|tools|scripts|__tests__)\/|\.(test|spec|config)\.|(^|\/)\./.test(path)) return false;
+    const plain = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Without its ending it must be a path: "fire" alone is only a word.
+    const loads = new RegExp(`(["'\`/]${plain}\\.(m?js|css)(\\?[^"'\`)\\s]*)?|/${plain})["'\`]|url\\([^)"']*${plain}\\.css\\)`);
+    return !files.some((f) => f.path !== path && top(f.path) === top(path) && loads.test(f.text));
+  });
+}
+
 /** The links in a text that do not open for somebody without a login. A repository on GitHub may be private, so it does not count. */
 export async function deadLinks(words: string, load: typeof fetch = fetch): Promise<string[]> {
   const links = [...new Set((words.match(/https:\/\/[^\s<>"'`)\]]+/g) ?? []).map((link) => link.replace(/[.,;:!?*]+$/, "")))].filter((link) => URL.canParse(link) && new URL(link).hostname !== "github.com").slice(0, 20);
