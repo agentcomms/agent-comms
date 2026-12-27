@@ -1224,7 +1224,7 @@ function drawTask() {
 }
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
-  asked: "asked what is open", leaves: "leaves out or limits:", clear: "understood it like this:", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
+  asked: "asked what is open", leaves: "leaves out or limits:", raised: "left this open:", clear: "understood it like this:", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
   step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "closed it", close: "closed it", reopen: "opened it again",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
@@ -1685,7 +1685,7 @@ function questionsPart(goal, where) {
   const [count, again] = [questions.list.length, questions.round > 1];
   const leavesOut = questions.list.every((q) => q.question.startsWith("May I leave this out"));
   const fields = questions.list.map((q, i) => {
-    const field = el("textarea", { id: `q-${where}-${goal.id}-${goal.updated}-${i}`, rows: 1, placeholder: q.choice, required: true, onkeydown: (event) => {
+    const field = el("textarea", { id: `q-${where}-${goal.id}-${questions.meanwhile ? encodeURIComponent(q.question) : `${goal.updated}-${i}`}`, rows: 1, placeholder: q.choice, required: !questions.meanwhile, onkeydown: (event) => {
       // Tab takes over the suggestion once. With something in the field it moves on, as everywhere.
       if (event.key !== "Tab" || event.shiftKey || field.value) return;
       event.preventDefault();
@@ -1697,14 +1697,14 @@ function questionsPart(goal, where) {
   });
   return el("form", { className: "notice ask questions", onsubmit: act(async (event) => {
     event.preventDefault();
-    await call("answer", { id: goal.id, answers: fields.map((field) => $(field.id)?.value ?? "") });
+    await call("answer", { id: goal.id, questions: questions.list.map((q) => q.question), answers: fields.map((field) => $(field.id)?.value ?? "") });
     for (const field of fields) if ($(field.id)) clear(field.id);
     await refresh();
     if (openTask) drawTask();
   }) },
-    el("strong", { textContent: leavesOut ? `The plan for ${goal.title} ${questions.meanwhile ? "leaves" : "would leave"} something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts` }),
-    again ? el("p", { className: "muted", textContent: leavesOut ? `Say for each whether that is all right. ${questions.meanwhile ? "The work goes on meanwhile." : "Nobody starts before that."}` : "Your answers left this open. Nobody starts before it is clear." }) : null,
-    ...questions.list.map((q, i) => label(q.question, fields[i])),
+    el("strong", { textContent: questions.meanwhile ? `${goal.title}: ${count === 1 ? "an open question" : `${count} open questions`}` : leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts` }),
+    again || questions.meanwhile ? el("p", { className: "muted", textContent: questions.meanwhile ? "The work goes on with the grey text. The goal is not finished before you answer, and you can answer one at a time." : leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
+    ...questions.list.map((q, i) => label(q.question, fields[i], [q.by && `From ${q.by}`, q.at && q.at !== goal.id && `at ${q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", "))),
     el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => questions.list.forEach((q, i) => {
         const field = $(fields[i].id);

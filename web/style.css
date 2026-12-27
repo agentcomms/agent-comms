@@ -656,3 +656,4 @@ dialog .link { justify-self: start; }
 .waiting-for { list-style: none; padding: 0; }
 .waiting-for li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; }
 #pause { flex: none; white-space: nowrap; }
+.questions label > .muted { display: block; margin-top: 2px; }

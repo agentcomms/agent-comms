@@ -26,7 +26,10 @@ const HELP = `Agents:
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
   tick S-4 [--undo]         tick a step off, or open it again
-  submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" [--branch NAME --commit ID]    push the branch first; --no-code if there is none
+  submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" --decided "What did you choose yourself? | your choice"... [--branch NAME --commit ID]
+                            push the branch first; --no-code if there is none. --decided: what the leader would notice and nobody asked for, or: nothing
+  question T-3 "Does the gun run out of ammo? | No" [--holds T-9]
+                            the leader did not say it, and would notice it. Go on with your choice. --holds: a task that cannot start before the answer
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
@@ -104,6 +107,8 @@ const options = {
   note: { type: "string" },
   looked: { type: "string" },
   odd: { type: "string" },
+  decided: { type: "string", multiple: true },
+  holds: { type: "string", multiple: true },
   short: { type: "string" },
   none: { type: "string" },
   "leaves-out": { type: "string", multiple: true },
@@ -292,7 +297,7 @@ async function run(): Promise<unknown> {
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
       if (commit && !flags.anyway) standsAlone(task.target.branch);
-      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), not_secret: words(flags["not-secret"]) });
+      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
     }
     case "ask":
       return act("ask", { id: first, questions: flags.question, none: words(flags.none), leaves: flags["leaves-out"] });
@@ -361,6 +366,8 @@ async function run(): Promise<unknown> {
       if (!flags["not-secret"]) holdsNoKeys(task.target.branch);
       return push(task.target, process.cwd(), flags.branch);
     }
+    case "question":
+      return act("raise", { id: first, questions: second ? [second] : flags.question, holds: flags.holds });
     case "step":
       return act("step", { id: first, title: second });
     case "need":
