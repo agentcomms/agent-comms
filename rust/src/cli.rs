@@ -1,5 +1,6 @@
 //! The commands of agents and of the leader: src/cli.ts.
 
+use crate::away::{Board as Standing, Kept, ONCE, Place, STILL_AWAY};
 use crate::error::{Error, Res};
 use crate::exec;
 use crate::home::{home, server_file, user_home};
@@ -20,6 +21,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -46,7 +49,7 @@ const OPTIONS: [(&str, Kind); 54] = {
         ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List),
     ]
 };
-const MORE_OPTIONS: [(&str, Kind); 3] = [("now", Kind::Switch), ("help", Kind::Switch), ("open", Kind::Switch)];
+const MORE_OPTIONS: [(&str, Kind); 4] = [("restart", Kind::Switch), ("now", Kind::Switch), ("help", Kind::Switch), ("open", Kind::Switch)];
 
 /// A command line, read as `parseArgs` of Node reads it, with the same words for a mistake.
 #[derive(Debug, Default, PartialEq)]
@@ -106,14 +109,52 @@ fn server() -> Res<(u16, String)> {
         None => fail("The board has not been started yet. Run: agent-comms start"),
     }
 }
+/// The board is away, and this command runs beside a holder that knows it: see away.rs.
+static AWAY: AtomicBool = AtomicBool::new(false);
+/// The work of this command is done, and only the board has to hear of it.
+static BEGUN: AtomicBool = AtomicBool::new(false);
+/// Names each change that this command makes, so that the board does it once, also when it is sent again.
+static CHANGES: AtomicUsize = AtomicUsize::new(0);
+static NAME: LazyLock<String> = LazyLock::new(|| std::env::var(ONCE).ok().filter(|name| !name.is_empty()).or_else(|| uuid().ok()).unwrap_or_default());
+/// What only looks can run twice.
+const LOOKS: [&str; 13] = ["me", "read", "search", "tasks", "finished", "task_log", "task_mentions", "roles", "projects", "project_text", "files", "file_read", "check"];
+/// How often a command tries again when the board counts as here and does not answer. It pauses a second each time.
+const TRIES: usize = 8;
+
 fn call(path: &str, input: &Value, header: Option<(&'static str, String)>) -> Res<Value> {
-    let (port, _) = server()?;
     let mut headers = vec![("content-type", "application/json".to_string())];
     headers.extend(header);
-    let ask = || crate::http::post(&format!("http://127.0.0.1:{port}/{path}"), &headers, input.to_string().as_bytes(), Duration::from_secs(15));
-    // `key` lets the board recognise a repeated message, so one retry is safe there.
-    let answer = ask().or_else(|error| if input.has("key") { ask() } else { Err(error) });
-    let answer = answer.map_err(|error| Error::Other(format!("The board does not answer ({error}). Keep your work, and try again later.")))?;
+    if let Some(action) = path.strip_prefix("agent/").filter(|action| !LOOKS.contains(action)) {
+        headers.push(("x-once", format!("{}:{}:{action}", *NAME, CHANGES.fetch_add(1, Ordering::Relaxed))));
+    }
+    server()?;
+    // A board that starts again can have another port.
+    let ask = || {
+        let (port, _) = server().map_err(|error| error.to_string())?;
+        crate::http::post(&format!("http://127.0.0.1:{port}/{path}"), &headers, input.to_string().as_bytes(), Duration::from_secs(60))
+    };
+    let place = Place::mine();
+    let mut tries = 0;
+    let answer = loop {
+        let error = match ask() {
+            Ok(answer) => break answer,
+            Err(error) => error,
+        };
+        match place.as_ref().map(Place::board) {
+            None if tries == 0 && input.has("key") => tries += 1,
+            None => return fail(format!("The board does not answer ({error}). Keep your work, and try again later.")),
+            // The agent only sees a slower command.
+            Some(Standing::Restarting) => thread::sleep(Duration::from_secs(1)),
+            Some(Standing::Here) if tries < TRIES => {
+                tries += 1;
+                thread::sleep(Duration::from_secs(1));
+            }
+            Some(_) => {
+                AWAY.store(true, Ordering::Relaxed);
+                return fail("The board is away.");
+            }
+        }
+    };
     let said: Value = serde_json::from_slice(&answer.body)?;
     if answer.ok() { Ok(said) } else { fail(said.words("error")) }
 }
@@ -286,15 +327,15 @@ impl Cli {
                 Ok(if working.is_empty() { "Paused.".into() } else { format!("Paused. These still finish what they are on: {working}.").into() })
             }
             "stop" => {
-                let said = as_leader("leader/shut_down", &object([("now", self.on("now"))]))?;
+                let said = as_leader("leader/shut_down", &object([("now", self.on("now")), ("restart", self.on("restart"))]))?;
                 let working = names(&said["working"]);
-                if !working.is_empty() && !self.is("now") {
+                if !working.is_empty() && !self.is("now") && !self.is("restart") {
                     println!("Waiting until {working} can stop. At once: stop --now");
                 }
                 loop {
                     thread::sleep(Duration::from_secs(1));
                     let Ok(state) = as_leader("leader/state", &json!({})) else { return Ok("The board has stopped.".into()) };
-                    if !self.is("now") && !state.truthy("paused") && !working.is_empty() {
+                    if !self.is("now") && !self.is("restart") && !state.truthy("paused") && !working.is_empty() {
                         return Ok("Somebody pressed Continue, so the board stays on.".into());
                     }
                 }
@@ -357,6 +398,7 @@ impl Cli {
                 };
                 let Some(link) = link else { return fail(format!("Nothing to merge was found for {first_words}. Give its pull request to the reviewer.")) };
                 repo::merge_pull(&link, first_words)?;
+                BEGUN.store(true, Ordering::Relaxed);
                 act("task_update", object([("id", id()), ("action", Some("done".into())), ("link", Some(link.into())), ("note", self.words("note"))]))
             }
             "approve" | "pr" => {
@@ -524,8 +566,18 @@ pub fn new_key() -> Res<String> {
 }
 
 /// Runs one command and gives the number that the program ends with.
-pub fn main(line: Line) -> i32 {
+pub fn main(args: Vec<String>, line: Line) -> i32 {
     let cli = Cli { line, stdin: OnceCell::new() };
+    let (place, again) = (Place::mine(), std::env::var_os(ONCE).is_some());
+    if let Some(place) = place.as_ref().filter(|_| !again) {
+        // What was kept while the board was away goes first.
+        for _ in 0..60 {
+            if place.board() != Standing::Here || !place.holds_some() {
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
     let answer = if cli.is("help") { Ok(help().into()) } else { cli.run() };
     match answer {
         Ok(Value::String(words)) => println!("{words}"),
@@ -535,7 +587,17 @@ pub fn main(line: Line) -> i32 {
             let _ = answer.serialize(&mut to);
             println!("{}", String::from_utf8_lossy(&out));
         }
+        Err(_) if AWAY.load(Ordering::Relaxed) && again => return STILL_AWAY,
         Err(error) => {
+            if let Some(place) = place.filter(|_| AWAY.load(Ordering::Relaxed)) {
+                let cwd = std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned();
+                let stdin = args.iter().any(|arg| arg == "-").then(|| cli.read(Some("-")).unwrap_or_default().to_string());
+                match place.answer(&Kept { args, cwd, stdin, once: NAME.clone(), begun: BEGUN.load(Ordering::Relaxed) }) {
+                    Ok(words) => println!("{words}"),
+                    Err(error) => eprintln!("board: {error}"),
+                }
+                return 0;
+            }
             eprintln!("board: {error}");
             return 1;
         }

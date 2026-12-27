@@ -19,7 +19,7 @@ use parking_lot::{Mutex, ReentrantMutexGuard};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
@@ -123,6 +123,8 @@ pub trait Programs: Send + Sync {
 pub trait Leave: Send + Sync {
     fn now(&self);
     fn when_quiet(&self);
+    /// Ends the board, and whoever started it starts it again at once. The agents go on meanwhile.
+    fn restart(&self);
     fn stay(&self);
     fn leaving(&self) -> bool;
 }
@@ -273,6 +275,15 @@ struct Hub {
     page: i64,
     port: OnceLock<u16>,
     doors: Mutex<HashMap<String, (Arc<Server>, u16)>>,
+    /// The changes of agents that are being made now, by the names that the `board` command gave them.
+    doing: Mutex<HashSet<String>>,
+}
+/// A change that is being made. Its name is free again afterwards, also when it broke off.
+struct Change<'a>(&'a Mutex<HashSet<String>>, &'a str);
+impl Drop for Change<'_> {
+    fn drop(&mut self) {
+        self.0.lock().remove(self.1);
+    }
 }
 /// An answer: its status, what it says, and more headers.
 type Said = (u16, Value, Vec<(&'static str, String)>);
@@ -749,6 +760,10 @@ impl Hub {
             }
             "shut_down" => {
                 let (Some(leave), now) = (self.options.leave.clone(), *input.at("now") == true) else { refuse!("This board cannot stop itself.") };
+                if *input.at("restart") == true {
+                    later(Duration::from_millis(100), move || leave.restart());
+                    return json(json!({ "working": [] }));
+                }
                 let working = match agents {
                     Some(agents) => {
                         if !now {
@@ -1013,6 +1028,24 @@ impl Hub {
     }
     /// `from` is the VM the call came from, or None for this PC.
     fn for_agent(self: &Arc<Self>, action: &str, input: &Value, request: &Request, from: Option<&str>) -> Res<Said> {
+        let once = field(request, "x-once").filter(|once| re!(r"^[\w:-]{8,90}$").is_match(once));
+        let Some(once) = once else { return self.do_for_agent(action, input, request, from) };
+        // Whoever sends it is part of the name, so nobody gets the answer of somebody else.
+        let once = crate::picture::hex(&Sha256::digest(format!("{once} {}", field(request, "authorization").unwrap_or_default())));
+        while !self.doing.lock().insert(once.clone()) {
+            thread::sleep(Duration::from_millis(100));
+        }
+        let _doing = Change(&self.doing, &once);
+        if let Some(body) = self.board().done_once(&once)? {
+            return Ok((200, body, vec![]));
+        }
+        let said = self.do_for_agent(action, input, request, from)?;
+        if said.0 == 200 {
+            self.board().note_once(&once, &said.1)?;
+        }
+        Ok(said)
+    }
+    fn do_for_agent(self: &Arc<Self>, action: &str, input: &Value, request: &Request, from: Option<&str>) -> Res<Said> {
         if action == "join" {
             return Ok((200, self.board().join(input, from)?, vec![]));
         }
@@ -1177,7 +1210,7 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
         viewer.on_change(Box::new(changed()));
     }
     let port = options.port;
-    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default() });
+    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default() });
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
         agents.on_output(Box::new(move |seat| {

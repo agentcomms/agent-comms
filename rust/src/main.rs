@@ -27,6 +27,8 @@ use std::thread;
 
 /// The tray app starts the board again after any other end than this one.
 const ON_PURPOSE: i32 = 3;
+/// And at once after this one.
+const AGAIN: i32 = 4;
 
 /// With --open, for the double-click file: show the page in the browser.
 fn show_page(port: u16, key: &str) {
@@ -41,7 +43,7 @@ struct End {
     leaving: AtomicBool,
 }
 impl End {
-    fn stop(&self) -> ! {
+    fn stop(&self, code: i32) -> ! {
         self.results.close();
         // Whoever holds the board finishes first.
         let board = self.board.lock();
@@ -49,16 +51,19 @@ impl End {
         if self.leaving() && board.paused().unwrap_or(false) {
             let _ = board.pause(&LEADER, false);
         }
-        exit(ON_PURPOSE)
+        exit(code)
     }
 }
 impl Leave for End {
     fn now(&self) {
-        self.stop()
+        self.stop(ON_PURPOSE)
+    }
+    fn restart(&self) {
+        self.stop(AGAIN)
     }
     fn when_quiet(&self) {
         self.leaving.store(true, Ordering::SeqCst);
-        self.stop()
+        self.stop(ON_PURPOSE)
     }
     fn stay(&self) {
         self.leaving.store(false, Ordering::SeqCst);
@@ -159,5 +164,5 @@ fn main() {
         }
         return;
     }
-    exit(cli::main(line));
+    exit(cli::main(args, line));
 }

@@ -1106,6 +1106,17 @@ impl Board {
         };
         Ok(())
     }
+    /// The answer to a change that an agent sends a second time, because it heard none.
+    pub fn done_once(&self, once: &str) -> Res<Option<Value>> {
+        let kept = self.setting(&format!("once:{once}"))?;
+        Ok(serde_json::from_str::<Value>(&kept).ok().map(|mut kept| kept["body"].take()))
+    }
+    pub fn note_once(&self, once: &str, body: &Value) -> Res<()> {
+        let now = self.now();
+        self.run("DELETE FROM settings WHERE key LIKE 'once:%' AND json_extract(value, '$.at') < ?", [now - 24 * 3_600_000])?;
+        self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [format!("once:{once}"), json!({ "at": now, "body": body }).to_string()])?;
+        Ok(())
+    }
     /// Writes several things as one, without telling anybody.
     pub fn together<T>(&self, work: impl FnOnce() -> Res<T>) -> Res<T> {
         self.db.execute_batch("BEGIN IMMEDIATE")?;
