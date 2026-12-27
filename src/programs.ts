@@ -1,4 +1,5 @@
 import { Acp } from "./acp.ts";
+import { codex } from "./codex.ts";
 import type { Program, ProgramId } from "./program.ts";
 
 /** How the board installs, starts and talks to each agent program. */
@@ -11,4 +12,5 @@ export const programs: Record<ProgramId, Program> = {
     command: () => { throw new Error("Claude Code comes next."); },
     talk: () => { throw new Error("Claude Code comes next."); },
   },
+  codex,
 };

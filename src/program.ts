@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 
 /** The agent programs that a member can run on. For another one: its name here, a file such as claude.ts, and one line in programs.ts. */
-export const PROGRAMS = { vibe: "Mistral Vibe", claude: "Claude Code" } as const;
+export const PROGRAMS = { vibe: "Mistral Vibe", claude: "Claude Code", codex: "Codex" } as const;
 export type ProgramId = keyof typeof PROGRAMS;
 export const isProgram = (id: unknown): id is ProgramId => typeof id === "string" && Object.hasOwn(PROGRAMS, id);
 
