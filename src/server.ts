@@ -391,7 +391,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     glimpses: (_, input) => board.glimpses(input),
     find: (_, input) => board.find(input),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
-    state: () => ({
+    state: () => board.reading(() => ({
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
@@ -422,7 +422,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       vm_rule: board.vmRule(),
       vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs(), pythons: PYTHONS },
       events: board.events(100),
-    }),
+    })),
   };
 
   const streams = new Set<http.ServerResponse>();
