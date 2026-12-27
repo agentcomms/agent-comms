@@ -110,6 +110,30 @@ pub fn board_words(diff: &str) -> Vec<String> {
     found
 }
 
+/// A file of a repository, with its text.
+pub struct Source {
+    pub path: String,
+    pub text: String,
+}
+/// Scripts and styles that a change adds to something with a web page, and that nothing there loads. Their name counts only in quotes or as an address, not in a comment. `files` are all files with their text.
+pub fn unloaded(added: &[&str], files: &[Source]) -> Vec<String> {
+    fn top(path: &str) -> &str {
+        path.split_once('/').map_or("", |(top, _)| top)
+    }
+    let pages: Vec<&str> = files.iter().filter(|f| f.path.ends_with(".html")).map(|f| top(&f.path)).collect();
+    let is_unloaded = |path: &str| {
+        let Some(found) = re!(r"([^/]+)\.(?:m?js|css)$").captures(path) else { return false };
+        if !pages.contains(&top(path)) || re!(r"(^|/)(tests?|tools|scripts|__tests__)/|\.(test|spec|config)\.|(^|/)\.").is_match(path) {
+            return false;
+        }
+        let plain = regex::escape(&found[1]);
+        // Without its ending it must be a path: "fire" alone is only a word.
+        let loads = crate::js::pattern(&format!(r#"(["'`/]{plain}\.(m?js|css)(\?[^"'`)\s]*)?|/{plain})["'`]|url\([^)"']*{plain}\.css\)"#));
+        !files.iter().any(|f| f.path != path && top(&f.path) == top(path) && loads.is_match(&f.text))
+    };
+    added.iter().filter(|path| is_unloaded(path)).map(|path| path.to_string()).collect()
+}
+
 /// The links in a text that do not open for somebody without a login. A repository on GitHub may be private, so it does not count.
 pub fn dead_links(words: &str, load: &Load) -> Vec<String> {
     let links = unique(re!(r#"https://[^\s<>"'`)\]]+"#).find_iter(words).map(|link| link.as_str().trim_end_matches(['.', ',', ';', ':', '!', '?', '*'])));

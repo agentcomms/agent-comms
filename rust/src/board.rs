@@ -15,12 +15,13 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, ge
 use base64::{Engine, alphabet, prelude::BASE64_STANDARD};
 use regex::Regex;
 use rusqlite::types::{FromSql, Value as Sql};
-use rusqlite::{Connection, Params, Row, ToSql, params, params_from_iter};
+use rusqlite::{Connection, Params, Row, Rows, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
@@ -64,6 +65,10 @@ rows! {
         role_id: i64,
         role_name: String,
         reports_to: Option<String>,
+        /// The agent program that it runs on.
+        program: String,
+        /// The kinds of work that the leader keeps it for, as a JSON list. Empty: everything.
+        use_for: String,
         instructions: String,
         duty: String,
         thread_id: Option<String>,
@@ -84,6 +89,7 @@ rows! {
     }
     /// Its status is open, claimed, blocked, submitted, approved, done or cancelled.
     TaskRow {
+        work: String, work_why: String,
         go_live: i64, preview: Option<String>, changes: String, leaks: String, not_secret: Option<String>,
         blocked_by: Option<String>, blocked_why: String, blocked_as: String,
         summary: String, link_standing: String, scale: String, questions: String,
@@ -104,7 +110,7 @@ rows! {
     SaidRow { id: i64, seat: String, at: i64, kind: String, text: String }
     KeyRow { id: i64, name: String, kind: String, sealed: String, changed_at: i64 }
     KeyUse { scope: String, target: String, kind: String, key_id: Option<i64> }
-    RoleRow { id: i64, name: String, kind: String, builtin: i64, text: Option<String>, choices: String }
+    RoleRow { id: i64, name: String, kind: String, builtin: i64, text: Option<String>, choices: String, program: String }
     StepRow { id: i64, task_id: i64, title: String, created_by: String, done_at: Option<i64> }
     FileRow { id: i64, path: String, version: i64, saved_by: String, saved_at: i64, size: i64 }
     MessageRow { id: i64, place: String, sender: String, text: String, reply_to: Option<i64>, urgent: i64, created_at: i64 }
@@ -141,6 +147,7 @@ pub struct Role {
     pub builtin: bool,
     pub changed: bool,
     pub text: String,
+    pub program: String,
     pub choices: Map<String, Value>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -177,10 +184,11 @@ pub struct Doing {
     pub since: i64,
     pub doing: String,
 }
-/// What a member runs with. `choices` is its own choice, or else the default of its role.
+/// What a member runs with. `choices` is its own choice, or else the default of its role, when that is for the same program.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AgentOf {
     pub session: Option<String>,
+    pub program: String,
     pub choices: Map<String, Value>,
     pub own: Map<String, Value>,
 }
@@ -218,6 +226,8 @@ static BOARD: LazyLock<Actor> = LazyLock::new(|| Actor::new("board", "leader"));
 const NEWS: &str = "#announcements";
 /// How long a coordinator has to give a task to someone, before the board gives it to a developer who is free.
 const UNCLAIMED_MS: i64 = 15_000;
+/// Whoever is off duty this long comes back later than others can wait for the task.
+const AWAY_MS: i64 = 10 * 60_000;
 /// How long a reviewer may leave something that it approved, once it has stopped working.
 const MERGE_MS: i64 = 60_000;
 /// So many submissions for each reviewer are too many.
@@ -464,6 +474,17 @@ const RESERVED: [&str; 9] = ["leader", "human", "nobody", "all", "board", "every
 fn hash(value: &str) -> String {
     hex(&Sha256::digest(value))
 }
+/// The agent programs that a member can run on, by their ids: PROGRAMS in src/program.ts.
+pub const PROGRAMS: [(&str, &str); 3] = [("vibe", "Mistral Vibe"), ("claude", "Claude Code"), ("codex", "Codex")];
+const REVIEWS: &str = "reviews";
+const HARD: &str = "hard tasks";
+fn used_for(seat: &Seat) -> Vec<String> {
+    words_of(&seat.use_for)
+}
+/// How a command names a kind of work.
+fn mark(work: &str) -> String {
+    if work == HARD { "hard".into() } else { format!("\"{work}\"") }
+}
 fn random<const N: usize>() -> Res<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|error| Error::Other(error.to_string()))?;
@@ -685,6 +706,19 @@ fn goes_into(code: Option<&Code>) -> String {
     }
 }
 
+fn menu_key(program: &str) -> String {
+    if program == "vibe" { "agent-menu".into() } else { format!("agent-menu:{program}") }
+}
+/// The program that somebody chose, or `old` when nothing was chosen.
+fn program_from(value: &Value, old: &str) -> Res<String> {
+    if value.is_null() || value == "" {
+        return Ok(old.into());
+    }
+    match PROGRAMS.iter().find(|(id, _)| value == id) {
+        Some((id, _)) => Ok(id.to_string()),
+        None => refuse!("The board does not know this program. It knows: {}.", PROGRAMS.map(|(_, name)| name).join(", ")),
+    }
+}
 /// The model and effort that somebody chose, on top of `old`. An empty value takes a choice back.
 fn choices_from(value: &Value, old: &Map<String, Value>) -> Res<Map<String, Value>> {
     let mut next = old.clone();
@@ -766,6 +800,9 @@ impl TaskRow {
     fn field(&self, name: &str) -> Sql {
         match name {
             "title" => sql(&self.title),
+            "work" => sql(&self.work),
+            "work_why" => sql(&self.work_why),
+            "assignee" => sql(&self.assignee),
             "scale" => sql(&self.scale),
             "summary" => sql(&self.summary),
             "body" => sql(&self.body),
@@ -841,6 +878,27 @@ pub struct Board {
     pub db: Connection,
     now: Box<dyn Fn() -> i64 + Send>,
     listeners: RefCell<Vec<Box<dyn Fn() + Send>>>,
+    /// What the database answered during `reading`.
+    known: RefCell<Option<Known>>,
+}
+/// Answers, by the kind of answer and the query with its values.
+type Known = HashMap<(TypeId, String), Box<dyn Any + Send>>;
+/// What can be kept during `reading`.
+pub trait Kept: Clone + Send + 'static {}
+impl<T: Clone + Send + 'static> Kept for T {}
+fn rows_of<T>(rows: &mut Rows, with: impl Fn(&Row) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
+    let mut all = Vec::new();
+    while let Some(row) = rows.next()? {
+        all.push(with(row)?);
+    }
+    Ok(all)
+}
+/// Forgets what was kept, also when the work had a mistake in the middle of it.
+struct Reading<'a>(&'a RefCell<Option<Known>>);
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.take();
+    }
 }
 /// Takes a change back when it did not come to its end, also when the program had a mistake in the middle of it.
 struct Whole<'a>(Option<&'a Connection>);
@@ -857,7 +915,7 @@ impl Board {
         Self::with_clock(db, || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |past| past.as_millis() as i64))
     }
     pub fn with_clock(db: Connection, now: impl Fn() -> i64 + Send + 'static) -> Self {
-        Board { db, now: Box::new(now), listeners: RefCell::default() }
+        Board { db, now: Box::new(now), listeners: RefCell::default(), known: RefCell::default() }
     }
     pub fn now(&self) -> i64 {
         (self.now)()
@@ -865,41 +923,68 @@ impl Board {
 
     // ---- plumbing ----
 
-    fn get<T: FromRow>(&self, sql: &str, args: impl Params) -> Res<Option<T>> {
+    /// Asks the database each thing only once while `work` puts a large answer together.
+    pub fn reading<T>(&self, work: impl FnOnce() -> T) -> T {
+        if self.known.borrow().is_some() {
+            return work();
+        }
+        self.known.replace(Some(Known::new()));
+        let _until_done = Reading(&self.known);
+        work()
+    }
+    /// Runs a query, or gives what it answered before during `reading`.
+    fn once<T: Kept>(&self, sql: &str, args: impl Params, ask: impl FnOnce(&mut Rows) -> rusqlite::Result<T>) -> Res<T> {
         let mut found = self.db.prepare_cached(sql)?;
         let mut rows = found.query(args)?;
-        Ok(rows.next()?.map(T::from_row).transpose()?)
+        if self.known.borrow().is_none() {
+            return Ok(ask(&mut rows)?);
+        }
+        let key = (TypeId::of::<T>(), rows.as_ref().and_then(|query| query.expanded_sql()).unwrap_or_default());
+        if let Some(kept) = self.known.borrow().as_ref().and_then(|known| known.get(&key)?.downcast_ref::<T>()) {
+            return Ok(kept.clone());
+        }
+        let answer = ask(&mut rows)?;
+        if let Some(known) = self.known.borrow_mut().as_mut() {
+            known.insert(key, Box::new(answer.clone()));
+        }
+        Ok(answer)
     }
-    fn all<T: FromRow>(&self, sql: &str, args: impl Params) -> Res<Vec<T>> {
-        Ok(self.db.prepare_cached(sql)?.query_map(args, |row| T::from_row(row))?.collect::<rusqlite::Result<_>>()?)
+    fn forget(&self) {
+        if let Some(known) = self.known.borrow_mut().as_mut() {
+            known.clear();
+        }
     }
+    fn get<T: FromRow + Kept>(&self, sql: &str, args: impl Params) -> Res<Option<T>> {
+        self.once(sql, args, |rows| rows.next()?.map(T::from_row).transpose())
+    }
+    fn all<T: FromRow + Kept>(&self, sql: &str, args: impl Params) -> Res<Vec<T>> {
+        self.once(sql, args, |rows| rows_of(rows, T::from_row))
+    }
+    /// For rows of another shape. These are asked for each time.
     fn map<T>(&self, sql: &str, args: impl Params, with: impl FnMut(&Row) -> rusqlite::Result<T>) -> Res<Vec<T>> {
         Ok(self.db.prepare_cached(sql)?.query_map(args, with)?.collect::<rusqlite::Result<_>>()?)
     }
     /// The first column of the first row, when there is one and it holds something.
-    fn value<T: FromSql>(&self, sql: &str, args: impl Params) -> Res<Option<T>> {
-        let mut found = self.db.prepare_cached(sql)?;
-        let mut rows = found.query(args)?;
-        Ok(match rows.next()? {
-            Some(row) => row.get(0)?,
-            None => None,
-        })
+    fn value<T: FromSql + Kept>(&self, sql: &str, args: impl Params) -> Res<Option<T>> {
+        self.once(sql, args, |rows| rows.next()?.map_or(Ok(None), |row| row.get(0)))
     }
     /// The first column of every row.
-    fn column<T: FromSql>(&self, sql: &str, args: impl Params) -> Res<Vec<T>> {
-        Ok(self.db.prepare_cached(sql)?.query_map(args, |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    fn column<T: FromSql + Kept>(&self, sql: &str, args: impl Params) -> Res<Vec<T>> {
+        self.once(sql, args, |rows| rows_of(rows, |row| row.get(0)))
     }
     fn exists(&self, sql: &str, args: impl Params) -> Res<bool> {
-        Ok(self.db.prepare_cached(sql)?.exists(args)?)
+        self.once(sql, args, |rows| Ok(rows.next()?.is_some()))
     }
     fn count(&self, sql: &str, args: impl Params) -> Res<i64> {
         Ok(self.value(sql, args)?.unwrap_or(0))
     }
     fn run(&self, sql: &str, args: impl Params) -> Res<usize> {
+        self.forget();
         Ok(self.db.prepare_cached(sql)?.execute(args)?)
     }
     fn insert(&self, sql: &str, args: impl Params) -> Res<i64> {
-        self.value(sql, args)?.ok_or_else(|| Error::Other("no id came back".into()))
+        self.forget();
+        Ok(self.db.prepare_cached(sql)?.query_row(args, |row| row.get(0))?)
     }
 
     /// Runs one change as a whole or not at all, then tells the web page.
@@ -941,7 +1026,7 @@ impl Board {
     }
     pub fn seat(&self, name: &str) -> Res<Seat> {
         let seat = self.get(
-            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.use_for, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?",
             [name],
@@ -978,6 +1063,27 @@ impl Board {
             self.log(&actor.name, if on { "work.paused" } else { "work.continued" }, &json!({}))
         })
     }
+    /// Agents on a plan of the leader that wait for their model and for Start.
+    pub fn awaiting_start(&self) -> Res<Vec<String>> {
+        Ok(serde_json::from_str(or(&self.setting("awaiting-start")?, "[]"))?)
+    }
+    pub fn keep_awaiting_start(&self, seats: &[String]) -> Res<()> {
+        self.run("INSERT INTO settings VALUES ('awaiting-start', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [json!(seats).to_string()])?;
+        Ok(())
+    }
+    /// New sizes of VMs that wait until the agent in them has ended its turn. The board keeps them, also over a restart.
+    pub fn vm_later(&self) -> Res<Map<String, Value>> {
+        Ok(serde_json::from_str(or(&self.setting("vm-later")?, "{}"))?)
+    }
+    pub fn keep_vm_later(&self, vm: &str, wanted: Option<&Value>) -> Res<()> {
+        let mut all = self.vm_later()?;
+        all.shift_remove(vm);
+        if let Some(wanted) = wanted {
+            all.insert(vm.into(), wanted.clone());
+        }
+        self.run("INSERT INTO settings VALUES ('vm-later', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [json!(all).to_string()])?;
+        Ok(())
+    }
     /// What agents have not read yet when the board stops, so that they get it after the next start.
     pub fn keep_unread(&self, all: &Value) -> Res<()> {
         self.run("INSERT INTO settings VALUES ('unread', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [all.to_string()])?;
@@ -988,21 +1094,42 @@ impl Board {
         self.run("DELETE FROM settings WHERE key = 'unread'", [])?;
         Ok(serde_json::from_str(or(&kept, "{}"))?)
     }
+    /// Where the board is with the holder of an agent's program (hold.rs): which one it is, the last thing that was handled, and the turn that is open. A board that starts goes on from there.
+    pub fn hold_of(&self, name: &str) -> Res<Value> {
+        Ok(serde_json::from_str(or(&self.setting(&format!("hold:{name}"))?, "null"))?)
+    }
+    pub fn keep_hold(&self, name: &str, hold: Option<&Value>) -> Res<()> {
+        let key = format!("hold:{name}");
+        match hold {
+            Some(hold) => self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [key, hold.to_string()])?,
+            None => self.run("DELETE FROM settings WHERE key = ?", [key])?,
+        };
+        Ok(())
+    }
+    /// Writes several things as one, without telling anybody.
+    pub fn together<T>(&self, work: impl FnOnce() -> Res<T>) -> Res<T> {
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let mut whole = Whole(Some(&self.db));
+        let result = work()?;
+        self.db.execute_batch("COMMIT")?;
+        whole.0 = None;
+        Ok(result)
+    }
 
     /// What agents offered last, so that a role can have a default while none runs: the models, and the thinking levels of each.
-    pub fn agent_menu(&self) -> Res<Value> {
-        Ok(serde_json::from_str(or(&self.setting("agent-menu")?, "{\"models\":[],\"levels\":{}}"))?)
+    pub fn agent_menu(&self, program: &str) -> Res<Value> {
+        Ok(serde_json::from_str(or(&self.setting(&menu_key(program))?, "{\"models\":[],\"levels\":{}}"))?)
     }
     /// `model` holds the value and the values to choose from. `levels` are the thinking levels of that model.
-    pub fn note_menu(&self, model: Option<(&str, &Value)>, levels: Option<&Value>) -> Res<()> {
+    pub fn note_menu(&self, model: Option<(&str, &Value)>, levels: Option<&Value>, program: &str) -> Res<()> {
         let Some((model, models)) = model else { return Ok(()) };
-        let old = self.agent_menu()?;
+        let old = self.agent_menu(program)?;
         let mut next = json!({ "models": models, "levels": old["levels"] });
         if let Some(levels) = levels {
             next["levels"][model] = levels.clone();
         }
         if next != old {
-            self.run("INSERT INTO settings VALUES ('agent-menu', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [next.to_string()])?;
+            self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [menu_key(program), next.to_string()])?;
         }
         Ok(())
     }
@@ -1109,7 +1236,7 @@ impl Board {
         let rows: Vec<RoleRow> = self.all("SELECT * FROM roles ORDER BY builtin DESC, id", [])?;
         Ok(rows
             .into_iter()
-            .map(|r| Role { id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), choices: object(&r.choices), name: r.name, kind: r.kind })
+            .map(|r| Role { id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), name: r.name, kind: r.kind })
             .collect())
     }
     /// Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones.
@@ -1138,7 +1265,7 @@ impl Board {
         self.leader(actor)?;
         self.change(|| {
             let from = self.role(&input.words("from"))?;
-            let id = self.insert("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", params![self.role_name(input.at("name"), None)?, from.kind, from.text, json!(from.choices).to_string()])?;
+            let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, ?, ?, ?, ?) RETURNING id", params![self.role_name(input.at("name"), None)?, from.kind, from.text, from.program, json!(from.choices).to_string()])?;
             let role = self.role_by(id)?;
             self.log(&actor.name, "role.created", &json!({ "role": id, "name": role.name, "from": from.name }))?;
             Ok(role)
@@ -1169,7 +1296,7 @@ impl Board {
                 refuse!("Only the leader decides who coordinates. Use --like dev or --like reviewer.");
             }
             let name = self.role_name(input.at("name"), None)?;
-            let id = self.insert("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", params![name, like.kind, format!("{{base}}\n\n## As {name}\n\n{words}"), json!(like.choices).to_string()])?;
+            let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, ?, ?, ?, ?) RETURNING id", params![name, like.kind, format!("{{base}}\n\n## As {name}\n\n{words}"), like.program, json!(like.choices).to_string()])?;
             self.log(&actor.name, "role.created", &json!({ "role": id, "name": name, "from": like.name }))?;
             self.role_by(id)
         })
@@ -1177,7 +1304,7 @@ impl Board {
     fn with_role(&self, id: i64) -> Res<Vec<String>> {
         Ok(self.seats()?.into_iter().filter(|s| s.role_id == id).map(|s| s.name).collect())
     }
-    /// Changes a role's name, text, or default model and thinking level, or gives a built-in role its original text back.
+    /// Changes a role's name, text, or default program, model and thinking level, or gives a built-in role its original text back.
     pub fn edit_role(&self, actor: &Actor, input: &Value) -> Res<Role> {
         self.leader(actor)?;
         self.change(|| {
@@ -1195,9 +1322,11 @@ impl Board {
                 let words = Some(text(input.at("text"), "text", LONG)?).filter(|words| !role.builtin || words != defaults(&role.kind));
                 self.run("UPDATE roles SET text = ? WHERE id = ?", params![words, role.id])?;
             }
-            if input.at("choices").is_object() || input["choices"].is_array() {
-                self.run("UPDATE roles SET choices = ? WHERE id = ?", params![json!(choices_from(input.at("choices"), &role.choices)?).to_string(), role.id])?;
-            }
+            // Who is on the team already stays on its program. The models of one program mean nothing to another.
+            let program = program_from(input.at("program"), &role.program)?;
+            let old = if program == role.program { role.choices.clone() } else { Map::new() };
+            let choices = choices_from(input.at("choices"), &old)?;
+            self.run("UPDATE roles SET program = ?, choices = ? WHERE id = ?", params![program, json!(choices).to_string(), role.id])?;
             let now = self.role_by(role.id)?;
             if now.text != role.text {
                 self.tell_change(actor, &self.with_role(role.id)?, &[])?;
@@ -1276,6 +1405,10 @@ impl Board {
                 if input.has("reports_to") || role.kind == "coordinator" || seat.role == "coordinator" {
                     refuse!("Only the leader decides who coordinates, and who reports to whom.");
                 }
+                let used = used_for(&seat);
+                if role.kind != seat.role && !used.is_empty() {
+                    refuse!("The leader keeps {} for {}, so its role stays.", seat.name, used.join(" and "));
+                }
                 if let Some(held) = self.current(&seat.name)? {
                     refuse!("{} still works on {}. Give it another role when that is handed in, or reclaim the task first.", seat.name, task_ref(held.id));
                 }
@@ -1290,6 +1423,10 @@ impl Board {
             }
             let boss = if input.has("reports_to") { self.boss_for(&input.words("reports_to"), Some(&seat.name))? } else { seat.reports_to.clone() };
             self.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ? WHERE name = ?", params![role.kind, role.id, boss, seat.name])?;
+            // The leader gives it other work than it was kept for.
+            if role.kind != seat.role {
+                self.run("UPDATE seats SET use_for = '[]' WHERE name = ?", [&seat.name])?;
+            }
             if role.id != seat.role_id || boss != seat.reports_to {
                 let hear = unique([Some(seat.name.clone()), seat.reports_to.clone(), boss.clone()].into_iter().flatten());
                 self.tell_change(actor, &hear, &[])?;
@@ -1297,6 +1434,85 @@ impl Board {
             }
             self.seat(&seat.name)
         })
+    }
+
+    /// The leader keeps a member for certain work, such as one that runs on a plan with little room.
+    pub fn use_for(&self, actor: &Actor, input: &Value) -> Res<Seat> {
+        self.leader(actor)?;
+        let seat = self.seat(&input.words("seat"))?;
+        let name = seat.name.as_str();
+        let mut wanted: Map<String, Value> = Map::new();
+        for one in list(input.at("use"), "use")? {
+            let one = text(&one.into(), "use", 40)?;
+            let plain = one.to_lowercase();
+            let kind = if plain == "hard" { HARD.into() } else { one };
+            wanted.insert(plain, kind.into());
+        }
+        let wanted: Vec<String> = wanted.values().map(string).collect();
+        if seat.role == "coordinator" && !wanted.is_empty() {
+            refuse!("{name} coordinates, so it gets no tasks.");
+        }
+        let reviews = wanted.iter().any(|one| one.to_lowercase() == REVIEWS);
+        if reviews && wanted.len() > 1 {
+            refuse!("One that only reviews does no other work. Choose one of them.");
+        }
+        if !wanted.is_empty() && (seat.role == "pr") != reviews {
+            self.place_seat(actor, &json!({ "name": name, "role": self.role(if reviews { "pr" } else { "dev" })?.id }))?;
+        }
+        self.change(|| {
+            self.run("UPDATE seats SET use_for = ? WHERE name = ?", params![if reviews { json!([REVIEWS]) } else { json!(wanted) }.to_string(), name])?;
+            // What it was given and did not begin goes to somebody who may do it.
+            for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND assignee = ?", [name])? {
+                if self.unfit(&self.seat(name)?, &task)?.is_some() {
+                    self.set(task.id, "open", change! { assignee: NOBODY })?;
+                }
+            }
+            self.log(&actor.name, "seat.use", &json!({ "seat": name, "use": wanted }))?;
+            let words = match wanted.first() {
+                None => format!("{name} may get any work now."),
+                Some(_) if reviews => format!("{name} only reviews now."),
+                Some(first) => format!("The leader keeps {name} for {}. It gets only tasks with that mark, and they wait for it. Look through the open tasks and mark those that need it, and only those: edit T-3 --for {mark} --why \"why, in one line\". New ones the same way: task ... --for {mark} --why \"...\".", wanted.join(" and "), mark = mark(first)),
+            };
+            let hear = keep(self.bosses(name)?, |boss| Ok(self.role_of(boss)? == "coordinator"))?;
+            self.store(&BOARD, NEWS, &words, hear, Extra::default())?;
+            self.seat(name)
+        })
+    }
+    /// Who the leader keeps for this kind of work, and is there to do it.
+    fn kept_for(&self, work: &str) -> Res<Vec<String>> {
+        if work.is_empty() {
+            return Ok(vec![]);
+        }
+        Ok(self.seats()?.into_iter().filter(|s| s.role == "dev" && s.duty == "on" && s.vm.is_some() && s.thread_id.is_some() && s.alert.is_none() && used_for(s).iter().any(|one| one == work)).map(|s| s.name).collect())
+    }
+    /// Why a task is not for this member, or None when it is.
+    fn unfit(&self, seat: &Seat, task: &TaskRow) -> Res<Option<String>> {
+        let (wanted, id) = (used_for(seat), task_ref(task.id));
+        if let Some(first) = wanted.first() {
+            return Ok(if wanted.contains(&task.work) { None } else { Some(format!("The leader keeps {} for {}, and {id} is not marked as that. If it is: edit {id} --for {} --why \"why\".", seat.name, wanted.join(" and "), mark(first))) });
+        }
+        let kept = self.kept_for(&task.work)?;
+        Ok(if kept.is_empty() { None } else { Some(format!("{id} is marked for {}, so it waits for {}.", task.work, kept.join(" or "))) })
+    }
+    /// The mark of a task: one of the kinds of work that somebody is kept for.
+    fn work_of(&self, actor: &Actor, work: &Value, why: &Value) -> Res<Change> {
+        let said = optional(work, "for")?.unwrap_or_default();
+        if said.is_empty() || said == "none" {
+            return Ok(change! { work: "", work_why: "" });
+        }
+        let known: Vec<String> = unique(self.seats()?.iter().flat_map(used_for)).into_iter().filter(|one| one != REVIEWS).collect();
+        let lower = said.to_lowercase();
+        let Some(found) = known.iter().find(|one| one.to_lowercase() == lower || (*one == HARD && lower == "hard")) else {
+            if known.is_empty() {
+                refuse!("The leader keeps nobody for certain work, so leave out --for.");
+            }
+            refuse!("The leader keeps nobody for \"{said}\". There is: {}.", known.join(", "));
+        };
+        let reason = optional(why, "why")?.unwrap_or_default();
+        if reason.is_empty() && !actor.is("leader") {
+            refuse!("Say in one line why it is that: --why \"...\".");
+        }
+        Ok(change! { work: found, work_why: cut(&reason, 300) })
     }
 
     /// Takes a member off the team for good. What it wrote stays, and work it had not finished is free again.
@@ -1465,10 +1681,11 @@ impl Board {
                     refuse!("A channel has this name. Pick another one.");
                 }
                 // The leader can choose before it starts. What a coordinator takes on runs as its role does.
-                let choices = if actor.is("leader") { choices_from(input.at("choices"), &Map::new())? } else { Map::new() };
+                let instructions = optional(input.at("instructions"), "instructions")?.unwrap_or_default();
+                let (program, choices) = if actor.is("leader") { (program_from(input.at("program"), &role.program)?, choices_from(input.at("choices"), &Map::new())?) } else { (role.program, Map::new()) };
                 self.run(
-                    "INSERT INTO seats (name, role, role_id, reports_to, instructions, choices, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    params![name, role.kind, role.id, boss, optional(input.at("instructions"), "instructions")?.unwrap_or_default(), json!(choices).to_string(), hash(&code), self.now()],
+                    "INSERT INTO seats (name, role, role_id, reports_to, instructions, program, choices, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![name, role.kind, role.id, boss, instructions, program, json!(choices).to_string(), hash(&code), self.now()],
                 )?;
             }
             self.log(&actor.name, if known { "seat.replaced" } else { "seat.created" }, &json!({ "seat": name }))?;
@@ -1504,7 +1721,7 @@ impl Board {
                 refuse!("The leader was asked for a VM for {name}, and decides. Go on with the team that you have.");
             }
             let seat = self.open_seat(actor, &input)?.words("seat");
-            self.change(|| self.store(&BOARD, "#alerts", &format!("{} wants to take on {seat}, who needs a VM. Open {seat} under Agents to give it one, or delete it there.", actor.name), vec!["leader".into()], Extra::default()).map(drop))?;
+            self.change(|| self.store(&BOARD, "#alerts", &format!("{} wants to take on {seat}, who needs a VM. Open {seat} in Chat, then Settings, to give it one, or delete it there.", actor.name), vec!["leader".into()], Extra::default()).map(drop))?;
             return Ok(seat);
         }
         Ok(self.open_seat(actor, &input)?.words("seat"))
@@ -1734,6 +1951,8 @@ impl Board {
             self.run("UPDATE vms SET state = ?, note = ?, since = ? WHERE name = ?", params![state, note, if vm.state == state { vm.since } else { self.now() }, name])?;
             if state == "ready" {
                 self.run("UPDATE vms SET problem = NULL WHERE name = ?", [name])?;
+                // Its agent was looked at while the VM was not there yet, such as when the board starts.
+                self.run("UPDATE seats SET next_check = 0 WHERE vm = ?", [name])?;
             }
             if vm.state != state {
                 self.log("board", &format!("vm.{state}"), &json!({ "vm": name }))?;
@@ -1893,14 +2112,30 @@ impl Board {
 
     // ---- agents that the board runs itself ----
 
-    /// `choices` is what it should run with: its own choice, or else the default of its role.
+    /// `choices` is what it should run with: its own choice, or else the default of its role, when that is for the same program.
     pub fn agent_of(&self, name: &str) -> Res<AgentOf> {
         let found = self.map("SELECT session_id, choices FROM seats WHERE name = ?", [name], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?.pop();
         let Some((session, own)) = found else { return Err(Error::Other(format!("no seat {name}"))) };
         let own = object(&own);
-        let mut choices = self.role_by(self.seat(name)?.role_id)?.choices;
+        let Seat { program, role_id, .. } = self.seat(name)?;
+        let role = self.role_by(role_id)?;
+        let mut choices = if role.program == program { role.choices } else { Map::new() };
         choices.extend(own.clone());
-        Ok(AgentOf { session, choices, own })
+        Ok(AgentOf { session, program, choices, own })
+    }
+    /// Puts a member on another program. That one knows nothing of its conversations and models, so it begins anew. Says whether anything changed.
+    pub fn set_program(&self, actor: &Actor, input: &Value) -> Res<bool> {
+        self.leader(actor)?;
+        let seat = self.seat(&input.string("seat"))?;
+        let program = program_from(input.at("program"), &seat.program)?;
+        if program == seat.program {
+            return Ok(false);
+        }
+        self.change(|| {
+            self.run("UPDATE seats SET program = ?, choices = '{}', session_id = NULL, sessions = '{}' WHERE name = ?", [&program, &seat.name])?;
+            self.log(&actor.name, "seat.program", &json!({ "seat": seat.name, "program": PROGRAMS.iter().find(|(id, _)| *id == program).map(|(_, name)| name) }))?;
+            Ok(true)
+        })
     }
     /// Notes that a turn began or ended. A turn that never ended was cut off, also by a restart of the board.
     pub fn note_turn(&self, session: &str, going: bool) -> Res<()> {
@@ -1960,6 +2195,8 @@ impl Board {
     pub fn add_output(&self, seat: &str, piece: &Piece) -> Res<()> {
         // An agent may print the key it was given. It must not stay in the database.
         let text = re!(r"\b(github_pat_|gh[a-z]_)\w{16,}").replace_all(piece.text, "${1}[hidden]");
+        let text = re!(r"\b(sk-(?:ant|proj)-)[\w-]{16,}").replace_all(&text, "${1}[hidden]");
+        let text = re!(r"\beyJ[\w-]{16,}\.eyJ[\w-]{16,}\.[\w-]+").replace_all(&text, "[hidden]");
         let rev = self.count("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", [seat])?;
         self.run(
             "INSERT INTO output (seat, rev, at, kind, key, title, status, text) VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ''), coalesce(?7, ''), ?8)
@@ -2099,6 +2336,10 @@ impl Board {
     /// The encrypted key of a member. Only the part of the board that fills the VMs may call this.
     pub fn sealed_key(&self, name: &str, kind: &str) -> Res<Option<String>> {
         let seat = self.seat(name)?;
+        // Another program than Vibe has no use for the Mistral key, so its VM does not get it.
+        if kind == "mistral" && seat.program != "vibe" {
+            return Ok(None);
+        }
         for (scope, target) in [("seat", seat.name), ("role", seat.role_id.to_string()), ("everyone", String::new())] {
             if let Some(used) = self.get::<KeyUse>("SELECT * FROM key_uses WHERE scope = ? AND target = ? AND kind = ?", [scope, &target, kind])? {
                 return Ok(match used.key_id {
@@ -2115,7 +2356,7 @@ impl Board {
         Ok(if self.sealed_key(name, "github")?.is_some_and(|key| !key.is_empty()) {
             "You have a GitHub key. git and gh use it by themselves. Other tools find it in GITHUB_TOKEN and GH_TOKEN. Never print it. It is a token for https, not an SSH key, so do not look for one in ~/.ssh and do not test with ssh. Check it with: gh auth status, or git ls-remote and the https link. What it may do depends on the key. To look something up, use GitHub's REST or GraphQL API through gh, not git: they allow far more requests. gh pr list and gh issue view use them for you. REST gets one thing: gh api repos/OWNER/NAME/commits/main --jq .sha for the newest commit, or gh api repos/OWNER/NAME/contents/PATH for one file. GraphQL gets many things in one request, such as pull requests with their reviews and checks: gh api graphql -f query='{ repository(owner: \"OWNER\", name: \"NAME\") { pullRequests(first: 20, states: OPEN) { nodes { number title reviewDecision } } } }'. Agents with keys of one account share the limit of 5000 an hour for each API, and searches have a much lower one, so do not ask in a loop. Use git to clone, fetch and push, and to read many files. When GitHub answers 429, git waits and tries again by itself, so let it run."
         } else {
-            "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, on your page under Agents. Do not run gh auth login, and do not use SSH links."
+            "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, in your settings in Chat. Do not run gh auth login, and do not use SSH links."
         }
         .into())
     }
@@ -2324,7 +2565,7 @@ impl Board {
     fn standing_still(&self, name: &str) -> Res<Vec<String>> {
         let open = self.can_start(&self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL", [])?)?;
         let still = keep(self.seats()?, |s| {
-            Ok(s.role == "dev" && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none() && self.bosses(&s.name)?.iter().any(|n| n == name) && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none())
+            Ok(s.role == "dev" && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none() && self.bosses(&s.name)?.iter().any(|n| n == name) && used_for(s).is_empty() && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none())
         })?;
         Ok(still.into_iter().map(|s| s.name).skip(open.len()).collect())
     }
@@ -2336,6 +2577,13 @@ impl Board {
         }
         let say = |why: String| Ok(Some(Idle { waits: false, why }));
         let open: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id", [])?;
+        let kept = used_for(&seat);
+        if !kept.is_empty() && seat.role == "dev" && self.ready(name)?.is_none() {
+            let later: Vec<TaskRow> = open.iter().filter(|t| kept.contains(&t.work) && ["open", "blocked"].contains(&t.status.as_str())).cloned().collect();
+            let kept = kept.join(" and ");
+            let why = if later.is_empty() { format!("You keep it for {kept}, and no such task is there now.") } else { format!("You keep it for {kept}, and {} cannot start yet.", refs(&later[..later.len().min(3)])) };
+            return Ok(Some(Idle { waits: !later.is_empty(), why }));
+        }
         // The page shows the title in place of the number.
         let some = |which: &[TaskRow]| format!("{}{}", refs(&which[..which.len().min(3)]), if which.len() > 3 { format!(" and {} more", which.len() - 3) } else { String::new() });
         let who = |t: &TaskRow| -> Res<String> {
@@ -2466,7 +2714,7 @@ impl Board {
             }
             let name = &name;
             let mine = |role: &str| -> Res<Vec<Seat>> { keep(seats.clone(), |s| Ok(s.role == role && self.bosses(&s.name)?.contains(name))) };
-            let team: Vec<String> = mine("dev")?.into_iter().map(|s| s.name).collect();
+            let team: Vec<String> = mine("dev")?.into_iter().filter(|s| used_for(s).is_empty()).map(|s| s.name).collect();
             let lined = ready.iter().filter(|t| t.assignee.as_ref().is_none_or(|n| team.contains(n))).count();
             if team.is_empty() || lined >= team.len() || self.flooded()? {
                 continue;
@@ -2899,7 +3147,10 @@ impl Board {
             "your_memory": self.memory_of(name)?,
             "github": self.github_note(name)?,
             "your_history": self.file_rows()?.into_iter().map(|f| f.path).filter(|path| within(path, &history_folder(name))).collect::<Vec<_>>(),
-            "team": self.seats()?.iter().map(|s| format!("{} ({}, {}{} duty)", s.name, s.role_name, s.reports_to.as_ref().map_or(String::new(), |boss| format!("reports to {boss}, ")), s.duty)).collect::<Vec<_>>(),
+            "team": self.seats()?.iter().map(|s| {
+                let (boss, kept) = (s.reports_to.as_ref().map_or(String::new(), |boss| format!("reports to {boss}, ")), used_for(s));
+                format!("{} ({}, {boss}{} duty{})", s.name, s.role_name, s.duty, if kept.is_empty() { String::new() } else { format!(", only for {}", kept.join(" and ")) })
+            }).collect::<Vec<_>>(),
             "current_task": match &task { Some(task) => self.show_task(task.id, true)?, None => Value::Null },
         });
         let fields = answer.as_object_mut().expect("an object");
@@ -3011,7 +3262,7 @@ impl Board {
             if name == actor.name {
                 refuse!("You cannot message yourself.");
             }
-            let whose = if !actor.is("leader") && name != "leader" && self.role_of(name)? == "dev" { self.whose(&body, name)? } else { String::new() };
+            let whose = if !actor.is("leader") && name != "leader" && self.role_of(name)? != "coordinator" { self.whose(&body, name)? } else { String::new() };
             self.store(actor, &dm(&actor.name, name), &(body.clone() + &whose), vec![name.into()], extra)
         })
     }
@@ -3510,6 +3761,33 @@ impl Board {
             None => self.least_to_check(can),
         }
     }
+    /// The coordinator gives a review to another reviewer, unless somebody is at it already.
+    fn move_review(&self, actor: &Actor, task: &TaskRow, to: &str) -> Res<()> {
+        let name = task_ref(task.id);
+        self.may_give(actor, to)?;
+        let before = task.reviewer.as_deref().filter(|before| !before.is_empty());
+        if before == Some(to) {
+            refuse!("{to} reviews {name} already.");
+        }
+        if task.owner.as_deref() == Some(to) || !self.pr_for(task.owner.as_deref())?.iter().any(|n| n == to) {
+            refuse!("{to} cannot review {name}. Give it to another reviewer.");
+        }
+        if let Some(before) = before
+            && !actor.is("leader")
+            && self.reviewing(before)?.as_ref() == Some(&name)
+            && self.now() - self.last_output(before)? < AT_IT_MS
+        {
+            refuse!("{before} reviews {name} right now. Leave it there. The board gives {to} the next one.");
+        }
+        self.set(task.id, "submitted", change! { reviewer: to })?;
+        let how = self.how_to_review(&TaskRow { reviewer: Some(to.into()), ..task.clone() })?;
+        let words = format!("{to}, you review {name} by {}.{} {}{how}", task.owner.as_deref().unwrap_or("null"), where_(task.branch.as_deref(), task.commit_id.as_deref()), task.evidence.as_deref().unwrap_or("null"));
+        self.tell(actor, task.id, &words, vec![Some(to.into())], vec![])?;
+        if let Some(before) = before {
+            self.tell(&BOARD, task.id, &format!("{to} reviews {name}, so leave it to them."), vec![Some(before.into())], vec![before.into()])?;
+        }
+        Ok(())
+    }
     /// Only reviewers review. One with nothing to check takes a task from one who has several. When all of them have too much, the coordinator hears who could become a reviewer too.
     pub fn share_reviews(&self) -> Res<()> {
         let reviewers = self.reviewers()?;
@@ -3618,7 +3896,7 @@ impl Board {
             return Ok(None);
         }
         let mut found: Option<(i64, String)> = None;
-        for s in keep(free, |s| Ok(self.role_by(s.role_id)?.builtin))? {
+        for s in keep(free, |s| Ok(self.role_by(s.role_id)?.builtin && used_for(s).is_empty()))? {
             let since = self.count("SELECT max(seq) seq FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ?", [&s.name])?;
             if found.as_ref().is_none_or(|(last, _)| since > *last) {
                 found = Some((since, s.name));
@@ -3790,6 +4068,31 @@ impl Board {
         self.log("board", "seat.placed", &json!({ "seat": name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
         self.tell_change(&LEADER, &[name.to_string()], &[])
     }
+    /// The leader took a developer off duty in the middle of a task. Others wait for it, so it goes to somebody who works.
+    pub fn pass_on_work(&self) -> Res<()> {
+        let devs: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.role == "dev").collect();
+        // With nobody on duty the leader stopped the work, and everybody goes on with their own later.
+        if !devs.iter().any(|s| s.duty == "on" && s.vm.is_some() && s.alert.is_none()) {
+            return Ok(());
+        }
+        for Seat { name, .. } in devs.iter().filter(|s| s.duty == "off") {
+            let since: Option<i64> = self.value("SELECT max(at) at FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ?", [name])?;
+            if since.is_none_or(|since| self.now() - since < AWAY_MS) {
+                continue;
+            }
+            for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", [name])? {
+                self.change(|| {
+                    let id = task_ref(task.id);
+                    self.set(task.id, "open", change! { owner: NOBODY, assignee: NOBODY })?;
+                    self.log("board", "task.passed_on", &json!({ "id": id, "from": name }))?;
+                    let begun = if task.status == "claimed" { format!(" What {name} pushed is on the branch {}: look there first, and go on from it if it is any good.", self.work_branch(&task)?.as_deref().unwrap_or("null")) } else { String::new() };
+                    let hear = [name.clone()].into_iter().chain(self.leaders_of(&task, None)?).collect();
+                    self.tell(&BOARD, task.id, &format!("{name} is off duty, so {id} is free for somebody else.{begun}"), all_of(hear), vec![])
+                })?;
+            }
+        }
+        Ok(())
+    }
     /// Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before.
     pub fn offer_tasks(&self) -> Res<()> {
         let mut free = keep(self.seats()?, |s| Ok(s.role == "dev" && s.duty == "on" && s.thread_id.is_some() && s.alert.is_none() && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none()))?;
@@ -3799,7 +4102,7 @@ impl Board {
             let mut helps: Option<(i64, String)> = None;
             for s in free.iter().filter(|s| s.vm.is_some()) {
                 let own = self.count("SELECT count(*) n FROM tasks WHERE status = 'submitted' AND owner = ?", [&s.name])?;
-                if self.role_by(s.role_id)?.builtin && helps.as_ref().is_none_or(|(least, _)| own < *least) {
+                if self.role_by(s.role_id)?.builtin && used_for(s).is_empty() && helps.as_ref().is_none_or(|(least, _)| own < *least) {
                     helps = Some((own, s.name.clone()));
                 }
             }
@@ -3809,13 +4112,22 @@ impl Board {
                 free.retain(|s| s.name != name);
             }
         }
+        // What others wait for goes first.
+        let mut first = Vec::new();
         for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", [self.now() - UNCLAIMED_MS])? {
-            if !self.obstacles(&task)?.is_empty() {
-                continue;
+            if self.obstacles(&task)?.is_empty() {
+                first.push((self.holds_up(task.id)?, task));
             }
+        }
+        first.sort_by_key(|(holds, _)| std::cmp::Reverse(*holds));
+        for (_, task) in first {
             let maker = Some(task.created_by.as_str()).filter(|maker| self.names("coordinator").is_ok_and(|all| all.iter().any(|n| n == maker)));
-            let can = keep(free.iter().map(|s| s.name.clone()).collect(), |name| self.in_reach(maker, name))?;
+            let can: Vec<String> = keep(free.clone(), |s| Ok(self.in_reach(maker, &s.name)? && self.unfit(s, &task)?.is_none()))?.into_iter().map(|s| s.name).collect();
             if can.is_empty() {
+                // It waits for whoever is kept for it.
+                if !self.kept_for(&task.work)?.is_empty() {
+                    continue;
+                }
                 if let Some(idle) = self.idle_reviewer(maker)? {
                     self.change(|| {
                         self.becomes(&idle, "dev")?;
@@ -3882,7 +4194,8 @@ impl Board {
             Some(branch) => Some(branch.clone()),
             None => self.work_branch(&task)?,
         };
-        Ok(joined_with(shown, json!({
+        let marked = if task.work.is_empty() { json!({}) } else { json!({ "marked_for": task.work, "marked_why": task.work_why }) };
+        let shown = joined_with(shown, json!({
             "checks": task.checks,
             "steps": steps.iter().map(|s| json!({ "id": format!("S-{}", s.id), "title": s.title, "by": s.created_by, "done": s.done_at.is_some() })).collect::<Vec<_>>(),
             "attached": self.attached(id)?,
@@ -3899,6 +4212,8 @@ impl Board {
             "closed": Some(&task.closed_as).filter(|as_| !as_.is_empty()).map(|as_| json!({ "as": as_, "by": task.closed_by, "why": task.closed_why })),
             "assignee": task.assignee,
             "owner": task.owner,
+        }));
+        Ok(joined_with(joined_with(shown, marked), json!({
             "needs": needs,
             "paths": words_of(&task.paths),
             "depends_on": numbers(&task.depends_on).into_iter().map(task_ref).collect::<Vec<_>>(),
@@ -4049,6 +4364,9 @@ impl Board {
                 }
             }
             self.set(id, "open", more)?;
+            if input.has("work") && !is_goal {
+                self.set(id, "open", self.work_of(actor, input.at("work"), input.at("work_why"))?)?;
+            }
             if input.has("shared") {
                 self.set(id, "open", self.shared_branch(goal, input)?)?;
             }
@@ -4200,6 +4518,11 @@ impl Board {
             self.tell(actor, task.id, &words, all_of(bosses.clone()), bosses)?;
             return self.show_task(goal.id, false);
         };
+        // The leader sees on the page who is not signed in or not started, and has reasons for it.
+        let speaks_of = |s: &Seat| s.thread_id.is_none() && more.iter().any(|q| crate::js::pattern(&format!(r"(?i)\b{}\b", s.name)).is_match(&format!("{} {}", q.scene.as_deref().unwrap_or(""), q.question)));
+        if needs == "account" && self.seats()?.iter().any(speaks_of) {
+            refuse!("The leader sees on the page which members are not signed in or not started yet, and decides when. Do not ask. Plan with those who work.");
+        }
         if optional(input.at("looked"), "looked")?.is_none() {
             refuse!("First read {name} again: the brief, and what the leader answered already. Does it follow from that? Then build it so, and ask nothing. If not, ask again with --looked \"what they say about it, and why that is not enough\".");
         }
@@ -4698,6 +5021,17 @@ impl Board {
                     goal = self.goal_for(input.at("goal"))?;
                     next.extend(change! { goal_id: goal });
                 }
+                if input.has("work") && !(actor.is("leader") && *input.at("work") == task.work) {
+                    let marked = self.work_of(actor, input.at("work"), input.at("work_why"))?;
+                    let work = sql_words(&marked[0].1);
+                    next.extend(marked);
+                    // Whoever it was meant for may not be the one now.
+                    if let Some(assignee) = task.assignee.as_ref().filter(|_| task.status == "open")
+                        && self.unfit(&self.seat(assignee)?, &TaskRow { work, ..task.clone() })?.is_some()
+                    {
+                        next.extend(change! { assignee: NOBODY });
+                    }
+                }
                 if input.has("shared") {
                     next.extend(self.shared_branch(goal, input)?);
                 }
@@ -4737,6 +5071,9 @@ impl Board {
                 moved = moved || ["target_repo", "target_branch"].contains(field);
                 let what = match *field {
                     "title" => "The title",
+                    "work" => "What it is marked for",
+                    "work_why" => "Why",
+                    "assignee" => "Assigned to",
                     "scale" => "Its size",
                     "summary" => "In short",
                     "body" => "The details",
@@ -5083,18 +5420,35 @@ impl Board {
     /// Under a message between agents: whose the open tasks in it are, when they are not the reader's. A message gives nobody a task.
     fn whose(&self, words: &str, reader: &str) -> Res<String> {
         let mut others = Vec::new();
-        for id in unique(re!(r"\bT-(\d{1,12})\b").captures_iter(words).map(|found| found[1].parse::<i64>().expect("at most 12 digits"))) {
+        let ids = unique(re!(r"\bT-(\d{1,12})\b").captures_iter(words).map(|found| found[1].parse::<i64>().expect("at most 12 digits")));
+        for &id in &ids {
             let task: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status IN ('open', 'claimed', 'blocked')", [id])?;
             if let Some(task) = task.filter(|task| task.who().as_deref() != Some(reader)) {
                 others.push(format!("{} is assigned to {}", task_ref(id), task.who().as_deref().unwrap_or("nobody")));
             }
         }
-        Ok(if others.is_empty() { String::new() } else { format!("\n\n(Board: {}. Work only on what the board assigns to you.)", others.join(", ")) })
+        // Two reviewers would else check the same.
+        let assigned = others.len();
+        if self.role_of(reader)? == "pr" {
+            for id in ids {
+                let task: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status = 'submitted' AND reviewer IS NOT NULL AND reviewer <> ?", params![id, reader])?;
+                others.extend(task.and_then(|task| task.reviewer).map(|reviewer| format!("{reviewer} reviews {}", task_ref(id))));
+            }
+        }
+        let gives = if others.len() > assigned { "gives" } else { "assigns to" };
+        Ok(if others.is_empty() { String::new() } else { format!("\n\n(Board: {}. Work only on what the board {gives} you.)", others.join(", ")) })
     }
 
     fn give_to(&self, actor: &Actor, id: i64, who: &str) -> Res<()> {
         let seat = self.may_give(actor, who)?;
-        let title = self.task(id)?.title;
+        let task = self.task(id)?;
+        // The leader may give anything to anybody.
+        if !actor.is("leader")
+            && let Some(unfit) = self.unfit(&seat, &task)?
+        {
+            refuse!("{unfit}");
+        }
+        let title = task.title;
         if seat.role == "pr" {
             for found in re!(r"\bT-(\d+)").captures_iter(&title) {
                 let other: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE id = ?", [found[1].parse::<i64>().unwrap_or(0)])?;
@@ -5287,6 +5641,10 @@ impl Board {
                 fields
             };
             match action {
+                "assign" if status == "submitted" && input.truthy("to") && *input.at("to") != "nobody" => {
+                    self.must_lead_task(actor, &task)?;
+                    self.move_review(actor, &task, &member(input, "to"))?;
+                }
                 "assign" => {
                     self.must_lead_task(actor, &task)?;
                     let to = member(input, "to");
@@ -5326,6 +5684,11 @@ impl Board {
                     }
                     if self.seat(&actor.name)?.duty == "off" {
                         refuse!("You are off duty, so you cannot claim work.");
+                    }
+                    if task.assignee.is_none()
+                        && let Some(unfit) = self.unfit(&self.seat(&actor.name)?, &task)?
+                    {
+                        refuse!("{unfit}");
                     }
                     if let Some(held) = self.current(&actor.name)? {
                         refuse!("Finish or release {} first: one task at a time.", task_ref(held.id));
@@ -5993,7 +6356,7 @@ impl Board {
     pub fn last_output(&self, name: &str) -> Res<i64> {
         self.count("SELECT at FROM output WHERE seat = ? ORDER BY rev DESC LIMIT 1", [name])
     }
-    /// Tells the coordinator about claimed work with no saved progress for a long time.
+    /// Claimed work with no saved progress for a long time: an agent at work is told to save, and only for a silent one the coordinator and the leader hear of it.
     pub fn raise_quiet_tasks(&self) -> Res<()> {
         for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'claimed' AND quiet_alert = 0 AND max(claimed_at, coalesce(saved_at, 0)) < ?", [self.now() - QUIET_MS])? {
             let owner = task.owner.as_deref().unwrap_or("null");
@@ -6005,8 +6368,12 @@ impl Board {
             }
             self.change(|| {
                 self.run("UPDATE tasks SET quiet_alert = 1 WHERE id = ?", [task.id])?;
+                if working {
+                    let id = task_ref(task.id);
+                    return self.tell(&BOARD, task.id, &format!("You work on {id} for {waited} minutes without a save. Push what you have and save it now: save {id} --done \"...\" --next \"...\". Then hand in as soon as it works."), vec![task.owner.clone()], vec![]);
+                }
                 let hear = ["leader".to_string()].into_iter().chain(self.leaders_of(&task, None)?).collect();
-                self.store(&BOARD, "#alerts", &format!("{} ({owner}) has no saved progress for {waited} minutes.", task_ref(task.id)), hear, Extra::default())
+                self.store(&BOARD, "#alerts", &format!("{} ({owner}) has no saved progress for {waited} minutes.", task_ref(task.id)), hear, Extra::default()).map(drop)
             })?;
         }
         Ok(())

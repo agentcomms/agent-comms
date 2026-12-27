@@ -1,52 +1,65 @@
 //! Installs the programs of the agents, and knows whether somebody is signed in to them: src/sign-in.ts.
 
+use crate::agents;
+use crate::cli::uuid;
 use crate::error::{Error, Res};
 use crate::js::{cut, len};
+use crate::program::{ProgramId, SignIn, Way};
+use crate::programs;
 use crate::refuse;
-use crate::secret::random;
+use crate::server::{self, Terminal};
 use crate::timer::later;
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::Write;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::Duration;
 
 /// Whether the program of an agent is there and somebody is signed in: "out" waits for the leader.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AccessState {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AccessState {
     Checking,
     Installing,
     Failed,
     Out,
     Ready,
 }
-/// One of the program's own ways to sign in.
-#[derive(Clone, Debug)]
-pub struct Way {
-    pub id: String,
-    pub command: String,
+impl AccessState {
+    fn words(self) -> &'static str {
+        match self {
+            AccessState::Checking => "checking",
+            AccessState::Installing => "installing",
+            AccessState::Failed => "failed",
+            AccessState::Out => "out",
+            AccessState::Ready => "ready",
+        }
+    }
 }
-/// For a program where the user signs in inside the VM, and not with a key of the board: `signIn` in src/program.ts.
-#[derive(Clone)]
-pub struct SignIn {
-    pub status: String,
-    pub signed_in: fn(&str) -> Res<bool>,
-    pub out: String,
-    pub ways: Vec<Way>,
+/// What there is to know of a program. One that nobody knows needs nothing.
+fn access(program: &str) -> (Option<&'static str>, Option<&'static SignIn>) {
+    ProgramId::of(program).map_or((None, None), |id| {
+        let program = programs::program(id);
+        (program.install, program.sign_in.as_ref())
+    })
 }
-/// What this needs to know of a program.
-#[derive(Clone, Default)]
-pub struct Access {
-    pub install: Option<String>,
-    pub sign_in: Option<SignIn>,
+/// What the page has to know of the ways to sign in: all but their commands.
+pub struct Ways;
+impl server::Programs for Ways {
+    fn ways(&self, program: &str) -> Vec<Value> {
+        let shown = |way: &Way| {
+            let mut shown = json!({ "id": way.id, "name": way.name, "about": way.about });
+            if way.code {
+                shown["code"] = true.into();
+            }
+            shown
+        };
+        access(program).1.map(|sign_in| sign_in.ways.iter().map(shown).collect()).unwrap_or_default()
+    }
 }
-/// Gives that for the id of a program.
-pub type Programs = dyn Fn(&str) -> Access + Send + Sync;
 
 struct Known {
     program: String,
@@ -81,17 +94,7 @@ impl Open {
         let _ = self.child.lock().kill();
     }
 }
-/// An open terminal, for the page. What it shows goes straight there, and is never kept, logged or looked at.
-pub struct Terminal {
-    pub id: String,
-    pub stdout: ChildStdout,
-    pub stderr: ChildStderr,
-    /// Gives the number that it ended with, once it has.
-    pub over: Receiver<Option<i32>>,
-}
-
 struct Inner {
-    programs: Box<Programs>,
     run: Box<Run>,
     open_terminal: Box<OpenTerminal>,
     ready: Box<Ready>,
@@ -106,7 +109,7 @@ pub struct SignIns(Arc<Inner>);
 
 impl Inner {
     fn of(&self, vm: &str, program: &str) -> AccessState {
-        let Access { install, sign_in } = (self.programs)(program);
+        let (install, sign_in) = access(program);
         if install.is_none() && sign_in.is_none() {
             return AccessState::Ready;
         }
@@ -134,7 +137,7 @@ impl Inner {
         }
     }
     fn look(&self, vm: &str, program: &str) {
-        let Access { install, sign_in } = (self.programs)(program);
+        let (install, sign_in) = access(program);
         if install.is_none() && sign_in.is_none() {
             self.known.lock().remove(vm);
             return;
@@ -159,12 +162,12 @@ impl Inner {
             known.state
         };
         let ask = || -> Res<()> {
-            if let (Some(install), AccessState::Checking | AccessState::Installing | AccessState::Failed) = (&install, state) {
+            if let (Some(install), AccessState::Checking | AccessState::Installing | AccessState::Failed) = (install, state) {
                 self.set(vm, &known, AccessState::Installing, "");
                 (self.run)(vm, install, 900)?;
             }
-            let inside = match &sign_in {
-                Some(sign_in) => (sign_in.signed_in)(&(self.run)(vm, &sign_in.status, 60)?)? && !known.lock().refused,
+            let inside = match sign_in {
+                Some(sign_in) => (sign_in.signed_in)(&(self.run)(vm, sign_in.status, 60)?).map_err(Error::Other)? && !known.lock().refused,
                 None => true,
             };
             self.set(vm, &known, if inside { AccessState::Ready } else { AccessState::Out }, "");
@@ -199,85 +202,96 @@ impl Inner {
     }
 }
 impl SignIns {
-    pub fn new(programs: Box<Programs>, run: Box<Run>, open_terminal: Box<OpenTerminal>, ready: Box<Ready>, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Self {
-        SignIns(Arc::new(Inner { programs, run, open_terminal, ready, now, known: Mutex::default(), terminals: Mutex::default(), listeners: Mutex::default() }))
+    pub fn new(run: Box<Run>, open_terminal: Box<OpenTerminal>, ready: Box<Ready>, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        SignIns(Arc::new(Inner { run, open_terminal, ready, now, known: Mutex::default(), terminals: Mutex::default(), listeners: Mutex::default() }))
     }
-    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
-        self.0.listeners.lock().push(Arc::new(listener));
+    pub fn close_all(&self) {
+        self.0.terminals.lock().values().for_each(Open::kill);
     }
-
-    pub fn of(&self, vm: &str, program: &str) -> AccessState {
-        self.0.of(vm, program)
-    }
-    pub fn note(&self, vm: &str) -> String {
-        let known = self.0.known.lock().get(vm).cloned();
-        known.map_or(String::new(), |known| known.lock().note.clone())
-    }
-    /// Called often while a VM is connected. It does something only when it is time to, and then it waits for that.
-    pub fn look(&self, vm: &str, program: &str) {
-        self.0.look(vm, program);
-    }
-    /// Looks again at once, such as after somebody signed in, or when the leader presses Try again.
-    pub fn again(&self, vm: &str) {
-        self.0.again(vm);
+}
+impl agents::Access for SignIns {
+    fn of(&self, vm: &str, program: ProgramId) -> &'static str {
+        self.0.of(vm, program.id()).words()
     }
     /// The program itself said that nobody is signed in.
-    pub fn lost(&self, vm: &str) {
+    fn lost(&self, vm: &str) {
         let known = self.0.known.lock().get(vm).cloned();
         if let Some(known) = known {
             known.lock().refused = true;
             self.0.set(vm, &known, AccessState::Out, "");
         }
     }
+}
+/// Passes on what a terminal shows, until it ends or nobody listens any more.
+fn show(mut from: impl Read + Send + 'static, to: Sender<Vec<u8>>) {
+    thread::spawn(move || {
+        let mut part = [0; 4096];
+        while let Ok(n @ 1..) = from.read(&mut part) {
+            if to.send(part[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+}
+impl server::SignIns for SignIns {
+    fn of(&self, vm: &str, program: &str) -> String {
+        self.0.of(vm, program).words().into()
+    }
+    fn note(&self, vm: &str) -> String {
+        let known = self.0.known.lock().get(vm).cloned();
+        known.map_or(String::new(), |known| known.lock().note.clone())
+    }
+    /// Called often while a VM is connected. It does something only when it is time to, and then it waits for that.
+    fn look(&self, vm: &str, program: &str) -> Res<()> {
+        self.0.look(vm, program);
+        Ok(())
+    }
+    /// Looks again at once, such as after somebody signed in, or when the leader presses Try again.
+    fn again(&self, vm: &str) {
+        self.0.again(vm);
+    }
 
     /// Takes the login out of the VM, with the program's own command.
-    pub fn sign_out(&self, vm: &str, program: &str) -> Res<()> {
-        let Some(sign_in) = (self.0.programs)(program).sign_in.filter(|_| self.of(vm, program) == AccessState::Ready) else { refuse!("Nobody is signed in here.") };
-        (self.0.run)(vm, &sign_in.out, 60)?;
-        self.again(vm);
-        self.look(vm, program);
+    fn sign_out(&self, vm: &str, program: &str) -> Res<()> {
+        let Some(sign_in) = access(program).1.filter(|_| self.0.of(vm, program) == AccessState::Ready) else { refuse!("Nobody is signed in here.") };
+        (self.0.run)(vm, sign_in.out, 60)?;
+        self.0.again(vm);
+        self.0.look(vm, program);
         Ok(())
     }
 
     /// Runs the program's own sign-in in a terminal. `way` is one of those that the program has, so nobody can run anything else here.
-    pub fn open(&self, vm: &str, program: &str, way: &str) -> Res<Terminal> {
-        let ways = (self.0.programs)(program).sign_in.map(|sign_in| sign_in.ways).unwrap_or_default();
-        let Some(chosen) = ways.into_iter().find(|one| one.id == way) else { refuse!("This program has no such way to sign in.") };
-        if matches!(self.of(vm, program), AccessState::Checking | AccessState::Installing | AccessState::Failed) {
+    fn open(&self, vm: &str, program: &str, way: &str) -> Res<Terminal> {
+        let Some(chosen) = access(program).1.and_then(|sign_in| sign_in.ways.iter().find(|one| one.id == way)) else { refuse!("This program has no such way to sign in.") };
+        if matches!(self.0.of(vm, program), AccessState::Checking | AccessState::Installing | AccessState::Failed) {
             refuse!("The program is not installed yet. Try again in a minute.");
         }
         let others: Vec<String> = self.0.terminals.lock().iter().filter(|(_, one)| one.vm == vm).map(|(id, _)| id.clone()).collect();
         for id in others {
-            self.close(&id);
+            self.0.close(&id);
         }
         let id = uuid()?;
-        let mut child = (self.0.open_terminal)(vm, &chosen.command)?;
+        let mut child = (self.0.open_terminal)(vm, chosen.command)?;
         let (keys, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
-            let _ = child.kill();
-            return Err(Error::Other("The terminal has no screen.".into()));
-        };
         let child = Arc::new(Mutex::new(child));
         self.0.terminals.lock().insert(id.clone(), Open { vm: vm.into(), child: child.clone(), keys: Arc::new(Mutex::new(keys)) });
-        let (say, over) = channel();
+        let (say, output) = channel();
+        // The page sees the end of it when the last of these is gone.
+        stdout.into_iter().for_each(|from| show(from, say.clone()));
+        stderr.into_iter().for_each(|from| show(from, say.clone()));
         let (inner, vm, program, mine) = (self.0.clone(), vm.to_string(), program.to_string(), id.clone());
         thread::spawn(move || {
-            let code = loop {
-                match child.lock().try_wait() {
-                    Ok(None) => {}
-                    Ok(Some(status)) => break status.code(),
-                    Err(_) => break None,
-                }
+            while matches!(child.lock().try_wait(), Ok(None)) {
                 thread::sleep(Duration::from_millis(50));
-            };
+            }
             inner.terminals.lock().remove(&mine);
-            let _ = say.send(code);
+            drop(say);
             inner.again(&vm);
             inner.look(&vm, &program);
         });
-        Ok(Terminal { id, stdout, stderr, over })
+        Ok(Terminal { id, output })
     }
-    pub fn type_keys(&self, id: &str, keys: &str) -> Res<()> {
+    fn type_keys(&self, id: &str, keys: &str) -> Res<()> {
         let Some(to) = self.0.terminals.lock().get(id).map(|one| one.keys.clone()) else { refuse!("This terminal is closed.") };
         if len(keys) > 10_000 {
             refuse!("That is too much at once.");
@@ -287,18 +301,10 @@ impl SignIns {
         }
         Ok(())
     }
-    pub fn close(&self, id: &str) {
+    fn close(&self, id: &str) {
         self.0.close(id);
     }
-    pub fn close_all(&self) {
-        self.0.terminals.lock().values().for_each(Open::kill);
+    fn on_change(&self, listener: Box<dyn Fn() + Send + Sync>) {
+        self.0.listeners.lock().push(listener.into());
     }
-}
-/// `randomUUID()`
-pub fn uuid() -> Res<String> {
-    let mut bytes = random::<16>()?;
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok([&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-"))
 }

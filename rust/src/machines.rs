@@ -1,6 +1,6 @@
 //! Makes, changes and deletes VMs, one at a time: src/machines.ts.
 
-use crate::board::{Board, LEADER};
+use crate::board::LEADER;
 use crate::error::{Error, Res};
 use crate::exec;
 use crate::hyperv::HyperV;
@@ -14,7 +14,7 @@ use crate::waker::Shared;
 use crate::{re, refuse};
 use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -150,19 +150,6 @@ fn forget(address: &str) -> Res<()> {
     }
     Ok(())
 }
-/// New sizes of VMs that wait until the agent in them has ended its turn. The board keeps them, also over a restart: `vmLater` in src/board.ts.
-fn vm_later(board: &Board) -> Res<Map<String, Value>> {
-    let kept = board.setting("vm-later")?;
-    Ok(if kept.is_empty() { Map::new() } else { serde_json::from_str(&kept)? })
-}
-fn keep_vm_later(board: &Board, vm: &str, wanted: Option<Value>) -> Res<()> {
-    let mut all = vm_later(board)?;
-    all.shift_remove(vm);
-    all.extend(wanted.map(|wanted| (vm.to_string(), wanted)));
-    board.db.execute("INSERT INTO settings VALUES ('vm-later', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [json!(all).to_string()])?;
-    Ok(())
-}
-
 type Listener = Arc<dyn Fn() + Send + Sync>;
 /// Whether this agent is in the middle of a turn.
 pub type AtWork = dyn Fn(&str) -> bool + Send + Sync;
@@ -439,7 +426,7 @@ impl Inner {
         if action == "change" {
             // Programs are installed from inside, while the VM runs.
             if !hardware {
-                keep_vm_later(&board, &vm.name, None)?;
+                board.keep_vm_later(&vm.name, None)?;
                 board.set_design(&LEADER, &vm.name, &next)?;
                 return done(Value::Null);
             }
@@ -447,7 +434,7 @@ impl Inner {
             let mut later = json!(next);
             later["action"] = json!(action);
             later["name"] = json!(vm.name);
-            keep_vm_later(&board, &vm.name, Some(later))?;
+            board.keep_vm_later(&vm.name, Some(&later))?;
             drop(board);
             if *input.at("now") != true && vm.seat.as_ref().is_some_and(|seat| (self.at_work)(seat)) {
                 return done(json!({ "vm": vm.name, "later": true }));
@@ -456,7 +443,7 @@ impl Inner {
             return Ok(self.queue(&action, Some(vm.name.clone()), None, input, true, move |this, _| {
                 let changed = this.host.change(&vm.name, &sizes);
                 let board = this.board.lock();
-                keep_vm_later(&board, &vm.name, None)?;
+                board.keep_vm_later(&vm.name, None)?;
                 changed?;
                 board.set_design(&LEADER, &vm.name, &next)?;
                 Ok(json!({ "vm": vm.name }))
@@ -484,35 +471,6 @@ impl Inner {
 impl Machines {
     pub fn new(board: Arc<Shared>, host: Arc<dyn VmHost>, three_d: Option<Arc<dyn ThreeD>>, at_work: Box<AtWork>) -> Self {
         Machines(Arc::new(Inner { board, host, three_d, at_work, jobs: Mutex::default(), turns: Turns::default(), front: Mutex::default(), listeners: Mutex::default() }))
-    }
-    /// Gives VMs their new size when the agent in them no longer works. Called often, and it waits for nothing.
-    pub fn due(&self) {
-        let look = || -> Res<()> {
-            let (waiting, vms) = {
-                let board = self.0.board.lock();
-                (vm_later(&board)?, board.vms()?)
-            };
-            for (name, mut input) in waiting {
-                let Some(vm) = vms.iter().find(|one| one.name == name) else {
-                    keep_vm_later(&self.0.board.lock(), &name, None)?;
-                    continue;
-                };
-                if self.0.some(|job| job.name.as_ref() == Some(&name) && job.runs()) || vm.seat.as_ref().is_some_and(|seat| (self.0.at_work)(seat)) {
-                    continue;
-                }
-                input["now"] = json!(true);
-                // The page shows why it failed.
-                if let Ok(begun) = self.0.begin(&input) {
-                    self.0.tell();
-                    let inner = self.0.clone();
-                    thread::spawn(move || inner.finish(begun));
-                }
-            }
-            Ok(())
-        };
-        if let Err(error) = look() {
-            eprintln!("The new sizes of VMs could not be read: {error}");
-        }
     }
 }
 impl server::Machines for Machines {
@@ -545,6 +503,35 @@ impl server::Machines for Machines {
         match jobs.all.iter().find(|job| job.id as f64 == id && !job.runs()).and_then(|job| jobs.asked.get(&job.id)) {
             Some(input) => Ok(input.clone()),
             None => refuse!("That is gone. Make a new VM."),
+        }
+    }
+    /// Gives VMs their new size when the agent in them no longer works. Called often, and it waits for nothing.
+    fn due(&self) {
+        let look = || -> Res<()> {
+            let (waiting, vms) = {
+                let board = self.0.board.lock();
+                (board.vm_later()?, board.vms()?)
+            };
+            for (name, mut input) in waiting {
+                let Some(vm) = vms.iter().find(|one| one.name == name) else {
+                    self.0.board.lock().keep_vm_later(&name, None)?;
+                    continue;
+                };
+                if self.0.some(|job| job.name.as_ref() == Some(&name) && job.runs()) || vm.seat.as_ref().is_some_and(|seat| (self.0.at_work)(seat)) {
+                    continue;
+                }
+                input["now"] = json!(true);
+                // The page shows why it failed.
+                if let Ok(begun) = self.0.begin(&input) {
+                    self.0.tell();
+                    let inner = self.0.clone();
+                    thread::spawn(move || inner.finish(begun));
+                }
+            }
+            Ok(())
+        };
+        if let Err(error) = look() {
+            eprintln!("The new sizes of VMs could not be read: {error}");
         }
     }
     fn on_change(&self, listener: Box<dyn Fn() + Send + Sync>) {

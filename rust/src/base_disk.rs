@@ -1,6 +1,7 @@
 //! Makes the disk that every VM starts from: downloads Ubuntu, checks it, and writes it as a disk that Hyper-V can read: src/base-disk.ts.
 
 use crate::error::{Error, Res};
+use crate::picture::hex;
 use flate2::read::DeflateDecoder;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -142,7 +143,7 @@ fn sha256(file: &Path) -> Res<String> {
     let (mut from, mut hash, mut part) = (File::open(file)?, Sha256::new(), vec![0; 1 << 20]);
     loop {
         match from.read(&mut part)? {
-            0 => return Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()),
+            0 => return Ok(hex(&hash.finalize())),
             n => hash.update(&part[..n]),
         }
     }

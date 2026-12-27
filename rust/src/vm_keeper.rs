@@ -149,7 +149,7 @@ impl Inner {
             board.set_vm(&LEADER, &json!({ "seat": seat, "vm": vm }))?
         };
         match &self.options.agents {
-            Some(agents) if moved.has("code") => agents.start(seat, &brief(&self.options.cli, seat, &moved.words("code"), Some(&vm))),
+            Some(agents) if moved.has("code") => agents.start(seat, &brief(&self.options.cli, seat, &moved.words("code"), Some(&vm)), false),
             _ => Ok(()),
         }
     }

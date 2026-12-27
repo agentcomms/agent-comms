@@ -106,10 +106,7 @@ fn the_board_makes_and_deletes_vms_through_any_host() {
     let host = |sizes: bool| Arc::new(Fake { did: did.clone(), sizes });
     let shared: Arc<Shared> = Arc::new(ReentrantMutex::new(Board::new(open_database(":memory:").unwrap())));
     let first = || shared.lock().vms().unwrap()[0].clone();
-    let later = || {
-        let kept = shared.lock().setting("vm-later").unwrap();
-        if kept.is_empty() { json!({}) } else { serde_json::from_str::<Value>(&kept).unwrap() }
-    };
+    let later = || shared.lock().vm_later().unwrap();
 
     let vms = Machines::new(shared.clone(), host(false), None, Box::new(|_| false));
     eq!(v(vms.act(&json!({ "action": "add", "name": "one", "memory": 2 }))), json!({ "vm": "one" }));

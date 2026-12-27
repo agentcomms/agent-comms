@@ -2,6 +2,7 @@
 
 use crate::error::{Error, Res};
 use crate::js::{Fields, cut, len, slice, trim, truthy};
+use crate::picture::hex;
 use crate::{exec, http, re};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -63,7 +64,7 @@ impl Drop for Running {
 fn install(wanted: &Wire, home: &Path) -> Res<Option<Value>> {
     let folder = home.join(".agent-comms").join("mcp");
     let mark = folder.join(&wanted.name);
-    let now: String = Sha256::digest(&wanted.install).iter().map(|byte| format!("{byte:02x}")).collect();
+    let now = hex(&Sha256::digest(&wanted.install));
     if fs::read_to_string(&mark).is_ok_and(|before| before == now) {
         return Ok(None);
     }

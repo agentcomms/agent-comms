@@ -1,10 +1,10 @@
 //! Makes the VMs with Hyper-V on this PC, through the helper that vm/install-helper.ps1 installs: src/hyperv.ts.
 
+use crate::cli::uuid;
 use crate::error::{Error, Res};
 use crate::home::home;
 use crate::js::{Fields, len, slice, trim, unique};
 use crate::machines::{Card, Made, Order, Sizes, ViewerOrder, VmHost};
-use crate::sign_in::uuid;
 use crate::viewer::Driver;
 use crate::{exec, re, refuse};
 use parking_lot::Mutex;

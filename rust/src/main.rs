@@ -119,7 +119,7 @@ fn start() -> Res<()> {
             })),
             results: Some(Box::new({
                 let results = results.clone();
-                move |id, repo, branch| results.open(id, repo, branch, &|| opened("github"))
+                move |id, repo, branch, product| results.open(id, repo, branch, &|| opened("github"), product)
             })),
             leave: Some(Arc::new(End { board: board.clone(), results, leaving: AtomicBool::new(false) })),
             ..ServerOptions::default()
@@ -137,7 +137,7 @@ fn start() -> Res<()> {
         Err(NoPort::Other(words)) => return Err(agent_comms::error::Error::Other(words)),
     };
     write_private(&server_file(), &json!({ "port": server.port, "leaderKey": leader_key }).to_string())?;
-    let _timers = (updates.start(), start_watcher(board.clone(), unseal), usage.start(board, unseal));
+    let _timers = (updates.start(), start_watcher(board.clone(), unseal), usage.start(board, unseal, None));
     show_page(server.port, &leader_key);
     println!("agent-comms is running on http://127.0.0.1:{}", server.port);
     println!("Your link: agent-comms open");

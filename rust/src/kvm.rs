@@ -4,6 +4,7 @@ use crate::base_disk::download;
 use crate::error::{Error, Res};
 use crate::js::{cut, slice, trim};
 use crate::machines::{Card, Made, Order, Sizes, ViewerOrder, VmHost};
+use crate::picture::hex;
 use crate::secret::random;
 use crate::vm_design::KEEP_FREE;
 use crate::{exec, re, refuse};
@@ -47,7 +48,7 @@ fn there(args: &[&str]) -> bool {
 struct Folder(PathBuf);
 impl Folder {
     fn new(parent: &Path, name: &str) -> Res<Self> {
-        let end: String = random::<8>()?.iter().map(|byte| format!("{byte:02x}")).collect();
+        let end = hex(&random::<8>()?);
         let folder = parent.join(format!("{name}{end}"));
         #[allow(unused_mut)]
         let mut make = fs::DirBuilder::new();

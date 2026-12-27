@@ -2,7 +2,7 @@
 
 One program without Node, for the same database and the same page. It is not complete, so the TypeScript in `../src` is still what runs, and it is the specification: when both differ, this one is wrong.
 
-It matches `../src` at commit `3576c29`. To see what is new since: `git diff 3576c29 -- src test`. Change the commit here after porting that.
+It matches `../src` at commit `09b9b18`. To see what is new since: `git diff 09b9b18 -- src test`. Change the commit here after porting that.
 
 ## Rules
 
@@ -18,6 +18,7 @@ It matches `../src` at commit `3576c29`. To see what is new since: `git diff 357
 | --- | --- | --- |
 | `board.ts` | `board.rs` | yes |
 | `brief.ts`, `roles.ts` | `brief.rs`, `roles.rs` | yes |
+| `changes.ts` | `changes.rs` | yes |
 | `cli.ts` | `cli.rs`, `help.txt` | yes |
 | `db.ts` | `db.rs` | yes |
 | `error.ts`, `files.ts`, `home.ts`, `paths.ts`, `sync.ts` | the same names | yes |
@@ -30,8 +31,9 @@ It matches `../src` at commit `3576c29`. To see what is new since: `git diff 357
 | `vm-keeper.ts` | `vm_keeper.rs` | yes, but nothing starts it yet |
 | `waker.ts` | `waker.rs` | yes, but nothing starts it yet |
 | `fetch`, `execFile`, `setTimeout` of Node | `http.rs`, `exec.rs`, `timer.rs` | |
-| `agents.ts`, `acp.ts`, `claude.ts` | | no |
+| `agents.ts`, `acp.ts`, `claude.ts`, `codex.ts`, `program.ts`, `programs.ts`, `hold.ts`, `sign-in.ts` | | no: `server.rs`, `usage.rs` and `waker.rs` have traits for what they need of them |
 | `vms.ts`, `machines.ts`, `hyperv.ts`, `kvm.ts`, `base-disk.ts`, `viewer.ts` | | no |
+| `look.ts` | `look.rs` | only the counting of looks |
 | `look.ts`, `mcp-check.ts` | | no: they run in a VM, and `look.ts` uses Playwright, which needs Node |
 
 The tests are in `tests/`, one file for each file in `../test`. Those of the page (`commands`, `faces`, `layout`, `markdown`) test `../web`, which stays as it is.
@@ -42,6 +44,9 @@ The tests are in `tests/`, one file for each file in `../test`. Those of the pag
 - Without `AGENT_COMMS_HOME`, the folder `data` beside the program holds the database.
 - A body that is no JSON gets another text than the one V8 writes.
 - Two calls with values of a wrong kind: `reports_to: []` means nobody instead of being refused, and an MCP text of `-1` is read instead of ending in an internal error.
+- The tags of the parts of the state are SHA-256 instead of SHA-1. The page only sends them back.
+- `programs.*.ways` is empty in the state until `programs.ts` is ported, so nobody can sign in to a program yet.
+- The terminal of a sign-in notices within some seconds that its page is gone, instead of at once.
 - Ctrl+C ends it at once, without the wait of `main.ts` for the agents, because it runs none.
 
 ## Work on it

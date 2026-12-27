@@ -83,6 +83,7 @@ pub struct Runs {
     pub restart: Option<Hook>,
     pub doing: Option<fn(&str) -> &'static str>,
     pub end_sleep: Option<Hook>,
+    pub reachable: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 impl Runs {
     pub fn sent(&self) -> Vec<String> {
@@ -112,6 +113,9 @@ impl Runner for Runs {
     }
     fn doing(&self, seat: &str) -> String {
         self.doing.map_or("", |doing| doing(seat)).into()
+    }
+    fn reachable(&self, _: &str) -> bool {
+        self.reachable.as_ref().is_none_or(|reachable| reachable())
     }
     fn end_sleep(&self, vm: &str) -> Res<()> {
         self.end_sleep.iter().for_each(|hook| hook(vm));
@@ -316,10 +320,19 @@ pub fn source(name: &str) -> String {
 pub fn module(name: &str) -> String {
     format!("file:///{}", source(name).trim_start_matches('/'))
 }
+/// The real program of Node. The one on the path can be a small one that starts it, and to stop that one leaves Node running.
+pub fn node_program() -> &'static str {
+    static FOUND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let mut command = agent_comms::exec::command("node");
+        command.args(["-p", "process.execPath"]);
+        String::from_utf8(agent_comms::exec::run(command, None, std::time::Duration::from_secs(20)).unwrap()).unwrap().trim().into()
+    })
+}
 /// Runs a script in Node, and gives what it prints.
 #[track_caller]
 pub fn node(script: &str) -> String {
-    let mut command = agent_comms::exec::command("node");
+    let mut command = agent_comms::exec::command(node_program());
     command.args(["--input-type=module", "-e", script]);
     match agent_comms::exec::run(command, None, std::time::Duration::from_secs(60)) {
         Ok(out) => String::from_utf8(out).unwrap(),

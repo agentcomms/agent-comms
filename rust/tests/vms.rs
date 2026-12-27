@@ -2,7 +2,8 @@
 mod common;
 use agent_comms::exec;
 use agent_comms::mcp_check::check;
-use agent_comms::vms::{Input, agent_command, link_options, login, mcp_result, place_commands, read_linux_program, talk, why_not};
+use agent_comms::program::ProgramId;
+use agent_comms::vms::{Input, agent_command, link_options, login, mcp_result, place_commands, read_linux_program, run_tool, talk, way, why_not};
 use common::*;
 use serde_json::json;
 use std::fs;
@@ -12,7 +13,7 @@ use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 fn run(script: &str) -> Child {
-    exec::command("node").args(["-e", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    exec::command(node_program()).args(["-e", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
 }
 struct Breaks(bool);
 impl Read for Breaks {
@@ -60,9 +61,29 @@ fn ssh_checks_who_it_talks_to_and_opens_only_the_ways_back_that_are_meant() {
     assert_eq!(link_options(5000, Some(6000)).join(" "), "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:47600:127.0.0.1:5000 -R 127.0.0.1:47601:127.0.0.1:6000");
 }
 #[test]
-fn an_agent_starts_in_the_folder_of_its_project_and_in_no_other() {
-    matches(&agent_command("vibe", "racer", "exec vibe-acp"), "mkdir -p ~/src/racer && cd ~/src && .* AGENT_COMMS_THREAD=vibe AGENT_COMMS_PROGRAM=vibe && exec vibe-acp$");
-    matches(&agent_command("vibe", "a; rm -rf /", "exec vibe-acp"), "mkdir -p ~/src/ && cd ~/src && ");
+fn the_board_connects_to_the_holder_of_an_agent_with_its_keys_and_programs() {
+    let command = agent_command(ProgramId::Codex);
+    matches(&command, r"export GH_TOKEN GITHUB_TOKEN; fi; cd ~/src && export PATH=.* AGENT_COMMS_THREAD=codex AGENT_COMMS_PROGRAM=codex && exec /opt/agent-comms/agent-comms attach ~/\.agent-comms/hold/agent$");
+}
+#[test]
+fn a_connection_to_an_agent_says_why_it_ended_and_can_be_closed() {
+    let mut open = way(run("process.stdin.once('data', (d) => { process.stdout.write(d); console.error('first\\nConnection reset'); process.exitCode = 255; process.stdin.destroy(); })")).unwrap();
+    open.write.write_all(b"hello").unwrap();
+    let mut said = String::new();
+    open.read.read_to_string(&mut said).unwrap();
+    assert_eq!((said.as_str(), (open.why)()), ("hello", "Connection reset".to_string()));
+    let mut open = way(run("setInterval(() => {}, 1000)")).unwrap();
+    (open.close)();
+    assert_eq!(open.read.read(&mut [0; 8]).unwrap(), 0);
+    assert_eq!((open.why)(), "");
+}
+#[test]
+fn only_what_is_no_command_of_the_board_is_a_tool() {
+    let args = |words: &str| words.split(' ').map(String::from).collect::<Vec<_>>();
+    for board in ["attach T-3 everyone/a.md", "attach T-3", "hold", "read T-3", "start"] {
+        assert_eq!(run_tool(&args(board)), None, "{board}");
+    }
+    assert_eq!(run_tool(&[]), None);
 }
 #[test]
 fn why_a_program_is_missing_starts_with_its_first_error() {
@@ -149,7 +170,7 @@ mod inside {
 
 fn local(home: &Folder, script: &str) -> serde_json::Value {
     let _ = fs::create_dir(home.join("src"));
-    check(&serde_json::from_value(json!({ "name": "x", "install": "", "command": "node", "args": ["-e", script], "env": [{ "name": "MY_KEY", "value": "abc" }] })).unwrap(), home)
+    check(&serde_json::from_value(json!({ "name": "x", "install": "", "command": node_program(), "args": ["-e", script], "env": [{ "name": "MY_KEY", "value": "abc" }] })).unwrap(), home)
 }
 #[test]
 fn a_server_in_the_vm_says_which_tools_it_has() {

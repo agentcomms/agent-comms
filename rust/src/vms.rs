@@ -2,13 +2,17 @@
 //!
 //! One thing is different: the `board` command in a VM is this program itself, built for Linux by rust/build-linux.sh.
 
-use crate::board::{Board, Vm};
+use crate::away::Place;
+use crate::board::Vm;
 use crate::error::{Error, Res};
+use crate::hold::{Way, attach, hold};
 use crate::home::{home, user_home};
 use crate::js::{cut, len, number_words, slice, trim, truthy};
 use crate::mcp::{commands, wire};
+use crate::picture::hex;
+use crate::program::ProgramId;
 use crate::secret::unseal;
-use crate::sign_in::SignIns;
+use crate::server::SignIns;
 use crate::timer::{Timer, every};
 use crate::vm_design::program;
 use crate::vm_keeper::GETTING_READY;
@@ -20,7 +24,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -179,9 +183,6 @@ fn quiet(vm: &Vm, command: &str, input: impl Into<Input>, seconds: u64) -> Res<S
     in_vm(&vm.name, &vm.address, command, input.into(), seconds, &mut |_| {})
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 fn digest(value: &str) -> String {
     hex(&Sha256::digest(value))[..16].into()
 }
@@ -194,7 +195,7 @@ pub fn linux_program() -> PathBuf {
     }
 }
 /// Reads the program for the VMs, and says in plain words what is wrong with it.
-pub fn read_linux_program(file: &std::path::Path) -> Res<Vec<u8>> {
+pub fn read_linux_program(file: &Path) -> Res<Vec<u8>> {
     let Ok(program) = std::fs::read(file) else {
         return Err(Error::Other(format!("The program for the VMs is missing. Build it with rust/build-linux.sh and put it here: {}", file.display())));
     };
@@ -397,19 +398,11 @@ fn board_answers(vm: &Vm) -> Res<bool> {
     Ok(quiet(vm, "curl -s -m 5 -X POST -d '{}' http://127.0.0.1:47600/agent/me || true", "", 30)?.contains("not joined"))
 }
 
-/// The program that an agent runs on. A board from before there was a choice only knows Vibe.
-fn program_of(board: &Board, member: &str) -> Res<String> {
-    Ok(json!(board.seat(member)?)["program"].as_str().unwrap_or("vibe").into())
-}
 fn deliver(board: &Shared, vm: &Vm, sent: &str) -> Res<String> {
     let (member, github, mistral, files) = {
         let board = board.lock();
         match board.member_in(&vm.name)? {
-            Some(member) => {
-                // Another program than Vibe has no use for the Mistral key, so its VM does not get it.
-                let mistral = if program_of(&board, &member)? == "vibe" { board.sealed_key(&member, "mistral")? } else { None };
-                (Some(member.clone()), board.sealed_key(&member, "github")?, mistral, board.guide(&member)?)
-            }
+            Some(member) => (Some(member.clone()), board.sealed_key(&member, "github")?, board.sealed_key(&member, "mistral")?, board.guide(&member)?),
             None => (None, None, None, Map::new()),
         }
     };
@@ -430,21 +423,50 @@ pub struct VmOptions {
     /// Called after the keys in a VM changed.
     pub keys_changed: Option<Box<dyn Fn(&str) + Send + Sync>>,
     /// Installs the program of the member in a VM, and looks whether somebody is signed in to it.
-    pub sign_ins: Option<Arc<SignIns>>,
+    pub sign_ins: Option<Arc<dyn SignIns>>,
 }
 
 const PATHS: &str = r#"PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH""#;
-/// The shell command that starts the program of an agent in its VM. Tools other than git and gh look for the GitHub key in these variables.
-pub fn agent_command(id: &str, folder: &str, command: &str) -> String {
-    let folder = if re!(r"^[a-z0-9-]*$").is_match(folder) { folder } else { "" };
+/// The shell command that connects to the holder of the agent in a VM, which starts and keeps its program (hold.rs). Tools other than git and gh look for the GitHub key in these variables.
+pub fn agent_command(program: ProgramId) -> String {
+    let id = program.id();
     format!(
-        r#"key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; mkdir -p ~/src/{folder} && cd ~/src && export {PATHS} AGENT_COMMS_THREAD={id} AGENT_COMMS_PROGRAM={id} && {command}"#
+        r#"key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; cd ~/src && export {PATHS} AGENT_COMMS_THREAD={id} AGENT_COMMS_PROGRAM={id} && exec /opt/agent-comms/agent-comms attach ~/.agent-comms/hold/agent"#
     )
 }
-/// Starts the program of an agent in its VM. The board talks to it over this process's input and output.
-/// `command` is what `programs[id].command(start)` gives, and `folder` is the one of that start.
-pub fn open_agent(vm: &Vm, id: &str, folder: &str, command: &str) -> Res<Child> {
-    ssh(&vm.address, &["-T".into()], Some(&agent_command(id, folder, command)), Stdio::piped(), Stdio::piped(), Stdio::piped())
+/// Connects to the agent in a VM. The board talks to it over this process's input and output.
+pub fn open_agent(vm: &Vm, program: ProgramId) -> Res<Way> {
+    way(ssh(&vm.address, &["-T".into()], Some(&agent_command(program)), Stdio::piped(), Stdio::piped(), Stdio::piped())?)
+}
+/// The part of `open_agent` that works with any program.
+pub fn way(mut child: Child) -> Res<Way> {
+    let (Some(write), Some(read), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err(Error::Other("The connection has no input and output.".into())) };
+    let child = Arc::new(Mutex::new(child));
+    let said = Arc::new((Mutex::new(None::<String>), Condvar::new()));
+    let (ends, tells) = (child.clone(), said.clone());
+    thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = stderr.read_to_end(&mut all);
+        *tells.0.lock() = Some(trim(trim(&String::from_utf8_lossy(&all)).split('\n').next_back().unwrap_or("")).into());
+        tells.1.notify_all();
+        // Without this, Linux keeps a process that has ended.
+        while matches!(ends.lock().try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+    Ok(Way {
+        read: Box::new(read),
+        write: Box::new(write),
+        close: Box::new(move || drop(child.lock().kill())),
+        // It is asked when the output has ended, and then this comes a moment later.
+        why: Box::new(move || {
+            let mut words = said.0.lock();
+            if words.is_none() {
+                said.1.wait_for(&mut words, Duration::from_secs(2));
+            }
+            words.clone().unwrap_or_default()
+        }),
+    })
 }
 /// The page draws this many columns and lines: see web/screen.js.
 const COLS: u32 = 90;
@@ -567,12 +589,12 @@ impl Inner {
             install_chosen()?;
             let program = {
                 let board = self.board.lock();
-                board.member_in(name)?.map(|member| program_of(&board, &member)).transpose()?
+                board.member_in(name)?.map(|member| board.seat(&member)).transpose()?.map(|seat| seat.program)
             };
             // Beside this: installing takes a minute, and the connection has to be watched meanwhile.
             if let (Some(program), Some(sign_ins)) = (program, &self.options.sign_ins) {
                 let (sign_ins, name) = (sign_ins.clone(), vm.name.clone());
-                thread::spawn(move || sign_ins.look(&name, &program));
+                thread::spawn(move || drop(sign_ins.look(&name, &program)));
             }
             if !trying.load(Ordering::SeqCst) {
                 let next = self.board.lock().start_mcp(name);
@@ -665,7 +687,8 @@ pub fn run_tool(args: &[String]) -> Option<i32> {
         Ok(serde_json::from_str(&all)?)
     };
     let done = match args.first()?.as_str() {
-        // In a VM.
+        // In a VM. The board has a command `attach` too, for a file and a task: attach T-3 PATH.
+        what @ ("attach" | "hold") if args.len() == 2 && Path::new(&args[1]).is_absolute() => if what == "hold" { hold(Place::new(&args[1])) } else { attach(Place::new(&args[1])) },
         "vm-keys" => read().and_then(|keys| apply_keys(&serde_json::from_value(keys)?, &user_home())),
         "mcp-check" => read().and_then(|wanted| {
             println!("{}", mcp_check::check(&serde_json::from_value(wanted)?, &user_home()));
