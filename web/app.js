@@ -643,8 +643,8 @@ function rich(text, link = links) {
   });
 }
 function links(text) {
-  // "T-3 is assigned to dev: its name" would say the name twice, now that the name stands there.
-  for (const [ref] of text.matchAll(NAMES)) if (taskOf(ref)) text = text.replace(`: ${taskOf(ref).title}`, "");
+  // "T-3 is assigned to dev: its name" and "T-3 "its name" is done" would say the name twice, now that the name stands there.
+  for (const [ref] of text.matchAll(NAMES)) if (taskOf(ref)) text = text.replace(`: ${taskOf(ref).title}`, "").replace(`${ref} "${taskOf(ref).title}"`, ref);
   return text.split(/(?<![\w.-]|(?<![TM]-\d+)\/)([TM]-\d+)(?![\w-]|\/(?![TM]-\d)|\.\w)|(https:\/\/[^\s<>"]+[^\s<>".,;:!?)])/).filter((part) => part !== undefined).map((part, i, all) => {
     // Older messages hold links that were cut off. Those lead nowhere.
     if (/^https:/.test(part)) return (all[i + 1] ?? "").startsWith("...") ? part : web(part, part);
@@ -1696,14 +1696,15 @@ function keysPage() {
 }
 const VM_STEPS = ["Make the VM", "Start Ubuntu", "Install programs", "Connect to the board"];
 /** The name the leader gave a VM, or its first one. */
-const vmTitle = (name) => state.vms.find((vm) => vm.name === name)?.label || name;
+/** A place in the VM of others goes by the name of that VM. */
+const vmTitle = (name) => { const vm = state.vms.find((one) => one.name === name); return vm?.inside ? vmTitle(vm.inside) : vm?.label || name; };
 const vmTitles = () => Object.fromEntries(state.vms.map((vm) => [vm.name, vmTitle(vm.name)]));
-/** VMs that a member can move into, and members that need one. */
 /** VMs that another agent can join, with an account of its own there. */
 const sharedVms = () => (state.vm_helper ? state.vms.filter((vm) => vm.seat && !vm.inside && vm.state === "ready" && !vm.problem) : []);
 const joins = () => Object.fromEntries(sharedVms().map((vm) => [`with:${vm.name}`, `With ${vm.seat}, in ${vmTitle(vm.name)}`]));
 /** Making a place takes minutes. The page of the agent shows how far it is, and why it failed. */
 const settleIn = (seat, place) => { call("vm", place === "+" ? { action: "add", name: "", seat } : { action: "share", name: place.slice(5), seat }).catch((error) => say(error.message)).finally(update); };
+/** VMs that a member can move into, and members that need one. */
 const freeVms = () => state.vms.filter((vm) => !vm.seat && !vm.problem && jobOn(vm)?.action !== "delete");
 const movesSoon = (seat) => state.vm_jobs.some((job) => job.seat === seat.name && !job.error);
 const homeless = () => state.seats.filter((seat) => !seat.vm && !movesSoon(seat));
@@ -1815,6 +1816,19 @@ const vmSteps = (now, detail, since, stuck = false) => [
     i < now ? el("span", { className: "tick", textContent: "\u2713" }) : i === now && !stuck ? el("span", { className: "spinner" }) : el("span", { className: "tick", textContent: i === now ? "!" : "" }),
     el("span", {}, step, i === now && detail ? el("span", { className: "muted", textContent: ` ${detail}` }) : null)))),
   stuck ? null : el("p", { className: "muted" }, el("span", { "data-since": String(since), textContent: clock(since) }), " so far. It usually takes one to three minutes.")];
+/** Somebody who shares a VM with the agent it was made for. */
+function guestRow(place) {
+  const seat = state.seats.find((s) => s.name === place.seat);
+  const name = seat?.name ?? "Nobody";
+  const leaves = jobOn(place)?.action === "delete";
+  const words = leaves ? "Removing" : place.problem ? "Problem" : place.state !== "ready" ? "Setting up" : seat ? condition(seat).word : "";
+  return el("div", { className: "row spread nowrap" },
+    el("div", { className: "row nowrap" }, leaves || (place.state !== "ready" && !place.problem) ? el("span", { className: "spinner" }) : seat ? dot(seat) : null, seat ? el("button", { className: "link", textContent: name, onclick: agentSet(name) }) : el("span", { textContent: name }), el("span", { className: "muted", textContent: words, title: place.problem ?? place.note })),
+    state.vm_helper && !leaves ? el("button", { className: "plain small", textContent: "Remove", title: `Take ${name} out of this VM`, onclick: act(async () => {
+      if (!(await sure(`Remove ${name} from ${vmTitle(place.inside)}, with its files there? What it has not pushed to GitHub or shared on the board is lost.${seat ? " It stays on the team, and you can give it another VM." : ""}`))) return;
+      call("vm", { action: "delete", name: place.name }).catch((error) => say(error.message)).finally(update);
+    }) }) : null);
+}
 function vmCard(vm) {
   const run = (action) => act(async () => { await call("vm", { action, name: vm.name }); await refresh(); });
   const job = jobOn(vm);
@@ -1827,11 +1841,12 @@ function vmCard(vm) {
   // Offered first: whoever is on the team already and has no place to run.
   const free = !seat && !vm.problem && !vm.fresh;
   const movers = free ? homeless() : [];
-  const here = state.vms.filter((other) => other.name === vm.name || other.inside === vm.name).map((other) => other.seat).filter(Boolean);
+  const guests = state.vms.filter((other) => other.inside === vm.name);
+  const here = [vm, ...guests].map((other) => other.seat).filter(Boolean);
   return el("section", { className: `panel vm ${vm.problem ? "bad-edge" : ""}` },
     el("div", { className: "row spread nowrap" }, el("h2", { textContent: vmTitle(vm.name), title: vm.label ? `${vm.name} in Hyper-V` : "" }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
     ...(vm.fresh ? vmSteps(installing ? 2 : 1, installing ? vm.note.slice(11) : "", vm.since, !!vm.problem) : []),
-    el("p", { className: "muted", textContent: vm.inside ? `In the VM ${vmTitle(vm.inside)}, with an account of its own` : sizeOf(vm) }),
+    el("p", { className: "muted", textContent: sizeOf(vm) }),
     vm.programs.length ? el("p", { className: "muted", textContent: `With ${vm.programs.map(programTitle).join(", ")}` }) : null,
     vm.programs_note && !vm.fresh ? el("p", { className: "row" }, missing ? null : el("span", { className: "spinner" }), vm.programs_note) : null,
     failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
@@ -1839,18 +1854,19 @@ function vmCard(vm) {
     vm.problem || (word === "Starting" && installing) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
     seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentSet(seat.name) }), el("span", { className: "muted", textContent: condition(seat).word }))
       : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
+    ...guests.map(guestRow),
     state.vm_helper && !job ? el("div", { className: "row" },
       movers.length ? el("button", { className: "main", textContent: "Add existing agent", onclick: () => addExisting(movers, vm) }) : null,
       free ? el("button", { className: movers.length ? "" : "main", textContent: "Add new agent", onclick: () => addMember(!state.seats.length, vm.name) }) : null,
-      vm.inside ? null : el("button", { textContent: "Settings", onclick: openDesign(vm.name) }),
+      el("button", { textContent: "Settings", onclick: openDesign(vm.name) }),
       missing && !vm.problem ? el("button", { textContent: "Install again", onclick: run("change") }) : null,
       failed ? el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: failed.id }); await refresh(); }) }) : null,
       vm.problem ? el("button", { textContent: "Try again", onclick: run("retry") }) : null,
       seat && !vm.fresh ? moveButton(seat, vm) : null,
-      vm.inside ? null : vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if ((await sure(`Shut down ${vmTitle(vm.name)}?${here.length ? ` ${here.join(" and ")} ${here.length === 1 ? "goes" : "go"} off duty.` : ""}`))) await run("stop")(); }) })
+      vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if ((await sure(`Shut down ${vmTitle(vm.name)}?${here.length ? ` ${here.join(" and ")} ${here.length === 1 ? "goes" : "go"} off duty.` : ""}`))) await run("stop")(); }) })
         : word === "Off" ? el("button", { textContent: "Start", onclick: run("start") }) : null,
       el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: act(async () => {
-        if (!(await sure(`Delete ${vm.inside ? `the account in ${vmTitle(vm.inside)} and its files` : `${vmTitle(vm.name)} and its disk`} for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team. Afterwards you can move it into another VM.` : ""}`))) return;
+        if (!(await sure(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team. Afterwards you can move it into another VM.` : ""}`))) return;
         call("vm", { action: "delete", name: vm.name }).catch((error) => say(error.message)).finally(update);
       }) })) : null);
 }
@@ -2004,11 +2020,11 @@ function vmRule() {
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => ["add", "share"].includes(job.action) && !state.vms.some((vm) => vm.name === job.name));
-  return [heading("VMs", "Each agent has a VM to itself, with full access inside it",
+  return [heading("VMs", "Agents work in these, with full access inside",
       state.vm_helper ? el("button", { className: "main", textContent: "New VM", disabled: making.some((job) => !job.error), onclick: openDesign("+") }) : null),
     el("div", { className: "body stack", "data-scroll": "vms" },
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
-      state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
+      state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.filter((vm) => !vm.inside).map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
       shared3d(),
       state.vm_helper && state.vm_rule ? vmRule() : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
