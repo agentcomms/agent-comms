@@ -11,9 +11,9 @@ use agent_comms::js::Fields;
 use agent_comms::leaks::check_branch;
 use agent_comms::machines::{Machines, VmHost, vm_host};
 use agent_comms::mcp::{self, Followed, McpUpdates};
+use agent_comms::refuse;
 use agent_comms::results::Results;
 use agent_comms::secret::unseal;
-use agent_comms::refuse;
 use agent_comms::server::{Leave, Machines as _, NoPort, ServerOptions, start_server};
 use agent_comms::sign_in::{SignIns, Ways};
 use agent_comms::timer::{every, later};
@@ -27,8 +27,8 @@ use parking_lot::ReentrantMutex;
 use serde_json::{Value, json};
 use std::fs;
 use std::process::exit;
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -36,11 +36,20 @@ use std::time::Duration;
 const ON_PURPOSE: i32 = 3;
 /// And at once after this one.
 const AGAIN: i32 = 4;
+/// Set by compare/compare.ts: with it, the board runs no agents and touches no VMs of this PC.
+fn alone() -> bool {
+    std::env::var_os("AGENT_COMMS_NO_VMS").is_some_and(|set| !set.is_empty())
+}
 
 /// With --open, for the double-click file: show the page in the browser.
 fn show_page(port: u16, key: &str) {
     if cfg!(windows) && std::env::args().any(|arg| arg == "--open") {
-        let _ = exec::command("rundll32").args(["url.dll,FileProtocolHandler", &format!("http://127.0.0.1:{port}/#{key}")]).spawn();
+        let _ = exec::command("rundll32")
+            .args([
+                "url.dll,FileProtocolHandler",
+                &format!("http://127.0.0.1:{port}/#{key}"),
+            ])
+            .spawn();
     }
 }
 
@@ -71,7 +80,18 @@ impl Members for Planned {
         let words = |value: &Value| value.as_str().map(String::from);
         Ok(plan.is_object().then(|| Plan {
             plan: words(&plan["plan"]),
-            windows: plan["windows"].as_array().into_iter().flatten().filter_map(|one| Some(Window { name: words(&one["name"])?, percent: one["percent"].clone(), resets_at: words(&one["resets_at"]) })).collect(),
+            windows: plan["windows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|one| {
+                    Some(Window {
+                        name: words(&one["name"])?,
+                        percent: one["percent"].clone(),
+                        resets_at: words(&one["resets_at"]),
+                    })
+                })
+                .collect(),
         }))
     }
 }
@@ -84,7 +104,14 @@ fn vm_of(board: &Shared, name: &str) -> Res<Vm> {
 /// Runs a command in a VM and gives what it says.
 fn ask_vm(board: &Shared, name: &str, command: &str, seconds: u64) -> Res<String> {
     let vm = vm_of(board, name)?;
-    vms::in_vm(&vm.name, &vm.address, command, "".into(), seconds, &mut |_| {})
+    vms::in_vm(
+        &vm.name,
+        &vm.address,
+        command,
+        "".into(),
+        seconds,
+        &mut |_| {},
+    )
 }
 
 struct End {
@@ -122,7 +149,13 @@ impl End {
         exit(code)
     }
     fn stop_if_quiet(&self) {
-        if self.leaving() && self.parts.agents.get().is_none_or(|agents| agents.working().is_empty()) {
+        if self.leaving()
+            && self
+                .parts
+                .agents
+                .get()
+                .is_none_or(|agents| agents.working().is_empty())
+        {
             self.stop(ON_PURPOSE);
         }
     }
@@ -148,12 +181,18 @@ impl Leave for End {
 
 fn start() -> Res<()> {
     fs::create_dir_all(home())?;
-    let known: Value = if server_file().exists() { serde_json::from_str(&fs::read_to_string(server_file())?)? } else { json!({}) };
+    let known: Value = if server_file().exists() {
+        serde_json::from_str(&fs::read_to_string(server_file())?)?
+    } else {
+        json!({})
+    };
     let leader_key = match known["leaderKey"].as_str() {
         Some(key) => key.to_string(),
         None => new_key()?,
     };
-    let board = Board::new(open_database(&home().join("board.sqlite").to_string_lossy())?);
+    let board = Board::new(open_database(
+        &home().join("board.sqlite").to_string_lossy(),
+    )?);
     board.tell_new_roles()?;
     board.clear_up_questions()?;
     board.forget_wakes()?;
@@ -165,8 +204,14 @@ fn start() -> Res<()> {
             let keys = board.lock().used_keys(kind).unwrap_or_default();
             // On Windows each takes a moment.
             thread::scope(|scope| {
-                let opening: Vec<_> = keys.iter().map(|(_, sealed)| scope.spawn(move || unseal(sealed).ok())).collect();
-                opening.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
+                let opening: Vec<_> = keys
+                    .iter()
+                    .map(|(_, sealed)| scope.spawn(move || unseal(sealed).ok()))
+                    .collect();
+                opening
+                    .into_iter()
+                    .filter_map(|one| one.join().ok().flatten())
+                    .collect()
             })
         }
     };
@@ -214,8 +259,16 @@ fn start() -> Res<()> {
                     let servers = board.lock().mcp_for(vm)?;
                     let mut wired = Vec::new();
                     for server in servers {
-                        let env = if server.sealed.is_empty() { json!({}) } else { serde_json::from_str(&unseal(&server.sealed)?)? };
-                        wired.push(mcp::wire(&server.name, &server.run, env.as_object().unwrap_or(&serde_json::Map::new())));
+                        let env = if server.sealed.is_empty() {
+                            json!({})
+                        } else {
+                            serde_json::from_str(&unseal(&server.sealed)?)?
+                        };
+                        wired.push(mcp::wire(
+                            &server.name,
+                            &server.run,
+                            env.as_object().unwrap_or(&serde_json::Map::new()),
+                        ));
                     }
                     Ok(Value::Array(wired))
                 }
@@ -240,25 +293,49 @@ fn start() -> Res<()> {
     let keeper = Arc::new(VmKeeper::new(
         board.clone(),
         KeeperOptions {
-            act: helper.installed().then(|| -> Box<agent_comms::vm_keeper::Act> {
-                let helper = helper.clone();
-                Box::new(move |action, name| {
-                    let done = helper.act(&if action == "add" { json!({ "action": action, "like": name }) } else { json!({ "action": action, "name": name }) })?;
-                    Ok(done["vm"].as_str().map(String::from))
-                })
-            }),
+            act: helper
+                .installed()
+                .then(|| -> Box<agent_comms::vm_keeper::Act> {
+                    let helper = helper.clone();
+                    Box::new(move |action, name| {
+                        let done = helper.act(&if action == "add" {
+                            json!({ "action": action, "like": name })
+                        } else {
+                            json!({ "action": action, "name": name })
+                        })?;
+                        Ok(done["vm"].as_str().map(String::from))
+                    })
+                }),
             agents: Some(agents.clone()),
             cli: cli.clone(),
         },
     ));
-    let results = Arc::new(Results::new(home().join("results"), Box::new(agent_comms::http::load)));
+    let results = Arc::new(Results::new(
+        home().join("results"),
+        Box::new(agent_comms::http::load),
+    ));
     let usage = Arc::new(UsageWatch::default());
     let servers = board.clone();
-    let updates = Arc::new(McpUpdates::new(move || servers.lock().mcp().unwrap_or_default().iter().map(Followed::of).collect(), |server| mcp::newer(&server.run, &server.install, &mcp::get)));
+    let updates = Arc::new(McpUpdates::new(
+        move || {
+            servers
+                .lock()
+                .mcp()
+                .unwrap_or_default()
+                .iter()
+                .map(Followed::of)
+                .collect()
+        },
+        |server| mcp::newer(&server.run, &server.install, &mcp::get),
+    ));
     let port = match std::env::var("AGENT_COMMS_PORT") {
-        Ok(port) => port.trim().parse().map_err(|_| Error::Other("AGENT_COMMS_PORT is no port.".into()))?,
+        Ok(port) => port
+            .trim()
+            .parse()
+            .map_err(|_| Error::Other("AGENT_COMMS_PORT is no port.".into()))?,
         Err(_) => DEFAULT_PORT,
     };
+    let with_vms = !alone();
     let end = Arc::new(End {
         board: board.clone(),
         results: results.clone(),
@@ -294,25 +371,35 @@ fn start() -> Res<()> {
             port,
             leader_key: leader_key.clone(),
             cli: cli.clone(),
-            machines: Some(helper.clone()),
-            agents: Some(agents.clone()),
-            keeper: Some(keeper.clone()),
-            sign_ins: Some(sign_ins.clone()),
-            programs: Some(Arc::new(Ways)),
-            viewer: Some(three_d.clone()),
+            machines: with_vms.then(|| helper.clone() as _),
+            agents: with_vms.then(|| agents.clone() as _),
+            keeper: with_vms.then(|| keeper.clone() as _),
+            sign_ins: with_vms.then(|| sign_ins.clone() as _),
+            programs: with_vms.then(|| Arc::new(Ways) as _),
+            viewer: with_vms.then(|| three_d.clone() as _),
             usage: Some(usage.clone()),
             updates: Some(updates.clone()),
             leaks: Some(Box::new({
                 let (opened, leader_key) = (opened.clone(), leader_key.clone());
                 move |repo, base, branch| {
                     let github = opened("github");
-                    let ours = [github.clone(), opened("mistral"), vec![leader_key.clone()]].concat();
-                    Ok(check_branch(repo, base, branch, &github, &ours, &agent_comms::http::load))
+                    let ours =
+                        [github.clone(), opened("mistral"), vec![leader_key.clone()]].concat();
+                    Ok(check_branch(
+                        repo,
+                        base,
+                        branch,
+                        &github,
+                        &ours,
+                        &agent_comms::http::load,
+                    ))
                 }
             })),
             results: Some(Box::new({
                 let results = results.clone();
-                move |id, repo, branch, product| results.open(id, repo, branch, &|| opened("github"), product)
+                move |id, repo, branch, product| {
+                    results.open(id, repo, branch, &|| opened("github"), product)
+                }
             })),
             leave: Some(end),
         },
@@ -328,40 +415,69 @@ fn start() -> Res<()> {
         }
         Err(NoPort::Other(words)) => return Err(Error::Other(words)),
     };
-    write_private(&server_file(), &json!({ "port": server.port, "leaderKey": leader_key }).to_string())?;
-    let server = Arc::new(server);
-    let browse_minutes = std::env::var("AGENT_COMMS_BROWSE_MINUTES").ok().and_then(|words| words.parse().ok()).unwrap_or(30.0);
-    let woken = Woken {
-        agents: agents.clone(),
-        end_sleep: Box::new({
-            let board = board.clone();
-            // It finds none when the sleep is still short, and that is fine.
-            move |vm| ask_vm(&board, vm, "pkill -x -u agent -O 60 sleep || true", 60).map(drop)
-        }),
-    };
-    let watching = vms::start_vms(
-        board.clone(),
-        VmOptions {
-            viewer_port: Some(three_d.start()?),
-            open_port: Box::new({
-                let server = server.clone();
-                move |vm| server.open_port(vm)
-            }),
-            keys_changed: Some(Box::new({
-                let agents = agents.clone();
-                move |vm| agents.keys_changed(vm)
-            })),
-            sign_ins: Some(sign_ins),
-        },
+    write_private(
+        &server_file(),
+        &json!({ "port": server.port, "leaderKey": leader_key }).to_string(),
     )?;
-    let _ = parts.vms.set(watching);
+    let server = Arc::new(server);
+    let _watching = with_vms
+        .then(|| -> Res<_> {
+            let browse_minutes = std::env::var("AGENT_COMMS_BROWSE_MINUTES")
+                .ok()
+                .and_then(|words| words.parse().ok())
+                .unwrap_or(30.0);
+            let woken = Woken {
+                agents: agents.clone(),
+                end_sleep: Box::new({
+                    let board = board.clone();
+                    // It finds none when the sleep is still short, and that is fine.
+                    move |vm| {
+                        ask_vm(&board, vm, "pkill -x -u agent -O 60 sleep || true", 60).map(drop)
+                    }
+                }),
+            };
+            let watching = vms::start_vms(
+                board.clone(),
+                VmOptions {
+                    viewer_port: Some(three_d.start()?),
+                    open_port: Box::new({
+                        let server = server.clone();
+                        move |vm| server.open_port(vm)
+                    }),
+                    keys_changed: Some(Box::new({
+                        let agents = agents.clone();
+                        move |vm| agents.keys_changed(vm)
+                    })),
+                    sign_ins: Some(sign_ins),
+                },
+            )?;
+            let _ = parts.vms.set(watching);
+            Ok((
+                start_waker(
+                    board.clone(),
+                    Arc::new(woken),
+                    WakerOptions {
+                        browse_minutes,
+                        cli,
+                    },
+                ),
+                keeper.start(),
+                every(
+                    Duration::from_secs(15),
+                    Duration::from_secs(15),
+                    move || helper.due(),
+                ),
+            ))
+        })
+        .transpose()?;
     let _timers = (
         updates.start(),
-        start_waker(board.clone(), Arc::new(woken), WakerOptions { browse_minutes, cli }),
-        keeper.start(),
-        every(Duration::from_secs(15), Duration::from_secs(15), move || helper.due()),
         start_watcher(board.clone(), unseal),
-        usage.start(board, unseal, Some(Arc::new(Planned(agents)))),
+        usage.start(
+            board.clone(),
+            unseal,
+            with_vms.then(|| Arc::new(Planned(agents)) as _),
+        ),
     );
     show_page(server.port, &leader_key);
     println!("agent-comms is running on http://127.0.0.1:{}", server.port);
@@ -380,7 +496,12 @@ fn main() {
         eprintln!("board: {error}");
         exit(1)
     });
-    if line.positionals.first().is_some_and(|command| command == "start") && !line.values.contains_key("help") {
+    if line
+        .positionals
+        .first()
+        .is_some_and(|command| command == "start")
+        && !line.values.contains_key("help")
+    {
         if let Err(error) = start() {
             eprintln!("{error}");
             exit(1);

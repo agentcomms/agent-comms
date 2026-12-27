@@ -32,7 +32,7 @@ await new Promise((done) => nowhere.once("listening", done));
 const proxy = `http://127.0.0.1:${(nowhere.address() as { port: number }).port}`;
 const off = { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "" };
 const start = (file: string, args: string[], home: string, port: string) => new Promise<any>((resolve, reject) => {
-  const child = spawn(file, args, { env: { ...process.env, ...off, AGENT_COMMS_HOME: home, AGENT_COMMS_PORT: port }, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(file, args, { env: { ...process.env, ...off, AGENT_COMMS_HOME: home, AGENT_COMMS_PORT: port, AGENT_COMMS_NO_VMS: "1" }, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
   child.stdout.on("data", (d) => String(d).includes("running") && resolve(child));
   child.once("exit", (code) => reject(new Error(`${file} ended: ${code}`)));
 });
