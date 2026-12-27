@@ -22,6 +22,7 @@ pub mod sync;
 pub mod timer;
 pub mod usage;
 pub mod vm_design;
+pub mod vm_keeper;
 pub mod vm_keys;
 pub mod waker;
 pub mod watcher;

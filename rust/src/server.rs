@@ -37,6 +37,8 @@ pub trait Agents: Send + Sync {
     fn must_have_key(&self, seat: &str) -> Res<()>;
     fn start(&self, seat: &str, words: &str) -> Res<()>;
     fn restart(&self, seat: &str) -> Res<()>;
+    /// Its VM answers again, so it goes on with its conversation.
+    fn resume(&self, seat: &str);
     fn drop_seat(&self, seat: &str);
     fn rename(&self, from: &str, to: &str, on_board: &dyn Fn() -> Res<()>) -> Res<()>;
     /// Its programs start again with the keys and tools of now.
@@ -288,7 +290,7 @@ impl Hub {
                 // Another role is no new agent: it goes on in the same conversation.
                 if let Some(known) = &known
                     && input.has("role")
-                    && self.board().role(&input.string("role"))?.id != known.role_id
+                    && self.board().role(&input.words("role"))?.id != known.role_id
                 {
                     let seat = self.board().place_seat(actor, &json!({ "name": known.name, "role": input["role"] }))?;
                     return json(json!({ "seat": seat.name, "brief": format!("{} is a {} from now on, and keeps its conversation and its VM. The board tells it.", seat.name, seat.role_name) }));

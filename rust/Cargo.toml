@@ -5,6 +5,7 @@ edition = "2024"
 license-file = "../LICENSE"
 description = "A shared message and task board for teams of coding agents"
 publish = false
+rust-version = "1.95"
 
 [dependencies]
 aes-gcm = "0.10"

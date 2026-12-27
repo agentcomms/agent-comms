@@ -241,6 +241,7 @@ impl Agents for Starts {
     fn restart(&self, _: &str) -> Res<()> {
         Ok(())
     }
+    fn resume(&self, _: &str) {}
     fn drop_seat(&self, _: &str) {}
     fn rename(&self, _: &str, _: &str, on_board: &dyn Fn() -> Res<()>) -> Res<()> {
         on_board()
@@ -413,4 +414,12 @@ fn work_with_a_key_in_it_is_not_handed_on() {
     assert_eq!(submit().status, 200);
     eq!(v(board.lock().show_task(1, false))["leaks"], "None found in its commits.");
     running.close();
+}
+
+/// The TypeScript is the specification: whoever changes its help text changes help.txt too.
+#[test]
+fn help_is_that_of_the_typescript() {
+    let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts")).unwrap().replace('\r', "");
+    let help = source.split_once("const HELP = `").unwrap().1.split_once("`;").unwrap().0.replace("\\`", "`").replace("\\\\", "\\");
+    assert_eq!(include_str!("../src/help.txt").replace('\r', "").trim_end(), help.trim_end());
 }

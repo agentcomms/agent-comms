@@ -682,6 +682,11 @@ fn goes_into(code: Option<&Code>) -> String {
 /// The model and effort that somebody chose, on top of `old`. An empty value takes a choice back.
 fn choices_from(value: &Value, old: &Map<String, Value>) -> Res<Map<String, Value>> {
     let mut next = old.clone();
+    if let Some(all) = value.as_array()
+        && !all.is_empty()
+    {
+        refuse!("There is no choice \"0\".");
+    }
     for (id, chosen) in value.as_object().into_iter().flatten() {
         if !CHOICES.contains(&id.as_str()) {
             refuse!("There is no choice \"{id}\".");
@@ -1257,7 +1262,8 @@ impl Board {
     pub fn place_seat(&self, actor: &Actor, input: &Value) -> Res<Seat> {
         self.lead(actor)?;
         self.change(|| {
-            let seat = self.seat(&member(input, "name").to_lowercase())?;
+            let name = input.string("name");
+            let seat = self.seat(&name.strip_prefix('@').unwrap_or(&name).to_lowercase())?;
             let role = if input.has("role") { self.role(&input.words("role"))? } else { self.role_by(seat.role_id)? };
             if !actor.is("leader") {
                 self.must_direct(actor, &seat.name)?;
@@ -5281,6 +5287,11 @@ impl Board {
                     if let Some(held) = self.current(&actor.name)? {
                         refuse!("Finish or release {} first: one task at a time.", task_ref(held.id));
                     }
+                    // Approved work that lies around clashes with what others merge, and those who wait for it stand still.
+                    if let Some(merge) = self.to_merge(&actor.name)?.iter().find(|t| is_empty(&t.blocked_by)) {
+                        let first = task_ref(merge.id);
+                        refuse!("{first} is approved, so merge it first: merge {first}. Then claim {name}. If only the leader may merge it: block {first} --as decision --note \"why\".");
+                    }
                     let obstacles = self.obstacles(&task)?;
                     if !obstacles.is_empty() {
                         refuse!("{name} cannot start yet: {}.", obstacles.join("; "));
@@ -5420,8 +5431,9 @@ impl Board {
                     } else {
                         self.set(id, "claimed", change! { claimed_at: self.now(), saved_at: None::<i64>, quiet_alert: 0 })?;
                     }
-                    let mut authors = if code { self.pr_for(owner)? } else { vec![] };
-                    if authors.contains(&actor.name) {
+                    let own = code && self.author_merges(&task)? && !self.held(&task)?;
+                    let mut authors = if !code { vec![] } else if own { task.owner.iter().cloned().collect() } else { self.pr_for(owner)? };
+                    if !own && authors.contains(&actor.name) {
                         authors = vec![actor.name.clone()];
                     }
                     let mut to = vec![task.owner.clone()];
@@ -5432,7 +5444,9 @@ impl Board {
                     let quiet = task.owner.iter().filter(|owner| good && !authors.contains(owner)).cloned().collect();
                     self.tell(actor, id, &format!("{name} {how}: {note}"), to, quiet)?;
                     // Only for those who do it. Others would look into it as well.
-                    if !authors.is_empty() {
+                    if own {
+                        self.tell(&BOARD, id, &format!("Merge {name} now, before you go on with other work: merge {name}. That also finishes it."), all_of(authors), vec![])?;
+                    } else if !authors.is_empty() {
                         let held = self.held(&task)?;
                         let over = if held { format!(" {}", self.hand_over(&task)?) } else { ".".into() };
                         let merge = if held || self.has_upstream(&task)? { String::new() } else { format!(" When its tests pass, merge it, unless the project says otherwise, and run: done {name}.") };

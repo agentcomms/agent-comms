@@ -127,8 +127,8 @@ fn one_task_moves_from_claim_to_done_and_nothing_skips_a_step() {
     v(go(a, &json!("submit"), &json!({ "commit": "def", "note": "13 tests pass" }), &json!("T-1")));
     v(board.inbox(pr));
     v(go(b, &json!("approve"), &json!({ "note": "ran the tests" }), &json!("T-1")));
-    eq!(board.waiting("pr-1").unwrap(), 1);
-    matches(s(&v(board.inbox(pr))["messages"][0]["text"]), r"Branch t-1-export\. Commit def");
+    eq!(board.waiting("pr-1").unwrap(), 0, "only who merges it hears of it");
+    matches(&join(&texts(&v(board.inbox(a))["messages"]), "\n"), "Merge T-1 now");
     throws(go(b, &json!("done"), &json!({}), &json!("T-1")), "when a reviewer approved it");
     throws(go(pr, &json!("pr"), &json!({ "link": "https://example.test/1" }), &json!("T-1")), "dev-a opens the pull request");
     throws(go(a, &json!("done"), &json!({ "link": "javascript:alert(1)" }), &json!("T-1")), "https");
@@ -1935,7 +1935,7 @@ fn a_member_without_a_task_is_told_to_wait_for_one_and_not_to_start_on_a_goal() 
 }
 
 #[test]
-fn the_pr_author_merges_what_was_approved_but_not_in_somebody_elses_repository() {
+fn who_made_it_merges_what_was_approved_but_not_in_somebody_elses_repository() {
     let team = setup();
     let (board, lead, a) = (team.board(), &team.lead, &team.a);
     let pr = &team.enter("pr", "pr");
@@ -1945,10 +1945,14 @@ fn the_pr_author_merges_what_was_approved_but_not_in_somebody_elses_repository()
         v(board.save(a, &json!({ "id": id, "done": "it", "next": "nothing" })));
         v(board.update(a, &json!({ "id": id, "action": "submit", "note": "tests pass", "odd": "nothing", "decided": ["nothing"], "branch": "part", "commit": "abc1234", "pushed": true })));
         v(board.update(lead, &json!({ "id": id, "action": "approve", "note": "good" })));
-        find(&texts(&v(board.inbox(pr))["messages"]), |text| includes(&text, &json!("Open its pull request")))
+        [pr, a].map(|who| join(&texts(&v(board.inbox(who))["messages"]), "\n"))
     };
-    matches(s(&approve(&Value::Null)), "merge it, unless the project says otherwise, and run: done");
-    lacks(s(&approve(&json!("https://github.com/them/game"))), "merge it");
+    let [reviewer, author] = approve(&Value::Null);
+    matches(&author, "Merge T-1 now");
+    lacks(&reviewer, "Open its pull request");
+    v(board.update(a, &json!({ "id": "T-1", "action": "done", "link": "https://github.com/me/game/pull/1" })));
+    matches(&approve(&json!("https://github.com/them/game"))[0], "Open its pull request");
+    lacks(&approve(&json!("https://github.com/them/game"))[0], "merge it");
 }
 
 #[test]
@@ -2026,6 +2030,9 @@ fn who_made_it_opens_the_pull_request_a_reviewer_approves_it_and_who_made_it_mer
     told(a);
     eq!(json!([v(board.update(rev, &json!({ "id": id, "action": "approve", "note": "Drove at night." })))["status"], v(board.show_task(2, false))["link"]]), json!(["approved", link]));
     matches(&told(a), r"dev-a, rev approved T-2\. Drove at night\.[\s\S]*merge T-2");
+    let later = v(board.create_task(&LEADER, &json!({ "title": "Horn", "body": "x", "allow_overlap": true })))["id"].clone();
+    throws(board.update(a, &json!({ "id": later, "action": "claim" })), "T-2 is approved, so merge it first: merge T-2");
+    v(board.update(&LEADER, &json!({ "id": later, "action": "cancel", "note": "test" })));
     eq!(v(board.update(a, &json!({ "id": id, "action": "done", "link": link })))["status"], "done");
     // When who made it is gone, the reviewer merges.
     let other = make(&json!("Weather"));
@@ -2034,7 +2041,7 @@ fn who_made_it_opens_the_pull_request_a_reviewer_approves_it_and_who_made_it_mer
     v(board.update(a, &json!({ "id": other, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": "x", "link": link })));
     v(board.set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
     v(board.update(rev, &json!({ "id": other, "action": "approve", "note": "It rains." })));
-    matches(s(&v(board.idle("rev"))["why"]), "T-4 is approved, and it still has to merge it");
+    matches(s(&v(board.idle("rev"))["why"]), "T-5 is approved, and it still has to merge it");
 }
 
 #[test]

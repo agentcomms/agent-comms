@@ -2,7 +2,7 @@
 
 One program without Node, for the same database and the same page. It is not complete, so the TypeScript in `../src` is still what runs, and it is the specification: when both differ, this one is wrong.
 
-It matches `../src` at commit `dd84a25`. To see what is new since: `git diff dd84a25 -- src test`. Change the commit here after porting that.
+It matches `../src` at commit `bf064f8`. To see what is new since: `git diff bf064f8 -- src test`. Change the commit here after porting that.
 
 ## Rules
 
@@ -16,22 +16,37 @@ It matches `../src` at commit `dd84a25`. To see what is new since: `git diff dd8
 
 | TypeScript | Rust | Ported |
 | --- | --- | --- |
-| `board.ts`, `test/board.test.ts` | `board.rs`, `tests/board.rs` | yes |
-| `brief.ts` | `brief.rs` | yes |
+| `board.ts` | `board.rs` | yes |
+| `brief.ts`, `roles.ts` | `brief.rs`, `roles.rs` | yes |
+| `cli.ts` | `cli.rs`, `help.txt` | yes |
 | `db.ts` | `db.rs` | yes |
-| `error.ts` | `error.rs` | yes |
-| `files.ts`, `paths.ts` | `files.rs`, `paths.rs` | yes |
-| `github.ts`, `picture.ts` | `github.rs`, `picture.rs` | yes |
-| `leaks.ts` | `leaks.rs` | yes |
-| `repo.ts` | `repo.rs` | yes |
-| `roles.ts` | `roles.rs` | yes |
+| `error.ts`, `files.ts`, `home.ts`, `paths.ts`, `sync.ts` | the same names | yes |
+| `github.ts`, `watcher.ts`, `picture.ts` | the same names | yes |
+| `leaks.ts`, `repo.ts`, `results.ts` | the same names | yes |
+| `main.ts` | `main.rs` | without agents and VMs |
+| `mcp.ts`, `secret.ts`, `usage.ts` | the same names | yes |
+| `server.ts` | `server.rs` | yes |
 | `vm-design.ts`, `vm-keys.ts` | `vm_design.rs`, `vm_keys.rs` | yes |
-| `waker.ts` | `waker.rs` | yes |
-| `fetch`, `execFile` of Node | `http.rs`, `exec.rs` | |
-| everything else | | no |
+| `vm-keeper.ts` | `vm_keeper.rs` | yes, but nothing starts it yet |
+| `waker.ts` | `waker.rs` | yes, but nothing starts it yet |
+| `fetch`, `execFile`, `setTimeout` of Node | `http.rs`, `exec.rs`, `timer.rs` | |
+| `agents.ts`, `acp.ts`, `claude.ts` | | no |
+| `vms.ts`, `machines.ts`, `hyperv.ts`, `kvm.ts`, `base-disk.ts`, `viewer.ts` | | no |
+| `look.ts`, `mcp-check.ts` | | no: they run in a VM, and `look.ts` uses Playwright, which needs Node |
+
+The tests are in `tests/`, one file for each file in `../test`. Those of the page (`commands`, `faces`, `layout`, `markdown`) test `../web`, which stays as it is.
+
+## What differs
+
+- There is one program. `agent-comms start` runs the board, everything else is a command for it. The few sentences that named `npm start` or `node src/cli.ts` name it instead.
+- Without `AGENT_COMMS_HOME`, the folder `data` beside the program holds the database.
+- A body that is no JSON gets another text than the one V8 writes.
 
 ## Work on it
 
     cargo test
 
-It needs a C compiler for SQLite, and Node for the tests that compare both programs.
+It needs Rust 1.95 and a C compiler for SQLite. To send the same calls to this program and to the one in Node, on copies of one invented database, and compare every answer and both databases:
+
+    cargo build
+    node compare/compare.ts 1 2500 10
