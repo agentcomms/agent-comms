@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod away;
 pub mod board;
 pub mod brief;
 pub mod claude;
@@ -9,6 +10,7 @@ pub mod error;
 pub mod exec;
 pub mod files;
 pub mod github;
+pub mod hold;
 pub mod home;
 pub mod http;
 pub mod js;
