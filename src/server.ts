@@ -386,8 +386,8 @@ export async function startServer(board: Board, options: ServerOptions) {
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
-      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
-      tasks: board.tasks({ all: true }),
+      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session && !agents?.chooses?.(seat.name), own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
+      tasks: board.tasks({ all: true }).map(light),
       channels: board.channels(),
       places: board.places(),
       files: board.files(),
@@ -417,6 +417,10 @@ export async function startServer(board: Board, options: ServerOptions) {
   };
 
   const streams = new Set<http.ServerResponse>();
+  /** The page gets every task each time something changes. The long texts of a finished one come when somebody opens it. */
+  function light<T extends { kind: string; status: string; evidence: unknown }>(task: T) {
+    return task.kind === "task" && ["done", "cancelled"].includes(task.status) ? { ...task, body: "", checks: "", last_checkpoint: null, evidence: task.evidence ? "..." : null, light: true } : task;
+  }
   const changed = () => {
     for (const stream of streams) stream.write("data: changed\n\n");
   };
