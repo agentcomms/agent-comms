@@ -150,6 +150,8 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .list section + section { margin-top: 12px; }
 .list h3 { font-size: 12.5px; color: var(--muted); font-weight: 600; padding: 0 8px 3px; }
 .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border: 0; background: none; text-align: left; font-weight: 400; }
+.two { flex: 1; min-width: 0; } .two > span { display: flex; align-items: center; gap: 6px; }
+.two > small { display: block; font-size: 12px; font-weight: 400; line-height: 1.3; color: var(--muted); }
 .item[aria-current="true"] { background: var(--raised); font-weight: 600; box-shadow: var(--shadow); }
 .list summary { padding: 3px 8px; font-weight: 500; overflow-wrap: anywhere; }
 .indent { padding-left: 12px; }
