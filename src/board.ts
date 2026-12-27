@@ -2497,8 +2497,9 @@ export class Board {
       free.splice(free.indexOf(helps), 1);
     }
     const waiting = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", this.now() - UNCLAIMED_MS);
-    for (const task of waiting) {
-      if (this.obstacles(task).length) continue;
+    // What others wait for goes first.
+    const first = waiting.filter((task) => !this.obstacles(task).length).map((task) => ({ task, holds: this.holdsUp(task.id) })).sort((x, y) => y.holds - x.holds);
+    for (const { task } of first) {
       const maker = this.names("coordinator").includes(task.created_by) ? task.created_by : null;
       const can = free.filter((s) => (!maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name)) && !this.unfit(s, task));
       if (!can.length) {

@@ -2195,7 +2195,7 @@ function signIn(name) {
 /** Which programs there are, who runs on them, and what new agents get. */
 function programsPage() {
   const about = {
-    vibe: ["Mistral key", "One key works for every agent."],
+    vibe: ["Your Mistral key", "One key works for every agent."],
     claude: ["Your own Claude account", "You sign in once in each VM. The limits of a Claude plan are meant for one person, so give it to one or two agents."],
     codex: ["Your own ChatGPT plan", "You sign in once in each VM, with a code. Device sign-in must be allowed first, in ChatGPT under Settings, Security."],
   };
@@ -2203,10 +2203,9 @@ function programsPage() {
   const card = (id) => {
     const users = state.seats.filter((s) => s.program === id);
     return el("section", { className: "panel stack tool-card" },
-      el("div", { className: "row spread nowrap" }, el("div", { className: "row nowrap" }, programMark(id), el("h2", { textContent: state.programs[id].name })), about[id] ? el("span", { className: "tag", textContent: about[id][0] }) : null),
-      about[id] ? el("p", { className: "muted", textContent: about[id][1] }) : null,
-      id === "vibe" ? keyChoice("everyone", "", "mistral") : null,
-      users.length ? el("div", { className: "stack" }, ...users.map((s) => el("div", { className: "row spread nowrap" },
+      el("div", { className: "row nowrap" }, programMark(id), el("h2", { textContent: state.programs[id].name })),
+      about[id] ? el("p", { className: "muted", textContent: about[id].join(". ") }) : null,
+      users.length ? el("div", { className: id === "vibe" ? "people" : "stack" }, ...users.map((s) => el("div", { className: "row spread nowrap" },
         el("span", { className: "row nowrap" }, avatar(s.name), el("strong", { textContent: s.name }), el("span", { className: "muted", textContent: s.role_name })),
         id === "vibe" ? null : !s.vm ? el("span", { className: "status", textContent: "No VM" })
           : s.access.state === "out" ? el("button", { className: "main", textContent: "Sign in", "aria-label": `Sign in ${s.name}`, onclick: () => signIn(s.name) })
@@ -2219,13 +2218,13 @@ function programsPage() {
               }) }) : null)))) : el("p", { className: "muted", textContent: "No agent uses it." }));
   };
   return [heading("Agent programs", "What your agents run on"),
-    el("div", { className: "body stack", "data-scroll": "setup" }, ...Object.keys(state.programs).map(card),
-      el("section", { className: "panel stack tool-card" }, el("h2", { textContent: "New agents" }), el("p", { className: "muted", textContent: "What a new agent with this role runs on. For one that you have, choose it on its page." }),
-        ...state.roles.map((role) => {
+    el("div", { className: "body stack", "data-scroll": "setup" }, el("div", { className: "side-by-side" }, ...Object.keys(state.programs).map(card)),
+      el("section", { className: "panel stack" }, el("h2", { textContent: "New agents" }), el("p", { className: "muted", textContent: "What a new agent with this role runs on. For one that you have, choose it beside its chat." }),
+        el("div", { className: "keys" }, ...state.roles.map((role) => {
           const node = select(`p-role-${role.id}`, Object.keys(state.programs), programNames(), role.program);
           node.onchange = act(async () => { node.dataset.original = node.value; await call("role_edit", { id: role.id, program: node.value }); say("Saved."); await refresh(); });
           return label(role.name, node);
-        })))];
+        }))))];
 }
 /** Its program, model and effort, beside Send. They save at once. */
 const modelPicks = (seat, id = "a") => [...(seat.vm ? [programPick(seat, id)] : []), ...modelChoices(seat, id)];
