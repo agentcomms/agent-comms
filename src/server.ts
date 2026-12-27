@@ -11,6 +11,7 @@ import type { Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import type { Job } from "./machines.ts";
 import { githubPicture, gravatarPicture } from "./picture.ts";
+import { changes } from "./changes.ts";
 import { commands, fromRepository, read, repository } from "./mcp.ts";
 import type { McpUpdates } from "./mcp.ts";
 import { seal, unseal } from "./secret.ts";
@@ -372,6 +373,12 @@ export async function startServer(board: Board, options: ServerOptions) {
       vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs(), pythons: PYTHONS },
       events: board.events(100),
     })),
+  };
+
+  const { state: whole } = leader;
+  leader.state = async (actor, input) => {
+    const now = await whole!(actor, input);
+    return input.have ? changes(now as Parameters<typeof changes>[0], input.have) : now;
   };
 
   const streams = new Set<http.ServerResponse>();
