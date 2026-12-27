@@ -246,8 +246,8 @@ fn another_agent_gets_a_place_of_its_own_in_a_vm() {
 
     // Whatever touches the machine is about everybody in it.
     did.lock().clear();
-    throws(vms.act(&json!({ "action": "change", "name": room, "memory": 8 })), "size is that of one");
-    eq!(v(vms.act(&json!({ "action": "change", "name": "one", "memory": 8 })))["later"], true);
+    throws(vms.act(&json!({ "action": "change", "name": room, "memory": 3 })), "size is that of one");
+    eq!(v(vms.act(&json!({ "action": "change", "name": "one", "memory": 3 })))["later"], true);
     working.lock().clear();
     vms.due();
     until(|| vms.jobs().is_empty() && !did.lock().is_empty());

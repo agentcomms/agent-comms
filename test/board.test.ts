@@ -2532,6 +2532,7 @@ test("the Mistral key goes only to agents on Mistral Vibe, and a printed Claude 
   assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is sk-ant-[hidden].");
   board.addOutput("dev-a", { kind: "agent", key: null, text: `it is eyJ${"aB3_".repeat(8)}.eyJ${"cD4-".repeat(8)}.${"eF5_".repeat(8)} here` });
   assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is [hidden] here", "a sign-in of Codex");
+});
 
 test("the leader decides whether the board looks for new versions, and sees how an update went", () => {
   const { board, lead } = setup();
