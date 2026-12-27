@@ -139,6 +139,19 @@ pub struct Vm {
     pub label: String,
     pub dynamic: bool,
     pub seat: Option<String>,
+    /// Another agent has its place in this VM: an account of its own there, with its own files, keys and sign-in. The address then names the account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
+}
+impl Vm {
+    /// The VM that is started, stopped and changed.
+    pub fn machine(&self) -> &str {
+        self.inside.as_deref().unwrap_or(&self.name)
+    }
+}
+/// The account and the machine in an address: agent-2@10.87.0.11.
+pub fn account_at(address: &str) -> (&str, &str) {
+    address.split_once('@').unwrap_or(("agent", address))
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Role {
@@ -1833,9 +1846,12 @@ impl Board {
                 label: row.get("label")?,
                 dynamic: row.get::<_, i64>("dynamic")? != 0,
                 seat: None,
+                inside: None,
             })
         })?;
-        found.into_iter().map(|vm| Ok(Vm { seat: self.member_in(&vm.name)?, ..vm })).collect()
+        let machines: Vec<(String, String)> = found.iter().map(|vm| (vm.address.clone(), vm.name.clone())).collect();
+        let inside = |vm: &Vm| vm.address.split_once('@').and_then(|(_, at)| machines.iter().find(|(address, _)| address == at)).map(|(_, name)| name.clone());
+        found.into_iter().map(|vm| Ok(Vm { seat: self.member_in(&vm.name)?, inside: inside(&vm), ..vm })).collect()
     }
     fn vm(&self, name: &str) -> Res<Option<Vm>> {
         Ok(self.vms()?.into_iter().find(|vm| vm.name == name))
@@ -1940,7 +1956,7 @@ impl Board {
         let made: Design = if input.at("design").is_null() { standard() } else { serde_json::from_value(input["design"].clone())? };
         let (name, address) = (input.string("name"), input.string("address"));
         // This range is the private network that vm/create-vm.ps1 makes.
-        if !re!(r"^[a-z][a-z0-9-]{0,14}$").is_match(&name) || !re!(r"^10\.87\.0\.(1[1-9]|[2-9]\d|1\d\d|2[0-4]\d|250)$").is_match(&address) {
+        if !re!(r"^[a-z][a-z0-9-]{0,14}$").is_match(&name) || !re!(r"^(agent-[2-9]@)?10\.87\.0\.(1[1-9]|[2-9]\d|1\d\d|2[0-4]\d|250)$").is_match(&address) {
             refuse!("Give a VM name and its address, 10.87.0.11 to 10.87.0.250.");
         }
         if self.vms()?.iter().any(|vm| vm.name == name || vm.address == address) {
@@ -1954,6 +1970,10 @@ impl Board {
             self.log(&actor.name, "vm.added", &json!({ "vm": name }))?;
             Ok(json!({ "vm": name }))
         })
+    }
+    /// Everybody who works in a machine, also with a place of their own in it.
+    pub fn members_at(&self, machine: &str) -> Res<Vec<String>> {
+        Ok(self.vms()?.into_iter().filter(|vm| vm.machine() == machine).filter_map(|vm| vm.seat).collect())
     }
     /// Forgets a VM that was deleted. A member that lived there stays on the team, without a machine.
     pub fn remove_vm(&self, actor: &Actor, name: &str) -> Res<()> {

@@ -57,8 +57,8 @@ fn ssh_checks_who_it_talks_to_and_opens_only_the_ways_back_that_are_meant() {
     let login = login().join(" ");
     matches(&login, "StrictHostKeyChecking=yes.*BatchMode=yes.*IdentitiesOnly=yes.*ForwardAgent=no");
     matches(&login, "UserKnownHostsFile=\"[^\\\\]*/known_hosts\"");
-    assert_eq!(link_options(5000, None).join(" "), "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:47600:127.0.0.1:5000");
-    assert_eq!(link_options(5000, Some(6000)).join(" "), "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:47600:127.0.0.1:5000 -R 127.0.0.1:47601:127.0.0.1:6000");
+    assert_eq!(link_options(47620, 5000, None).join(" "), "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:47620:127.0.0.1:5000");
+    assert_eq!(link_options(47600, 5000, Some(6000)).join(" "), "-N -o ExitOnForwardFailure=yes -R 127.0.0.1:47600:127.0.0.1:5000 -R 127.0.0.1:47601:127.0.0.1:6000");
 }
 #[test]
 fn the_board_connects_to_the_holder_of_an_agent_with_its_keys_and_programs() {

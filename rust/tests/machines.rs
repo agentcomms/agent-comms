@@ -2,7 +2,7 @@
 //!
 //! The board keeps the key of the VMs in its home, which is a folder beside this test. No other test here uses it.
 mod common;
-use agent_comms::board::{Board, LEADER};
+use agent_comms::board::{Board, LEADER, Vm};
 use agent_comms::db::open_database;
 use agent_comms::error::{Error, Res};
 use agent_comms::home::home;
@@ -66,6 +66,12 @@ impl VmHost for Fake {
     }
     fn delete(&self, name: &str) -> Res<()> {
         self.note(format!("delete {name}"))
+    }
+    fn add_account(&self, vm: &Vm, account: &str) -> Res<()> {
+        self.note(format!("account {} {account}", vm.name))
+    }
+    fn delete_account(&self, vm: &Vm, account: &str) -> Res<()> {
+        self.note(format!("no account {} {account}", vm.name))
     }
     fn system(&self) -> &'static str {
         "windows"
@@ -210,4 +216,45 @@ fn on_linux_a_vm_is_held_to_the_rules_of_the_board_with_an_address_of_its_own() 
     assert!(at("dstipaddr='192.168.0.0'") < at("<all/></rule>\n<rule action='drop'"));
     assert_eq!(list.matches("action='accept' direction='in'").count(), 1);
     matches(&list, "<rule action='drop' direction='inout' priority='500'><all-ipv6/>");
+}
+
+/// This has no counterpart in the TypeScript.
+#[test]
+fn another_agent_gets_a_place_of_its_own_in_a_vm() {
+    let did = Did::default();
+    let shared: Arc<Shared> = Arc::new(ReentrantMutex::new(Board::new(open_database(":memory:").unwrap())));
+    let working = Arc::new(Mutex::new(vec!["bob".to_string()]));
+    let at_work = working.clone();
+    let vms = Machines::new(shared.clone(), Arc::new(Fake { did: did.clone(), sizes: false }), None, Box::new(move |seat| at_work.lock().iter().any(|one| one == seat)));
+    let place = |seat: &str, vm: &str| {
+        v(shared.lock().open_seat(&LEADER, &json!({ "name": seat })));
+        v(shared.lock().set_vm(&LEADER, &json!({ "seat": seat, "vm": vm })));
+    };
+    v(shared.lock().add_vm(&LEADER, &json!({ "name": "one", "address": "10.87.0.61" })));
+    place("ann", "one");
+    throws(vms.act(&json!({ "action": "share", "name": "one", "seat": "bob" })), "must run for this");
+    v(shared.lock().note_vm("one", "ready", ""));
+    let room = v(vms.act(&json!({ "action": "share", "name": "one", "seat": "bob" })))["vm"].clone();
+    matches(s(&room), r"^bob-\w{5}$");
+    place("bob", s(&room));
+    let two = v(vms.act(&json!({ "action": "share", "name": "one", "seat": "cat" })))["vm"].clone();
+    assert_eq!(*did.lock(), ["account one agent-2", "account one agent-3"]);
+    let of = |name: &Value| find(&v(shared.lock().vms()), |vm| vm["name"] == *name);
+    eq!([&of(&room)["address"], &of(&room)["inside"], &of(&json!("one"))["inside"]], [json!("agent-2@10.87.0.61"), json!("one"), Value::Null]);
+    eq!(shared.lock().members_at("one").unwrap(), ["bob", "ann"]);
+    throws(vms.act(&json!({ "action": "share", "name": room })), "no such VM");
+
+    // Whatever touches the machine is about everybody in it.
+    did.lock().clear();
+    throws(vms.act(&json!({ "action": "change", "name": room, "memory": 8 })), "size is that of one");
+    eq!(v(vms.act(&json!({ "action": "change", "name": "one", "memory": 8 })))["later"], true);
+    working.lock().clear();
+    vms.due();
+    until(|| vms.jobs().is_empty() && !did.lock().is_empty());
+    v(vms.act(&json!({ "action": "stop", "name": room })));
+    throws(vms.act(&json!({ "action": "delete", "name": "one" })), "also works in this VM");
+    v(vms.act(&json!({ "action": "delete", "name": room })));
+    v(vms.act(&json!({ "action": "delete", "name": two })));
+    assert_eq!(*did.lock(), ["change one", "stop one", "no account one agent-2", "no account one agent-3"]);
+    eq!(shared.lock().seat("bob").unwrap().vm, Value::Null);
 }

@@ -1,6 +1,6 @@
 //! Makes, changes and deletes VMs, one at a time: src/machines.ts.
 
-use crate::board::LEADER;
+use crate::board::{LEADER, Vm, account_at};
 use crate::error::{Error, Res};
 use crate::exec;
 use crate::hyperv::HyperV;
@@ -9,7 +9,7 @@ use crate::kvm::Kvm;
 use crate::server;
 use crate::viewer::{Driver, ThreeD, Viewer};
 use crate::vm_design::{Design, design, free_number, limits};
-use crate::vms::keys;
+use crate::vms::{self, keys};
 use crate::waker::Shared;
 use crate::{re, refuse};
 use parking_lot::{Condvar, Mutex};
@@ -93,6 +93,13 @@ pub trait VmHost: Send + Sync {
     fn add_viewer(&self, order: &ViewerOrder) -> Res<Made>;
     fn driver(&self) -> Option<&dyn Driver> {
         None
+    }
+    /// Makes an account for another agent in a VM that runs, or removes it with all its files.
+    fn add_account(&self, vm: &Vm, account: &str) -> Res<()> {
+        vms::add_account(vm, account)
+    }
+    fn delete_account(&self, vm: &Vm, account: &str) -> Res<()> {
+        vms::delete_account(vm, account)
     }
 }
 
@@ -224,7 +231,7 @@ impl Inner {
     }
     /// Makes a VM with a free number, and remembers its identity. Another board on this PC may have a number already.
     fn make(&self, add: &dyn Fn(i64, String) -> Res<Made>) -> Res<String> {
-        let mut used: Vec<String> = self.board.lock().vms()?.into_iter().map(|one| one.address).collect();
+        let mut used: Vec<String> = self.board.lock().vms()?.into_iter().map(|one| account_at(&one.address).1.to_string()).collect();
         used.extend(self.three_d.as_ref().and_then(|three_d| three_d.machine()).map(|machine| machine.address));
         loop {
             let number = free_number(&used, None)?;
@@ -358,6 +365,18 @@ impl Inner {
             Ok(json!({ "vm": vm }))
         }))
     }
+    /// Gives another agent a place in a VM: an account of its own there.
+    fn share(&self, vm: &Vm, seat: Option<&str>) -> Res<Value> {
+        let (name, all) = {
+            let board = self.board.lock();
+            (board.name_for_vm(&Value::Null, seat)?, board.vms()?)
+        };
+        let taken = |account: &str| all.iter().any(|one| one.address == format!("{account}@{}", vm.address));
+        let Some(account) = (2..=9).map(|n| format!("agent-{n}")).find(|account| !taken(account)) else { refuse!("{} is full. Choose another VM.", vm.name) };
+        self.host.add_account(vm, &account)?;
+        let design = Design { processors: vm.processors, memory: vm.memory, dynamic: vm.dynamic, disk: vm.disk, programs: vm.programs.clone() };
+        self.board.lock().add_vm(&LEADER, &json!({ "name": name, "address": format!("{account}@{}", vm.address), "design": design }))
+    }
     /// Checks what was asked, and puts it in the queue when it takes long.
     fn begin(&self, input: &Value) -> Res<Begun> {
         let done = |answer: Value| Ok(Begun::Done(answer));
@@ -384,7 +403,35 @@ impl Inner {
         let _front = self.front.lock();
         let board = self.board.lock();
         let wanted = input.at(if action == "add" { "like" } else { "name" });
-        let old = board.vms()?.into_iter().find(|vm| *wanted == vm.name.as_str());
+        let all = board.vms()?;
+        let old = all.iter().find(|vm| *wanted == vm.name.as_str()).cloned();
+        if action == "share" {
+            let Some(vm) = old.filter(|vm| vm.inside.is_none()) else { refuse!("There is no such VM.") };
+            if vm.state != "ready" {
+                refuse!("{} must run for this. Start it first.", vm.name);
+            }
+            drop(board);
+            let seat = asked("seat");
+            return Ok(self.queue(&action, None, seat.clone(), input, true, move |this, _| this.share(&vm, seat.as_deref())));
+        }
+        // What a place in a VM shares with the others there goes to that VM.
+        if let Some(Vm { inside: Some(machine), .. }) = &old
+            && ["start", "stop"].contains(&action.as_str())
+        {
+            let mut whole = input.clone();
+            whole["name"] = json!(machine);
+            drop(board);
+            drop(_front);
+            return self.begin(&whole);
+        }
+        if action == "delete"
+            && let Some(vm) = &old
+        {
+            let others: Vec<&str> = all.iter().filter(|one| one.inside.as_ref() == Some(&vm.name)).map(|one| one.seat.as_deref().unwrap_or(&one.name)).collect();
+            if !others.is_empty() {
+                refuse!("{} also works in this VM. Move or delete that first.", others.join(" and "));
+            }
+        }
         let now = match &old {
             Some(vm) => Design { processors: vm.processors, memory: vm.memory, dynamic: vm.dynamic, disk: vm.disk, programs: vm.programs.clone() },
             None => board.usual_design()?,
@@ -424,6 +471,9 @@ impl Inner {
         }
         let Some(vm) = old else { refuse!("There is no such VM.") };
         if action == "change" {
+            if let (true, Some(machine)) = (hardware, &vm.inside) {
+                refuse!("Its size is that of {machine}. Change it there.");
+            }
             // Programs are installed from inside, while the VM runs.
             if !hardware {
                 board.keep_vm_later(&vm.name, None)?;
@@ -436,7 +486,7 @@ impl Inner {
             later["name"] = json!(vm.name);
             board.keep_vm_later(&vm.name, Some(&later))?;
             drop(board);
-            if *input.at("now") != true && vm.seat.as_ref().is_some_and(|seat| (self.at_work)(seat)) {
+            if *input.at("now") != true && all.iter().filter(|one| one.machine() == vm.name).filter_map(|one| one.seat.as_ref()).any(|seat| (self.at_work)(seat)) {
                 return done(json!({ "vm": vm.name, "later": true }));
             }
             self.jobs.lock().all.retain(|other| other.runs() || other.action != action || other.name.as_ref() != Some(&vm.name));
@@ -453,6 +503,15 @@ impl Inner {
         let what = action.clone();
         Ok(self.queue(&action, Some(vm.name.clone()), None, input, false, move |this, _| {
             match what.as_str() {
+                "delete" if vm.inside.is_some() => {
+                    // Without its machine, there is nothing left of it.
+                    let machine = this.board.lock().vms()?.into_iter().find(|one| Some(&one.name) == vm.inside.as_ref());
+                    if let Some(machine) = machine {
+                        this.host.delete_account(&machine, account_at(&vm.address).0)?;
+                    }
+                    this.board.lock().remove_vm(&LEADER, &vm.name)?;
+                    return Ok(Value::Null);
+                }
                 "delete" => {
                     this.host.delete(&vm.name)?;
                     forget(&vm.address)?;
@@ -517,7 +576,7 @@ impl server::Machines for Machines {
                     self.0.board.lock().keep_vm_later(&name, None)?;
                     continue;
                 };
-                if self.0.some(|job| job.name.as_ref() == Some(&name) && job.runs()) || vm.seat.as_ref().is_some_and(|seat| (self.0.at_work)(seat)) {
+                if self.0.some(|job| job.name.as_ref() == Some(&name) && job.runs()) || vms.iter().filter(|one| one.machine() == vm.name).filter_map(|one| one.seat.as_ref()).any(|seat| (self.0.at_work)(seat)) {
                     continue;
                 }
                 input["now"] = json!(true);

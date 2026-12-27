@@ -849,8 +849,20 @@ impl Hub {
             return json(keeper.as_ref().map(|keeper| keeper.retry(&input.string("name"))).transpose()?);
         }
         let leaves = action == "stop" || action == "delete";
-        let member = if leaves { self.board().member_in(&input.string("name"))? } else { None };
-        if let Some(member) = &member {
+        let members = if leaves {
+            let board = self.board();
+            let name = input.string("name");
+            let of = board.vms()?.into_iter().find(|vm| vm.name == name);
+            // To shut a VM down stops everybody in it. To delete a place in it takes only that one along.
+            match of {
+                Some(vm) if action == "stop" => board.members_at(vm.machine())?,
+                Some(vm) => vm.seat.into_iter().collect(),
+                None => vec![],
+            }
+        } else {
+            vec![]
+        };
+        for member in &members {
             // Otherwise the board would start it again at once.
             let board = self.board();
             if board.seat(member)?.duty == "on" {
@@ -858,7 +870,7 @@ impl Hub {
             }
         }
         // Who moves into the new VM. The page may be closed by the time it is ready.
-        let mover = if action == "add" && input.truthy("seat") { Some(self.board().seat(&input.string("seat"))?) } else { None };
+        let mover = if (action == "add" || action == "share") && input.truthy("seat") { Some(self.board().seat(&input.string("seat"))?) } else { None };
         if let Some(mover) = &mover {
             if mover.vm.is_some() {
                 refuse!("{} already has a VM.", mover.name);
@@ -873,8 +885,8 @@ impl Hub {
         {
             self.settle(actor, &json!({ "seat": mover.name, "vm": done["vm"] }))?;
         }
-        if let (Some(member), Some(agents), "delete") = (&member, agents, action.as_str()) {
-            agents.drop_seat(member);
+        if let (Some(agents), "delete") = (agents, action.as_str()) {
+            members.iter().for_each(|member| agents.drop_seat(member));
         }
         json(done)
     }

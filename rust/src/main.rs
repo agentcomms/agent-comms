@@ -465,7 +465,7 @@ fn start() -> Res<()> {
                     let board = board.clone();
                     // It finds none when the sleep is still short, and that is fine.
                     move |vm| {
-                        ask_vm(&board, vm, "pkill -x -u agent -O 60 sleep || true", 60).map(drop)
+                        ask_vm(&board, vm, "pkill -x -u \"$(id -u)\" -O 60 sleep || true", 60).map(drop)
                     }
                 }),
             };

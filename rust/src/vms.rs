@@ -3,7 +3,7 @@
 //! One thing is different: the `board` command in a VM is this program itself, built for Linux by rust/build-linux.sh.
 
 use crate::away::Place;
-use crate::board::Vm;
+use crate::board::{Vm, account_at};
 use crate::error::{Error, Res};
 use crate::hold::{Way, attach, hold};
 use crate::home::{home, user_home};
@@ -56,7 +56,26 @@ pub fn login() -> Vec<String> {
     all
 }
 fn target(address: &str) -> String {
-    format!("agent@{address}")
+    let (account, at) = account_at(address);
+    format!("{account}@{at}")
+}
+/// The port in a VM that leads to the board. Each account has its own, because the port is what tells the board who calls.
+fn board_port_of(address: &str) -> u16 {
+    47600 + 10 * account_at(address).0.strip_prefix("agent-").and_then(|n| n.parse::<u16>().ok()).unwrap_or(0)
+}
+/// The login of the first agent opens the account of the next one too. Its home is closed to the others.
+pub fn add_account(vm: &Vm, account: &str) -> Res<()> {
+    let make = format!(
+        "set -e; id {account} >/dev/null 2>&1 || sudo useradd -m -s /bin/bash {account}; sudo chmod 700 /home/{account} \"$HOME\"; \
+         sudo install -d -m 700 -o {account} -g {account} /home/{account}/.ssh /home/{account}/.agent-comms; \
+         sudo install -m 600 -o {account} -g {account} ~/.ssh/authorized_keys /home/{account}/.ssh/authorized_keys; \
+         echo '{account} ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/90-{account} >/dev/null; sudo chmod 440 /etc/sudoers.d/90-{account}"
+    );
+    quiet(vm, &make, "", 60).map(drop)
+}
+pub fn delete_account(vm: &Vm, account: &str) -> Res<()> {
+    let end = format!("sudo pkill -KILL -u {account}; sleep 1; sudo userdel -r {account} 2>/dev/null; sudo rm -f /etc/sudoers.d/90-{account}; ! id {account} >/dev/null 2>&1");
+    quiet(vm, &end, "", 60).map(drop)
 }
 /// Starts SSH to a VM: its own arguments, the login, and the command there.
 fn ssh(address: &str, own: &[String], command: Option<&str>, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> Res<Child> {
@@ -251,6 +270,8 @@ fn set_up(vm: &Vm, note: &dyn Fn(&str)) -> Res<()> {
         quiet(vm, &place_program(&sum), Input::Bytes(program), 300)?;
     }
     quiet(vm, "sudo sh", place_commands().as_str(), 30)?;
+    // vm/setup.sh writes the port of the first agent there.
+    quiet(vm, &format!("echo '{{\"port\":{}}}' > ~/.agent-comms/server.json", board_port_of(&vm.address)), "", 30)?;
     if trim(&before) != ours {
         quiet(vm, &format!("echo {ours} > ~/.agent-comms/setup"), "", 30)?;
     }
@@ -364,14 +385,16 @@ struct Link<'a> {
     over: Arc<Mutex<Option<String>>>,
 }
 /// The ports of a VM that lead to this PC.
-pub fn link_options(board_port: u16, viewer_port: Option<u16>) -> Vec<String> {
+pub fn link_options(there: u16, board_port: u16, viewer_port: Option<u16>) -> Vec<String> {
     let mut own: Vec<String> = ["-N", "-o", "ExitOnForwardFailure=yes", "-R"].map(String::from).into();
-    own.push(format!("127.0.0.1:47600:127.0.0.1:{board_port}"));
+    own.push(format!("127.0.0.1:{there}:127.0.0.1:{board_port}"));
     own.extend(viewer_port.into_iter().flat_map(|port| ["-R".to_string(), format!("127.0.0.1:47601:127.0.0.1:{port}")]));
     own
 }
 fn connect<'a>(vm: &Vm, board_port: u16, viewer_port: Option<u16>, signal: &'a Stop) -> Res<Link<'a>> {
-    let mut child = tunnel(&vm.address, &link_options(board_port, viewer_port), None, Stdio::null(), Stdio::piped())?;
+    // The 3D machine has one port in the VM, which the first agent brings for all.
+    let viewer_port = viewer_port.filter(|_| vm.inside.is_none());
+    let mut child = tunnel(&vm.address, &link_options(board_port_of(&vm.address), board_port, viewer_port), None, Stdio::null(), Stdio::piped())?;
     let stderr = child.stderr.take();
     let over = Arc::new(Mutex::new(None));
     let ended = over.clone();
@@ -395,7 +418,7 @@ impl Drop for Link<'_> {
 
 /// Whether the board's command in the VM reaches this board. Without a login the right answer is a refusal.
 fn board_answers(vm: &Vm) -> Res<bool> {
-    Ok(quiet(vm, "curl -s -m 5 -X POST -d '{}' http://127.0.0.1:47600/agent/me || true", "", 30)?.contains("not joined"))
+    Ok(quiet(vm, &format!("curl -s -m 5 -X POST -d '{{}}' http://127.0.0.1:{}/agent/me || true", board_port_of(&vm.address)), "", 30)?.contains("not joined"))
 }
 
 fn deliver(board: &Shared, vm: &Vm, sent: &str) -> Res<String> {
@@ -492,6 +515,8 @@ struct Inner {
     signal: Stop,
     known: Mutex<HashSet<String>>,
     push: Mutex<HashMap<String, Arc<Push>>>,
+    /// Held while something is installed in a machine: Ubuntu does one at a time, and several agents can share it.
+    installing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 impl Inner {
     /// Brings the keys of one connected VM up to date.
@@ -514,6 +539,9 @@ impl Inner {
     }
     fn getting_ready(&self, vm: &str, what: &str) {
         let _ = self.board.lock().note_vm(vm, "offline", &format!("{GETTING_READY} {what}"));
+    }
+    fn one_at_a_time(&self, vm: &Vm) -> Arc<Mutex<()>> {
+        self.installing.lock().entry(vm.machine().into()).or_default().clone()
     }
     /// Installs and starts an MCP server in the VM as its agent would. The agent gets it only when it answers.
     fn try_mcp(&self, vm: &Vm, server: &crate::board::McpRow) -> Res<()> {
@@ -540,12 +568,17 @@ impl Inner {
         if find(&self.board, name)?.state == "offline" {
             self.board.lock().note_vm(name, "offline", GETTING_READY)?;
         }
-        set_up(vm, &|what| self.getting_ready(name, what))?;
+        let turn = self.one_at_a_time(vm);
+        {
+            let _turn = turn.lock();
+            set_up(vm, &|what| self.getting_ready(name, what))?;
+        }
         // A new VM gets its programs before an agent starts to work in it.
         let now = find(&self.board, name)?;
         let installed = Arc::new(Mutex::new(String::new()));
         let fresh = self.board.lock().is_fresh(name, &now.state)?;
         if fresh {
+            let _turn = turn.lock();
             install_programs(&self.board, name, &|what| self.getting_ready(name, what))?;
             *installed.lock() = programs_mark(&now);
         }
@@ -557,8 +590,9 @@ impl Inner {
                 return Ok(());
             }
             installing.store(true, Ordering::SeqCst);
-            let (this, name, installing, installed) = (self.clone(), vm.name.clone(), installing.clone(), installed.clone());
+            let (this, name, installing, installed, turn) = (self.clone(), vm.name.clone(), installing.clone(), installed.clone(), turn.clone());
             thread::spawn(move || {
+                let _turn = turn.lock();
                 let note = |what: &str| drop(this.board.lock().note_programs_of(&name, &format!("{GETTING_READY} {what}")));
                 match install_programs(&this.board, &name, &note) {
                     Ok(()) => *installed.lock() = mark,
@@ -668,7 +702,7 @@ impl Vms {
 /// Keeps every VM connected, set up, and in step with the keys on the Keys page.
 pub fn start_vms(board: Arc<Shared>, options: VmOptions) -> Res<Vms> {
     board.lock().forget_mcp()?;
-    let inner = Arc::new(Inner { board, options, signal: Stop::default(), known: Mutex::default(), push: Mutex::default() });
+    let inner = Arc::new(Inner { board, options, signal: Stop::default(), known: Mutex::default(), push: Mutex::default(), installing: Mutex::default() });
     let watching = inner.clone();
     let timer = every(Duration::ZERO, Duration::from_secs(5), move || {
         if let Err(error) = watching.watch() {

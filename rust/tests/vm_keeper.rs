@@ -220,3 +220,26 @@ fn a_member_that_has_just_saved_can_get_a_clean_vm_at_once() {
     v(kept.board().save(&dev, &json!({ "id": "T-1", "done": "half", "next": "rest" })));
     eq!(replace().unwrap()["moving"], true);
 }
+
+/// This has no counterpart in the TypeScript.
+#[test]
+fn a_vm_runs_for_whoever_works_in_it_and_nobody_is_stopped_for_another() {
+    let kept = kept(|_| None);
+    v(kept.board().add_vm(&LEADER, &json!({ "name": "guest", "address": "agent-2@10.87.0.11" })));
+    v(kept.board().open_seat(&LEADER, &json!({ "name": "guest" })));
+    v(kept.board().set_vm(&LEADER, &json!({ "seat": "guest", "vm": "guest" })));
+    for vm in ["agent-1", "guest"] {
+        kept.note(vm, "ready", "");
+    }
+    v(kept.board().set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
+    for vm in ["agent-1", "guest"] {
+        kept.note(vm, "offline", "The connection closed.");
+    }
+    kept.pass(20);
+    assert_eq!(kept.did(), ["start agent-1"], "for the guest, once");
+    // The VM is back, and only the guest does not answer.
+    kept.note("agent-1", "ready", "");
+    kept.pass(5 * 60);
+    assert_eq!(kept.did(), ["start agent-1"]);
+    matches(s(&kept.vm("guest")["problem"]), "account in agent-1 does not answer");
+}

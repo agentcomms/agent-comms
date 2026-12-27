@@ -76,6 +76,16 @@ impl Inner {
         self.outages.lock().insert(name.into(), (Step::Problem, now));
         self.board.lock().vm_problem(name, why)
     }
+    /// Whether somebody on duty works in this machine, also in a place of their own there.
+    fn lived_in(&self, vm: &Vm) -> Res<bool> {
+        let board = self.board.lock();
+        for seat in if vm.inside.is_some() { vm.seat.clone().into_iter().collect() } else { board.members_at(&vm.name)? } {
+            if board.seat(&seat)?.duty != "off" {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     fn visit(&self, vm: &Vm) -> Res<()> {
         let name = &vm.name;
         if self.busy.lock().contains(name) {
@@ -91,7 +101,7 @@ impl Inner {
             return Ok(());
         }
         // A new VM is watched until it was ready once, also without a member.
-        let lived_in = vm.seat.as_ref().map_or(Ok(false), |seat| self.on_duty(seat))?;
+        let lived_in = self.lived_in(vm)?;
         if !lived_in && !self.board.lock().is_fresh(name, &vm.state)? {
             self.outages.lock().remove(name);
             return Ok(());
@@ -106,6 +116,11 @@ impl Inner {
         // It answers already, and installs its programs.
         if now - at < patience || vm.note.starts_with(GETTING_READY) {
             return Ok(());
+        }
+        if let Some(machine) = &vm.inside {
+            // Nothing is started or stopped for one of several, and the others show when the VM itself is down.
+            let runs = self.board.lock().vms()?.iter().any(|one| one.name == *machine && one.state == "ready");
+            return if runs && now - at >= PATIENCE { self.broken(name, &format!("Its account in {machine} does not answer. {}", vm.note)) } else { Ok(()) };
         }
         let Some(act) = &self.options.act else { return self.broken(name, "It does not answer. Start it with the program that runs your VMs.") };
         if step == Step::Restarted {
@@ -134,7 +149,15 @@ impl Inner {
     }
     fn move_out(&self, act: &Act, seat: &str, old: &str, clean: bool) -> Res<()> {
         // It may be past stopping. Its disk stays, so nothing in it is lost.
-        let _ = act("stop", old);
+        // Whoever else works in it goes on.
+        let alone = {
+            let board = self.board.lock();
+            let vms = board.vms()?;
+            vms.iter().any(|vm| vm.name == old && vm.inside.is_none()) && !vms.iter().any(|vm| vm.inside.as_deref() == Some(old))
+        };
+        if alone {
+            let _ = act("stop", old);
+        }
         let free = if clean { None } else { self.board.lock().vms()?.into_iter().find(|vm| vm.seat.is_none() && vm.problem.is_none() && vm.state == "ready").map(|vm| vm.name) };
         let vm = match free {
             Some(vm) => vm,
