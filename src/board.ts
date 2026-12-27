@@ -1867,7 +1867,7 @@ export class Board {
       if (name !== "leader") this.seat(name);
       else paragraphs(actor, body);
       if (name === actor.name) throw new BoardError("You cannot message yourself.");
-      const whose = actor.role !== "leader" && name !== "leader" && this.seat(name).role === "dev" ? this.whose(body, name) : "";
+      const whose = actor.role !== "leader" && name !== "leader" && this.seat(name).role !== "coordinator" ? this.whose(body, name) : "";
       return this.store(actor, `dm:${[actor.name, name].sort().join("+")}`, body + whose, [name], extra);
     });
   }
@@ -2201,6 +2201,19 @@ export class Board {
   private reviewerFor(owner: string, before: string | null): string | null {
     const can = this.prFor(owner).filter((n) => n !== owner && this.seat(n).duty === "on");
     return can.find((n) => n === before) ?? can.sort((x, y) => this.handedIn(x).length - this.handedIn(y).length)[0] ?? null;
+  }
+  /** The coordinator gives a review to another reviewer, unless somebody is at it already. */
+  private moveReview(actor: Actor, task: TaskRow, to: string): void {
+    const name = taskRef(task.id);
+    this.mayGive(actor, to);
+    const before = task.reviewer;
+    if (before === to) throw new BoardError(`${to} reviews ${name} already.`);
+    if (to === task.owner || !this.prFor(task.owner).includes(to)) throw new BoardError(`${to} cannot review ${name}. Give it to another reviewer.`);
+    if (before && actor.role !== "leader" && this.reviewing(before) === name && this.now() - this.lastOutput(before) < AT_IT_MS)
+      throw new BoardError(`${before} reviews ${name} right now. Leave it there. The board gives ${to} the next one.`);
+    this.set(task.id, "submitted", { reviewer: to });
+    this.tell(actor, task.id, `${to}, you review ${name} by ${task.owner}.${where(task)} ${task.evidence}${this.howToReview({ ...task, reviewer: to })}`, [to]);
+    if (before) this.tell(BOARD, task.id, `${to} reviews ${name}, so leave it to them.`, [before], [before]);
   }
   /** Only reviewers review. One with nothing to check takes a task from one who has several. When all of them have too much, the coordinator hears who could become a reviewer too. */
   shareReviews(): void {
@@ -3203,7 +3216,10 @@ export class Board {
     const ids = [...new Set([...words.matchAll(/\bT-(\d{1,12})\b/g)].map((found) => Number(found[1])))];
     const others = ids.map((id) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status IN ('open', 'claimed', 'blocked')", id))
       .filter((task) => task && (task.owner ?? task.assignee) !== reader).map((task) => `${taskRef(task!.id)} is assigned to ${task!.owner ?? task!.assignee ?? "nobody"}`);
-    return others.length ? `\n\n(Board: ${others.join(", ")}. Work only on what the board assigns to you.)` : "";
+    // Two reviewers would else check the same.
+    const reviews = this.seat(reader).role !== "pr" ? [] : ids.map((id) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status = 'submitted' AND reviewer IS NOT NULL AND reviewer <> ?", id, reader))
+      .filter((task) => !!task).map((task) => `${task.reviewer} reviews ${taskRef(task.id)}`);
+    return others.length || reviews.length ? `\n\n(Board: ${[...others, ...reviews].join(", ")}. Work only on what the board ${reviews.length ? "gives" : "assigns to"} you.)` : "";
   }
 
   private giveTo(actor: Actor, id: number, who: string): void {
@@ -3318,6 +3334,10 @@ export class Board {
       switch (input.action) {
         case "assign":
           this.mustLeadTask(actor, task);
+          if (task.status === "submitted" && input.to && input.to !== "nobody") {
+            this.moveReview(actor, task, String(input.to).replace(/^@/, ""));
+            break;
+          }
           if (!["open", "claimed", "blocked"].includes(task.status)) throw new BoardError(`${name} is ${task.status}, so it stays with ${task.owner ?? "nobody"}.`);
           if (task.owner && task.owner === String(input.to ?? "").replace(/^@/, "")) throw new BoardError(`${name} is with ${task.owner} already.`);
           if (input.to !== "nobody") this.mayGive(actor, String(input.to ?? ""));
@@ -3762,7 +3782,7 @@ export class Board {
   lastOutput(name: string): number {
     return this.get<{ at: number }>("SELECT at FROM output WHERE seat = ? ORDER BY rev DESC LIMIT 1", name)?.at ?? 0;
   }
-  /** Tells the coordinator about claimed work with no saved progress for a long time. */
+  /** Claimed work with no saved progress for a long time: an agent at work is told to save, and only for a silent one the coordinator and the leader hear of it. */
   raiseQuietTasks(): void {
     const limit = this.now() - QUIET_MS;
     const quiet = this.all<TaskRow>(
@@ -3776,6 +3796,7 @@ export class Board {
       if (working && waited < 2 * QUIET_MS / 60_000) continue;
       this.change(() => {
         this.run("UPDATE tasks SET quiet_alert = 1 WHERE id = ?", task.id);
+        if (working) return void this.tell(BOARD, task.id, `You work on ${taskRef(task.id)} for ${waited} minutes without a save. Push what you have and save it now: save ${taskRef(task.id)} --done "..." --next "...". Then hand in as soon as it works.`, [task.owner!]);
         this.store({ name: "board", role: "leader" }, "#alerts", `${taskRef(task.id)} (${task.owner}) has no saved progress for ${waited} minutes.`, [
           "leader",
           ...this.leadersOf(task),

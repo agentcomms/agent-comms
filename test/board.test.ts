@@ -327,6 +327,16 @@ test("only reviewers review: they share the queue, and the coordinator hears whe
   assert.deepEqual([board.toReview("rev"), board.toReview("dev-b")], [[second], [first]], "the reviewer keeps the one it is at");
   assert.match(board.inbox(second2).messages[0]!.text, /you review T-1 by dev-a[^]*approve T-1 --note/);
   assert.throws(() => board.update(rev, { id: first, action: "reject", note: "no" }), /dev-b reviews T-1/);
+  board.post(lead, { to: "rev", text: "yes, take the T-1 review" });
+  assert.match(board.inbox(rev).messages.at(-1)!.text, /Board: dev-b reviews T-1\. Work only on what the board gives you/, "a message moves no review");
+  board.addOutput("dev-b", { kind: "tool", key: "k", title: `bash: git checkout b-${first}`, text: "" });
+  assert.throws(() => board.update(lead, { id: first, action: "assign", to: "rev" }), /dev-b reviews T-1 right now/);
+  assert.throws(() => board.update(lead, { id: second, action: "assign", to: "dev-a" }), /dev-a cannot review T-2/);
+  pass(6);
+  board.update(lead, { id: first, action: "assign", to: "rev" });
+  assert.deepEqual(board.toReview("rev").sort(), [first, second]);
+  assert.match(board.inbox(rev).messages.at(-1)!.text, /rev, you review T-1 by dev-a/);
+  board.update(lead, { id: first, action: "assign", to: "dev-b" });
   board.update(second2, { id: first, action: "reject", note: "no" });
   board.save(a, { id: first, done: "all", next: "hand in" });
   board.update(a, { id: first, action: "submit", note: "ran it" });
@@ -416,7 +426,8 @@ test("an agent that goes on step by step raises no alarm, unless it takes much t
   other.pass(91);
   other.board.addOutput("dev-a", { kind: "tool", key: "k", title: "bash: ls", text: "" });
   other.board.raiseQuietTasks();
-  assert.match(other.board.history("#alerts").at(-1)!.text, /for 91 minutes/);
+  assert.equal(other.board.history("#alerts").length, 0, "it works, so the leader hears nothing");
+  assert.match(other.board.history(`task:${next.slice(2)}`).at(-1)!.text, /for 91 minutes without a save/);
 });
 
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
