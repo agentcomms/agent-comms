@@ -311,3 +311,31 @@ pub fn ask(port: u16, path: &str, host: &str) -> (u16, String, String) {
     let kind = head.lines().find_map(|line| line.split_once(": ").filter(|(key, _)| key.eq_ignore_ascii_case("content-type"))).map_or("", |(_, kind)| kind);
     (head[9..12].parse().unwrap(), kind.to_string(), body.to_string())
 }
+/// The path of a file of the TypeScript.
+pub fn source(name: &str) -> String {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src").join(name).canonicalize().unwrap();
+    file.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/")
+}
+/// The same, as Node wants it in an import.
+pub fn module(name: &str) -> String {
+    format!("file:///{}", source(name).trim_start_matches('/'))
+}
+/// The real program of Node. The one on the path can be a small one that starts it, and to stop that one leaves Node running.
+pub fn node_program() -> &'static str {
+    static FOUND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let mut command = agent_comms::exec::command("node");
+        command.args(["-p", "process.execPath"]);
+        String::from_utf8(agent_comms::exec::run(command, None, std::time::Duration::from_secs(20)).unwrap()).unwrap().trim().into()
+    })
+}
+/// Runs a script in Node, and gives what it prints.
+#[track_caller]
+pub fn node(script: &str) -> String {
+    let mut command = agent_comms::exec::command(node_program());
+    command.args(["--input-type=module", "-e", script]);
+    match agent_comms::exec::run(command, None, std::time::Duration::from_secs(60)) {
+        Ok(out) => String::from_utf8(out).unwrap(),
+        Err(error) => panic!("{}", error.message),
+    }
+}
