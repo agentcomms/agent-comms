@@ -4698,9 +4698,9 @@ impl Board {
         self.change(|| {
             let goal = self.task(reference(&input.string("id"), 'T')?)?;
             self.must_lead_task(actor, &goal)?;
+            let told = text(input.at("told"), "told", 500)?;
             let gone: Vec<Question> = self.still_open(goal.id)?.into_iter().filter(Question::is_open_to_team).collect();
             let Some(mut asked) = questions_of(&goal)?.filter(|_| !gone.is_empty()) else { refuse!("No question is open that the team could answer itself.") };
-            let told = text(input.at("told"), "told", 500)?;
             if len(&told) < 8 || !self.leader_said(&actor.name)?.iter().any(|(words, _)| plain_words(words).contains(&plain_words(&told))) {
                 refuse!("The leader did not write that to you. Name their own words, as they wrote them: --told \"go and look at it yourself\".");
             }
