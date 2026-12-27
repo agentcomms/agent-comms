@@ -4,12 +4,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { localFile, serve } from "../src/look.ts";
+import { countLooks, endLooks, localFile, oneMore, serve } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
   assert.equal(localFile(`${pathToFileURL(path).href}?day=1#top`), path);
   assert.equal(localFile("http://localhost:8761/"), "http://localhost:8761/");
+});
+test("a developer hears when a page was looked at often enough, and plays it no more by script", () => {
+  const folder = mkdtempSync(join(tmpdir(), "look-test-"));
+  const file = join(folder, "deep", "looks.json");
+  try {
+    assert.equal(oneMore(true, file), null, "a reviewer is not counted");
+    countLooks("T-3", true, file);
+    for (let i = 0; i < 14; i++) assert.equal(oneMore(true, file), null);
+    countLooks("T-3", false, file);
+    assert.match(oneMore(true, file)!, /15 times for T-3.*submit T-3/);
+    for (let i = 0; i < 15; i++) oneMore(true, file);
+    assert.throws(() => oneMore(true, file), /no more scripts.*submit T-3/);
+    assert.match(oneMore(false, file)!, /31 times/, "a picture is always possible");
+    countLooks("T-4", false, file);
+    assert.equal(oneMore(true, file), null, "another task begins again");
+    endLooks(file);
+    assert.equal(oneMore(true, file), null);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 test("a page for the 3D machine comes with the files of its repository, and no others", async () => {
   const folder = mkdtempSync(join(tmpdir(), "look-test-"));

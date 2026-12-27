@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -195,12 +195,41 @@ async function fresh(folder: string, about: string, words: string, parts: string
 /** The path in a file:// address. Anything else stays as it is. */
 export const localFile = (place: string): string => (place.startsWith("file://") ? fileURLToPath(place.replace(/[?#].*$/, "")) : place);
 
+/** How often a developer looked at pages for the task at hand. Checking the same thing again and again is what takes most of a team's time. */
+const LOOKS = join(homedir(), ".cache", "board-looks.json");
+const ENOUGH = 15;
+const TOO_MANY = 30;
+/** Counting starts with a task. `first` begins again, and otherwise a count that runs goes on. */
+export function countLooks(task: string, first = false, file = LOOKS): void {
+  try {
+    if (!first && JSON.parse(readFileSync(file, "utf8")).task === task) return;
+  } catch { /* There is no count yet. */ }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ task, looks: 0 }));
+}
+export const endLooks = (file = LOOKS): void => rmSync(file, { force: true });
+/** Counts this look. It gives what to tell the developer, and throws when a script plays the page once too often. */
+export function oneMore(script: boolean, file = LOOKS): string | null {
+  let count: { task: string; looks: number };
+  try {
+    count = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null; // A reviewer, or somebody without a task.
+  }
+  const { task } = count;
+  const handIn = `Hand in what works: submit ${task}. What you did not try goes in --odd, and the reviewer uses the whole. What does not work and is not the point of ${task} becomes a task of its own: tell the coordinator.`;
+  if (script && count.looks >= TOO_MANY) throw new Error(`You looked ${count.looks} times for ${task}, so no more scripts that play it. ${handIn} You can still look without --js, to see what you repair.`);
+  writeFileSync(file, JSON.stringify({ task, looks: ++count.looks }));
+  return count.looks >= ENOUGH ? `You looked ${count.looks} times for ${task}. Do not check again what worked before, also not after a merge, in another size or from another address. ${handIn}` : null;
+}
+
 async function look(): Promise<void> {
   const { values: wanted, positionals: [given, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
   if (!given || wanted.help) return console.log(HELP);
   // The 3D machine would look for a file:// address on its own disk.
   const place = localFile(given);
   steps(wanted.do);
+  const enough = oneMore(wanted.js !== undefined);
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
   if (far && !(await viewerThere())) throw new Error("There is no machine with a graphics card now. Look without --3d.");
@@ -237,6 +266,7 @@ async function look(): Promise<void> {
     if (far) console.log(`Frames a second: ${await page.evaluate(FRAMES)}. That machine draws at most 60.`);
     else if (await page.evaluate(IN_3D) === true && await viewerThere()) console.log("This page draws in 3D, and here that is slow. With --3d a real graphics card draws it, and tells you how smoothly it runs.");
     console.log(`Picture: ${resolve(picture)}`);
+    if (enough) console.log(enough);
     if (wrong.length) process.exitCode = 1;
     if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!, words.slice(0, 12_000), drawn ? PARTS : [])}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works or the plan does not name it.`);
   } finally {
