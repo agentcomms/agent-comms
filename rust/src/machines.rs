@@ -297,7 +297,7 @@ impl Inner {
             let iso = re!(r#"^"(.*)"$"#).replace(trim(&iso), "$1").into_owned();
             let share = json_number(input.number("share")).as_i64().unwrap_or(0);
             if windows {
-                if !re!(r"(?i)^[a-z]:\\.+\.iso$").is_match(&iso) {
+                if !re!(r"^[A-Za-z]:\\.+\.[Ii][Ss][Oo]$").is_match(&iso) {
                     refuse!("Give the whole path of a Windows ISO on this PC, such as D:\\Windows.iso.");
                 }
                 if !Path::new(&iso).exists() {

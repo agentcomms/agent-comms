@@ -104,7 +104,7 @@ struct Inner {
     listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 /// Installs the program of an agent in its VM, and knows whether somebody is signed in there.
-/// The user signs in to the unmodified program, in a terminal that leads straight into the VM.
+/// The user signs in to the unmodified program, in a terminal that leads straight into the VM. What goes through it is never kept, logged or looked at.
 pub struct SignIns(Arc<Inner>);
 
 impl Inner {
