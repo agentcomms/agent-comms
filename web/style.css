@@ -186,7 +186,7 @@ button.to-questions + .to-questions { margin-top: 0; }
 .to-questions strong { color: var(--accent); }
 .to-questions .light { position: absolute; inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); overflow: visible; pointer-events: none; }
 .to-questions .light rect { x: 1px; y: 1px; width: calc(100% - 2px); height: calc(100% - 2px); rx: 7px; fill: none; stroke: var(--accent); stroke-width: 2px; opacity: .075; }
-.to-questions .light rect { animation: around 90s linear infinite; }
+.to-questions .light rect { animation: around 40s linear infinite; }
 .to-questions .glow { z-index: -1; filter: blur(5px); }
 .to-questions .glow rect { stroke-width: 7px; }
 .main-part:has(> .to-questions) { position: relative; z-index: 0; }
