@@ -430,6 +430,11 @@ ALTER TABLE tasks ADD COLUMN changes TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN leaks TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN not_secret TEXT;
 `,
+  `
+-- The agent program that a member runs on, and that new members with a role get. The names stand in program.ts.
+ALTER TABLE seats ADD COLUMN program TEXT NOT NULL DEFAULT 'vibe';
+ALTER TABLE roles ADD COLUMN program TEXT NOT NULL DEFAULT 'vibe';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

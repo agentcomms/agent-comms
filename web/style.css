@@ -668,6 +668,14 @@ dialog > * + * { margin-top: 14px; }
 .usage-card .meter { width: 100%; height: 7px; margin: 5px 0 4px; }
 dialog .link { justify-self: start; }
 .tool-card { width: 100%; max-width: 560px; }
+.program { width: 18px; height: 18px; flex: none; } .pick .program { width: 15px; height: 15px; }
+.ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 12px 0; } .ways button { display: grid; gap: 2px; justify-items: start; text-align: left; } .ways span { font-size: 13px; opacity: .8; }
+.one-time { margin: 4px 0; font: 700 34px/1.3 ui-monospace, Consolas, monospace; letter-spacing: .06em; user-select: all; }
+dialog.sign-in { width: min(860px, 96vw); }
+.terminal { margin: 0; padding: 12px; overflow: auto; border-radius: 10px; background: #14161b; color: #e9e7e1; font: 13px/1.4 ui-monospace, Consolas, monospace; white-space: pre; }
+.terminal:focus { outline: 2px solid var(--accent); outline-offset: 2px; } .terminal a { color: #8ab4ff; }
+.terminal .here { background: #9ba0ab; color: #14161b; } .terminal:focus .here { background: #e8a33d; } .terminal .bold { font-weight: 700; } .terminal .dim { opacity: .65; } .terminal .under { text-decoration: underline; } .terminal .turned { background: #e9e7e1; color: #14161b; }
+.terminal .black { color: #8a8f99; } .terminal .red { color: #ff9580; } .terminal .green { color: #6fc78f; } .terminal .yellow { color: #e8c33d; } .terminal .blue { color: #8ab4ff; } .terminal .magenta { color: #d9a0e8; } .terminal .cyan { color: #7fd0d8; } .terminal .white { color: #ffffff; }
 .tool-card .problem { padding: 10px; border-radius: 8px; background: var(--bad-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-card .wish { max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
 .tool-card .with { position: relative; } .tool-card .waits { opacity: .35; }

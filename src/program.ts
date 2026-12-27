@@ -63,6 +63,6 @@ export type Program = {
     status: string;
     signedIn(answer: string): boolean;
     /** The program's own ways to sign in. They run in a terminal in the VM that is connected straight to the leader's page. */
-    ways: { id: string; name: string; about: string; command: string }[];
+    ways: { id: string; name: string; about: string; command: string; /** It prints a link and a one-time code. The page shows these two instead of the terminal: see web/device.js. */ code?: true }[];
   };
 };

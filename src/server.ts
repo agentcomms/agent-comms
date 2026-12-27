@@ -19,10 +19,14 @@ import type { VmKeeper } from "./vm-keeper.ts";
 
 type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
+import type { SignIns } from "./sign-in.ts";
+import { programs } from "./programs.ts";
+import { PROGRAMS } from "./program.ts";
+import type { ProgramId } from "./program.ts";
 import type { ViewerWatch } from "./viewer.ts";
 
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ /** Looks for keys and passwords in a branch. */ leaks?(repo: string, base: string | null, branch: string): Promise<LeakCheck>; results?: { open(id: string, repo: string, branch: string | null): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; signIns?: SignIns; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ /** Looks for keys and passwords in a branch. */ leaks?(repo: string, base: string | null, branch: string): Promise<LeakCheck>; results?: { open(id: string, repo: string, branch: string | null): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -36,6 +40,11 @@ const PAGES: Record<string, [file: string, type: string]> = {
   "/layout.js": ["layout.js", "text/javascript"],
   "/markdown.js": ["markdown.js", "text/javascript"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
+  "/screen.js": ["screen.js", "text/javascript"],
+  "/device.js": ["device.js", "text/javascript"],
+  "/codex.svg": ["codex.svg", "image/svg+xml"],
+  "/terminal.js": ["terminal.js", "text/javascript"],
+  "/claude.svg": ["claude.svg", "image/svg+xml"],
   "/mistral.svg": ["mistral.svg", "image/svg+xml"],
   "/style.css": ["style.css", "text/css"],
 };
@@ -165,6 +174,11 @@ export async function startServer(board: Board, options: ServerOptions) {
     const { state, since, doing } = agents!.of(seat);
     return { state, since, doing };
   };
+  /** Whether the program of a member is there and signed in, for the page. */
+  const accessOf = (seat: { vm: string | null; program: ProgramId }) => {
+    const state = seat.vm && options.signIns ? options.signIns.of(seat.vm, seat.program) : "ready";
+    return { state, note: state === "failed" ? options.signIns!.note(seat.vm!) : "" };
+  };
   const common = shared(board, options, (actor, input) => settle(actor, input));
   const running = () => {
     if (!agents) throw new BoardError("This board cannot run agents.");
@@ -248,6 +262,23 @@ export async function startServer(board: Board, options: ServerOptions) {
     agent_unsend: (_, input) => running().unsend(board.seat(String(input.seat)).name, Number(input.id)),
     agent_interrupt: (_, input) => running().interrupt(board.seat(String(input.seat)).name),
     agent_restart: (actor, input) => running().restart(board.restarted(actor, input)),
+    /** Another program knows nothing of the conversation, so a new agent goes on from the last save on the board. */
+    agent_program(actor, input) {
+      const seat = board.seat(String(input.seat));
+      const begun = !!seat.thread_id || !!board.agentOf(seat.name).session;
+      if (input.program !== seat.program) agents?.leave(seat.name);
+      if (!board.setProgram(actor, { seat: seat.name, program: input.program })) return;
+      if (seat.vm) options.signIns?.again(seat.vm);
+      if (begun && seat.vm && seat.duty === "on" && agents) return leader.agent_start!(actor, { seat: seat.name });
+    },
+    /** Looks at once whether the program is there and signed in, for Try again. */
+    access_look(_, input) {
+      const seat = board.seat(String(input.seat));
+      if (!seat.vm || !options.signIns) return;
+      options.signIns.again(seat.vm);
+      return options.signIns.look(seat.vm, seat.program);
+    },
+    terminal_keys: (_, input) => options.signIns?.type(String(input.id), String(input.keys ?? "")),
     agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
     agent_output: (_, input) => ({ rows: board.output(input), agent: agents ? { ...agents.of(board.seat(String(input.seat)).name), unread: agents.unread(board.seat(String(input.seat)).name) } : null }),
     agent_events: (_, input) => board.eventsOf(input),
@@ -343,7 +374,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
-      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
+      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),
       places: board.places(),
@@ -353,7 +384,8 @@ export async function startServer(board: Board, options: ServerOptions) {
       paused: board.paused ? { leaving: options.leave?.leaving ?? false } : null,
       pictures: board.pictures(),
       roles: board.roles(),
-      agent_menu: board.agentMenu(),
+      /** What each agent program offered last, and the ways to sign in to it. */
+      programs: Object.fromEntries(Object.entries(PROGRAMS).map(([id, name]) => [id, { name, menu: board.agentMenu(id as ProgramId), ways: (programs[id as ProgramId].signIn?.ways ?? []).map(({ command, ...way }) => way) }])),
       projects: board.projects(),
       project_versions: board.projectVersions(),
       keys: board.keys(),
@@ -378,6 +410,7 @@ export async function startServer(board: Board, options: ServerOptions) {
   const stopListening = board.onChange(changed);
   options.machines?.onChange(changed);
   options.usage?.onChange(changed);
+  options.signIns?.onChange(changed);
   options.viewer?.onChange(changed);
   const stopOutput = agents?.onOutput((seat) => {
     for (const stream of streams) stream.write(`event: agent\ndata: ${JSON.stringify({ seat, ...glance(seat) })}\n\n`);
@@ -452,6 +485,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     }
     if (scope === "leader") {
       if (!isLeader) return send(res, 401, { error: "Open the board with the link that `node src/cli.ts open` prints." });
+      if (action === "terminal") return terminal(input, res);
       if (!Object.hasOwn(leader, action)) return send(res, 404, { error: "Unknown action." });
       return send(res, 200, (await leader[action]!(LEADER, input)) ?? {});
     }
@@ -460,6 +494,19 @@ export async function startServer(board: Board, options: ServerOptions) {
       return send(res, status, body);
     }
     return send(res, 404, { error: "Not found." });
+  }
+  /** What the terminal of a sign-in shows, straight from the VM to the leader's page. Nothing of it is looked at, logged or kept here. When the page goes away, the terminal ends. */
+  function terminal(input: Input, res: http.ServerResponse): void {
+    const { signIns } = options;
+    const seat = board.seat(String(input.seat));
+    if (!signIns || !seat.vm) throw new BoardError(`${seat.name} has no VM to sign in in.`);
+    const { id, child } = signIns.open(seat.vm, seat.program, String(input.way));
+    res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-terminal": id });
+    res.flushHeaders();
+    for (const from of [child.stdout, child.stderr]) from?.on("data", (data: Buffer) => { if (!res.writableEnded) res.write(data); });
+    child.on("close", () => res.end());
+    child.on("error", () => res.end());
+    res.on("close", () => signIns.close(id));
   }
   /** `from` is the VM the call came from, or null for this PC. */
   async function forAgent(action: string, input: Input, req: http.IncomingMessage, from: string | null): Promise<{ status: number; body: unknown }> {

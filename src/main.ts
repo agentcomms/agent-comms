@@ -13,7 +13,8 @@ import { Results } from "./results.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
 import { viewer } from "./viewer.ts";
-import { inVm, openVibe, startVms } from "./vms.ts";
+import { SignIns } from "./sign-in.ts";
+import { inVm, openAgent, openTerminal, startVms } from "./vms.ts";
 import { unseal } from "./secret.ts";
 import { UsageWatch } from "./usage.ts";
 import { startWaker } from "./waker.ts";
@@ -34,8 +35,10 @@ const board = new Board(db);
 board.tellNewRoles();
 board.clearUpQuestions();
 board.forgetWakes();
-const agents = new Agents(board, (name, folder) => openVibe(board.vms().find((vm) => vm.name === name)!, folder), (name) => vms.deliver(name), undefined,
-  async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))));
+const vmOf = (name: string) => board.vms().find((vm) => vm.name === name)!;
+const signIns = new SignIns(async (vm, command, seconds) => inVm(vmOf(vm), command, "", seconds), (vm, command) => openTerminal(vmOf(vm), command), (vm) => agents.signedIn(vm));
+const agents = new Agents(board, (name, program, start) => openAgent(vmOf(name), program, start), (name) => vms.deliver(name), undefined,
+  async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))), undefined, signIns);
 const threeD = viewer({ start: (vm) => vmHost.start(vm), driver: vmHost.viewer.driver });
 const helper = machines(board, vmHost, threeD);
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });
@@ -63,6 +66,7 @@ const server = await startServer(board, {
   agents,
   keeper,
   usage,
+  signIns,
   updates,
   viewer: threeD,
   leaks: async (repo, base, branch) => {
@@ -86,13 +90,14 @@ const stopWaker = startWaker(board, {
   doing: (seat) => agents.of(seat).doing,
   cutOff: (seat) => agents.cutOff(seat),
   restart: (seat) => agents.restart(seat),
+  reachable: (seat) => agents.reachable(seat),
   // It finds none when the sleep is still short, and that is fine.
-  endSleep: async (vm) => void await inVm(board.vms().find((v) => v.name === vm)!, "pkill -x -u agent -O 60 sleep || true"),
+  endSleep: async (vm) => void await inVm(vmOf(vm), "pkill -x -u agent -O 60 sleep || true"),
 }, { browseMinutes, cli });
-const vms = startVms(board, { viewerPort: await threeD.start(), openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm) });
+const vms = startVms(board, { viewerPort: await threeD.start(), openPort: server.openPort, keysChanged: (vm) => agents.keysChanged(vm), signIns });
 const stopKeeper = keeper.start();
 const stopWatcher = startWatcher(board, unseal);
-const stopUsage = usage.start(board, unseal);
+const stopUsage = usage.start(board, unseal, agents);
 showPage(server.port, leaderKey);
 console.log(`agent-comms is running on http://127.0.0.1:${server.port}`);
 console.log("Your link: node src/cli.ts open");
@@ -111,6 +116,7 @@ async function stop(code = 0): Promise<void> {
   results.close();
   vms.stop();
   threeD.stop();
+  signIns.closeAll();
   agents.closeAll();
   // It paused only to stop, so the next start goes on by itself.
   if (leaving) board.pause(LEADER, false);

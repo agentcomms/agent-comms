@@ -329,7 +329,7 @@ export const codex: Program = {
     status: "codex login status 2>&1 || true",
     signedIn: (answer) => /^Logged in using /m.test(answer),
     ways: [{
-      id: "device", name: "Sign in with ChatGPT", command: "codex login --device-auth",
+      id: "device", name: "Sign in with ChatGPT", command: "codex login --device-auth", code: true,
       about: "Uses your ChatGPT plan. Device sign-in must be allowed first, in ChatGPT under Settings, Security. In a workspace, its admin allows it.",
     }],
   },

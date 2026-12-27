@@ -10,6 +10,8 @@ import { overlaps } from "./paths.ts";
 import { checkPicture } from "./picture.ts";
 import { branchName, parseTarget } from "./repo.ts";
 import type { Code } from "./repo.ts";
+import { isProgram, PROGRAMS } from "./program.ts";
+import type { ProgramId } from "./program.ts";
 import { DEFAULTS } from "./roles.ts";
 import type { Kind } from "./roles.ts";
 import { design, STANDARD } from "./vm-design.ts";
@@ -28,6 +30,8 @@ export type Seat = {
   role_id: number;
   role_name: string;
   reports_to: string | null;
+  /** The agent program that it runs on. */
+  program: ProgramId;
   instructions: string;
   duty: "on" | "off";
   thread_id: string | null;
@@ -111,7 +115,7 @@ const KEY_KINDS: KeyKind[] = ["github", "mistral"];
 type KeyRow = { id: number; name: string; kind: KeyKind; sealed: string; changed_at: number };
 type KeyUse = { scope: "everyone" | "role" | "seat"; target: string; kind: KeyKind; key_id: number | null };
 type Named = { value: string; name: string };
-type RoleRow = { id: number; name: string; kind: Kind; builtin: number; text: string | null; choices: string };
+type RoleRow = { id: number; name: string; kind: Kind; builtin: number; text: string | null; choices: string; program: ProgramId };
 type StepRow = { id: number; task_id: number; title: string; created_by: string; done_by: string | null; done_at: number | null };
 type FileRow = { id: number; path: string; version: number; saved_by: string; saved_at: number; size: number };
 type MessageRow = {
@@ -327,6 +331,13 @@ const goesInto = (code: Code | null) => {
   return code?.branch ? ` It goes into ${code.branch}.` : "";
 };
 
+const menuKey = (program: ProgramId) => (program === "vibe" ? "agent-menu" : `agent-menu:${program}`);
+/** The program that somebody chose, or `old` when nothing was chosen. */
+function programFrom(value: unknown, old: ProgramId): ProgramId {
+  if (value === undefined || value === null || value === "") return old;
+  if (!isProgram(value)) throw new BoardError(`The board does not know this program. It knows: ${Object.values(PROGRAMS).join(", ")}.`);
+  return value;
+}
 /** The model and effort that somebody chose, on top of `old`. An empty value takes a choice back. */
 function choicesFrom(value: unknown, old: Record<string, string> = {}): Record<string, string> {
   const next = { ...old };
@@ -395,7 +406,7 @@ export class Board {
   }
   seat(name: string): Seat {
     const seat = this.get<Seat>(
-      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?`,
       name,
@@ -434,14 +445,14 @@ export class Board {
   }
 
   /** What agents offered last, so that a role can have a default while none runs: the models, and the thinking levels of each. */
-  agentMenu(): { models: Named[]; levels: Record<string, Named[]> } {
-    return JSON.parse(this.setting("agent-menu") || '{"models":[],"levels":{}}');
+  agentMenu(program: ProgramId = "vibe"): { models: Named[]; levels: Record<string, Named[]> } {
+    return JSON.parse(this.setting(menuKey(program)) || '{"models":[],"levels":{}}');
   }
-  noteMenu(model: { value: string; values: Named[] } | undefined, levels: Named[] | undefined): void {
+  noteMenu(model: { value: string; values: Named[] } | undefined, levels: Named[] | undefined, program: ProgramId = "vibe"): void {
     if (!model) return;
-    const old = this.agentMenu();
+    const old = this.agentMenu(program);
     const next = JSON.stringify({ models: model.values, levels: { ...old.levels, ...(levels ? { [model.value]: levels } : {}) } });
-    if (next !== JSON.stringify(old)) this.run("INSERT INTO settings VALUES ('agent-menu', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", next);
+    if (next !== JSON.stringify(old)) this.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", menuKey(program), next);
   }
 
   // ---- who reports to whom ----
@@ -507,7 +518,7 @@ export class Board {
 
   roles() {
     return this.all<RoleRow>("SELECT * FROM roles ORDER BY builtin DESC, id").map((r) => ({
-      id: r.id, name: r.name, kind: r.kind, builtin: r.builtin === 1, changed: r.builtin === 1 && r.text !== null, text: r.text ?? DEFAULTS[r.kind], choices: JSON.parse(r.choices) as Record<string, string>,
+      id: r.id, name: r.name, kind: r.kind, builtin: r.builtin === 1, changed: r.builtin === 1 && r.text !== null, text: r.text ?? DEFAULTS[r.kind], program: r.program, choices: JSON.parse(r.choices) as Record<string, string>,
     }));
   }
   /** Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones. */
@@ -530,7 +541,7 @@ export class Board {
     this.leader(actor);
     return this.change(() => {
       const from = this.role(input.from);
-      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", this.roleName(input.name), from.kind, from.text, JSON.stringify(from.choices))!;
+      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, ?, ?, ?, ?) RETURNING id", this.roleName(input.name), from.kind, from.text, from.program, JSON.stringify(from.choices))!;
       this.log(actor.name, "role.created", { role: id, name: this.role(id).name, from: from.name });
       return this.role(id);
     });
@@ -556,13 +567,13 @@ export class Board {
       const like = this.role(input.like ?? "dev");
       if (like.kind === "coordinator") throw new BoardError("Only the leader decides who coordinates. Use --like dev or --like reviewer.");
       const name = this.roleName(input.name);
-      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", name, like.kind, `{base}\n\n## As ${name}\n\n${words}`, JSON.stringify(like.choices))!;
+      const { id } = this.get<{ id: number }>("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, ?, ?, ?, ?) RETURNING id", name, like.kind, `{base}\n\n## As ${name}\n\n${words}`, like.program, JSON.stringify(like.choices))!;
       this.log(actor.name, "role.created", { role: id, name, from: like.name });
       return this.role(id);
     });
   }
-  /** Changes a role's name, text, or default model and thinking level, or gives a built-in role its original text back. */
-  editRole(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; restore?: unknown; choices?: unknown }) {
+  /** Changes a role's name, text, or default program, model and thinking level, or gives a built-in role its original text back. */
+  editRole(actor: Actor, input: { id?: unknown; name?: unknown; text?: unknown; restore?: unknown; program?: unknown; choices?: unknown }) {
     this.leader(actor);
     return this.change(() => {
       const role = this.role(input.id);
@@ -573,9 +584,10 @@ export class Board {
         const words = text(input.text, "text");
         this.run("UPDATE roles SET text = ? WHERE id = ?", role.builtin && words === DEFAULTS[role.kind] ? null : words, role.id);
       }
-      if (input.choices && typeof input.choices === "object") {
-        this.run("UPDATE roles SET choices = ? WHERE id = ?", JSON.stringify(choicesFrom(input.choices, role.choices)), role.id);
-      }
+      // Who is on the team already stays on its program. The models of one program mean nothing to another.
+      const program = programFrom(input.program, role.program);
+      const choices = choicesFrom(input.choices, program === role.program ? role.choices : {});
+      this.run("UPDATE roles SET program = ?, choices = ? WHERE id = ?", program, JSON.stringify(choices), role.id);
       const now = this.role(role.id);
       if (now.text !== role.text) this.tellChange(actor, this.seats().filter((s) => s.role_id === role.id).map((s) => s.name));
       this.log(actor.name, "role.changed", { role: now.name });
@@ -736,7 +748,7 @@ export class Board {
       return { seat: to };
     });
   }
-  openSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown; instructions?: unknown; choices?: unknown }) {
+  openSeat(actor: Actor, input: { name?: unknown; role?: unknown; reports_to?: unknown; instructions?: unknown; program?: unknown; choices?: unknown }) {
     this.lead(actor);
     const name = String(input.name ?? "").replace(/^@/, "").toLowerCase();
     if (!NAME.test(name) || RESERVED.has(name)) throw new BoardError("Use a short name such as dev-a: letters, digits and hyphens.");
@@ -760,13 +772,14 @@ export class Board {
         if (actor.role === "coordinator" && boss !== actor.name) this.mustDirect(actor, boss ?? "leader");
         if (this.isChannel(name)) throw new BoardError("A channel has this name. Pick another one.");
         this.run(
-          "INSERT INTO seats (name, role, role_id, reports_to, instructions, choices, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO seats (name, role, role_id, reports_to, instructions, program, choices, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
           name,
           role.kind,
           role.id,
           boss,
           optional(input.instructions, "instructions") ?? "",
           // The leader can choose before it starts. What a coordinator takes on runs as its role does.
+          actor.role === "leader" ? programFrom(input.program, role.program) : role.program,
           JSON.stringify(actor.role === "leader" ? choicesFrom(input.choices) : {}),
           hash(code),
           this.now(),
@@ -1042,11 +1055,25 @@ export class Board {
 
   // ---- agents that the board runs itself ----
 
-  /** `choices` is what it should run with: its own choice, or else the default of its role. */
-  agentOf(name: string): { session: string | null; choices: Record<string, string>; own: Record<string, string> } {
+  /** `choices` is what it should run with: its own choice, or else the default of its role, when that is for the same program. */
+  agentOf(name: string): { session: string | null; program: ProgramId; choices: Record<string, string>; own: Record<string, string> } {
     const { session_id, choices } = this.get<{ session_id: string | null; choices: string }>("SELECT session_id, choices FROM seats WHERE name = ?", name)!;
     const own = JSON.parse(choices) as Record<string, string>;
-    return { session: session_id, choices: { ...this.role(this.seat(name).role_id).choices, ...own }, own };
+    const { program, role_id } = this.seat(name);
+    const role = this.role(role_id);
+    return { session: session_id, program, choices: { ...(role.program === program ? role.choices : {}), ...own }, own };
+  }
+  /** Puts a member on another program. That one knows nothing of its conversations and models, so it begins anew. Says whether anything changed. */
+  setProgram(actor: Actor, input: { seat?: unknown; program?: unknown }): boolean {
+    this.leader(actor);
+    const seat = this.seat(String(input.seat));
+    const program = programFrom(input.program, seat.program);
+    if (program === seat.program) return false;
+    return this.change(() => {
+      this.run("UPDATE seats SET program = ?, choices = '{}', session_id = NULL, sessions = '{}' WHERE name = ?", program, seat.name);
+      this.log(actor.name, "seat.program", { seat: seat.name, program: PROGRAMS[program] });
+      return true;
+    });
   }
   /** Notes that a turn began or ended. A turn that never ended was cut off, also by a restart of the board. */
   noteTurn(session: string, going: boolean): void {
@@ -1087,7 +1114,7 @@ export class Board {
   /** Adds a piece of an agent's output, or changes the piece with the same key. */
   addOutput(seat: string, piece: { kind: OutputKind; key: string | null; text: string; title?: string; status?: string; append?: boolean }): void {
     // An agent may print the key it was given. It must not stay in the database.
-    const text = piece.text.replace(/\b(github_pat_|gh[a-z]_)\w{16,}/g, "$1[hidden]");
+    const text = piece.text.replace(/\b(github_pat_|gh[a-z]_)\w{16,}/g, "$1[hidden]").replace(/\b(sk-(?:ant|proj)-)[\w-]{16,}/g, "$1[hidden]").replace(/\beyJ[\w-]{16,}\.eyJ[\w-]{16,}\.[\w-]+/g, "[hidden]");
     const { rev } = this.get<{ rev: number }>("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", seat)!;
     this.run(
       `INSERT INTO output (seat, rev, at, kind, key, title, status, text) VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ''), coalesce(?7, ''), ?8)
@@ -1192,7 +1219,8 @@ export class Board {
       }
       return null;
     };
-    return { github: found("github"), mistral: found("mistral") };
+    // Another program than Vibe has no use for the Mistral key, so its VM does not get it.
+    return { github: found("github"), mistral: seat.program === "vibe" ? found("mistral") : null };
   }
 
   /** Tells a member whether it can use GitHub, and how. */
