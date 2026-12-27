@@ -22,8 +22,8 @@ type Input = Record<string, unknown>;
 /** What needs more rights than the board has: making, starting and stopping VMs. */
 import type { ViewerWatch } from "./viewer.ts";
 
-export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ /** Looks for keys and passwords in a branch. */ leaks?(repo: string, base: string | null, branch: string): Promise<LeakCheck>; results?: { open(id: string, repo: string, branch: string | null): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
+export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; /** Makes the changes that waited for an agent to end its turn. */ due(): void; onChange(listener: () => void): void };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ /** Looks for keys and passwords in a branch. */ leaks?(repo: string, base: string | null, branch: string): Promise<LeakCheck>; results?: { open(id: string, repo: string, branch: string | null, /** Its folder in a repository that holds several things. */ product?: string): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -334,10 +334,10 @@ export async function startServer(board: Board, options: ServerOptions) {
     history: (_, input) => board.history(String(input.place)),
     /** The address where the leader can try what a goal or a task made. */
     async result_open(_, input) {
-      const task = board.showTask(Number(String(input.id).replace(/^T-/i, "")) || 0);
+      const task = board.showTask(Number(String(input.id).replace(/^T-/i, "")) || 0, true);
       if (!options.results || !task.target) throw new BoardError("This has no repository, so there is nothing to open.");
       // What is not merged yet stands on a branch of its own.
-      return { url: await options.results.open(task.id, task.target.repo, task.kind === "task" && task.branch && task.status !== "done" ? task.branch : task.target.branch) };
+      return { url: await options.results.open(task.id, task.target.repo, task.kind === "task" && task.branch && task.status !== "done" ? task.branch : task.target.branch, task.project?.files?.split("/")[1]) };
     },
     glimpses: (_, input) => board.glimpses(input),
     find: (_, input) => board.find(input),
@@ -367,6 +367,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       mcp: board.mcp().map((s) => ({ ...s, newer: options.updates?.of(s)?.version ?? null })),
       viewer: options.viewer?.state() ?? null,
       vm_jobs: options.machines?.jobs() ?? [],
+      vm_later: board.vmLater(),
       vm_helper: options.machines?.installed() ?? false,
       vm_helper_old: options.machines?.outdated() ?? false,
       vm_rule: board.vmRule(),

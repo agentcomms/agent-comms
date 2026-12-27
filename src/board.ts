@@ -457,6 +457,14 @@ export class Board {
     });
   }
   /** What agents have not read yet when the board stops, so that they get it after the next start. */
+  /** New sizes of VMs that wait until the agent in them has ended its turn. The board keeps them, also over a restart. */
+  vmLater(): Record<string, Record<string, unknown>> {
+    return JSON.parse(this.setting("vm-later") || "{}") as Record<string, Record<string, unknown>>;
+  }
+  keepVmLater(vm: string, wanted: Record<string, unknown> | null): void {
+    const { [vm]: _, ...others } = this.vmLater();
+    this.run("INSERT INTO settings VALUES ('vm-later', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(wanted ? { ...others, [vm]: wanted } : others));
+  }
   keepUnread(all: Record<string, unknown[]>): void {
     this.run("INSERT INTO settings VALUES ('unread', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(all));
   }
@@ -992,7 +1000,11 @@ export class Board {
     if (!vm || (vm.state === state && vm.note === note)) return;
     this.change(() => {
       this.run("UPDATE vms SET state = ?, note = ?, since = ? WHERE name = ?", state, note, vm.state === state ? vm.since : this.now(), name);
-      if (state === "ready") this.run("UPDATE vms SET problem = NULL WHERE name = ?", name);
+      if (state === "ready") {
+        this.run("UPDATE vms SET problem = NULL WHERE name = ?", name);
+        // Its agent was looked at while the VM was not there yet, such as when the board starts.
+        this.run("UPDATE seats SET next_check = 0 WHERE vm = ?", name);
+      }
       if (vm.state !== state) this.log("board", `vm.${state}`, { vm: name });
     });
   }

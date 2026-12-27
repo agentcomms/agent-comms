@@ -1476,7 +1476,6 @@ const STATUSES = {
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Paused: ["\u23F8\uFE0F", "You paused all work. It goes on where it was."],
-  "Between turns": ["\u{1F504}", "Has a task and just ended a turn. The board starts the next one by itself."],
   Waiting: ["\u23F3", "It has work that cannot start before somebody else is done. The board wakes it then."],
   Sleeping: ["\u{1F4A4}", "Has nothing to do now. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
@@ -1504,7 +1503,7 @@ function condition(seat) {
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
   if (state.paused) return say("Paused", `It goes on${on} when work goes on.`);
-  if (task?.status === "claimed") return say("Between turns", `The next one${on} starts by itself.`);
+  if (task?.status === "claimed") return say("Sleeping", `The board wakes it to go on${on}.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
   const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter((goal) => asks(goal) && waiting(goal).length) : [];
   if (asking.length) return say("Waits for you", `Answer the ${asking.every((g) => g.questions.round > 1) ? "follow-up " : ""}questions about ${asking.map((g) => g.title).join(" and ")}.`);

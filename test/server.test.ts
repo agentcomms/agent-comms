@@ -198,13 +198,13 @@ test("a member moves into a new VM, or a free one, and starts there", async () =
   board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
   const started: string[] = [];
   const agents = {
-    drop() {}, onOutput() {}, onChange() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string, text: string) => void started.push(`${seat} ${/join [0-9A-F]{10}/.test(text)}`),
+    drop() {}, onOutput() {}, onChange() {}, due() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string, text: string) => void started.push(`${seat} ${/join [0-9A-F]{10}/.test(text)}`),
     mustHaveKey(seat: string) { if (seat === "dev-c") throw new Error("no key"); },
   } as unknown as Agents;
   let made = 0;
   const room = 1;
   const machines = {
-    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), onChange() {},
+    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), due() {}, onChange() {},
     async act() { made++; const name = `agent-${made}`; board.addVm(LEADER, { name, address: `10.87.0.${10 + made}` }); return { vm: name }; },
   };
   const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });
@@ -239,7 +239,7 @@ test("a coordinator in a VM takes on a member, and the board makes its VM and st
   const asked: object[] = [];
   let room = 0;
   const machines = {
-    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), onChange() {},
+    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), due() {}, onChange() {},
     async act(input: object) { asked.push(input); board.addVm(LEADER, { name: "agent-2", address: "10.87.0.12" }); return { vm: "agent-2" }; },
   };
   const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });

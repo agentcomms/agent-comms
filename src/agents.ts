@@ -129,6 +129,10 @@ export class Agents {
     clearTimeout(this.pausing);
     this.pausing = undefined;
     this.overdue = this.tooLong = false;
+    this.goAhead();
+  }
+  /** What waited, such as for the end of a pause or for a VM with a new size, is said now. */
+  goAhead(): void {
     for (const [seat, said] of this.queue) if (said.length && this.vmReady(this.board.seat(seat).vm)) void this.flush(seat);
   }
   /** What a working agent hears from the board while work is paused. */
@@ -382,6 +386,8 @@ export class Agents {
   }
   private pump(seat: string, live: Live): void {
     if (live.closed || this.board.paused || this.of(seat).state !== "idle") return;
+    // Its VM restarts first, with a new size.
+    if (this.board.vmLater()[this.board.seat(seat).vm ?? ""]) return;
     if (this.queue.get(seat)?.length && this.place(seat) !== live.folder) {
       this.close(seat);
       return void this.flush(seat);
