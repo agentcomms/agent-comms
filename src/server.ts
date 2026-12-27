@@ -130,6 +130,7 @@ function shared(board: Board, { cli, agents, keeper, machines, leaks }: ServerOp
         const { programs } = design({ programs: input.programs }, board.usualDesign());
         if (machines.room() <= 0) throw new BoardError("No more VMs fit on this PC. Plan with the team that you have, and give each member more than one part. Do not try again.");
         const seat = board.hire(actor, input);
+        if (board.vmRule().may === "ask") return { seat, started: false, brief: `The leader decides whether ${seat} gets a VM. It starts by itself when it has one. Until then, plan with the team that you have.` };
         agents.mustHaveKey(seat);
         // Not awaited: it takes minutes, and the coordinator plans on meanwhile.
         machines.act({ action: "add", seat, programs }).then(
@@ -247,8 +248,10 @@ export async function startServer(board: Board, options: ServerOptions) {
       running().mustHaveKey(seat);
       // On duty, the board also gets its VM to run.
       if (duty === "off") board.setDuty(actor, { seat, duty: "on" });
+      const choices = (input.choices ?? {}) as Record<string, unknown>;
+      for (const id of ["model", "thinking"]) if (typeof choices[id] === "string") board.setChoice(seat, id, choices[id]);
       const { code } = board.openSeat(actor, { name: seat });
-      running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm));
+      running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm), typeof choices.model === "string");
     },
     async agent_say(_, input) {
       const words = String(input.text ?? "").trim();
@@ -308,6 +311,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       if (member && input.action === "delete") agents?.drop(member);
       return done;
     },
+    vm_rule: (actor, input) => board.setVmRule(actor, input),
     key_save: async (actor, input) => board.saveKey(actor, { id: input.id, name: input.name, kind: input.kind, sealed: await seal(keyValue(input.kind, input.value)) }),
     key_delete: (actor, input) => board.deleteKey(actor, input),
     setup_save: (actor, input) => board.saveSetup(actor, input),
@@ -382,7 +386,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
-      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
+      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),
       places: board.places(),
@@ -406,6 +410,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
       vm_helper_old: options.machines?.outdated() ?? false,
+      vm_rule: board.vmRule(),
       vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs(), pythons: PYTHONS },
       events: board.events(100),
     }),

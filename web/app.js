@@ -1503,6 +1503,7 @@ function condition(seat) {
     // Anything else is the name of what it runs. The chat with the agent shows that.
     return say(AT_WORK.includes(doing) ? doing : "Working", on.trim());
   }
+  if (seat.chooses) return say("Not started", "Choose its model and press Start.");
   if (!seat.started) return say("Not started", "Open it and press Start.");
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
@@ -1828,7 +1829,7 @@ function vmCard(vm) {
     vm.programs_note && !vm.fresh ? el("p", { className: "row" }, missing ? null : el("span", { className: "spinner" }), vm.programs_note) : null,
     failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
     vm.problem || (word === "Starting" && installing) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
-    seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }), el("span", { className: "muted", textContent: condition(seat).word }))
+    seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }), el("span", { className: "muted", textContent: condition(seat).word }))
       : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
     state.vm_helper && !job ? el("div", { className: "row" },
       movers.length ? el("button", { className: "main", textContent: "Add existing agent", onclick: () => addExisting(movers, vm) }) : null,
@@ -1981,6 +1982,15 @@ function shared3d() {
       el("p", { textContent: "For games and other 3D pages. The VMs of the agents have no graphics card, so 3D is slow in them. This one shares yours." }),
       el("div", { className: "row" }, el("button", { textContent: "Add 3D machine", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: add3d })))));
 }
+/** Whether the coordinator may have VMs made by itself. */
+function vmRule() {
+  const { may, most } = state.vm_rule;
+  const choice = select("vm-may", ["yes", "ask", "no"], { yes: "Yes", ask: "Ask me first", no: "No" }, may);
+  const limit = el("input", { id: "vm-most", type: "number", min: 1, max: 99, placeholder: "As many as fit", value: most || "" });
+  const save = act(async () => { await call("vm_rule", { may: choice.value, most: limit.value }); await refresh(); });
+  choice.onchange = limit.onchange = save;
+  return el("div", { className: "keys" }, label("The coordinator may add VMs", choice, "For the agents that it takes on. Moving an agent off a broken VM is always allowed."), label("VMs at most", limit, "You can still add more yourself."));
+}
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => job.action === "add" && !state.vms.some((vm) => vm.name === job.name));
@@ -1990,6 +2000,7 @@ function machinesPage() {
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
       shared3d(),
+      state.vm_helper && state.vm_rule ? vmRule() : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
 async function loadAgent() {
@@ -2105,7 +2116,12 @@ function accessNotice(seat) {
   if (state.vms.find((vm) => vm.name === seat.vm)?.state !== "ready") return null;
   const name = programName(seat);
   if (seat.access.state === "out") return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} is not signed in to ${name}, so it cannot work.` }),
-    el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in", onclick: () => signIn(seat.name) })));
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in", onclick: () => signIn(seat.name) }), el("button", { textContent: "All sign-ins", onclick: crewPage("programs") })));
+  if (seat.chooses) return el("div", { className: "notice ask" }, el("p", { textContent: seat.agent?.options.length ? `${seat.name} is signed in to ${name}. Choose its model. It uses nothing of your plan before you press Start.` : `${seat.name} is signed in to ${name}. Its models are being read.` }),
+    el("div", { className: "row" }, ...modelChoices(seat, "first"), seat.agent?.options.length ? el("button", { className: "main", textContent: "Start", onclick: act(async () => {
+      await call("agent_start", { seat: seat.name, choices: Object.fromEntries(seat.agent.options.map((o) => [o.id, $(`first-${o.id}`).value])) });
+      await refresh();
+    }) }) : null));
   if (seat.access.state === "failed") return el("div", { className: "notice" }, el("p", { textContent: `${name} could not be installed: ${seat.access.note}` }),
     el("div", { className: "row" }, el("button", { textContent: "Try again", onclick: act(async () => { await call("access_look", { seat: seat.name }); await refresh(); }) })));
   return null;
@@ -2358,7 +2374,7 @@ function agentPage(seat) {
         seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
         talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
           : empty(started ? "Nothing yet" : "Not started yet", started ? "" : "Once it runs, it joins the board by itself, and you see here what it does.",
-            started || !seat.vm ? null : startButton(seat)),
+            started || !seat.vm || seat.chooses || seat.access.state === "out" ? null : startButton(seat)),
         now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
@@ -2406,7 +2422,7 @@ function agentSettings(seat) {
         el("p", { className: "muted", textContent: `${now.more ? `${now.more} ` : ""}${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : ""}` })),
       el("div", { className: "row" },
         el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
-        !seat.vm ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
+        !seat.vm || seat.chooses || seat.access.state === "out" ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
         seat.vm && started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
         seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null)),
     el("div", { className: "body stack agent", "data-scroll": "agent" },
@@ -2495,7 +2511,7 @@ function addMember(first = false, vm = "") {
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
   const free = freeVms().map((vm) => vm.name);
-  const place = select("s-vm", [...free, ""], { "": "No VM yet", ...vmTitles() }, vm || free[0] || "");
+  const place = select("s-vm", [...free, ...(state.vm_helper ? ["+"] : []), ""], { "+": "A new VM", "": "No VM yet", ...vmTitles() }, vm || free[0] || (state.vm_helper ? "+" : ""));
   const role = state.roles.find((r) => r.builtin && r.kind === (first ? "coordinator" : "dev"));
   const program = select("s-program", Object.keys(state.programs), programNames(), role.program);
   // Each program has its own models.
@@ -2510,12 +2526,14 @@ function addMember(first = false, vm = "") {
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
     const { seat } = await call("seat", { name: name.value.trim(), role: first ? "coordinator" : "dev", reports_to: boss.value, program: program.value, choices: picks.length ? { model: picks[0].value, thinking: picks[1].value } : {} });
     await openPlace(directPlace(seat))();
-    if (place.value) await call("seat_vm", { seat, vm: place.value });
+    // Making it takes minutes. The page of the agent shows how far it is, and why it failed.
+    if (place.value === "+") call("vm", { action: "add", name: "", seat }).catch((error) => say(error.message)).finally(update);
+    else if (place.value) await call("seat_vm", { seat, vm: place.value });
   },
     el("p", { className: "muted", textContent: first ? "It takes on the other agents and gives them their roles." : "It starts as a developer. The coordinator changes its role as the work needs. You can too, on its page." }),
     label("Name", name), label("Reports to", boss),
     label("Program", program), choose,
-    label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one next."));
+    label("Runs in", place, "It starts there by itself. A new VM takes some minutes."));
 }
 function newRole(from = state.roles[0].id) {
   const name = el("input", { required: true, maxLength: 40, placeholder: "Team coord" });
@@ -2913,6 +2931,7 @@ const HAPPENED = {
   "vm.added": (d) => `added the VM ${vmTitle(d.vm)}`,
   "vm.deleted": (d) => `deleted the VM ${vmTitle(d.vm)}`,
   "vm.changed": (d) => `changed the VM ${vmTitle(d.vm)}: ${sizeOf(d)}`,
+  "vm.rule": (d) => `chose whether the coordinator may add VMs: ${{ yes: "yes", ask: "ask first", no: "no" }[d.may]}${d.most ? `, at most ${d.most}` : ""}`,
   "vm.usual": (d) => `chose what new VMs get: ${sizeOf(d)}`,
   "vm.start": (d) => `started the VM ${vmTitle(d.vm)}`,
   "vm.stop": (d) => `shut down the VM ${vmTitle(d.vm)}`,
