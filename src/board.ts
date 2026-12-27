@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { place } from "./github.ts";
 import type { Standing } from "./github.ts";
 import { BoardError } from "./error.ts";
@@ -352,14 +352,45 @@ export class Board {
 
   // ---- plumbing ----
 
+  /** The database takes longer to read a query than to answer most of them. */
+  private readonly statements = new Map<string, StatementSync>();
+  private statement(sql: string): StatementSync {
+    let known = this.statements.get(sql);
+    if (!known) {
+      // A few queries are put together from a list, so there is no end to them.
+      if (this.statements.size > 1000) this.statements.clear();
+      this.statements.set(sql, known = this.db.prepare(sql));
+    }
+    return known;
+  }
+  /** What the database answered during `reading`. */
+  private known: Map<string, unknown> | undefined;
+  private once<T>(sql: string, kind: string, args: SQLInputValue[], ask: () => T): T {
+    if (!this.known) return ask();
+    const key = `${kind} ${sql} ${JSON.stringify(args)}`;
+    if (!this.known.has(key)) this.known.set(key, ask());
+    return this.known.get(key) as T;
+  }
+  /** Asks the database each thing only once while `work` puts a large answer together. The rows are shared, so `work` must not change them. */
+  reading<T>(work: () => T): T {
+    if (this.known) return work();
+    this.known = new Map();
+    try {
+      return work();
+    } finally {
+      this.known = undefined;
+    }
+  }
   private get<T>(sql: string, ...args: SQLInputValue[]): T | undefined {
-    return this.db.prepare(sql).get(...args) as T | undefined;
+    return this.once(sql, "get", args, () => this.statement(sql).get(...args) as T | undefined);
   }
   private all<T>(sql: string, ...args: SQLInputValue[]): T[] {
-    return this.db.prepare(sql).all(...args) as T[];
+    // Whoever sorts the list must not change it for the next one.
+    return this.once(sql, "all", args, () => this.statement(sql).all(...args) as T[]).slice();
   }
   private run(sql: string, ...args: SQLInputValue[]): number {
-    return Number(this.db.prepare(sql).run(...args).changes);
+    this.known?.clear();
+    return Number(this.statement(sql).run(...args).changes);
   }
 
   /** Runs one change as a whole or not at all, then tells the web page. */
