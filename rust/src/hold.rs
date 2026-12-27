@@ -146,7 +146,8 @@ pub struct Holder {
 impl Holder {
     pub fn new(place: Place, build: &str, ways: Ways) -> Res<Arc<Holder>> {
         place.say(Board::Away)?;
-        place.clear();
+        // What became of the kept commands stays: the agent did not hear it from the holder before this one.
+        place.asked();
         let id = crate::cli::new_key()?;
         let holder = Arc::new_cyclic(|me| Holder { me: me.clone(), place, ways, held: Mutex::new(Held { id, build: build.into(), ..Held::default() }), changed: Condvar::new() });
         let watched = holder.me.clone();
@@ -568,7 +569,7 @@ fn command(id: ProgramId, start: &Start) -> Command {
 }
 #[cfg(unix)]
 fn again(place: &Place, kept: &Kept) -> (i32, String) {
-    let Ok(me) = std::env::current_exe() else { return (STILL_AWAY, String::new()) };
+    let Ok(me) = exec::this_program() else { return (STILL_AWAY, String::new()) };
     let mut command = exec::command(&me.to_string_lossy());
     command.args(&kept.args).env(ONCE, &kept.once).env(HOLD, place.path());
     if let (None, Some(home)) = (std::env::var_os("AGENT_COMMS_HOME"), std::env::home_dir()) {
@@ -579,7 +580,8 @@ fn again(place: &Place, kept: &Kept) -> (i32, String) {
     }
     match exec::run(command, kept.stdin.as_deref().map(str::as_bytes), Duration::from_secs(600)) {
         Ok(out) => (0, String::from_utf8_lossy(&out).into_owned()),
-        Err(failed) => (failed.code.unwrap_or(1), failed.words().to_string()),
+        // Without a number it did not start, or did not end. The board said nothing about it, so it stays kept.
+        Err(failed) => (failed.code.unwrap_or(STILL_AWAY), failed.words().to_string()),
     }
 }
 /// The digest of the program file that runs.
@@ -630,7 +632,7 @@ pub fn attach(place: Place) -> Res<()> {
     let mut socket = UnixStream::connect(&door).ok();
     if socket.is_none() {
         // A session of its own, so that the end of this one does not end it.
-        let _ = Command::new("setsid").arg(std::env::current_exe()?).arg("hold").arg(place.path()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let _ = Command::new("setsid").arg(exec::this_program()?).arg("hold").arg(place.path()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         for _ in 0..200 {
             thread::sleep(Duration::from_millis(50));
             socket = UnixStream::connect(&door).ok();

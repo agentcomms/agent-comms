@@ -143,11 +143,6 @@ impl Place {
         let _ = fs::remove_file(file);
         Some(format!("[agent-comms board] The board is back. It got what you ran meanwhile:\n{}", crate::js::trim_end(&words)))
     }
-    /// A new program starts without what an earlier one left.
-    pub fn clear(&self) {
-        self.asked();
-        let _ = fs::remove_file(self.file(".sent"));
-    }
 }
 
 /// A command as the agent gave it.

@@ -19,6 +19,13 @@ impl Failed {
         if self.stderr.is_empty() { &self.message } else { &self.stderr }
     }
 }
+/// The file of this program. Linux calls it "(deleted)" once a newer one took its place, which is there under the old name.
+pub fn this_program() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe().map(|path| in_place(&path))
+}
+pub fn in_place(path: &std::path::Path) -> std::path::PathBuf {
+    path.to_str().and_then(|path| path.strip_suffix(" (deleted)")).map_or_else(|| path.into(), Into::into)
+}
 /// A program that shows no window, also when the board itself has none.
 pub fn command(program: &str) -> Command {
     #[allow(unused_mut)]

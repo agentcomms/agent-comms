@@ -7,6 +7,7 @@ use agent_comms::hold::{Holder, Link, Way, Ways};
 use common::Folder;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -180,5 +181,13 @@ fn a_kept_command_stays_when_the_board_goes_away_again() {
     assert!(place.holds_some());
     place.send(&|_| (0, String::new()));
     assert!(!place.holds_some());
+    // The next holder, such as one of a newer version, still tells it.
+    let (_holder, place, _) = holder(&folder, 60_000, 0);
     assert_eq!(place.sent().unwrap(), "[agent-comms board] The board is back. It got what you ran meanwhile:\n- board submit T-1: Done.");
+}
+#[test]
+fn a_program_that_was_replaced_finds_the_new_one() {
+    // This is how Linux names it. Kept commands could not run then, and were lost.
+    assert_eq!(exec::in_place(Path::new("/opt/agent-comms/agent-comms (deleted)")), Path::new("/opt/agent-comms/agent-comms"));
+    assert_eq!(exec::in_place(Path::new("/opt/agent-comms/agent-comms")), Path::new("/opt/agent-comms/agent-comms"));
 }
