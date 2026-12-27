@@ -9,7 +9,7 @@ use crate::leaks::LeakCheck;
 use crate::mcp::{Followed, McpUpdates, commands, from_repository, get, read, repository};
 use crate::picture::{github_picture, gravatar_picture};
 use crate::release::{self, Release};
-use crate::results::{Made, header};
+use crate::results::header;
 use crate::secret::{seal, unseal};
 use crate::timer::{Timer, every, later};
 use crate::usage::UsageWatch;
@@ -142,8 +142,8 @@ pub trait Leave: Send + Sync {
 }
 /// Looks for keys and passwords in a branch of a repository. In between stands what it is compared with.
 pub type LooksForLeaks = dyn Fn(&str, Option<&str>, &str) -> Res<LeakCheck> + Send + Sync;
-/// Shows what the agents built: a task, where it is, and its folder in a repository that holds several things. Gives the address.
-pub type OpensResults = dyn Fn(&str, Made, &str) -> Res<String> + Send + Sync;
+/// Shows what the agents built: a task, its repository, a branch, and its folder in a repository that holds several things. Gives the address.
+pub type OpensResults = dyn Fn(&str, &str, Option<&str>, &str) -> Res<String> + Send + Sync;
 #[derive(Default)]
 pub struct ServerOptions {
     pub port: u16,
@@ -828,15 +828,11 @@ impl Hub {
             // The address where the leader can try what a goal or a task made.
             "result_open" => {
                 let task = self.board().show_task(task_number(input)?, true)?;
-                let Some(results) = &self.options.results else { refuse!("This board opens nothing.") };
+                let (Some(results), Some(repo)) = (&self.options.results, task["target"]["repo"].as_str()) else { refuse!("This has no repository, so there is nothing to open.") };
                 // What is not merged yet stands on a branch of its own.
                 let own = task["branch"].as_str().filter(|branch| task["kind"] == "task" && !branch.is_empty() && task["status"] != "done");
                 let product = task["project"]["files"].as_str().and_then(|files| files.split('/').nth(1)).unwrap_or("");
-                let made = match task["target"]["repo"].as_str() {
-                    Some(repo) => Made::Repository(repo, own.or_else(|| task["target"]["branch"].as_str())),
-                    None => Made::Files(self.board().shared_files(task_number(input)?)?),
-                };
-                json(json!({ "url": results(&task.words("id"), made, product)? }))
+                json(json!({ "url": results(&task.words("id"), repo, own.or_else(|| task["target"]["branch"].as_str()), product)? }))
             }
             "glimpses" => json(self.board().glimpses(input)?),
             "find" => json(self.board().find(input)?),

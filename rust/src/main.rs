@@ -429,8 +429,8 @@ fn start() -> Res<()> {
             })),
             results: Some(Box::new({
                 let results = results.clone();
-                move |id, made, product| {
-                    results.open(id, made, &|| opened("github"), product)
+                move |id, repo, branch, product| {
+                    results.open(id, repo, branch, &|| opened("github"), product)
                 }
             })),
             leave: Some(end),

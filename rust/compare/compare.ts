@@ -45,8 +45,6 @@ const clean = (text: string) => text
   // The free memory of this machine, at two moments.
   .replace(/"free": ?[\d.]+/g, '"free":0')
   .replace(/"ways":\[[^\]]*\]/g, '"ways":[]')
-  // Only the board in Rust says with a new goal that there is no GitHub.
-  .replace(/\\n\\nThere is no repository for it and nobody has a GitHub key.*?two versions of one file\./g, "")
   // Only the program in Rust can update itself here, while the agents go on.
   .replace(/"updates":(true|false)(,"goes_on":true)?/g, '"updates":0');
 async function call(i: number, who: string, action: string, body: string) {

@@ -483,8 +483,6 @@ fn scale(value: &Value) -> Res<String> {
     }
     Ok(wanted)
 }
-/// What the coordinator hears with a new goal when no member could use GitHub.
-const NO_GITHUB: &str = "\n\nThere is no repository for it and nobody has a GitHub key, so plan for work without GitHub, and do not ask for it. Everybody on it shares one folder on the board, tasks/{goal}/. A developer gets it with: board pull. Then shares each changed file with: board put FILE tasks/{goal}/PATH - and hands in with --no-code. Give each task files of its own, because nothing merges two versions of one file. The leader plays what lies there, so index.html stands at its top.";
 /// How long an agent may take to set something up before the board takes it as failed.
 const SETUP_TIME: i64 = 45 * 60_000;
 const RESERVED: [&str; 9] = ["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"];
@@ -2430,18 +2428,6 @@ impl Board {
         Ok(None)
     }
 
-    /// Whether a task has no repository, and nobody could make one.
-    fn is_without_github(&self, task: &TaskRow) -> Res<bool> {
-        if self.target(task)?.is_some() {
-            return Ok(false);
-        }
-        for seat in self.seats()? {
-            if self.sealed_key(&seat.name, "github")?.is_some_and(|key| !key.is_empty()) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
     /// Tells a member whether it can use GitHub, and how.
     pub fn github_note(&self, name: &str) -> Res<String> {
         Ok(if self.sealed_key(name, "github")?.is_some_and(|key| !key.is_empty()) {
@@ -4475,8 +4461,7 @@ impl Board {
             if input.truthy("assignee") && !is_goal {
                 self.give_to(actor, id, &input.string("assignee"))?;
             } else if actor.is("leader") {
-                let how = if is_goal && self.is_without_github(&self.task(id)?)? { NO_GITHUB.replace("{goal}", &task_ref(id)) } else { String::new() };
-                self.tell(actor, id, &format!("New {kind} {}: {title}{how}", task_ref(id)), vec![], vec![])?;
+                self.tell(actor, id, &format!("New {kind} {}: {title}", task_ref(id)), vec![], vec![])?;
             }
             self.show_task(id, false)
         })
@@ -6255,19 +6240,6 @@ impl Board {
         })?;
         Ok(json!({ "path": file.path, "version": version, "latest": file.version, "base64": BASE64_STANDARD.encode(self.content(file.id, version)?), "versions": versions }))
     }
-    /// Where those who work on one thing share their files: the folder of the project, or that of the goal when there is none.
-    fn shared_folder(&self, task: &TaskRow) -> Res<String> {
-        Ok(match self.project_of(task)? {
-            Some(project) => format!("projects/{}", project.folder),
-            None => format!("tasks/{}", task_ref(task.goal_id.unwrap_or(task.id))),
-        })
-    }
-    /// The files that lie there, for the leader to open.
-    pub fn shared_files(&self, id: i64) -> Res<Vec<(String, Vec<u8>)>> {
-        let folder = self.shared_folder(&self.task(id)?)?;
-        let there = self.file_rows()?.into_iter().filter(|file| within(&file.path, &folder));
-        there.map(|file| Ok((file.path[folder.len() + 1..].to_string(), self.content(file.id, file.version)?))).collect()
-    }
     /// The leader and the coordinator write anywhere. An agent writes in its own folder and in that of a task it holds. In the folder of its project it adds and changes files, but does not move or delete those of others.
     fn may_write(&self, actor: &Actor, path: &str, saving: bool) -> Res<()> {
         if actor.is("leader") || actor.is("coordinator") || within(path, &format!("agents/{}", actor.name)) {
@@ -6279,21 +6251,16 @@ impl Board {
             return Ok(());
         }
         let mut shared = false;
-        let mut folder = None;
         for t in self.all::<TaskRow>("SELECT * FROM tasks WHERE owner = ?", [&actor.name])? {
-            let place = self.shared_folder(&t)?;
-            shared = shared || within(path, &place);
-            if self.current(&actor.name)?.is_some_and(|now| now.id == t.id) {
-                folder = Some(place);
-            }
+            shared = shared || self.project_of(&t)?.is_some_and(|p| within(path, &format!("projects/{}", p.folder)));
         }
         if shared && saving {
             return Ok(());
         }
         if shared {
-            refuse!("Only the coordinator and the leader move or delete shared files. You can add and change them.");
+            refuse!("Only the coordinator and the leader move or delete files of a project. You can add and change them.");
         }
-        refuse!("You can write in agents/{}/, in tasks/T-3/ of your own task and in {}/. Ask the coordinator for other places.", actor.name, folder.as_deref().unwrap_or("the folder of its project"))
+        refuse!("You can write in agents/{}/, in tasks/T-3/ of your own task and in the folder of its project. Ask the coordinator for other places.", actor.name)
     }
     fn free_path(&self, path: &str, files: &[FileRow]) -> Res<()> {
         if let Some(clash) = files.iter().find(|f| within(&f.path, path) || within(path, &f.path)) {
@@ -6434,7 +6401,7 @@ impl Board {
                 if let Some(goal) = task.goal_id {
                     paths.extend(self.attached(goal)?);
                 }
-                paths.push(self.shared_folder(&task)?);
+                paths.extend(self.project_of(&task)?.map(|project| format!("projects/{}", project.folder)));
             }
         }
         let have = input.at("have").as_object().filter(|_| what.is_empty());

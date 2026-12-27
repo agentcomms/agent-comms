@@ -59,15 +59,8 @@ pub fn start_page(folder: &Path, product: &str) -> Res<String> {
     refuse!("There is no index.html, so this is nothing that opens in a browser by itself. How to open it stands in its report.")
 }
 
-/// Where it is what the agents built.
-pub enum Made<'a> {
-    /// A repository and a branch of it.
-    Repository(&'a str, Option<&'a str>),
-    /// Shared on the board: each path with its content.
-    Files(Vec<(String, Vec<u8>)>),
-}
 type Shown = Arc<Mutex<HashMap<String, PathBuf>>>;
-/// Gets what the agents built and shows it, so that it can be tried without publishing it or knowing Git.
+/// Gets what the agents built from GitHub and shows it, so that it can be tried without publishing it or knowing Git.
 pub struct Results {
     shown: Shown,
     server: Mutex<Option<Arc<Server>>>,
@@ -82,30 +75,16 @@ impl Results {
     }
 
     /// Gives the address of the page. `keys` are tried one after another, because each may see other repositories.
-    pub fn open(&self, id: &str, made: Made, keys: &dyn Fn() -> Vec<String>, product: &str) -> Res<String> {
-        let address = match &made {
-            Made::Repository(repo, branch) => {
-                let Some(name) = on_github(repo) else { refuse!("The board can only open what is on GitHub.") };
-                let branch = branch.map(|branch| format!("/{}", branch.split('/').map(encode).collect::<Vec<_>>().join("/"))).unwrap_or_default();
-                format!("https://api.github.com/repos/{name}/tarball{branch}")
-            }
-            Made::Files(_) => String::new(),
-        };
+    pub fn open(&self, id: &str, repo: &str, branch: Option<&str>, keys: &dyn Fn() -> Vec<String>, product: &str) -> Res<String> {
+        let Some(name) = on_github(repo) else { refuse!("The board can only open what is on GitHub.") };
         let host = id.to_lowercase();
         if !re!(r"^t-\d+$").is_match(&host) {
             refuse!("There is no such task.");
         }
         let folder = self.home.join(format!("{host}-{}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| at.as_millis())));
         fs::create_dir_all(&folder)?;
-        let there = match made {
-            Made::Repository(..) => self.fetch(&address, keys, &folder),
-            Made::Files(files) => files.iter().try_for_each(|(path, content)| {
-                let file = folder.join(path);
-                fs::create_dir_all(file.parent().unwrap_or(&folder))?;
-                Ok(fs::write(file, content)?)
-            }),
-        };
-        let made = there.and_then(|()| start_page(&folder, product)).and_then(|page| Ok((page, self.port()?)));
+        let branch = branch.map(|branch| format!("/{}", branch.split('/').map(encode).collect::<Vec<_>>().join("/"))).unwrap_or_default();
+        let made = self.fetch(&format!("https://api.github.com/repos/{name}/tarball{branch}"), keys, &folder).and_then(|()| start_page(&folder, product)).and_then(|page| Ok((page, self.port()?)));
         match made {
             Ok((page, port)) => {
                 if let Some(old) = self.shown.lock().insert(host.clone(), folder) {
