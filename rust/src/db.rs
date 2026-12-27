@@ -1,0 +1,456 @@
+//! The database: src/db.ts. Both programs open the same file, so the upgrades must stay the same, letter by letter.
+//! `upgrades_are_those_of_the_typescript` compares them.
+
+use crate::error::{Error, Res};
+use rusqlite::Connection;
+
+/// One entry per schema version. Never change an old one: add the next.
+pub const UPGRADES: &[&str] = &[
+    r#"
+CREATE TABLE IF NOT EXISTS seats (
+  name TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('coordinator', 'dev', 'pr')),
+  instructions TEXT NOT NULL DEFAULT '',
+  duty TEXT NOT NULL DEFAULT 'on' CHECK (duty IN ('on', 'off')),
+  code_hash TEXT,
+  token_hash TEXT UNIQUE,
+  thread_id TEXT,
+  cwd TEXT,
+  last_seen INTEGER,
+  last_wake INTEGER,
+  next_check INTEGER NOT NULL DEFAULT 0,
+  silent_wakes INTEGER NOT NULL DEFAULT 0,
+  work_wakes INTEGER NOT NULL DEFAULT 0,
+  alert TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS channels (name TEXT PRIMARY KEY, topic TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  place TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  text TEXT NOT NULL,
+  reply_to INTEGER REFERENCES messages (id),
+  urgent INTEGER NOT NULL DEFAULT 0,
+  client_key TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (sender, client_key)
+) STRICT;
+CREATE INDEX IF NOT EXISTS messages_place ON messages (place, id);
+-- One row per person told about a message. An item is handed over first and
+-- counted as read only when the same login comes back, so a crash loses nothing.
+CREATE TABLE IF NOT EXISTS inbox (
+  message_id INTEGER NOT NULL REFERENCES messages (id),
+  recipient TEXT NOT NULL,
+  delivered_at INTEGER,
+  read_at INTEGER,
+  PRIMARY KEY (message_id, recipient)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS inbox_unread ON inbox (recipient) WHERE read_at IS NULL;
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  paths TEXT NOT NULL DEFAULT '[]',
+  depends_on TEXT NOT NULL DEFAULT '[]',
+  allow_overlap INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open' CHECK
+    (status IN ('open', 'claimed', 'blocked', 'submitted', 'approved', 'done', 'cancelled')),
+  assignee TEXT REFERENCES seats (name),
+  owner TEXT REFERENCES seats (name),
+  claimed_at INTEGER,
+  saved_at INTEGER,
+  quiet_alert INTEGER NOT NULL DEFAULT 0,
+  commit_id TEXT,
+  evidence TEXT,
+  link TEXT,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS checkpoints (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks (id),
+  seat TEXT NOT NULL,
+  done TEXT NOT NULL,
+  next TEXT NOT NULL,
+  blocker TEXT,
+  commit_id TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS checkpoints_task ON checkpoints (task_id, id);
+-- Append-only record of what really happened. Agents' own summaries can be wrong.
+CREATE TABLE IF NOT EXISTS events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  detail TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+INSERT OR IGNORE INTO channels VALUES
+  ('general', 'Open chat for the whole team'),
+  ('help', 'Ask for help, or offer it');
+"#,
+    r#"
+ALTER TABLE seats ADD COLUMN machine TEXT;
+ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'task' CHECK (kind IN ('goal', 'task'));
+ALTER TABLE tasks ADD COLUMN goal_id INTEGER REFERENCES tasks (id);
+ALTER TABLE tasks ADD COLUMN checks TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN branch TEXT;
+ALTER TABLE tasks ADD COLUMN reviewer TEXT;
+-- Where the finished code goes. A task without its own takes that of its goal.
+ALTER TABLE tasks ADD COLUMN target_repo TEXT;
+ALTER TABLE tasks ADD COLUMN target_branch TEXT;
+CREATE TABLE steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks (id),
+  title TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  done_by TEXT,
+  done_at INTEGER
+) STRICT;
+CREATE INDEX steps_task ON steps (task_id, id);
+CREATE TABLE files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL COLLATE NOCASE,
+  version INTEGER NOT NULL,
+  deleted_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX files_path ON files (path) WHERE deleted_at IS NULL;
+-- Every saved version stays, so a bad edit can be undone.
+CREATE TABLE file_versions (
+  file_id INTEGER NOT NULL REFERENCES files (id),
+  version INTEGER NOT NULL,
+  content BLOB NOT NULL,
+  saved_by TEXT NOT NULL,
+  saved_at INTEGER NOT NULL,
+  PRIMARY KEY (file_id, version)
+) STRICT;
+-- The path is a file or a folder, so a set of files can be given to many tasks.
+CREATE TABLE attachments (
+  task_id INTEGER NOT NULL REFERENCES tasks (id),
+  path TEXT NOT NULL COLLATE NOCASE,
+  PRIMARY KEY (task_id, path)
+) STRICT, WITHOUT ROWID;
+INSERT INTO files (id, path, version) VALUES (1, 'everyone/AGENTS.md', 1), (2, 'everyone/packages.md', 1);
+INSERT INTO file_versions VALUES
+  (1, 1, CAST('# Rules for everyone
+
+' AS BLOB), 'board', unixepoch() * 1000),
+  (2, 1, CAST('# Packages every machine needs
+
+One per line: name, version, and how to install it.
+' AS BLOB), 'board', unixepoch() * 1000);
+"#,
+    r#"
+-- The kind decides what a role may do. No text means the built-in one.
+CREATE TABLE roles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  kind TEXT NOT NULL CHECK (kind IN ('coordinator', 'dev', 'pr')),
+  builtin INTEGER NOT NULL DEFAULT 0,
+  text TEXT
+) STRICT;
+INSERT INTO roles (id, name, kind, builtin, text) VALUES
+  (1, 'Coordinator', 'coordinator', 1, (SELECT nullif(value, '') FROM settings WHERE key = 'role:coordinator')),
+  (2, 'Dev', 'dev', 1, (SELECT nullif(value, '') FROM settings WHERE key = 'role:dev')),
+  (3, 'PR author', 'pr', 1, (SELECT nullif(value, '') FROM settings WHERE key = 'role:pr'));
+DELETE FROM settings WHERE key LIKE 'role:%';
+ALTER TABLE seats ADD COLUMN role_id INTEGER REFERENCES roles (id);
+ALTER TABLE seats ADD COLUMN reports_to TEXT REFERENCES seats (name);
+UPDATE seats SET role_id = (SELECT id FROM roles WHERE builtin = 1 AND kind = seats.role);
+"#,
+    r#"
+-- Where pull requests go when that is not the repository the agents push to, as with a fork.
+ALTER TABLE tasks ADD COLUMN upstream_repo TEXT;
+ALTER TABLE tasks ADD COLUMN upstream_branch TEXT;
+"#,
+    r#"
+-- state changes only when the connection to the VM comes or goes, and since says when.
+CREATE TABLE vms (
+  name TEXT PRIMARY KEY,
+  address TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'offline' CHECK (state IN ('offline', 'ready')),
+  note TEXT NOT NULL DEFAULT '',
+  since INTEGER NOT NULL
+) STRICT;
+ALTER TABLE seats ADD COLUMN vm TEXT REFERENCES vms (name);
+CREATE UNIQUE INDEX seats_vm ON seats (vm) WHERE vm IS NOT NULL;
+-- The secret is encrypted before it gets here, and never leaves in an answer.
+CREATE TABLE keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  kind TEXT NOT NULL CHECK (kind IN ('github', 'mistral')),
+  sealed TEXT NOT NULL,
+  changed_at INTEGER NOT NULL
+) STRICT;
+-- Who gets which key. A member's own choice goes before that of its role, and that before everyone's.
+-- No key_id means: none, whatever the role or everyone has.
+CREATE TABLE key_uses (
+  scope TEXT NOT NULL CHECK (scope IN ('everyone', 'role', 'seat')),
+  target TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  key_id INTEGER REFERENCES keys (id),
+  PRIMARY KEY (scope, target, kind)
+) STRICT, WITHOUT ROWID;
+"#,
+    r#"
+-- The conversation of an agent that the board runs itself, and the model the leader chose for it.
+ALTER TABLE seats ADD COLUMN session_id TEXT;
+ALTER TABLE seats ADD COLUMN choices TEXT NOT NULL DEFAULT '{}';
+-- What such an agent says and does, for the leader only. rev grows with every change to a row.
+CREATE TABLE output (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  seat TEXT NOT NULL REFERENCES seats (name),
+  rev INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  key TEXT,
+  title TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  UNIQUE (seat, key)
+) STRICT;
+CREATE INDEX output_rev ON output (seat, rev);
+"#,
+    r#"
+-- Why the board cannot get a VM to run. Empty while there is nothing wrong, also when the VM is only off.
+ALTER TABLE vms ADD COLUMN problem TEXT;
+UPDATE seats SET alert = NULL WHERE alert = 'its VM does not answer';
+"#,
+    r#"
+-- What each VM is made of. Memory and disk are in GB. Until now every VM was the same.
+ALTER TABLE vms ADD COLUMN processors INTEGER NOT NULL DEFAULT 4;
+ALTER TABLE vms ADD COLUMN memory INTEGER NOT NULL DEFAULT 6;
+ALTER TABLE vms ADD COLUMN disk INTEGER NOT NULL DEFAULT 60;
+ALTER TABLE vms ADD COLUMN programs TEXT NOT NULL DEFAULT '[]';
+-- How the installation of its programs goes, or what went wrong.
+ALTER TABLE vms ADD COLUMN programs_note TEXT NOT NULL DEFAULT '';
+-- News for everyone gets a place of its own. The board wrote it in the general channel before, in the name of the leader.
+INSERT OR IGNORE INTO channels VALUES ('announcements', 'News for the whole team');
+-- Who may write and read, as a list of names, "coordinators" or "everyone". The leader always may.
+ALTER TABLE channels ADD COLUMN writers TEXT NOT NULL DEFAULT '["everyone"]';
+ALTER TABLE channels ADD COLUMN readers TEXT NOT NULL DEFAULT '["everyone"]';
+UPDATE channels SET writers = '["coordinators"]' WHERE name = 'announcements';
+UPDATE messages SET place = '#announcements', sender = 'board'
+  WHERE place = '#general' AND (text LIKE 'The rules for everyone changed. Run: %' OR text LIKE 'The list of packages changed. Run: %');
+"#,
+    r#"
+-- A project holds what its goals and tasks have in common: the repository, the background, and a folder of files.
+CREATE TABLE projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  folder TEXT NOT NULL UNIQUE,
+  about TEXT NOT NULL DEFAULT '',
+  target_repo TEXT,
+  target_branch TEXT,
+  upstream_repo TEXT,
+  upstream_branch TEXT,
+  closed_at INTEGER
+) STRICT;
+-- A task of a goal is in the project of that goal.
+ALTER TABLE tasks ADD COLUMN project_id INTEGER REFERENCES projects (id);
+-- What the leader calls a VM. Windows and the VM itself keep its first name.
+ALTER TABLE vms ADD COLUMN label TEXT NOT NULL DEFAULT '';
+-- Whether it gives back memory that it does not need. The VMs until now hold all of it.
+ALTER TABLE vms ADD COLUMN dynamic INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+-- Every version of what agents need to know about a project. The last one is also in projects.about.
+CREATE TABLE project_texts (
+  project_id INTEGER NOT NULL REFERENCES projects (id),
+  version INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  saved_by TEXT NOT NULL,
+  saved_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, version)
+) STRICT;
+INSERT INTO project_texts SELECT id, 1, about, 'leader', unixepoch() * 1000 FROM projects WHERE about <> '';
+"#,
+    r#"
+-- Who says that a task cannot go on, and why. The agent, the coordinator or the leader can, also before anyone works on it.
+ALTER TABLE tasks ADD COLUMN blocked_by TEXT;
+ALTER TABLE tasks ADD COLUMN blocked_why TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET blocked_by = owner, blocked_why = coalesce((SELECT blocker FROM checkpoints WHERE task_id = tasks.id ORDER BY id DESC LIMIT 1), '') WHERE status = 'blocked';
+"#,
+    r#"
+-- The pictures of agents and of the leader. Who has none gets a face drawn from the name.
+CREATE TABLE pictures (name TEXT PRIMARY KEY, picture TEXT NOT NULL) STRICT;
+"#,
+    r#"
+-- Why a task ended without the usual way: already_done (its status is done), not_possible or not_needed (cancelled).
+ALTER TABLE tasks ADD COLUMN closed_as TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN closed_by TEXT;
+ALTER TABLE tasks ADD COLUMN closed_why TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+-- Whether the leader has opened the conversation since, also for what agents say to each other. What was there before counts as seen.
+ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+UPDATE messages SET seen = 1;
+CREATE INDEX messages_unseen ON messages (place) WHERE seen = 0;
+"#,
+    r#"
+-- Why a task is blocked: decision, problem or stopped. Empty for blocks from before this.
+ALTER TABLE tasks ADD COLUMN blocked_as TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET blocked_as = 'stopped' WHERE blocked_by = 'leader';
+-- What must be there before a task can start, and is not a task on the board. A block is something else.
+CREATE TABLE needs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES tasks (id),
+  title TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  met_by TEXT,
+  met_at INTEGER,
+  met_how TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX needs_task ON needs (task_id, id);
+"#,
+    r#"
+-- What a task is about in plain words, for the leader. The body holds the details for the agents.
+ALTER TABLE tasks ADD COLUMN summary TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+-- A pull request or issue that the board watches: what it must become, and how it stood last. Empty when there is none.
+ALTER TABLE needs ADD COLUMN link TEXT NOT NULL DEFAULT '';
+ALTER TABLE needs ADD COLUMN until TEXT NOT NULL DEFAULT '';
+ALTER TABLE needs ADD COLUMN standing TEXT NOT NULL DEFAULT '';
+-- How the pull request of the task itself stood last.
+ALTER TABLE tasks ADD COLUMN link_standing TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+-- How much work a goal deserves: quick, normal or thorough. Empty for tasks, and for goals from before this.
+ALTER TABLE tasks ADD COLUMN scale TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+-- One member checks the work and merges it. Its kind stays 'pr'. A role that the leader made with this name keeps it.
+UPDATE roles SET name = 'Reviewer' WHERE builtin = 1 AND kind = 'pr' AND NOT EXISTS (SELECT 1 FROM roles WHERE name = 'Reviewer');
+"#,
+    r#"
+-- What the coordinator asks the leader before it plans a goal, with what it would choose itself and the answers. Empty when nobody asks.
+ALTER TABLE tasks ADD COLUMN questions TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+-- News that asks nothing of the one it goes to. It wakes nobody, and is handed over at the next wake-up.
+ALTER TABLE inbox ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+-- The model and thinking level of members with this role that have no choice of their own.
+ALTER TABLE roles ADD COLUMN choices TEXT NOT NULL DEFAULT '{}';
+"#,
+    r#"
+-- What every agent sets up in its own VM, in the leader's words. A change of the words makes a new version, and that is done again.
+CREATE TABLE setups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE vm_setups (
+  setup_id INTEGER NOT NULL REFERENCES setups (id) ON DELETE CASCADE,
+  vm TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('asked', 'done', 'failed')),
+  note TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY (setup_id, vm)
+) STRICT, WITHOUT ROWID;
+"#,
+    r#"
+-- What the board runs in every VM. Without one, an agent writes it once from the words of the leader: who, since when, how often it tried, and what is wrong with it.
+ALTER TABLE setups ADD COLUMN script TEXT NOT NULL DEFAULT '';
+ALTER TABLE setups ADD COLUMN author TEXT NOT NULL DEFAULT '';
+ALTER TABLE setups ADD COLUMN asked_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE setups ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE setups ADD COLUMN problem TEXT NOT NULL DEFAULT '';
+-- Earlier each agent did it by itself, so the VMs differ.
+DELETE FROM vm_setups;
+"#,
+    r#"
+-- The MCP servers that every agent gets. sealed holds their keys and settings, names says which ones there are.
+DROP TABLE vm_setups;
+DROP TABLE setups;
+CREATE TABLE mcp_servers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  run TEXT NOT NULL,
+  install TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  names TEXT NOT NULL,
+  sealed TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE TABLE vm_mcp (
+  server_id INTEGER NOT NULL REFERENCES mcp_servers (id) ON DELETE CASCADE,
+  vm TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('busy', 'ready', 'failed')),
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (server_id, vm)
+) STRICT, WITHOUT ROWID;
+"#,
+    r#"
+-- What each agent sets up once in its own VM, in the leader's words. install names a release now, and no commands.
+UPDATE mcp_servers SET install = '';
+CREATE TABLE setups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE vm_setups (
+  setup_id INTEGER NOT NULL REFERENCES setups (id) ON DELETE CASCADE,
+  vm TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('asked', 'done', 'failed')),
+  note TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  PRIMARY KEY (setup_id, vm)
+) STRICT, WITHOUT ROWID;
+"#,
+    r#"
+-- One conversation for each project, because Vibe keeps a conversation in the folder where it began. JSON: folder in ~/src, or "" for ~/src itself, to session.
+ALTER TABLE seats ADD COLUMN sessions TEXT NOT NULL DEFAULT '{}';
+UPDATE seats SET sessions = json_object('', session_id) WHERE session_id IS NOT NULL;
+"#,
+    r#"
+-- What is merged in this project goes online at once, so the leader decides about it. And whether the leader said so for a task.
+ALTER TABLE projects ADD COLUMN live INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN go_live INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+-- How the leader can try it before it goes online, and what to do after the yes. Both in the leader's words.
+ALTER TABLE projects ADD COLUMN preview TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN publish TEXT NOT NULL DEFAULT '';
+-- Where to try this task, what is new in it, and whether keys or passwords were found in it.
+ALTER TABLE tasks ADD COLUMN preview TEXT;
+ALTER TABLE tasks ADD COLUMN changes TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN leaks TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN not_secret TEXT;
+"#,
+];
+
+pub fn open_database(file: &str) -> Res<Connection> {
+    let db = Connection::open(file)?;
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;")?;
+    db.set_prepared_statement_cache_capacity(400);
+    let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? as usize;
+    if version > UPGRADES.len() {
+        return Err(Error::Other(format!("This database was written by a newer agent-comms (schema {version}).")));
+    }
+    for (next, upgrade) in UPGRADES.iter().enumerate().skip(version) {
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        let done = db.execute_batch(upgrade).and_then(|()| db.execute_batch(&format!("PRAGMA user_version = {}; COMMIT", next + 1)));
+        if let Err(error) = done {
+            db.execute_batch("ROLLBACK")?;
+            return Err(error.into());
+        }
+    }
+    Ok(db)
+}
