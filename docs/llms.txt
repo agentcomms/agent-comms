@@ -147,7 +147,13 @@ Windows. The board runs in the system tray, and its page opens in the person's b
 Start-Process -FilePath 'D:\agent-comms\Start board.cmd' -ArgumentList '--no-pause' -WorkingDirectory 'D:\agent-comms' -WindowStyle Hidden
 ```
 
-Linux. There is no tray app, so it runs in the background, with its log beside the program folder:
+Linux. There is no tray app. Ask whether the board may start with the PC. If yes, make it a service of this account. It needs no root:
+
+```sh
+cd ~/agent-comms && node src/cli.ts service on
+```
+
+If it prints a command with `sudo`, the person runs that one. If not, or if there is no systemd, run the board in the background, with its log beside the program folder:
 
 ```sh
 cd ~/agent-comms && nohup node src/main.ts > ../agent-comms.log 2>&1 < /dev/null &
@@ -197,15 +203,34 @@ The person opens http://127.0.0.1:47780/#demo. This link holds no key. To use an
 
 ## Update
 
-1. The agents must stop first, so ask the person. On Windows they choose Quit in the menu of the tray icon, which waits until the agents have saved. On Linux run `node src/cli.ts stop` in the program folder, which waits too.
-2. In the program folder: `git pull --ff-only`.
-3. Start the board as in step 5. If the VM helper is newer too, the page shows a button for it under VMs.
+The person can press a button for it, under Settings, Version. When they ask you, the board must be running. In the program folder:
+
+```sh
+node src/cli.ts version
+```
+
+It prints the version, and the newest one if the board knows of it. Tell the person that the agents stop for the update, and wait for a yes. Then run this in the background, because it waits until every agent has saved, which can take some minutes:
+
+```sh
+node src/cli.ts update
+```
+
+- "Version ... runs.": done. The data and the work of the agents are as before.
+- "There is no newer version": nothing to do.
+- "... is back, with its data": the new version did not work, so the old one runs again. Tell the person why, from the same line. Do not try to repair it.
+- Any other refusal says what is in the way, and nothing was changed. Never throw away changes in the folder to get past it. Ask the person.
+
+`update --now` does not wait for the agents. Use it only when the person says so.
+
+If it says that there is no command `update`, the copy is older than that. Ask first, because the agents must stop. On Windows the person chooses Quit in the menu of the tray icon. On Linux run `node src/cli.ts stop`. Then `git pull --ff-only`, and start the board as in step 5.
+
+If the VM helper is newer too, the page shows a button for it under VMs. The person presses it.
 
 ## Remove
 
 This deletes the VMs and the work in them that was not pushed. The program folder holds the board's history and the encrypted keys. Ask the person before each step.
 
-1. The person deletes each VM on the page, under VMs. Then stop the board, as under "Update", and on Windows turn off "Start with Windows" in the tray menu before that.
+1. The person deletes each VM on the page, under VMs. Then stop the board: Quit in the menu of the tray icon, or `node src/cli.ts stop` on Linux. Both wait until the agents have saved. And on Windows turn off "Start with Windows" in the tray menu before that. On Linux, `node src/cli.ts service off` stops the board and removes its service, if there is one.
 2. Remove what the setup made. Hyper-V and the packages stay, because other programs may use them.
 3. Delete the program folder. The person can also delete the tokens at GitHub and Mistral.
 

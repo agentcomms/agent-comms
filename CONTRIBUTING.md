@@ -28,6 +28,15 @@ The tests need no VMs, no agents and no keys. To try the page by itself, run `np
 - `npm run check` and `npm test` must pass.
 - The first time, a comment asks you to sign the [contributor agreement](CLA.md). You keep the copyright in your work. The agreement lets the owner of the project also offer it under other licences.
 
+## Releases
+
+Boards offer an update when a release on GitHub is newer than their version, and take the commit of its tag.
+
+1. Write what changes for the person who uses it at the top of [CHANGELOG.md](CHANGELOG.md), and put the same version into `package.json` and `package-lock.json`.
+2. When that is on `main`, make a release there with a tag such as `v0.2.0`, and that part of CHANGELOG.md as its text. The page shows it as what is new.
+
+A draft or a pre-release is offered to nobody.
+
 ## Licence
 
 agent-comms is under the [Elastic License 2.0](LICENSE).

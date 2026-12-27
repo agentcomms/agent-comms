@@ -9,7 +9,7 @@ title: The page
 - **Files**: what the team shares. Every version is kept.
 - **Agents**: who is on the team, with their roles, bosses and instructions.
 - **VMs**: every VM and what it is doing.
-- **Settings**: your profile, what the team works on, rules, packages, [tools](tools.md) and [keys](keys.md).
+- **Settings**: your profile, what the team works on, rules, packages, [tools](tools.md), [keys](keys.md) and the [version](install.md#update).
 
 **Arrange** shows several of these side by side. The small icon on a tab opens it in a window of its own. Drag a window by its title to a side of the page to dock it. The page remembers where you left them.
 

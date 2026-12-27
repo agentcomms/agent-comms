@@ -21,7 +21,8 @@ let url = "";
 let key = "";
 
 async function start() {
-  server = spawn(process.execPath, [join(source, "main.ts")], { env, stdio: ["ignore", "pipe", "inherit"] });
+  // With this channel it is the board itself, and not the program that keeps it.
+  server = spawn(process.execPath, [join(source, "main.ts")], { env, stdio: ["ignore", "pipe", "inherit", "ipc"] });
   await new Promise<void>((resolve, reject) => {
     server.stdout!.on("data", (data) => String(data).includes("running") && resolve());
     server.once("exit", () => reject(new Error("The board did not start.")));

@@ -2362,3 +2362,19 @@ test("the many ways to say that a question is not clear are no answers", () => {
   assert.deepEqual(unclear.filter((words, n) => !said(words, n)), []);
   assert.deepEqual(answers.filter((words, n) => said(words, n + 50)), []);
 });
+
+test("the leader decides whether the board looks for new versions, and sees how an update went", () => {
+  const { board, lead } = setup();
+  const release = (version: string) => ({ version, tag: `v${version}`, notes: "" });
+  assert.equal(board.releaseCheck().on, true);
+  board.keepReleases([release("0.3.0"), release("0.2.0")]);
+  assert.deepEqual(board.newerThan("0.2.0").map((one) => one.version), ["0.3.0"]);
+  assert.throws(() => board.setReleaseCheck(lead, { on: false }), /Only the leader/);
+  board.setReleaseCheck(LEADER, { on: false });
+  assert.deepEqual([board.releaseCheck(), board.newerThan("0.2.0")], [{ on: false, at: 0 }, []]);
+  board.noteUpdate({ from: "0.2.0", to: "0.3.0", failed: "It stopped." });
+  assert.equal(board.lastUpdate()?.failed, "It stopped.");
+  assert.throws(() => board.seenUpdate(lead), /Only the leader/);
+  board.seenUpdate(LEADER);
+  assert.equal(board.lastUpdate(), null);
+});

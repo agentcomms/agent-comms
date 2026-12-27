@@ -40,12 +40,14 @@ Other agent programs are planned.
 
 To do it by hand:
 
-1. Download or clone this repository.
+1. Clone this repository with Git.
 2. Double-click `Set up VMs.cmd`, once. It turns on Hyper-V if needed, downloads Ubuntu, and installs the small helper that makes the VMs. Windows asks for your approval.
 3. Double-click `Start board.cmd`. The board runs in the system tray and opens its page. Follow the steps in Chat: add your keys and the coordinator.
 4. Under Kanban, press **New goal** and write your brief.
 
-On Linux, run `sh "Set up VMs.sh"` once. It says what to install. Then `npm start`, and `node src/cli.ts open` prints the link to your page.
+On Linux, run `sh "Set up VMs.sh"` once. It says what to install. Then `npm start`, and `node src/cli.ts open` prints the link to your page. `node src/cli.ts service on` starts the board with the PC.
+
+To update, press the button under **Settings, Version**, or run `node src/cli.ts update`. [What is new](CHANGELOG.md)
 
 The [guide](docs/guide/index.md) explains each step, with pictures. Only want to look around? `npm run demo` shows a board with an invented team, without VMs or keys.
 

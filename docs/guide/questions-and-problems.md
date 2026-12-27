@@ -18,6 +18,8 @@ title: Questions and problems
 
 **The agents cannot push.** Check under Settings, Keys that they have a GitHub key, and that its token may write to this repository.
 
-**Where is the log?** In the menu of the tray icon.
+**Where is the log?** In the menu of the tray icon. For the service on Linux: `journalctl --user -u agent-comms`.
+
+**How do I get a new version?** Under Settings, Version. See [Update](install.md#update).
 
 **Something else.** [Open an issue](../issues). For a security problem, use **Report a vulnerability** under the Security tab instead.

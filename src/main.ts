@@ -6,9 +6,12 @@ import { Agents } from "./agents.ts";
 import { Board, LEADER } from "./board.ts";
 import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
+import { keepRunning, outcome } from "./launch.ts";
 import { McpUpdates, wire } from "./mcp.ts";
 import { machines, vmHost } from "./machines.ts";
 import { checkBranch } from "./leaks.ts";
+import { version, watchReleases } from "./release.ts";
+import type { Step } from "./release.ts";
 import { Results } from "./results.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
@@ -18,6 +21,9 @@ import { unseal } from "./secret.ts";
 import { UsageWatch } from "./usage.ts";
 import { startWaker } from "./waker.ts";
 import { startWatcher } from "./watcher.ts";
+
+// The board is a child of the program that was started, which can so replace it by a newer version.
+if (!process.connected) await keepRunning(join(HOME, "board.sqlite"));
 
 /** With --open, for the double-click file: show the page in the browser. */
 function showPage(port: number, key: string): void {
@@ -34,6 +40,8 @@ const board = new Board(db);
 board.tellNewRoles();
 board.clearUpQuestions();
 board.forgetWakes();
+const last = outcome();
+if (last) board.noteUpdate(last);
 const agents = new Agents(board, (name, folder) => openVibe(board.vms().find((vm) => vm.name === name)!, folder), (name) => vms.deliver(name), undefined,
   async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))));
 const threeD = viewer({ start: (vm) => vmHost.start(vm), driver: vmHost.viewer.driver });
@@ -46,6 +54,8 @@ const usage = new UsageWatch();
 const updates = new McpUpdates(() => board.mcp());
 const stopUpdates = updates.start();
 let leaving = false;
+/** The version that takes over once the board has stopped. */
+let next: Step | null = null;
 function whenQuiet(): void {
   leaving = true;
   if (!agents.working().length) void stop(ON_PURPOSE);
@@ -70,7 +80,10 @@ const server = await startServer(board, {
     return checkBranch(repo, base, branch, github, [...github, ...(await opened("mistral")), leaderKey]);
   },
   results: { open: (id, repo, branch) => results.open(id, repo, branch, () => opened("github")) },
-  leave: { now: () => void stop(ON_PURPOSE), whenQuiet, stay: () => { leaving = false; }, get leaving() { return leaving; } },
+  leave: {
+    now: () => { next = null; void stop(ON_PURPOSE); }, whenQuiet: () => { next = null; whenQuiet(); }, stay: () => { leaving = false; next = null; }, get leaving() { return leaving; },
+    update: (step, now) => { next = step; if (now) void stop(ON_PURPOSE); else whenQuiet(); }, get updating() { return next?.to ?? null; },
+  },
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
   console.log("The board is already running, so this copy closes.");
@@ -93,9 +106,11 @@ const vms = startVms(board, { viewerPort: await threeD.start(), openPort: server
 const stopKeeper = keeper.start();
 const stopWatcher = startWatcher(board, unseal);
 const stopUsage = usage.start(board, unseal);
+const stopReleases = watchReleases(board);
 showPage(server.port, leaderKey);
-console.log(`agent-comms is running on http://127.0.0.1:${server.port}`);
+console.log(`agent-comms ${version()} is running on http://127.0.0.1:${server.port}`);
 console.log("Your link: node src/cli.ts open");
+process.send?.({ running: true });
 
 let closing = false;
 /** The tray app starts the board again after any other end than this one. */
@@ -108,6 +123,7 @@ async function stop(code = 0): Promise<void> {
   stopUpdates();
   stopWatcher();
   stopUsage();
+  stopReleases();
   results.close();
   vms.stop();
   threeD.stop();
@@ -116,13 +132,16 @@ async function stop(code = 0): Promise<void> {
   if (leaving) board.pause(LEADER, false);
   await server.close();
   db.close();
+  if (next && code === ON_PURPOSE && process.connected) await new Promise((resolve) => process.send!({ update: next }, resolve));
   process.exit(code);
 }
 process.on("SIGTERM", () => void stop());
+process.on("disconnect", () => void stop());
 process.on("SIGINT", () => {
   const working = agents.working();
   if (leaving || !working.length) return void stop();
   console.log(`Waiting until ${working.join(", ")} can stop. Press Ctrl+C again to stop at once.`);
   agents.pause(LEADER);
+  next = null;
   whenQuiet();
 });

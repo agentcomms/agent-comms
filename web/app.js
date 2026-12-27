@@ -75,6 +75,8 @@ const board = { filter: "all", who: "", edit: false };
 const crew = { page: "all" };
 /** The open page of Settings, and its file. */
 const team = { page: "project", file: null };
+/** What is new in the version that runs, and the version that this page asked for. */
+const news = { of: null, text: "", updating: null };
 /** The VM whose settings are open, "+" for a new one, with what is ticked there. */
 const machine = { open: null, ticks: new Set(), usual: false, last: null, seat: null };
 /** The agent whose conversation is open: its live output, and what happened with it. */
@@ -141,6 +143,7 @@ async function refresh() {
   const before = state;
   state = await call("state");
   opened ??= state.page;
+  if (state.release?.last?.failed) news.updating = null;
   for (const vm of state.vms) if (vm.state === "ready" && before?.vms.some((old) => old.name === vm.name && old.fresh)) say(`${vmTitle(vm.name)} is ready.`);
   const shown = space.shown();
   if (shown.includes("chat")) {
@@ -154,9 +157,10 @@ async function refresh() {
   }
   if (shown.includes("files")) await loadFile();
   if (shown.includes("setup")) await loadSetupFile();
+  if (shown.includes("setup") && team.page === "version" && news.of !== state.release?.version) Object.assign(news, { of: state.release.version, text: (await call("changes")).text });
   if (openTask) await loadLog();
   // An old page works less and less well with a new board. Nobody is looking, and nothing is half written.
-  if (state.page !== opened && document.hidden && !document.querySelector("dialog[open]") && !edited(document)) return location.reload();
+  if (state.page !== opened && (document.hidden || news.updating && state.release.version === news.updating) && !document.querySelector("dialog[open]") && !edited(document)) return location.reload();
   render();
 }
 function render() {
@@ -279,7 +283,7 @@ function pauseButton() {
   // A board from before this has no pause.
   if (state.paused === undefined || !state.seats.some((s) => s.vm)) return null;
   const busy = busyNow().length;
-  const words = !state.paused ? "Pause work" : busy ? `Pausing, ${busy} still ${busy === 1 ? "works" : "work"}` : state.paused.leaving ? "Shutting down" : "Paused";
+  const words = !state.paused ? "Pause work" : state.paused.updating ? "Updating" : busy ? `Pausing, ${busy} still ${busy === 1 ? "works" : "work"}` : state.paused.leaving ? "Shutting down" : "Paused";
   return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), el("span", { className: state.paused ? "" : "wide-only", textContent: state.paused && busy ? `Pausing (${busy})` : words }));
 }
 function pauseWindow() {
@@ -297,15 +301,23 @@ function pauseWindow() {
       el("div", { className: "row spread nowrap" }, el("h1", { textContent: !paused ? "Pause work" : busy.length ? "Waiting for everyone to stop" : "Everyone has stopped" }),
         el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
       el("p", { textContent: !paused ? "Everyone saves and stops, and nothing new starts. A command that runs may finish first. They go on where they were."
-        : busy.length ? "They finish the command they are on, then stop. What you write to them now is kept." : paused.leaving ? "The board shuts down now." : "It is safe to stop the board or the PC. What you write to them now is kept." }),
+        : busy.length ? "They finish the command they are on, then stop. What you write to them now is kept." : paused.updating ? "The board updates now." : paused.leaving ? "The board shuts down now." : "It is safe to stop the board or the PC. What you write to them now is kept." }),
       busy.length && paused ? el("ul", { className: "waiting-for" }, ...busy.map((s) => el("li", {}, dot(s), el("strong", { textContent: s.name }), el("span", { className: "muted cut", textContent: s.agent.doing || "Working" })))) : "",
-      paused?.leaving ? el("p", { className: "muted", textContent: "The board shuts down when the last one has stopped. Start it again as usual, and everyone goes on." })
+      paused?.updating ? el("p", { className: "muted", textContent: `Version ${paused.updating} comes when the last one has stopped. The board starts again by itself, and everyone goes on.` })
+        : paused?.leaving ? el("p", { className: "muted", textContent: "The board shuts down when the last one has stopped. Start it again as usual, and everyone goes on." })
         : paused ? "" : el("p", { className: "muted", textContent: "After a shutdown, everyone goes on by themselves when you start the board again. After a pause, you press Continue." }),
       el("div", { className: "row" }, ...(!paused ? [button("Pause", "pause", {}, "main"), button("Pause, then shut down", "shut_down")]
-        : [button("Continue work", "continue", {}, "main"), paused.leaving ? null : button("Shut down", "shut_down"), busy.length ? button("Shut down at once", "shut_down", { now: true }, "plain") : null].filter(Boolean))));
+        : [button("Continue work", "continue", {}, "main"), paused.leaving ? null : button("Shut down", "shut_down"), busy.length && !paused.updating ? button("Shut down at once", "shut_down", { now: true }, "plain") : null].filter(Boolean))));
   };
   const timer = setInterval(draw, 500);
   draw();
+}
+/** Says that a newer version is out, or how the last update went. */
+function releaseButton() {
+  const { newer = [], last } = state.release ?? {};
+  if (!last && !newer.length) return null;
+  const words = last?.failed ? "Update failed" : last ? `Updated to ${last.to}` : "New version";
+  return el("button", { id: "release", className: last?.failed ? "bad" : "", title: last ? "How the update went" : `Version ${newer[0].version} is out. See what is new`, textContent: words, onclick: setupPage("version") });
 }
 function drawBar() {
   const shown = space.shown();
@@ -323,6 +335,7 @@ function drawBar() {
       pauseButton(),
       usageButton(),
       el("button", { id: "search", className: "with-icon", title: "Search (Ctrl+K)", "aria-label": "Search", onclick: openSearch }, icon("search"), el("span", { className: "wide-only", textContent: "Search" })),
+      releaseButton(),
       state.page !== opened ? el("button", { id: "newer", className: "main", title: "This page has changed since you opened it", textContent: "Update page", onclick: () => location.reload() }) : null,
       alone ? null : el("select", { id: "arrange", "aria-label": "Arrange the panes", onchange: (event) => {
         const next = LAYOUTS[event.target.value];
@@ -2310,7 +2323,8 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Access", [page("keys", "Keys")]));
+    group("Access", [page("keys", "Keys")]),
+    group("This board", [page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
 function crewSide() {
   const page = (id, title, more) => item(title, crew.page === id, crewPage(id), more);
@@ -2508,7 +2522,39 @@ function toolsPage() {
     el("div", { className: "body stack", "data-scroll": "setup" },
       ...(cards.length ? cards : [empty("No tools yet", "Paste a link to an MCP server, or write in plain words what every agent should set up.")]))];
 }
+function versionPage() {
+  const { version, check, newer, last, updates } = state.release;
+  const [next] = newer;
+  const update = (now) => act(async () => {
+    if (now && !confirm("Update now? Whoever works is cut off, and goes on afterwards from where it last saved.")) return;
+    say("Getting the new version.");
+    await call("update", { version: next.version, now });
+    news.updating = next.version;
+    say(`The board updates to ${next.version} as soon as everyone has stopped.`);
+    await refresh();
+  });
+  const looks = el("input", { type: "checkbox", checked: check.on, onchange: act(async () => { await call("release_check", { on: looks.checked }); await refresh(); }) });
+  return [heading("Version", `This is agent-comms ${version}`), el("div", { className: "body stack", "data-scroll": "setup" },
+    last ? el("section", { className: "panel stack" }, el("h2", { textContent: last.failed ? `Version ${last.to} did not work` : `Updated to ${last.to}` }),
+      el("p", { textContent: last.failed ? `Version ${last.from} is back, with all its data. ${last.failed}` : `It was ${last.from} before. A copy of the old database is in the data folder.` }),
+      el("div", { className: "row" }, el("button", { textContent: "OK", onclick: act(async () => { await call("release_seen"); await refresh(); }) }))) : null,
+    next ? el("section", { className: "panel stack" }, el("h2", { textContent: `Version ${next.version} is out` }),
+      ...newer.flatMap((one) => [newer.length > 1 ? el("h3", { textContent: one.version }) : null, formatted(one.notes || "Nothing was written about it.")]),
+      el("p", { className: "muted", textContent: "Everyone saves and stops first. If the new version does not start, this one comes back." }),
+      updates ? el("div", { className: "row" }, el("button", { className: "main", disabled: Boolean(state.paused?.updating), textContent: state.paused?.updating ? "Updating" : `Update to ${next.version}`, onclick: update(false) }),
+        busyNow().length ? el("button", { className: "plain", textContent: "Update at once", onclick: update(true) }) : null) : null) : null,
+    el("section", { className: "panel stack" },
+      el("label", { className: "choice" }, looks, "Look for new versions once a day"),
+      el("p", { className: "muted", textContent: "It asks GitHub for the public list, and sends nothing about you. Nothing is updated by itself." }),
+      el("div", { className: "row" }, el("button", { textContent: "Look now", onclick: act(async () => {
+        await call("release_look");
+        await refresh();
+        if (!state.release.newer.length) say("This is the newest version.");
+      }) }), check.at ? el("span", { className: "muted", textContent: `Looked ${time(check.at)}` }) : null)),
+    el("section", { className: "panel stack" }, el("h2", { textContent: "Changes" }), formatted(news.text)))];
+}
 function setupMain() {
+  if (team.page === "version" && state.release) return versionPage();
   if (team.page === "tools") return toolsPage();
   if (team.page === "keys") return keysPage();
   if (team.page === "you") return [heading("Your profile", "How you look on the board"), el("div", { className: "body stack agent", "data-scroll": "setup" }, el("section", { className: "stack" }, el("h2", { textContent: "Profile picture" }), pictureForm("leader")))];
@@ -2758,6 +2804,8 @@ const HAPPENED = {
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
   "file.saved": (d) => `saved ${d.path}`,
   "file.moved": (d) => `moved ${d.path} to ${d.to}`,
+  "board.updated": (d) => `went from version ${d.from} to ${d.to}`,
+  "board.kept": (d) => `went back to version ${d.from}, because ${d.to} did not work`,
   "file.deleted": (d) => `deleted ${d.path}`,
 };
 /** One event in words. An unknown kind shows what the board stored. */
@@ -2804,7 +2852,7 @@ let timer;
 let drawing = null;
 /** Refreshes for a change from elsewhere. A message such as "Saved." stays. */
 document.addEventListener("stale", () => update());
-const update = () => refresh().catch((error) => say(error.message));
+const update = () => refresh().catch((error) => say(news.updating ? "The new version starts now. This page comes back by itself." : error.message));
 function listen() {
   const events = new EventSource("/leader/events");
   events.onmessage = () => {
@@ -2825,7 +2873,7 @@ function listen() {
       render();
     }, 200);
   });
-  events.onerror = () => say("Lost the connection to the board. Trying again.");
+  events.onerror = () => say(news.updating ? "The new version starts now. This page comes back by itself." : "Lost the connection to the board. Trying again.");
 }
 document.addEventListener("visibilitychange", () => { if (state && document.visibilityState === "visible") update(); });
 
