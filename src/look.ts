@@ -173,11 +173,16 @@ export async function serve(file: string): Promise<{ url: string; close(): void 
 const FRAMES = "new Promise((done) => { let n = 0; const start = performance.now(); (function next() { const t = performance.now() - start; if (t > 3000) return done(Math.round(n / t * 1000)); n++; requestAnimationFrame(next); })(); })";
 const IN_3D = "[...document.querySelectorAll('canvas')].some((c) => { try { return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } })";
 
+/** Somebody new who may only look at files: the same program as the agent, because that is the one with a key or a sign-in here. */
+export const freshEyes = (program: string | undefined, folder: string, prompt: string): [name: string, args: string[]] => (program === "claude"
+  ? ["claude", ["-p", "--model", "sonnet", "--effort", "low", "--tools", "Read", "--dangerously-skip-permissions", "--strict-mcp-config", "--no-session-persistence", "--", prompt]]
+  : ["vibe", ["--workdir", folder, "--trust", "--auto-approve", "--enabled-tools", "read_file", "--thinking", "low", "--time-limit", "80", "-p", prompt]]);
 const PARTS = ["top-left", "top-right", "bottom-left", "bottom-right"];
 /** Asks about the text, the whole picture, and each quarter of a drawn one, all at the same time. */
 async function fresh(folder: string, about: string, words: string, parts: string[]): Promise<string> {
   const ask = (title: string, prompt: string) => new Promise<string>((done) => {
-    execFile(join(homedir(), ".local", "bin", "vibe"), ["--workdir", folder, "--trust", "--auto-approve", "--enabled-tools", "read_file", "--thinking", "low", "--time-limit", "80", "-p", prompt], { encoding: "utf8", timeout: 90_000 }, (error, out) =>
+    const [name, args] = freshEyes(process.env.AGENT_COMMS_PROGRAM, folder, prompt);
+    execFile(join(homedir(), ".local", "bin", name), args, { encoding: "utf8", timeout: 90_000, cwd: folder }, (error, out) =>
       done(error ? "" : `${title}:\n${out.trim()}`)).stdin?.end();
   });
   try {

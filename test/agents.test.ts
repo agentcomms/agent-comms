@@ -167,7 +167,7 @@ test("a member follows the default of its role until it has a choice of its own"
 test("an agent has a conversation for each project, in the folder of its code", async () => {
   const { board, ready, until } = setup();
   const folders: string[] = [];
-  const agents = new Agents(board, (_, folder) => (folders.push(folder), spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300);
+  const agents = new Agents(board, (_, __, start) => (folders.push(start.folder), spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300);
   ready();
   const idle = () => until(() => agents.of("dev-a").state === "idle" && agents.of("dev-a").waiting === 0);
   const say = async (text: string) => { await agents.send("dev-a", you(text)); await idle(); return board.agentOf("dev-a").session; };
@@ -339,5 +339,58 @@ test("a pause lets a command finish, starts nothing new, and loses nothing over 
   } finally {
     agents.closeAll();
     after?.closeAll();
+  }
+});
+
+test("an agent on Claude Code waits for the sign-in, and loses no message when it is signed out", async () => {
+  const { board, ready, until } = setup();
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude" });
+  board.noteVm("agent-1", "ready");
+  let state: "out" | "ready" | "installing" = "installing";
+  let out = false;
+  const starts: string[] = [];
+  const agents = new Agents(board, (_, program, start) => (starts.push(`${program} ${start.session !== null}`), spawn(process.execPath, [join(import.meta.dirname, "fake-claude.mjs"), out ? "OUT" : ""], { stdio: "pipe" })),
+    undefined, 300, undefined, 100, { of: () => state, lost: () => { state = "out"; } });
+  const rows = (kind: string) => board.output({ seat: "dev-a" }).filter((r) => r.kind === kind).map((r) => r.text);
+  try {
+    await assert.rejects(agents.send("dev-a", you("hi")), /still being installed/);
+    state = "out";
+    await assert.rejects(agents.send("dev-a", you("hi")), /not signed in to Claude Code/);
+    assert.equal(agents.reachable("dev-a"), false);
+    ready();
+    agents.start("dev-a", "brief");
+    agents.resume("dev-a");
+    assert.deepEqual(starts, [], "nothing runs before the sign-in");
+    state = "ready";
+    agents.resume("dev-a");
+    await until(() => rows("agent").length === 1);
+    assert.deepEqual(rows("agent"), ["heard brief"], "it needs no Mistral key");
+    await until(() => agents.of("dev-a").state === "idle");
+    assert.deepEqual(agents.of("dev-a").options.map((o) => o.id), ["model"]);
+    assert.deepEqual(agents.planned(), ["dev-a"]);
+    assert.equal((await agents.plan("dev-a"))!.plan, "Max");
+    assert.deepEqual(board.agentMenu("claude").models.map((m) => m.value), ["default", "opus"]);
+    assert.deepEqual(board.agentMenu().models, [], "the menu of Vibe is another one");
+
+    out = true;
+    agents.close("dev-a");
+    await agents.send("dev-a", you("later"));
+    await until(() => state === "out");
+    assert.equal(agents.of("dev-a").state, "off");
+    assert.equal(agents.of("dev-a").waiting, 1);
+    assert.match(rows("note").at(-1)!, /not signed in to Claude Code any more/);
+    out = false;
+    state = "ready";
+    agents.signedIn("agent-1");
+    agents.resume("dev-a");
+    await until(() => rows("agent").length === 2);
+    assert.equal(rows("agent").at(-1), "heard later");
+    assert.deepEqual(rows("you"), ["later"], "it stands in the chat once");
+    assert.deepEqual(starts, ["claude false", "claude true", "claude true"]);
+    await until(() => agents.of("dev-a").state === "idle");
+    agents.leave("dev-a");
+    assert.equal(agents.of("dev-a").options.length, 0);
+  } finally {
+    agents.closeAll();
   }
 });

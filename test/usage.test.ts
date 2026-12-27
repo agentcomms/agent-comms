@@ -38,3 +38,32 @@ test("keeps the last answer while Mistral is away, and never gives the key away"
   assert.deepEqual(usage.list().map((u) => u.keys), [["Second", "Team"]], "one plan, two keys");
   assert.doesNotMatch(JSON.stringify(usage.list()), /secret|SEALED/);
 });
+
+test("the plan of Claude Code comes from the agents that are signed in, once for each account", async () => {
+  const board = new Board(openDatabase(":memory:"));
+  for (const [n, name] of ["dev-a", "dev-b", "dev-c", "dev-d"].entries()) {
+    board.addVm(LEADER, { name: `agent-${n}`, address: `10.87.0.${11 + n}` });
+    board.openSeat(LEADER, { name, program: name === "dev-d" ? "vibe" : "claude" });
+    board.setVm(LEADER, { seat: name, vm: `agent-${n}` });
+  }
+  const usage = new UsageWatch();
+  const soon = (more: number) => new Date(Date.now() + 3_600_000 + more).toISOString();
+  const at = soon(0);
+  const session = (percent: number, resets_at: string | null = at) => ({ plan: "Max", windows: [{ name: "session", percent, resets_at }] });
+  let plans: Record<string, ReturnType<typeof session> | null> = { "dev-a": session(18), "dev-b": session(18), "dev-c": null };
+  const members = { planned: () => Object.keys(plans), plan: async (seat: string) => plans[seat]! };
+  const round = () => usage.round(board, async () => "", answers({}), members);
+  await round();
+  assert.deepEqual(usage.list().map((u) => [u.provider, u.plan, u.keys, u.windows[0]!.percent]), [["claude", "Max", ["dev-a", "dev-b"], 18]], "an API key has no plan, so nothing is said");
+  plans = {};
+  await round();
+  assert.deepEqual(usage.list().map((u) => u.keys), [["dev-a", "dev-b"]], "it holds while they are off");
+  plans = { "dev-a": session(1, new Date(Date.now() - 1000).toISOString()), "dev-b": session(50, soon(7_200_000)) };
+  await round();
+  plans = {};
+  await round();
+  assert.deepEqual(usage.list().map((u) => [u.keys, u.windows[0]!.percent]), [[["dev-b"], 50]], "what has started again since is not shown");
+  board.setProgram(LEADER, { seat: "dev-b", program: "vibe" });
+  await round();
+  assert.deepEqual(usage.list(), []);
+});

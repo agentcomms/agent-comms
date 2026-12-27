@@ -207,6 +207,19 @@ test("only idle agents with something to do are woken", async () => {
   assert.equal(runs.sent.length, 1, "no second wake while it reacts");
 });
 
+test("nobody wakes an agent whose program is not signed in", async () => {
+  const { board, a, pass } = housed();
+  let inside = false;
+  const runs = { ...runner({ lead: "busy" }), reachable: () => inside };
+  board.post(a, { to: "dev-b", text: "hi" });
+  pass(5);
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, []);
+  inside = true;
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
+});
+
 test("an off duty agent is left alone, and wakes when back on duty", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy" });
@@ -2361,4 +2374,43 @@ test("the many ways to say that a question is not clear are no answers", () => {
   const answers = ["I have no idea, you choose", "Yes", "I don't get cars that are slow, so yes", "No idea is too silly, add them all", "What you have now is fine", "I have what I need"];
   assert.deepEqual(unclear.filter((words, n) => !said(words, n)), []);
   assert.deepEqual(answers.filter((words, n) => said(words, n + 50)), []);
+});
+
+test("each member has its program, first from its role, and choices count only for the program they were made for", () => {
+  const { board, lead } = setup();
+  assert.equal(board.seat("dev-a").program, "vibe");
+  const dev = board.roles().find((r) => r.kind === "dev" && r.builtin)!;
+  board.editRole(LEADER, { id: dev.id, choices: { model: "medium" } });
+  board.editRole(LEADER, { id: dev.id, program: "claude" });
+  assert.deepEqual([board.role(dev.id).program, board.role(dev.id).choices], ["claude", {}], "a model of Vibe means nothing to Claude");
+  board.editRole(LEADER, { id: dev.id, choices: { model: "opus" } });
+  assert.equal(board.role(dev.id).program, "claude");
+  assert.equal(board.seat("dev-a").program, "vibe", "who is on the team stays on its program");
+  assert.deepEqual(board.agentOf("dev-a").choices, {});
+  board.openSeat(LEADER, { name: "dev-x" });
+  assert.deepEqual([board.agentOf("dev-x").program, board.agentOf("dev-x").choices], ["claude", { model: "opus" }]);
+  board.openSeat(LEADER, { name: "dev-y", program: "vibe", choices: { model: "small" } });
+  assert.deepEqual([board.agentOf("dev-y").program, board.agentOf("dev-y").choices], ["vibe", { model: "small" }]);
+  board.openSeat(lead, { name: "dev-z", program: "vibe" });
+  assert.equal(board.seat("dev-z").program, "claude", "a coordinator takes the default of the role");
+  assert.throws(() => board.openSeat(LEADER, { name: "dev-q", program: "bash" }), /does not know this program/);
+
+  board.setSession("dev-y", "s-1");
+  assert.equal(board.setProgram(LEADER, { seat: "dev-y", program: "vibe" }), false);
+  assert.equal(board.agentOf("dev-y").session, "s-1");
+  assert.equal(board.setProgram(LEADER, { seat: "dev-y", program: "claude" }), true);
+  assert.deepEqual(board.agentOf("dev-y"), { session: null, program: "claude", choices: { model: "opus" }, own: {} });
+  assert.equal(board.sessionIn("dev-y", ""), null);
+  assert.throws(() => board.setProgram(lead, { seat: "dev-y", program: "vibe" }), /leader/);
+});
+
+test("the Mistral key goes only to agents on Mistral Vibe, and a printed Claude key is hidden", () => {
+  const { board } = setup();
+  const { id } = board.saveKey(LEADER, { name: "m", kind: "mistral", sealed: "x" });
+  board.useKey(LEADER, { scope: "everyone", kind: "mistral", key: id });
+  assert.ok(board.sealedKeys("dev-a").mistral);
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude" });
+  assert.equal(board.sealedKeys("dev-a").mistral, null);
+  board.addOutput("dev-a", { kind: "agent", key: null, text: `it is sk-ant-oat01-${"aB3_".repeat(8)}.` });
+  assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is sk-ant-[hidden].");
 });

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { Claude } from "../src/claude.ts";
+import { claude as program, Claude, planOf } from "../src/claude.ts";
+import { SignedOut } from "../src/program.ts";
+// @ts-expect-error The page has no types.
+import { COMPACTS } from "../web/commands.js";
 
 type Json = Record<string, unknown>;
 /** What Claude Code 5 really sent, shortened, without who was signed in. */
@@ -9,7 +12,7 @@ const MODELS = [{ value: "default", displayName: "Default (recommended)", suppor
 const usage = { input_tokens: 2, cache_creation_input_tokens: 230, cache_read_input_tokens: 31864, output_tokens: 8 };
 const event = (body: Json) => ({ type: "stream_event", event: body, parent_tool_use_id: null });
 
-function setup() {
+function setup(resumed: string | null = null) {
   const [output, input] = [new PassThrough(), new PassThrough()];
   const [updates, sent]: [Json[], Json[]] = [[], []];
   const say = (...messages: Json[]) => { for (const m of messages) output.write(`${JSON.stringify(m)}\n`); return new Promise((done) => setTimeout(done, 5)); };
@@ -23,7 +26,7 @@ function setup() {
       void say({ type: "control_response", response: { request_id: m.request_id, ...(bad ? { subtype: "error", error: "No such model" } : { subtype: "success", response: m.request.subtype === "initialize" ? { models: MODELS, account: { email: "x" } } : {} }) } });
     }
   });
-  const claude = new Claude(output, input, "s-1", (update) => updates.push(update));
+  const claude = new Claude(output, input, { folder: "", session: resumed, fresh: "s-1" }, (update) => updates.push(update));
   return { claude, updates, sent, say, output };
 }
 
@@ -51,7 +54,7 @@ test("a turn of Claude reaches the board as one of Vibe does", async () => {
     ["agent_message_chunk", "m2-0", "It says hi"], ["usage_update", 32104, 1000000]]);
 });
 
-test("Claude can be stopped, fails with its own words, and tells its limits", async () => {
+test("Claude can be stopped, fails with its own words, and tells how much of the plan is used", async () => {
   const { claude, updates, sent, say } = setup();
   claude.notify("session/cancel", {});
   assert.equal(sent.length, 0, "nothing runs, so nothing is stopped");
@@ -64,10 +67,16 @@ test("Claude can be stopped, fails with its own words, and tells its limits", as
   const refused = assert.rejects(second, /You have reached your limit/);
   await say({ type: "result", subtype: "success", is_error: true, result: "You have reached your limit" });
   await refused;
-  await say({ type: "rate_limit_event", rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.18, resetsAt: 1798338000 }, other: { utilization: 1 } } } },
-    { type: "system", subtype: "status", status: "compacting" }, { type: "system", subtype: "compact_boundary" });
-  assert.deepEqual(updates[0], { sessionUpdate: "limits_update", windows: [{ name: "5 hours", percent: 18, resets_at: "2026-12-27T02:20:00.000Z" }] });
-  assert.deepEqual(updates.slice(1).map((u) => u.status), ["in_progress", "completed"]);
+  await say({ type: "system", subtype: "status", status: "compacting" }, { type: "system", subtype: "compact_boundary" });
+  assert.deepEqual(updates.map((u) => u.status), ["in_progress", "completed"]);
+  assert.match(String(updates[0]!.title), COMPACTS, "the page knows it as compacting");
+  assert.deepEqual(planOf({ subscription_type: "max", rate_limits: { five_hour: { utilization: 18, resets_at: "2026-12-27T02:20:00Z" }, seven_day: { utilization: 9, utilization_precise: 9.4, resets_at: null }, seven_day_opus: null, model_scoped: [{ display_name: "Fable", utilization: 3, resets_at: null }] } }), {
+    plan: "Max", windows: [{ name: "session", percent: 18, resets_at: "2026-12-27T02:20:00Z" }, { name: "week", percent: 9.4, resets_at: null }, { name: "This week, Fable", percent: 3, resets_at: null }],
+  });
+  assert.equal(planOf({ subscription_type: null, rate_limits_available: false, rate_limits: null }), null, "with an API key there is no plan, so nothing is said");
+  const out = assert.rejects(claude.request("session/prompt", { prompt: [] }), SignedOut);
+  await say({ type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Not logged in" }] } }, { type: "result", subtype: "success", is_error: true, result: "Not logged in \u00b7 Please run /login" });
+  await out;
   const third = assert.rejects(claude.request("session/prompt", { prompt: [] }), /closed/);
   claude.fail(new Error("closed"));
   await third;
@@ -85,4 +94,28 @@ test("the model and the thinking of Claude are chosen as those of Vibe", async (
   const before = sent.length;
   await claude.request("session/set_config_option", { configId: "mode", value: "auto-approve" });
   assert.equal(sent.length, before, "it starts with full access already");
+});
+
+test("an earlier conversation goes on, or a new one begins in the same process", async () => {
+  const wire = [{ name: "stars", command: "npx", args: ["stars"], env: [{ name: "KEY", value: "secret" }] }, { type: "http", name: "far", url: "https://x.example/mcp", headers: [{ name: "Authorization", value: "Bearer secret" }] }];
+  const there = setup("s-0");
+  await there.claude.request("session/resume", { sessionId: "s-0", mcpServers: wire });
+  assert.deepEqual((there.sent[0] as { request: Json }).request, { subtype: "mcp_set_servers", servers: { stars: { command: "npx", args: ["stars"], env: { KEY: "secret" } }, far: { type: "http", url: "https://x.example/mcp", headers: { Authorization: "Bearer secret" } } } });
+  const gone = setup("s-0");
+  await gone.say({ type: "board_new_conversation" });
+  await assert.rejects(gone.claude.request("session/resume", { sessionId: "s-0", mcpServers: [] }), /does not have it/);
+  assert.equal((await gone.claude.request("session/new", { mcpServers: [] })).sessionId, "s-1");
+});
+
+test("Claude starts unmodified, with full access in its VM and without the tools of the user's account", () => {
+  const [session, fresh] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+  const command = program.command({ folder: "trains", session, fresh });
+  assert.match(command, /^cd ~\/src\/trains; .*--resume 1{8}.*--session-id 2{8}.*exec claude -p .*--strict-mcp-config/s);
+  assert.doesNotMatch(program.command({ folder: "", session: null, fresh }), /resume/);
+  assert.doesNotMatch(program.command({ folder: "x; rm -rf ~", session: "$(id)", fresh }), /rm -rf|\$\(id\)/);
+  assert.throws(() => program.command({ folder: "", session: null, fresh: "$(id)" }), /no conversation/);
+  const { signedIn } = program.signIn!;
+  assert.equal(signedIn('{"loggedIn": true, "email": "x"}'), true);
+  assert.equal(signedIn('{"loggedIn": false}'), false);
+  assert.throws(() => signedIn("bash: claude: not found"), /did not say/);
 });
