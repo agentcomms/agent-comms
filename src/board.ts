@@ -2512,7 +2512,7 @@ export class Board {
     const plain = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const known = [...(old.before ?? []), ...old.list, ...(old.chosen ?? [])].map((q) => plain(q.question));
     const more = this.questionLines(input.questions).map(plainly).filter((q) => !known.includes(plain(q.question)));
-    if (more.length > 3) throw new BoardError("At most 3 at once: those that the leader would notice most.");
+    if (more.length > 3) throw new BoardError("At most 3 at once: those that the leader would notice most. What the goal answers, such as with 'realistic', is no question: build it that way.");
     if (!more.length) return this.showTask(goal.id);
     // Only the coordinator knows the whole, so only they take the time of the leader.
     if (this.seat(actor.name).role !== "coordinator") {
@@ -2578,7 +2578,7 @@ export class Board {
     const askers = new Map<string, Question[]>();
     for (const q of lost) for (const name of q.by && here.has(q.by) ? [q.by] : this.top()) askers.set(name, [...(askers.get(name) ?? []), q]);
     for (const [name, all] of askers) {
-      this.tell(actor, id, `${actor.name === BOARD.name ? "The leader cannot judge" : "I do not understand"} ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${whole(q)}${questions.get(q.question) ? ` I wrote: ${questions.get(q.question)}` : ""}`).join("\n")}\n\nSay it again as you would to somebody who only uses the result and has never seen your work. What would they see or hear? question ${taskRef(id)} "What they see there. What? | your choice" --instead "the old question"`, [name]);
+      this.tell(actor, id, `${actor.name === BOARD.name ? "The board sends back" : "I do not understand"} ${all.length === 1 ? "this question" : "these questions"}:\n${all.map((q) => `- ${whole(q)}${questions.get(q.question) ? ` I wrote: ${questions.get(q.question)}` : ""}`).join("\n")}\n\n${actor.name === BOARD.name ? "Nothing says where it comes up in the result. " : ""}Read the goal first: if it gives the answer, build that, also when it is more work, and make it your choice. Say it again as you would to somebody who only uses the result and has never seen your work. What would they see or hear? question ${taskRef(id)} "What they see there. What? | your choice" --instead "the old question"`, [name]);
     }
   }
   /** Other words for a question that the leader did not understand. Nobody but the leader takes a question away or changes it. */
