@@ -1501,7 +1501,7 @@ function condition(seat) {
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
   if (task?.status === "claimed") return say("Pausing", `Between two turns${on}. The board wakes it.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
-  const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter((goal) => asks(goal) && unanswered(goal).length) : [];
+  const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter((goal) => asks(goal) && waiting(goal).length) : [];
   if (asking.length) return say("Waits for you", `Answer the ${asking.every((g) => g.questions.round > 1) ? "follow-up " : ""}questions about ${asking.map((g) => g.title).join(" and ")}.`);
   if (state.paused) return say("Sleeping", "You paused all work.");
   if (seat.idle) return say(seat.idle.waits ? "Waiting" : "Sleeping", seat.idle.why);
@@ -1688,7 +1688,9 @@ function addExisting(movers, vm) {
   form(`Add an existing agent to ${vmTitle(vm.name)}`, "Add", () => moveIn(movers.find((s) => s.name === who.value), vm.name), label("Agent", who, "Agents on your team that have no VM. The one you add starts working right away."));
 }
 /** The questions of a goal that the leader can answer now. */
-const unanswered = (goal) => (goal.questions && !goal.questions.answered ? goal.questions.list.filter((q) => !q.answer && !q.unclear) : []);
+const unanswered = (goal) => (goal.questions && !goal.questions.answered ? goal.questions.list.filter((q) => !q.answer) : []);
+/** Those that wait for the leader, and not for other words. */
+const waiting = (goal) => unanswered(goal).filter((q) => !q.unclear);
 /** A light on the edge of a box. Several strokes on top of each other, each shorter than the one before, give it soft ends. */
 function light(className) {
   const make = (tag, props) => {
@@ -1706,7 +1708,7 @@ function light(className) {
 }
 /** In a chat: that there are questions, and the way to them. */
 function questionsHint(goal) {
-  const count = unanswered(goal).length;
+  const count = waiting(goal).length;
   return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, light("glow"), light("edge"), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
 }
 /** The questions of the team about a goal, with a field for each. */
@@ -1714,7 +1716,6 @@ function questionsPart(goal) {
   const { questions } = goal;
   if (!questions || questions.answered) return null;
   const open = unanswered(goal);
-  const back = questions.list.filter((q) => q.unclear);
   const [count, again] = [open.length, questions.round > 1];
   const leavesOut = questions.list.every((q) => q.question.startsWith("May I leave this out"));
   const fields = open.map((q) => {
@@ -1728,9 +1729,8 @@ function questionsPart(goal) {
     field.dataset.original = "";
     return field;
   });
-  const about = (q) => [q.was && `Before: ${q.was}`, q.by && `From ${q.by}`, q.at && q.at !== goal.id && `about ${taskOf(q.at)?.title ?? q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", ");
-  const title = !count ? `${goal.title}: ${back.length === 1 ? "a question is" : "questions are"} being put in other words`
-    : questions.meanwhile ? `${goal.title}: ${count === 1 ? "an open question" : `${count} open questions`}` : leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts`;
+  const about = (q) => [q.unclear && `Sent back${q.by ? ` to ${q.by}` : ""} to be asked in plain words. You can answer it now too`, q.was && `Before: ${q.was}`, q.by && `From ${q.by}`, q.at && q.at !== goal.id && `about ${taskOf(q.at)?.title ?? q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", ");
+  const title = questions.meanwhile ? `${goal.title}: ${count === 1 ? "an open question" : `${count} open questions`}` : leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts`;
   const done = async (sent, gone) => {
     await sent;
     for (const { id } of gone) if ($(id)) clear(id);
@@ -1751,10 +1751,8 @@ function questionsPart(goal) {
           if (!field.value.trim()) return void field.focus();
           await done(call("answer", { id: goal.id, questions: [q.question], answers: [field.value] }), [fields[i]]);
         }) }),
-        el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
+        q.unclear ? null : el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
         el("button", { type: "button", textContent: "Dismiss", title: "Takes the question away. The grey text is what gets made.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) })))),
-    ...back.map((q) => el("div", { className: "question back" }, el("p", { textContent: q.question }), el("p", { className: "muted", textContent: `Sent back${q.by ? ` to ${q.by}` : ""}. It comes again in plain words.` }))),
-    questions.meanwhile && !count && back.length ? dismissAll : null,
     count > 1 ? el("div", { className: "row" }, el("button", { textContent: "Send all answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => open.forEach((q, i) => {
         const field = $(fields[i].id);
