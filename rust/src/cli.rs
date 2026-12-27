@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = include_str!("help.txt");
 pub fn help() -> String {
-    HELP.replace('\r', "").replacen("Leader:\n", "Leader:\n  start [--open]            run the board, and show its page in the browser\n", 1)
+    HELP.replace('\r', "").replacen("Leader:\n", "Leader:\n  start [--autostart] [--open]    run the board. Work is paused until: continue. --autostart: the agents work at once. --open: show the page in the browser\n", 1)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,7 +50,7 @@ const OPTIONS: [(&str, Kind); 54] = {
         ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List),
     ]
 };
-const MORE_OPTIONS: [(&str, Kind); 4] = [("restart", Kind::Switch), ("now", Kind::Switch), ("help", Kind::Switch), ("open", Kind::Switch)];
+const MORE_OPTIONS: [(&str, Kind); 5] = [("autostart", Kind::Switch), ("restart", Kind::Switch), ("now", Kind::Switch), ("help", Kind::Switch), ("open", Kind::Switch)];
 
 /// A command line, read as `parseArgs` of Node reads it, with the same words for a mistake.
 #[derive(Debug, Default, PartialEq)]

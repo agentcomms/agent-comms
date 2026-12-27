@@ -15,6 +15,8 @@ pub const AGAIN: i32 = 4;
 /// Tells the board who started it: the file that it writes once it runs.
 const UP: &str = "AGENT_COMMS_UP";
 const NOTE: &str = "AGENT_COMMS_UPDATED";
+/// Tells the board that a person or the PC started it. Without it, the board only comes back.
+const FIRST: &str = "AGENT_COMMS_FIRST";
 /// How long a new version may take to start, such as to upgrade a large database, and how long it must stay up.
 const START: Duration = Duration::from_secs(180);
 const STAY: Duration = Duration::from_secs(5);
@@ -22,6 +24,10 @@ const STAY: Duration = Duration::from_secs(5);
 /// Whether `keep_running` started this one, and can so put another version in its place.
 pub fn is_child() -> bool {
     std::env::var_os(UP).is_some()
+}
+/// Whether work waits for the leader now, or None when the board only comes back and leaves that as it was.
+pub fn starts_paused() -> Option<bool> {
+    std::env::var_os(FIRST).map(|_| !std::env::args().any(|arg| arg == "--autostart"))
 }
 /// How the update went that brought up this board, if one did.
 pub fn outcome() -> Option<Outcome> {
@@ -64,7 +70,10 @@ impl Launcher {
         let mut command = exec::command(&self.program.to_string_lossy());
         // The page is open already when the board comes back.
         command.args(std::env::args_os().skip(1).filter(|arg| first || arg != "--open"));
-        command.env(UP, self.sign()).env_remove(NOTE).stdin(Stdio::piped());
+        command.env(UP, self.sign()).env_remove(NOTE).env_remove(FIRST).stdin(Stdio::piped());
+        if first {
+            command.env(FIRST, "1");
+        }
         if let Some(note) = note {
             command.env(NOTE, serde_json::json!(note).to_string());
         }

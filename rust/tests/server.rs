@@ -51,7 +51,10 @@ impl Program {
         command
     }
     fn start(&mut self) {
-        let mut child = self.command().arg("start").stdout(Stdio::piped()).spawn().unwrap();
+        self.start_with(&["start", "--autostart"]);
+    }
+    fn start_with(&mut self, args: &[&str]) {
+        let mut child = self.command().args(args).stdout(Stdio::piped()).spawn().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         assert!(lines.any(|line| line.unwrap().contains("running")), "The board did not start.");
         // Whatever else it says must not fill its pipe.
@@ -700,4 +703,30 @@ fn a_restart_asks_nobody_to_stop_and_says_that_it_comes_back() {
     until(|| fs::metadata(&file).is_ok_and(|file| file.modified().unwrap() > before));
     program.known();
     eq!(told(&program.leader("state", json!({})))["paused"], Value::Null);
+}
+
+#[test]
+fn a_start_is_paused_without_autostart_and_a_restart_leaves_that_as_it_was() {
+    let mut it = Program::new();
+    let paused = |it: &Program| {
+        let answer = post(&format!("{}/leader/state", it.url), &vec![("cookie", format!("board={}", it.key))], b"{}", Duration::from_secs(60)).unwrap();
+        !serde_json::from_slice::<Value>(&answer.body).unwrap()["paused"].is_null()
+    };
+    let again = |it: &mut Program| {
+        fs::remove_file(it.home.join("running")).unwrap();
+        assert!(it.command().args(["stop", "--restart"]).status().unwrap().success());
+        until(|| it.home.join("running").exists());
+        it.known();
+    };
+    assert!(!paused(&it));
+    again(&mut it);
+    assert!(!paused(&it), "work goes on over a restart");
+    it.stop();
+    it.start_with(&["start"]);
+    assert!(paused(&it));
+    again(&mut it);
+    assert!(paused(&it), "a pause stays over a restart");
+    it.stop();
+    it.start();
+    assert!(!paused(&it));
 }

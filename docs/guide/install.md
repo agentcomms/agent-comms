@@ -57,7 +57,7 @@ This is new, and tried on Ubuntu 24.04 only.
 
 1. Unpack it where it may stay: `curl -fsSL https://github.com/agentcomms/agent-comms/releases/latest/download/agent-comms-linux.tar.gz | tar -xz`, and go into the folder `agent-comms`.
 2. Run `sh "Set up VMs.sh"`. It tells you which packages are missing and how to get them, and may ask you to add your account to the group `libvirt`. Members of that group can control all VMs of the PC. Then it downloads Ubuntu, and makes a network and rules for the VMs.
-3. `bin/agent-comms start` runs the board. `bin/agent-comms open` prints the link to your page, and `bin/agent-comms stop` ends the board without cutting an agent off.
+3. `bin/agent-comms start` runs the board. Work is paused until you choose **Continue work** on the page; with `--autostart` the agents work at once. `bin/agent-comms open` prints the link to your page, and `bin/agent-comms stop` ends the board without cutting an agent off.
 
 There is no tray app on Linux. To start the board with the PC, make it a service:
 

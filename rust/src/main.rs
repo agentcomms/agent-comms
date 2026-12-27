@@ -452,6 +452,10 @@ fn start() -> Res<()> {
         &json!({ "port": server.port, "leaderKey": leader_key }).to_string(),
     )?;
     let server = Arc::new(server);
+    // Only now, so that a second copy changes nothing. No agent is connected yet.
+    if let Some(paused) = launch::starts_paused() {
+        board.lock().pause(&LEADER, paused)?;
+    }
     let _releases = watch_releases(board.clone(), Arc::new(agent_comms::http::load));
     let _watching = with_vms
         .then(|| -> Res<_> {
@@ -515,6 +519,9 @@ fn start() -> Res<()> {
     show_page(server.port, &leader_key);
     println!("agent-comms {} is running on http://127.0.0.1:{}", release::version(), server.port);
     println!("Your link: agent-comms open");
+    if board.lock().paused()? {
+        println!("Work is paused. To go on: agent-comms continue");
+    }
     launch::up();
     loop {
         thread::park();

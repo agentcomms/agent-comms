@@ -138,6 +138,8 @@ If it prints a command with `sudo`, the person runs that one. If not, or if ther
 nohup ~/agent-comms/bin/agent-comms start > ~/agent-comms.log 2>&1 < /dev/null &
 ```
 
+The board starts paused: no agent works until the person chooses **Continue work** on the page. `start --autostart` skips that.
+
 Check that it runs. Try for up to 30 seconds. It must say 200:
 
 ```powershell

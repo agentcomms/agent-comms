@@ -155,7 +155,7 @@ fn an_update_takes_the_new_version_and_keeps_the_data_and_a_broken_one_is_taken_
         let answer = post(&format!("http://127.0.0.1:{}/leader/{action}", known["port"]), &vec![("cookie", format!("board={}", s(&known["leaderKey"])))], input.to_string().as_bytes(), Duration::from_secs(60)).unwrap();
         serde_json::from_slice(&answer.body).unwrap()
     };
-    let mut board = command().arg("start").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut board = command().args(["start", "--autostart"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     until(|| home.join("running").exists());
 
     origin.publish("9.0.0", built_as("9.0.0", &[]));

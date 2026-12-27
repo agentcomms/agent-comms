@@ -36,7 +36,7 @@ const start = (file: string, args: string[], home: string, port: string) => new 
   child.stdout.on("data", (d) => String(d).includes("running") && resolve(child));
   child.once("exit", (code) => reject(new Error(`${file} ended: ${code}`)));
 });
-const children = await Promise.all([start(process.execPath, [join(HERE, "node.ts")], `${run}/node`, String(P + 1)), start(join(R, "rust", "target", "debug", process.platform === "win32" ? "agent-comms.exe" : "agent-comms"), ["start"], `${run}/rust`, String(P))]);
+const children = await Promise.all([start(process.execPath, [join(HERE, "node.ts")], `${run}/node`, String(P + 1)), start(join(R, "rust", "target", "debug", process.platform === "win32" ? "agent-comms.exe" : "agent-comms"), ["start", "--autostart"], `${run}/rust`, String(P))]);
 const bases = [`http://127.0.0.1:${P + 1}`, `http://127.0.0.1:${P}`];
 const tokens: Record<string, string>[] = [{}, {}];
 const clean = (text: string) => text
