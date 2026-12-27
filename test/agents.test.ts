@@ -378,6 +378,25 @@ test("nothing runs on a plan before a model is chosen and Start is pressed, also
   }
 });
 
+test("a model chosen during a turn is used from the end of that turn", async () => {
+  const { agents, ready, idle, until, board } = setup();
+  ready();
+  const model = () => agents.of("dev-a").options.find((o) => o.id === "model")!;
+  try {
+    await agents.send("dev-a", you("hang"));
+    await until(() => agents.of("dev-a").doing === "sleep");
+    const before = model().value;
+    const other = model().values.find((v) => v.value !== before)!.value;
+    await agents.configure("dev-a", "model", other);
+    assert.deepEqual([agents.of("dev-a").state, model().value, board.agentOf("dev-a").own.model], ["busy", before, other]);
+    agents.interrupt("dev-a");
+    await idle();
+    await until(() => model().value === other);
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("Stop ends the turn at once, and nothing of the board starts another before it is on duty", async () => {
   const { board, agents, ready, said, idle, until } = setup();
   ready();

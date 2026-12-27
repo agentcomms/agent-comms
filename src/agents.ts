@@ -461,6 +461,9 @@ export class Agents {
     if (this.queue.get(seat)?.length) {
       if (live.stale) void this.flush(seat);
       else this.pump(seat, live);
+    } else if (!live.closed && this.misfit(seat)) {
+      // The leader chose another model during the turn.
+      this.fit(seat, live).catch((error: Error) => this.write(seat, "note", null, `The new choice did not work: ${error.message}`));
     }
   }
   /** What the leader wrote that the agent has not read yet. */
@@ -554,8 +557,8 @@ export class Agents {
     }
     const option = this.of(seat).options.find((o) => o.id === id);
     if (!option?.values.some((v) => v.value === value)) throw new BoardError("The agent does not have this choice. Start it first.");
-    const live = await this.connect(seat);
-    await this.choose(seat, live, id, value);
+    // A turn keeps the model it began with. The next one starts with the new one.
+    if (this.of(seat).state !== "busy") await this.choose(seat, await this.connect(seat), id, value);
     this.board.setChoice(seat, id, value);
   }
   /** Ends the process. The conversation stays in the VM. */

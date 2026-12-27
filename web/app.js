@@ -2228,11 +2228,13 @@ function programsPage() {
 const modelPicks = (seat, id = "a") => [...(seat.vm ? [programPick(seat, id)] : []), ...modelChoices(seat, id)];
 const modelChoices = (seat, id) => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
   const name = o.id === "thinking" ? "Effort" : o.name;
-  const node = select(`${id}-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, plainModel(v.name)])), o.value);
+  const wanted = seat.own_choices?.[o.id];
+  // During a turn a choice waits for its end.
+  const later = seat.agent.state === "busy" && wanted !== undefined && wanted !== o.value && o.values.some((v) => v.value === wanted);
+  const node = select(`${id}-${o.id}`, o.values.map((v) => v.value), Object.fromEntries(o.values.map((v) => [v.value, plainModel(v.name)])), later ? wanted : o.value);
   node.setAttribute("aria-label", name);
-  node.disabled = seat.agent.state === "busy";
   node.onchange = act(async () => { node.dataset.original = node.value; await call("agent_configure", { seat: seat.name, id: o.id, value: node.value }); await refresh(); });
-  return el("span", { className: "pick", title: node.disabled ? `${name}. You can change it when the agent is done` : name }, icon(o.id === "thinking" ? "gauge" : "spark"), node);
+  return el("span", { className: "pick", title: later ? `${name}. It changes when this turn ends` : name }, icon(o.id === "thinking" ? "gauge" : "spark"), node, later ? el("span", { className: "muted", textContent: "after this turn" }) : null);
 });
 const agentRun = (seat, action) => act(async () => {
   if (action === "agent_start" && seat.started && !confirm(`Start a new agent as ${seat.name}? The conversation it has now ends. The new one goes on from the last save on the board.`)) return;
