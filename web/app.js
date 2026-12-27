@@ -1975,6 +1975,15 @@ function shared3d() {
       el("p", { textContent: "For games and other 3D pages. The VMs of the agents have no graphics card, so 3D is slow in them. This one shares yours." }),
       el("div", { className: "row" }, el("button", { textContent: "Add 3D machine", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: add3d })))));
 }
+/** Whether the coordinator may have VMs made by itself. */
+function vmRule() {
+  const { may, most } = state.vm_rule;
+  const choice = select("vm-may", ["yes", "ask", "no"], { yes: "Yes", ask: "Ask me first", no: "No" }, may);
+  const limit = el("input", { id: "vm-most", type: "number", min: 1, max: 99, placeholder: "As many as fit", value: most || "" });
+  const save = act(async () => { await call("vm_rule", { may: choice.value, most: limit.value }); await refresh(); });
+  choice.onchange = limit.onchange = save;
+  return el("div", { className: "keys" }, label("The coordinator may add VMs", choice, "For the agents that it takes on. Moving an agent off a broken VM is always allowed."), label("VMs at most", limit, "You can still add more yourself."));
+}
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => job.action === "add" && !state.vms.some((vm) => vm.name === job.name));
@@ -1984,6 +1993,7 @@ function machinesPage() {
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
       shared3d(),
+      state.vm_helper && state.vm_rule ? vmRule() : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
 async function loadAgent() {
@@ -2747,6 +2757,7 @@ const HAPPENED = {
   "vm.added": (d) => `added the VM ${vmTitle(d.vm)}`,
   "vm.deleted": (d) => `deleted the VM ${vmTitle(d.vm)}`,
   "vm.changed": (d) => `changed the VM ${vmTitle(d.vm)}: ${sizeOf(d)}`,
+  "vm.rule": (d) => `chose whether the coordinator may add VMs: ${{ yes: "yes", ask: "ask first", no: "no" }[d.may]}${d.most ? `, at most ${d.most}` : ""}`,
   "vm.usual": (d) => `chose what new VMs get: ${sizeOf(d)}`,
   "vm.start": (d) => `started the VM ${vmTitle(d.vm)}`,
   "vm.stop": (d) => `shut down the VM ${vmTitle(d.vm)}`,

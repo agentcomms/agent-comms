@@ -787,6 +787,16 @@ export class Board {
     const most = Math.max(...goals.map((g) => SCALES[g.scale || "normal"]!.agents));
     const same = others.filter((s) => s.role !== "coordinator").map((s) => s.name);
     if (same.length >= most) throw new BoardError(`You have ${same.join(", ")}, and the size that the leader chose allows no more. Give the work to them, or give one of them another role: seat NAME --role ROLE.`);
+    const { may, most: vms } = this.vmRule();
+    const go = "Plan with the team that you have, and give each member more than one part. Do not try again.";
+    if (may === "no") throw new BoardError(`The leader makes the VMs, so nobody can be taken on. ${go}`);
+    if (vms && this.vms().length >= vms) throw new BoardError(`The leader allows ${vms} VM${vms > 1 ? "s" : ""}, and they are all there. ${go}`);
+    if (may === "ask") {
+      if (this.seats().some((s) => s.name === name)) throw new BoardError(`The leader was asked for a VM for ${name}, and decides. Go on with the team that you have.`);
+      const { seat } = this.openSeat(actor, { ...input, name });
+      this.change(() => this.store(BOARD, "#alerts", `${actor.name} wants to take on ${seat}, who needs a VM. Open ${seat} under Agents to give it one, or delete it there.`, ["leader"]));
+      return seat;
+    }
     return this.openSeat(actor, { ...input, name }).seat;
   }
 
@@ -850,6 +860,21 @@ export class Board {
     this.change(() => {
       this.run("INSERT INTO settings (key, value) VALUES ('vm', ?) ON CONFLICT DO UPDATE SET value = excluded.value", JSON.stringify(next));
       this.log(actor.name, "vm.usual", next);
+    });
+  }
+  /** Whether the coordinator may take on members that need a new VM, and how many VMs there may be at most (0: as many as fit). */
+  vmRule(): { may: "yes" | "ask" | "no"; most: number } {
+    return { may: "yes", most: 0, ...JSON.parse(this.setting("vm-rule") || "{}") };
+  }
+  setVmRule(actor: Actor, input: { may?: unknown; most?: unknown }): void {
+    this.leader(actor);
+    const may = String(input.may) as "yes" | "ask" | "no";
+    const most = Number(input.most || 0);
+    if (!["yes", "ask", "no"].includes(may)) throw new BoardError("Choose yes, ask or no.");
+    if (!Number.isInteger(most) || most < 0 || most > 99) throw new BoardError("Give a whole number of VMs, or leave it empty.");
+    this.change(() => {
+      this.run("INSERT INTO settings (key, value) VALUES ('vm-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", JSON.stringify({ may, most }));
+      this.log(actor.name, "vm.rule", { may, most });
     });
   }
   /** Notes what a VM is made of. Its programs are installed, or tried again, after this. */
