@@ -30,11 +30,20 @@
 - Lists of agents show their picture and what they do. Usage has a box for each provider.
 - Forms stay as they are when the page changes, and password managers leave them alone.
 
+**A restart stops nobody**
+
+- The agents work on in their VMs while the board restarts, updates or is away. They hear that nothing is wrong, and what they save or hand in meanwhile arrives when the board is back.
+- An update takes some seconds, and no agent has to stop for it.
+- When your PC lost its power, the board finds the agents again and wakes those who had work.
+
 **Install and update**
+
+- One download, and nothing else to install. It needs no Node and no Git.
+- Several agents can work in one VM, each in a place of its own.
 
 - Your own coding agent can install agent-comms for you.
 - **Settings, Version** says which version you have, what is new, and when a newer one is out. One press updates the board. If the new version does not start, the old one comes back with its data.
-- On Linux, `node src/cli.ts service on` starts the board with the PC.
+- On Linux, `bin/agent-comms service on` starts the board with the PC.
 - A 3D machine can be added from the VMs page, on Windows and Linux.
 
 ## 0.1.0

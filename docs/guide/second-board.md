@@ -4,6 +4,8 @@ title: Second board
 
 A second board has its own port, database, logins and VMs. Use it to try something without touching your own.
 
+This needs a clone of the repository and [Node 24](https://nodejs.org).
+
 1. `npm run example` starts it on port 47700. It keeps its data in `data/example`, or in the folder that `AGENT_COMMS_HOME` names.
 2. Make a private repository with a first commit, and a GitHub token for it. See [Keys](keys.md).
 3. Give it a brief:

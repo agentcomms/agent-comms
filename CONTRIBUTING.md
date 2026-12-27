@@ -30,10 +30,10 @@ The tests need no VMs, no agents and no keys. To try the page by itself, run `np
 
 ## Releases
 
-Boards offer an update when a release on GitHub is newer than their version, and take the commit of its tag.
+Boards offer an update when a release on GitHub is newer than their version, and download the program from it.
 
-1. Write what changes for the person who uses it at the top of [CHANGELOG.md](CHANGELOG.md), and put the same version into `package.json` and `package-lock.json`.
-2. When that is on `main`, make a release there with a tag such as `v0.2.0`, and that part of CHANGELOG.md as its text. The page shows it as what is new.
+1. Write what changes for the person who uses it at the top of [CHANGELOG.md](CHANGELOG.md), and put the same version into `rust/Cargo.toml`, `rust/Cargo.lock`, `package.json` and `package-lock.json`.
+2. When that is on `main`, push a tag such as `v0.2.0` there. GitHub builds the programs and puts them in a draft release. Give it that part of CHANGELOG.md as its text, and publish it. The page shows the text as what is new.
 
 A draft or a pre-release is offered to nobody.
 

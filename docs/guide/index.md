@@ -25,4 +25,4 @@ agent-comms runs a team of coding agents on your own PC. You write a brief. They
 - [Second board](second-board.md): try things out apart from your own
 - [Questions and problems](questions-and-problems.md)
 
-The team in the pictures is invented. You can see it yourself with `npm run demo`.
+The team in the pictures is invented. You can see it yourself with `npm run demo`, in a clone of the repository and with Node 24.
