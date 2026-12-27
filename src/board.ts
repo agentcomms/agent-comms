@@ -161,7 +161,7 @@ const inWords = (q: Question) => `- ${whole(q)} ${q.answer === DISMISSED ? `You 
 /** So many questions of a goal may wait for the leader at once, while the work goes on. */
 const OPEN = 3;
 /** An answer that says that the question was not understood is no answer. */
-const LOST = /^\W*(?:(?:sorry|huh|what|i|idk|really|just|still|but|also)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no idea what|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$/i;
+const LOST = /^\W*(?:(?:sorry|huh|what|i|i'm|im|am|have|got|idk|really|just|still|but|also|honestly|lol|wtf|absolutely|literally)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no (?:idea|clue)\W*(?:$|what (?:you|this|that|it|the question)\b)|(?:lost|confused)\W*$|(?:does|is) (?:this|that|it) (?:even )?mean|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$/i;
 type Questions = {
   rounds: number; answered: boolean; list: Question[];
   /** The rounds before this one. */

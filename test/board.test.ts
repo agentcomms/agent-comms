@@ -2190,3 +2190,21 @@ test("when reviews pile up, the board asks for no more work and a free developer
   assert.equal(board.reviewing("dev-b"), third);
   assert.equal(board.showTask(Number(next.slice(2))).owner ?? board.showTask(Number(next.slice(2))).assignee, "dev-a");
 });
+
+test("the many ways to say that a question is not clear are no answers", () => {
+  const { board, lead } = setup();
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "Add guns.", target: "https://github.com/me/game" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Camera", body: "x" });
+  const said = (answer: string, n: number) => {
+    const question = `Is level ${n} dark?`;
+    board.openQuestion(lead, { id: "T-1", questions: [`You play the game for a while. ${question} | No`] });
+    board.answer(LEADER, { id: "T-1", questions: [question], answers: [answer] });
+    const open = board.showTask(1).questions!.list.some((q) => q.question === question && q.unclear);
+    if (open) board.dismissAll(LEADER, { id: "T-1" });
+    return open;
+  };
+  const unclear = ["i have no idea what you're saying", "wtf does this mean", "I don't understand", "idk understand this question", "no clue", "what?", "what does that mean", "I'm lost"];
+  const answers = ["I have no idea, you choose", "Yes", "I don't get cars that are slow, so yes", "No idea is too silly, add them all", "What you have now is fine", "I have what I need"];
+  assert.deepEqual(unclear.filter((words, n) => !said(words, n)), []);
+  assert.deepEqual(answers.filter((words, n) => said(words, n + 50)), []);
+});

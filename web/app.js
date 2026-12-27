@@ -1708,7 +1708,8 @@ function light(className) {
 }
 /** In a chat: that there are questions, and the way to them. */
 function questionsHint(goal) {
-  const count = waiting(goal).length;
+  // The same number as in the goal. When all were sent back, there is no hurry.
+  const count = waiting(goal).length && unanswered(goal).length;
   return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, light("glow"), light("edge"), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
 }
 /** The questions of the team about a goal, with a field for each. */
@@ -1751,7 +1752,7 @@ function questionsPart(goal) {
           if (!field.value.trim()) return void field.focus();
           await done(call("answer", { id: goal.id, questions: [q.question], answers: [field.value] }), [fields[i]]);
         }) }),
-        q.unclear ? null : el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
+        q.unclear ? el("button", { type: "button", disabled: true, textContent: "Sent back" }) : el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
         el("button", { type: "button", textContent: "Dismiss", title: "Takes the question away. The grey text is what gets made.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) })))),
     count > 1 ? el("div", { className: "row" }, el("button", { textContent: "Send all answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => open.forEach((q, i) => {
