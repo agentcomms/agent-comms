@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, icon, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
 import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
@@ -7,6 +7,7 @@ import { workspace } from "./layout.js";
 import { terminal } from "./terminal.js";
 
 let state = null;
+const sofar = nothingYet();
 const VIEWS = {
   chat: { title: "Chat", icon: "chat", side: chatSide, main: chatMain, subject: () => `${chat.place} ${chat.panel}` },
   tasks: { title: "Kanban", icon: "board", side: tasksSide, main: tasksMain, subject: () => `${board.filter} ${board.edit}` },
@@ -140,7 +141,7 @@ if (!alone) for (const [view, { bar }] of Object.entries(panes)) space.draggable
 let opened;
 async function refresh() {
   const before = state;
-  state = await call("state");
+  state = merged(sofar, await call("state", { have: have(sofar) }));
   opened ??= state.page;
   for (const vm of state.vms) if (vm.state === "ready" && before?.vms.some((old) => old.name === vm.name && old.fresh)) say(`${vmTitle(vm.name)} is ready.`);
   const shown = space.shown();
