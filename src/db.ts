@@ -415,6 +415,11 @@ CREATE TABLE vm_setups (
 ALTER TABLE seats ADD COLUMN sessions TEXT NOT NULL DEFAULT '{}';
 UPDATE seats SET sessions = json_object('', session_id) WHERE session_id IS NOT NULL;
 `,
+  `
+-- What is merged in this project goes online at once, so the leader decides about it. And whether the leader said so for a task.
+ALTER TABLE projects ADD COLUMN live INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN go_live INTEGER NOT NULL DEFAULT 0;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
