@@ -121,6 +121,7 @@ function shared(board: Board, { cli, agents, keeper, machines, leaks }: ServerOp
         const { programs } = design({ programs: input.programs }, board.usualDesign());
         if (machines.room() <= 0) throw new BoardError("No more VMs fit on this PC. Plan with the team that you have, and give each member more than one part. Do not try again.");
         const seat = board.hire(actor, input);
+        if (board.vmRule().may === "ask") return { seat, started: false, brief: `The leader decides whether ${seat} gets a VM. It starts by itself when it has one. Until then, plan with the team that you have.` };
         agents.mustHaveKey(seat);
         // Not awaited: it takes minutes, and the coordinator plans on meanwhile.
         machines.act({ action: "add", seat, programs }).then(
@@ -269,6 +270,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       if (member && input.action === "delete") agents?.drop(member);
       return done;
     },
+    vm_rule: (actor, input) => board.setVmRule(actor, input),
     key_save: async (actor, input) => board.saveKey(actor, { id: input.id, name: input.name, kind: input.kind, sealed: await seal(keyValue(input.kind, input.value)) }),
     key_delete: (actor, input) => board.deleteKey(actor, input),
     setup_save: (actor, input) => board.saveSetup(actor, input),
@@ -366,6 +368,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       vm_jobs: options.machines?.jobs() ?? [],
       vm_helper: options.machines?.installed() ?? false,
       vm_helper_old: options.machines?.outdated() ?? false,
+      vm_rule: board.vmRule(),
       vm_design: { usual: board.usualDesign(), limits: limits(), packs: packs(), pythons: PYTHONS },
       events: board.events(100),
     }),

@@ -1975,6 +1975,15 @@ function shared3d() {
       el("p", { textContent: "For games and other 3D pages. The VMs of the agents have no graphics card, so 3D is slow in them. This one shares yours." }),
       el("div", { className: "row" }, el("button", { textContent: "Add 3D machine", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: add3d })))));
 }
+/** Whether the coordinator may have VMs made by itself. */
+function vmRule() {
+  const { may, most } = state.vm_rule;
+  const choice = select("vm-may", ["yes", "ask", "no"], { yes: "Yes", ask: "Ask me first", no: "No" }, may);
+  const limit = el("input", { id: "vm-most", type: "number", min: 1, max: 99, placeholder: "As many as fit", value: most || "" });
+  const save = act(async () => { await call("vm_rule", { may: choice.value, most: limit.value }); await refresh(); });
+  choice.onchange = limit.onchange = save;
+  return el("div", { className: "keys" }, label("The coordinator may add VMs", choice, "For the agents that it takes on. Moving an agent off a broken VM is always allowed."), label("VMs at most", limit, "You can still add more yourself."));
+}
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => job.action === "add" && !state.vms.some((vm) => vm.name === job.name));
@@ -1984,6 +1993,7 @@ function machinesPage() {
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
       shared3d(),
+      state.vm_helper && state.vm_rule ? vmRule() : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
 async function loadAgent() {
@@ -2344,17 +2354,19 @@ function addMember(first = false, vm = "") {
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
   const free = freeVms().map((vm) => vm.name);
-  const place = select("s-vm", [...free, ""], { "": "No VM yet", ...vmTitles() }, vm || free[0] || "");
+  const place = select("s-vm", [...free, ...(state.vm_helper ? ["+"] : []), ""], { "+": "A new VM", "": "No VM yet", ...vmTitles() }, vm || free[0] || (state.vm_helper ? "+" : ""));
   const [model, level] = defaultPicks({}, "s", "As its role has it");
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
     const { seat } = await call("seat", { name: name.value.trim(), role: first ? "coordinator" : "dev", reports_to: boss.value, choices: model ? { model: model.value, thinking: level.value } : {} });
     await openPlace(directPlace(seat))();
-    if (place.value) await call("seat_vm", { seat, vm: place.value });
+    // Making it takes minutes. The page of the agent shows how far it is, and why it failed.
+    if (place.value === "+") call("vm", { action: "add", name: "", seat }).catch((error) => say(error.message)).finally(update);
+    else if (place.value) await call("seat_vm", { seat, vm: place.value });
   },
     el("p", { className: "muted", textContent: first ? "It takes on the other agents and gives them their roles." : "It starts as a developer. The coordinator changes its role as the work needs. You can too, on its page." }),
     label("Name", name), label("Reports to", boss),
     model ? el("div", { className: "keys" }, label("Model", model), label("Effort", level)) : null,
-    label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one next."));
+    label("Runs in", place, "It starts there by itself. A new VM takes some minutes."));
 }
 function newRole(from = state.roles[0].id) {
   const name = el("input", { required: true, maxLength: 40, placeholder: "Team coord" });
@@ -2745,6 +2757,7 @@ const HAPPENED = {
   "vm.added": (d) => `added the VM ${vmTitle(d.vm)}`,
   "vm.deleted": (d) => `deleted the VM ${vmTitle(d.vm)}`,
   "vm.changed": (d) => `changed the VM ${vmTitle(d.vm)}: ${sizeOf(d)}`,
+  "vm.rule": (d) => `chose whether the coordinator may add VMs: ${{ yes: "yes", ask: "ask first", no: "no" }[d.may]}${d.most ? `, at most ${d.most}` : ""}`,
   "vm.usual": (d) => `chose what new VMs get: ${sizeOf(d)}`,
   "vm.start": (d) => `started the VM ${vmTitle(d.vm)}`,
   "vm.stop": (d) => `shut down the VM ${vmTitle(d.vm)}`,
