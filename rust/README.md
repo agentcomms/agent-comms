@@ -2,7 +2,7 @@
 
 One program without Node, for the same database and the same page. It is not complete, so the TypeScript in `../src` is still what runs, and it is the specification: when both differ, this one is wrong.
 
-It matches `../src` at commit `bf064f8`. To see what is new since: `git diff bf064f8 -- src test`. Change the commit here after porting that.
+It matches `../src` at commit `3576c29`. To see what is new since: `git diff 3576c29 -- src test`. Change the commit here after porting that.
 
 ## Rules
 
@@ -41,6 +41,8 @@ The tests are in `tests/`, one file for each file in `../test`. Those of the pag
 - There is one program. `agent-comms start` runs the board, everything else is a command for it. The few sentences that named `npm start` or `node src/cli.ts` name it instead.
 - Without `AGENT_COMMS_HOME`, the folder `data` beside the program holds the database.
 - A body that is no JSON gets another text than the one V8 writes.
+- Two calls with values of a wrong kind: `reports_to: []` means nobody instead of being refused, and an MCP text of `-1` is read instead of ending in an internal error.
+- Ctrl+C ends it at once, without the wait of `main.ts` for the agents, because it runs none.
 
 ## Work on it
 

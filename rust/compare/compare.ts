@@ -1,7 +1,8 @@
-// node compare/compare.ts SEED CALLS SHOWN [yes]. A seed of -1 or -2 sends wrong values instead of likely ones.
+// node compare/compare.ts SEED CALLS SHOWN [yes]. A seed of -1, -2 or -3 sends wrong values instead of likely ones.
 // Sends the same calls to the Node server and the Rust server, each on a copy of one demo database, and compares every answer and both databases.
 import { spawn, execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,7 +23,11 @@ writeFileSync(`${run}/demo.ts`, demo);
 execFileSync(process.execPath, [`${run}/demo.ts`], { env: { ...process.env, DEMO_DB: `${run}/demo.sqlite` }, stdio: "inherit", windowsHide: true });
 for (const one of ["node", "rust"]) cpSync(`${run}/demo.sqlite`, `${run}/${one}/board.sqlite`);
 writeFileSync(`${run}/rust/server.json`, JSON.stringify({ port: P, leaderKey: "k" }));
-const off = { HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", NO_PROXY: "" };
+// Neither server reaches the internet: this proxy hangs up at once.
+const nowhere = createServer((socket) => socket.destroy()).listen(0, "127.0.0.1");
+await new Promise((done) => nowhere.once("listening", done));
+const proxy = `http://127.0.0.1:${(nowhere.address() as { port: number }).port}`;
+const off = { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "" };
 const start = (file: string, args: string[], home: string, port: string) => new Promise<any>((resolve, reject) => {
   const child = spawn(file, args, { env: { ...process.env, ...off, AGENT_COMMS_HOME: home, AGENT_COMMS_PORT: port }, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
   child.stdout.on("data", (d) => String(d).includes("running") && resolve(child));
@@ -36,7 +41,10 @@ const clean = (text: string) => text
   .replace(/\b[0-9A-F]{10}\b/g, "CODE").replace(/\b1[789]\d{11}(\.\d+)?\b/g, (n) => (Number(n) >= T0 ? "NOW" : n)).replace(/\b202\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, (d) => (Date.parse(d) >= T0 ? "NOW" : d)).replace(/^\{"error":"(This is no JSON|Unexpected).*$/, "NOJSON").replace(/"token": ?"[^"]+"/g, '"token":"T"').replace(/"page": ?[\d."]+/g, '"page":0');
 async function call(i: number, who: string, action: string, body: string) {
   const headers: Record<string, string> = who === "leader" ? { cookie: "board=k" } : who === "nobody" ? {} : { authorization: `Bearer ${tokens[i]![who] ?? "none"}` };
+  const from = performance.now();
   const res = await fetch(`${bases[i]}/${who === "leader" ? "leader" : "agent"}/${action}`, { method: "POST", headers, body });
+  const took = performance.now() - from;
+  if (took > 1500) console.log(`slow: ${i ? "rust" : "node"} ${action} ${Math.round(took)} ms ${body.slice(0, 120)}`);
   return { status: res.status, type: res.headers.get("content-type"), text: await res.text() };
 }
 const whyNot: Record<string, number> = {};
@@ -77,7 +85,7 @@ try {
   };
   const fields: Record<string, string[]> = {};
   for (const m of serverSrc.matchAll(/^    (\w+): \((?:actor|_)?(?:, input)?\) =>.*?board\.(\w+)\(/gm)) fields[m[1]!] = fieldsOf(m[2]!);
-  Object.assign(fields, { task_update: [...fieldsOf("update"), "id", "action", "note", "branch", "commit", "odd", "decided", "pushed", "no_code"], task_create: ["title", "summary", "body", "kind", "goal", "project", "paths", "after", "assignee", "scale", "ask", "allow_overlap", "target", "upstream", "checks", "steps", "attach", "go_live"], task_edit: ["id", "title", "summary", "body", "paths", "after", "assignee", "target", "upstream", "goal", "project", "checks", "scale"], post: fieldsOf("post"), seat: ["name", "role", "reports_to"], check: ["seat"], seat_rename: ["seat", "name", "to"], seat_delete: ["seat"], seat_vm: ["seat", "vm"], tasks: ["all"], state: [], history: ["before"], pause: [], "continue": [], seen: ["place", "all"], mcp_read: ["text"], mcp_save: ["id", "name", "run", "env", "install", "rule"], agent_output: fieldsOf("output"), agent_say: ["seat", "text"], agent_start: ["seat"], vm: ["action", "name", "to"], me: [], inbox: [], setup: ["id", "done", "failed"], new_vm: ["seat"], restart: ["seat"], roles: [], projects: [], files: [], read: fieldsOf("read"), search: fieldsOf("search"), finished: fieldsOf("finished"), key_delete: ["id"], nothing: [], agent_configure: ["seat", "id", "value"] });
+  Object.assign(fields, { vm_rule: ["may", "most"], task_update: [...fieldsOf("update"), "id", "action", "note", "branch", "commit", "odd", "decided", "pushed", "no_code"], task_create: ["title", "summary", "body", "kind", "goal", "project", "paths", "after", "assignee", "scale", "ask", "allow_overlap", "target", "upstream", "checks", "steps", "attach", "go_live"], task_edit: ["id", "title", "summary", "body", "paths", "after", "assignee", "target", "upstream", "goal", "project", "checks", "scale"], post: fieldsOf("post"), seat: ["name", "role", "reports_to"], check: ["seat"], seat_rename: ["seat", "name", "to"], seat_delete: ["seat"], seat_vm: ["seat", "vm"], tasks: ["all"], state: [], history: ["before"], pause: [], "continue": [], seen: ["place", "all"], mcp_read: ["text"], mcp_save: ["id", "name", "run", "env", "install", "rule"], agent_output: fieldsOf("output"), agent_say: ["seat", "text"], agent_start: ["seat"], vm: ["action", "name", "to"], me: [], inbox: [], setup: ["id", "done", "failed"], new_vm: ["seat"], restart: ["seat"], roles: [], projects: [], files: [], read: fieldsOf("read"), search: fieldsOf("search"), finished: fieldsOf("finished"), key_delete: ["id"], nothing: [], agent_configure: ["seat", "id", "value"] });
   for (const no of ["shut_down", "picture_github", "picture_gravatar", "key_save", "result_open"]) delete fields[no];
   if (process.argv[5]) console.log(JSON.stringify(fields));
   const people = ["atlas", "nova", "comet", "luna", "orion", "chief", "dev-x", "dev-y", "rev-x", "nobody-here", "@dev-x", "leader", "everyone"];
@@ -90,6 +98,7 @@ try {
     role: () => pick(["dev", "pr", "coordinator", "tester", "dev-2"]), kind: () => pick(["task", "goal", "github", "mistral", "check", "note"]), goal: () => pick(["T-1", "T-2", "", null]), project: () => pick([1, "P-1", "Star Map", 9, ""]), paths: () => pick([["src/a"], ["src/a.js", "web"], [], ["../x"], "src/b"]), needs: () => pick([["T-2"], ["T-3", "T-4"], [], ["T-99"]]), after: () => pick([["T-2"], [], ["T-5"]]),
     path: () => pick(["everyone/notes.md", "everyone/bin/tool", "agents/dev-x/a.txt", "../up", "notes.md", "projects/star-map/x.md", "agents/dev-y/b.md", ""]), from: () => pick(["everyone/notes.md", "agents/dev-x/a.txt"]), base64: () => pick(["YQ==", "YmI=", "", "!!"]), base: () => pick([0, 1, 2, null]), text: words, body: words, note: words, done: words, next: words, odd: () => pick(["nothing", words()]), decided: () => pick([["nothing"], ["Used blue | It is calm"], [], "nothing"]),
     link: () => pick(["https://github.com/example/star-map/pull/7", "https://example.com/x", "javascript:1", "", "https://github.com/o/r/issues/3"]), branch: () => pick(["part", "t-2-sky", "-bad", ""]), commit: () => pick(["abc1234", "zz", ""]), target: () => pick(["https://github.com/example/star-map", "https://github.com/me/site/tree/dev", "file:///x", ""]), upstream: () => pick(["https://github.com/them/game", "", null]),
+    may: () => pick(["yes", "ask", "no", "x"]), most: () => pick([0, "", "2", 3, 1.5, 100]),
     scale: () => pick(["small", "normal", "large", "huge"]), duty: () => pick(["on", "off", "maybe"]), place: () => pick(["general", "T-2", "dm:dev-x", "goal-1"]), channel: () => pick(["general", "design", "T-2", "leader"]), before: () => pick([5, 40, 0, "x"]), limit: () => pick([1, 5, 500]), until: () => pick(["merged", "failed", "x"]), as: () => pick(["decision", "help", "x"]), scope: () => pick(["everyone", "seat", "project", "x"]), key: () => pick([1, 2, 9, null]),
     questions: () => pick([["How big? | As big as a hand."], ["One | a", "Two | b"], []]), options: () => pick([["A", "B"], ["A | why"], []]), steps: () => pick([["one", "two"], []]), run: () => pick(["npx -y some-mcp", "https://a.example/mcp", "x y", ""]), env: () => pick([{}, { K: "v" }, "K=v"]), value: words, vm: () => pick(["agent-1", "nova-x7m2d", "", "x"]), code: () => "0000000000", picture: () => pick(["", "data:image/png;base64,iVBORw0KGgo=", "x"]), no_code: () => pick([true, false]), pushed: () => pick([true, true, false]), all: () => pick([true, false]), programs: () => [], install: () => "", days: () => pick([1, 7]), page: () => pick([1, 2]), priority: () => pick(["high", 1, 2]), base_version: () => 1,
   };
@@ -98,14 +107,15 @@ try {
   const agentOnly = ["me", "inbox", "save", "pull", "note", "setup"];
   const all = Object.keys(fields);
   const often = ["task_update", "task_update", "task_update", "task_update", "task_create", "save", "post", "ask", "raise", "answer", "task_edit", "need", "report", "attach"];
-  const until = Date.now() + 55_000;
-  const leaders = ["answer", "unclear", "overrule", "dismiss_all", "seat_place", "seat_rename", "seat_delete", "seat_vm", "picture", "instructions", "role_copy", "role_edit", "role_delete", "agent_output", "agent_events", "agent_configure", "agent_say", "agent_start", "agent_send_now", "agent_unsend", "agent_interrupt", "agent_restart", "vm", "setup_save", "setup_delete", "setup_retry", "mcp_read", "mcp_save", "mcp_update", "mcp_delete", "mcp_retry", "key_use", "key_delete", "channel_edit", "pause", "continue", "history", "glimpses", "find", "seen", "state"];
+  const until = Date.now() + 90_000;
+  const leaders = ["vm_rule", "answer", "unclear", "overrule", "dismiss_all", "seat_place", "seat_rename", "seat_delete", "seat_vm", "picture", "instructions", "role_copy", "role_edit", "role_delete", "agent_output", "agent_events", "agent_configure", "agent_say", "agent_start", "agent_send_now", "agent_unsend", "agent_interrupt", "agent_restart", "vm", "setup_save", "setup_delete", "setup_retry", "mcp_read", "mcp_save", "mcp_update", "mcp_delete", "mcp_retry", "key_use", "key_delete", "channel_edit", "pause", "continue", "history", "glimpses", "find", "seen", "state"];
   const ids: Record<string, () => unknown> = { tick: () => "S-" + (1 + Math.floor(rnd() * 12)), met: () => "N-" + (1 + Math.floor(rnd() * 8)), role_edit: () => pick([1, 2, 3, 4, 5, 6]), role_delete: () => pick([4, 5, 6]), project_save: () => pick([1, "P-1", undefined]), project_text: () => pick([1, "P-1"]), setup: () => pick(["U-1", "U-2"]), setup_save: () => pick([undefined, "U-1"]), setup_delete: () => pick(["U-1", "U-2"]), setup_retry: () => pick(["U-1", "U-2"]), mcp_save: () => pick([undefined, "U-1", "U-2", "M-1"]), mcp_delete: () => pick(["U-1", "U-2", "U-3"]), mcp_retry: () => pick(["U-1", "U-2"]), key_delete: () => pick([1, 2, 3]) };
   if (SEED < 0) {
     // Every action with nothing, and with each field of a wrong kind.
     const odd = [null, 7, true, "", "x", [], {}, ["x"], 1.5, -1];
-    for (const action of Object.keys(fields).slice(SEED === -1 ? 0 : 38, SEED === -1 ? 38 : undefined)) {
+    for (const action of Object.keys(fields).slice(...[[0, 38], [38, 66], [66]][-SEED - 1]!)) {
       if (["seat_delete", "pause"].includes(action)) continue;
+      if (Date.now() > until) throw new Error(`No time left for ${action}.`);
       for (const who of agentOnly.includes(action) ? ["dev-x"] : leaders.includes(action) ? ["leader"] : ["leader", "chief", "dev-x"]) {
         await both(who, action, {});
         for (const value of odd) await both(who, action, Object.fromEntries(fields[action]!.map((name) => [name, value])));
@@ -148,6 +158,7 @@ try {
   }
 } finally {
   for (const child of children) { const end = new Promise((r) => child.removeAllListeners("exit").once("exit", r)); child.kill(); await end; }
+  nowhere.close();
 }
 // The databases, table by table.
 let rows = 0;

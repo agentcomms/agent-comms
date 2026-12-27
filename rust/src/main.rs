@@ -85,7 +85,11 @@ fn start() -> Res<()> {
         let board = board.clone();
         move |kind: &str| -> Vec<String> {
             let keys = board.lock().used_keys(kind).unwrap_or_default();
-            keys.iter().filter_map(|(_, sealed)| unseal(sealed).ok()).collect()
+            // On Windows each takes a moment.
+            thread::scope(|scope| {
+                let opening: Vec<_> = keys.iter().map(|(_, sealed)| scope.spawn(move || unseal(sealed).ok())).collect();
+                opening.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
+            })
         }
     };
     let results = Arc::new(Results::new(home().join("results"), Box::new(agent_comms::http::load)));

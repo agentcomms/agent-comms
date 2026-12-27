@@ -2304,6 +2304,30 @@ fn the_size_of_a_goal_says_how_many_agents_the_coordinator_may_take_on() {
 }
 
 #[test]
+fn the_leader_says_whether_the_coordinator_may_add_vms_and_how_many() {
+    let team = setup();
+    let (board, lead) = (team.board(), &team.lead);
+    for name in ["dev-a", "dev-b"] {
+        v(board.remove_seat(&LEADER, &json!({ "name": name })));
+    }
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "x" })));
+    let rule = |rule: Value| board.set_vm_rule(&LEADER, &rule);
+    let hire = |name: &str| board.hire(lead, &json!({ "name": name }));
+    eq!(board.vm_rule().unwrap(), json!({ "may": "yes", "most": 0 }));
+    throws(board.set_vm_rule(lead, &json!({ "may": "yes" })), "[Ll]eader");
+    throws(rule(json!({ "may": "yes", "most": 1.5 })), "whole number");
+    rule(json!({ "may": "no" })).unwrap();
+    throws(hire("ann"), "nobody can be taken on");
+    rule(json!({ "may": "ask", "most": "" })).unwrap();
+    eq!(hire("ann").unwrap(), "ann");
+    assert!(some(&texts(&v(board.notifications())), |words| is(s(words), "wants to take on ann, who needs a VM")));
+    throws(hire("ann"), "was asked for a VM for ann");
+    rule(json!({ "may": "yes", "most": "1" })).unwrap();
+    v(board.add_vm(&LEADER, &json!({ "name": "one", "address": "10.87.0.21" })));
+    throws(hire("bob"), "allows 1 VM, and they are all there");
+}
+
+#[test]
 fn alerts_stay_in_the_order_they_came_read_or_not() {
     let team = setup();
     let (board, a, b) = (team.board(), &team.a, &team.b);

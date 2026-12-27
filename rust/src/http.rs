@@ -1,5 +1,6 @@
 //! Asking other servers. The TypeScript passes `fetch` along, so that a test can answer in its place, and so does this.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub struct Answer {
@@ -22,9 +23,8 @@ pub type Headers = Vec<(&'static str, String)>;
 /// Asks for an address. An error means that nobody answered.
 pub type Load = dyn Fn(&str, &Headers, Duration) -> Result<Answer, String> + Send + Sync;
 
-fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(timeout)).build().into()
-}
+/// One for all, because it reads the certificates when it is made.
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().http_status_as_error(false).build().into());
 fn answer(got: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, String> {
     let mut got = got.map_err(|error| error.to_string())?;
     let headers = got.headers().iter().map(|(key, value)| (key.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
@@ -32,14 +32,14 @@ fn answer(got: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<
     Ok(Answer { status: got.status().as_u16(), headers, body })
 }
 pub fn load(url: &str, headers: &Headers, timeout: Duration) -> Result<Answer, String> {
-    let mut ask = agent(timeout).get(url);
+    let mut ask = AGENT.get(url).config().timeout_global(Some(timeout)).build();
     for (key, value) in headers {
         ask = ask.header(*key, value);
     }
     answer(ask.call())
 }
 pub fn post(url: &str, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Answer, String> {
-    let mut ask = agent(timeout).post(url);
+    let mut ask = AGENT.post(url).config().timeout_global(Some(timeout)).build();
     for (key, value) in headers {
         ask = ask.header(*key, value);
     }

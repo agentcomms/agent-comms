@@ -139,10 +139,13 @@ fn json<T: Serialize>(value: T) -> Res<Option<Value>> {
     Ok(Some(serde_json::to_value(value)?))
 }
 /// `Number(String(input.id).replace(/^T-/i, "")) || 0`
-fn task_number(input: &Value) -> i64 {
+fn task_number(input: &Value) -> Res<i64> {
     let id = input.string("id");
     let n = number(&re!("(?i)^T-").replace(&id, "").into());
-    if n.fract() == 0.0 { n as i64 } else { 0 }
+    if n.is_finite() && n.fract() != 0.0 {
+        refuse!("There is no task T-{n}.");
+    }
+    Ok(n as i64)
 }
 /// The name of a member in an input, without the @.
 fn seat_in(input: &Value, key: &str) -> String {
@@ -223,7 +226,7 @@ impl Hub {
                     && ["submit", "pr", "approve", "publish"].contains(&input.string("action").as_str())
                     && !input.truthy("no_code")
                 {
-                    let task = self.board().show_task(task_number(input), false)?;
+                    let task = self.board().show_task(task_number(input)?, false)?;
                     let branch = input.at("branch").as_str().filter(|branch| !branch.is_empty()).or_else(|| task["branch"].as_str().filter(|branch| !branch.is_empty()));
                     if let (true, Some(repo), Some(branch)) = (task["kind"] == "task", task["target"]["repo"].as_str(), branch) {
                         let found = leaks(repo, task["target"]["branch"].as_str(), branch)?;
@@ -311,6 +314,9 @@ impl Hub {
                         refuse!("No more VMs fit on this PC. Plan with the team that you have, and give each member more than one part. Do not try again.");
                     }
                     let seat = self.board().hire(actor, input)?;
+                    if self.board().vm_rule()?.may == "ask" {
+                        return json(json!({ "seat": seat, "started": false, "brief": format!("The leader decides whether {seat} gets a VM. It starts by itself when it has one. Until then, plan with the team that you have.") }));
+                    }
                     agents.must_have_key(&seat)?;
                     // Nobody waits for it: it takes minutes, and the coordinator plans on meanwhile.
                     let (hub, machines, name) = (self.clone(), machines.clone(), seat.clone());
@@ -512,6 +518,7 @@ impl Hub {
             }
             "agent_events" => json(self.board().events_of(input, 80)?),
             "vm" => self.vm(input),
+            "vm_rule" => json(self.board().set_vm_rule(actor, input)?),
             "key_save" => {
                 let sealed = seal(&key_value(&input.string("kind"), &input.string("value"))?)?;
                 let mut key = json!({ "sealed": sealed });
@@ -604,7 +611,7 @@ impl Hub {
             "history" => json(self.board().history(&input.string("place"), None, 30)?),
             // The address where the leader can try what a goal or a task made.
             "result_open" => {
-                let task = self.board().show_task(task_number(input), false)?;
+                let task = self.board().show_task(task_number(input)?, false)?;
                 let (Some(results), Some(repo)) = (&self.options.results, task["target"]["repo"].as_str()) else { refuse!("This has no repository, so there is nothing to open.") };
                 // What is not merged yet stands on a branch of its own.
                 let own = task["branch"].as_str().filter(|branch| task["kind"] == "task" && !branch.is_empty() && task["status"] != "done");
@@ -729,6 +736,7 @@ impl Hub {
             "vm_jobs": jobs,
             "vm_helper": installed,
             "vm_helper_old": outdated,
+            "vm_rule": board.vm_rule()?,
             "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },
             "events": board.events(100)?,
         }))

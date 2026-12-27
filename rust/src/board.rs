@@ -164,6 +164,12 @@ pub struct Project {
     pub preview: String,
     pub publish: String,
 }
+/// `may` is yes, ask or no.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct VmRule {
+    pub may: String,
+    pub most: i64,
+}
 /// What an agent does now, as the program that runs it says.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Doing {
@@ -1189,7 +1195,7 @@ impl Board {
                 let words = Some(text(input.at("text"), "text", LONG)?).filter(|words| !role.builtin || words != defaults(&role.kind));
                 self.run("UPDATE roles SET text = ? WHERE id = ?", params![words, role.id])?;
             }
-            if input.at("choices").is_object() {
+            if input.at("choices").is_object() || input["choices"].is_array() {
                 self.run("UPDATE roles SET choices = ? WHERE id = ?", params![json!(choices_from(input.at("choices"), &role.choices)?).to_string(), role.id])?;
             }
             let now = self.role_by(role.id)?;
@@ -1483,8 +1489,24 @@ impl Board {
         if same.len() >= most {
             refuse!("You have {}, and the size that the leader chose allows no more. Give the work to them, or give one of them another role: seat NAME --role ROLE.", same.join(", "));
         }
+        let VmRule { may, most: vms } = self.vm_rule()?;
+        let go = "Plan with the team that you have, and give each member more than one part. Do not try again.";
+        if may == "no" {
+            refuse!("The leader makes the VMs, so nobody can be taken on. {go}");
+        }
+        if vms > 0 && self.vms()?.len() as i64 >= vms {
+            refuse!("The leader allows {vms} VM{}, and they are all there. {go}", if vms > 1 { "s" } else { "" });
+        }
         let mut input = input.clone();
         input["name"] = json!(name);
+        if may == "ask" {
+            if self.seats()?.iter().any(|s| s.name == name) {
+                refuse!("The leader was asked for a VM for {name}, and decides. Go on with the team that you have.");
+            }
+            let seat = self.open_seat(actor, &input)?.words("seat");
+            self.change(|| self.store(&BOARD, "#alerts", &format!("{} wants to take on {seat}, who needs a VM. Open {seat} under Agents to give it one, or delete it there.", actor.name), vec!["leader".into()], Extra::default()).map(drop))?;
+            return Ok(seat);
+        }
         Ok(self.open_seat(actor, &input)?.words("seat"))
     }
 
@@ -1575,6 +1597,27 @@ impl Board {
         self.change(|| {
             self.run("INSERT INTO settings (key, value) VALUES ('vm', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [json!(next).to_string()])?;
             self.log(&actor.name, "vm.usual", &json!(next))
+        })
+    }
+    /// Whether the coordinator may take on members that need a new VM, and how many VMs there may be at most (0: as many as fit).
+    pub fn vm_rule(&self) -> Res<VmRule> {
+        let own = object(&self.setting("vm-rule")?);
+        Ok(serde_json::from_value(joined_with(json!({ "may": "yes", "most": 0 }), Value::Object(own)))?)
+    }
+    pub fn set_vm_rule(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let may = input.string("may");
+        let most = if input.truthy("most") { input.number("most") } else { 0.0 };
+        if !["yes", "ask", "no"].contains(&may.as_str()) {
+            refuse!("Choose yes, ask or no.");
+        }
+        if most.fract() != 0.0 || !(0.0..=99.0).contains(&most) {
+            refuse!("Give a whole number of VMs, or leave it empty.");
+        }
+        self.change(|| {
+            let rule = json!({ "may": may, "most": most as i64 });
+            self.run("INSERT INTO settings (key, value) VALUES ('vm-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [rule.to_string()])?;
+            self.log(&actor.name, "vm.rule", &rule)
         })
     }
     /// Notes what a VM is made of. Its programs are installed, or tried again, after this.
