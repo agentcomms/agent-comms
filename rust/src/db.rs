@@ -447,6 +447,14 @@ ALTER TABLE tasks ADD COLUMN work_why TEXT NOT NULL DEFAULT '';
 "#,
 ];
 
+/// They change no table, so an older version can open the database too. The page asks for all of this again after each change.
+const INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS events_kind ON events (kind, seq);
+CREATE INDEX IF NOT EXISTS output_kind ON output (seat, kind, at);
+CREATE INDEX IF NOT EXISTS messages_sender ON messages (sender, created_at);
+CREATE INDEX IF NOT EXISTS file_versions_list ON file_versions (file_id, version, saved_by, saved_at, length(content));
+";
+
 pub fn open_database(file: &str) -> Res<Connection> {
     let db = Connection::open(file)?;
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;")?;
@@ -463,5 +471,6 @@ pub fn open_database(file: &str) -> Res<Connection> {
             return Err(error.into());
         }
     }
+    db.execute_batch(INDEXES)?;
     Ok(db)
 }

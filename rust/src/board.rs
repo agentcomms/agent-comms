@@ -6191,10 +6191,11 @@ impl Board {
     pub fn files(&self) -> Res<Vec<Value>> {
         Ok(self.file_rows()?.into_iter().map(|f| json!({ "path": f.path, "version": f.version, "size": f.size, "by": f.saved_by, "at": f.saved_at })).collect())
     }
+    /// The index holds all of this. Without it, each file is read to its end.
     fn file_rows(&self) -> Res<Vec<FileRow>> {
         self.all(
             "SELECT f.id, f.path, f.version, v.saved_by, v.saved_at, length(v.content) size
-         FROM files f JOIN file_versions v ON v.file_id = f.id AND v.version = f.version
+         FROM files f JOIN file_versions v INDEXED BY file_versions_list ON v.file_id = f.id AND v.version = f.version
          WHERE f.deleted_at IS NULL ORDER BY f.path",
             [],
         )
