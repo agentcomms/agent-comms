@@ -241,14 +241,21 @@ const WINDOWS = { day: "Today", week: "This week", month: "This month" };
 const percent = (n) => (n > 0 && n < 1 ? "under 1%" : `${Math.round(n)}%`);
 const meter = ({ percent: used }) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }));
 /** Opens how much of each plan is used. It turns a colour when one of them runs low. */
+/** A click beside the card closes it, also one on its button, which must not open it again. */
+let usageWasOpen = false;
 function usageButton() {
   const all = state.usage ?? [];
   if (!all.length) return null;
   const most = Math.max(...all.flatMap((plan) => plan.windows.map((w) => w.percent)));
-  return el("button", { id: "usage", className: `with-icon ${most >= 90 ? "full" : most >= 70 ? "high" : ""}`, title: "How much of your plans is used", "aria-label": "Usage", onclick: usageCard },
+  return el("button", { id: "usage", className: `with-icon ${most >= 90 ? "full" : most >= 70 ? "high" : ""}`, title: "How much of your plans is used", "aria-label": "Usage", onpointerdown: () => { usageWasOpen = !!document.querySelector(".usage-card"); }, onclick: usageCard },
     icon("gauge"), el("span", { className: "wide-only", textContent: most >= 70 ? `Usage ${percent(most)}` : "Usage" }));
 }
 function usageCard({ currentTarget: button }) {
+  const open = document.querySelector(".usage-card");
+  if (open?.matches(":popover-open")) open.hidePopover();
+  const close = open || usageWasOpen;
+  usageWasOpen = false;
+  if (close) return;
   const day = (at) => new Date(at).toLocaleString([], { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
   const card = el("div", { className: "menu usage-card", popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
     ...[...Map.groupBy(state.usage, (plan) => plan.provider)].map(([provider, plans]) => {
@@ -1684,7 +1691,7 @@ const unanswered = (goal) => (goal.questions && !goal.questions.answered ? goal.
 /** In a chat: that there are questions, and the way to them. */
 function questionsHint(goal) {
   const count = unanswered(goal).length;
-  return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, el("span", { className: "glow", "aria-hidden": "true" }), el("span", { className: "edge", "aria-hidden": "true" }), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
+  return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, el("span", { className: "glow", "aria-hidden": "true" }, el("span", { className: "edge" })), el("span", { className: "edge", "aria-hidden": "true" }), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
 }
 /** The questions of the team about a goal, with a field for each. */
 function questionsPart(goal) {
