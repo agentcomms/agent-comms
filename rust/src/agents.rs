@@ -379,7 +379,9 @@ impl Agents {
         let (status, waiting) = self.with(|inner| (inner.status.get(seat).cloned().unwrap_or_default(), inner.queue.get(seat).map_or(0, VecDeque::len)));
         let options = if status.options.is_empty() { noted(self.offered(seat)) } else { status.options };
         let whole = crate::js::json_number;
-        json!({ "state": status.state.words(), "since": status.since, "waiting": waiting, "doing": status.doing, "options": options, "used": whole(status.used), "size": whole(status.size) })
+        // The board has just started, and this one works on in its VM.
+        let state = if status.state == State::Off && self.is_busy(seat) { State::Busy } else { status.state };
+        json!({ "state": state.words(), "since": status.since, "waiting": waiting, "doing": status.doing, "options": options, "used": whole(status.used), "size": whole(status.size) })
     }
     fn option_of(&self, seat: &str, id: &str) -> Option<Value> {
         self.of(seat)["options"].as_array()?.iter().find(|one| one["id"] == id).cloned()

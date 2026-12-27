@@ -562,6 +562,7 @@ fn an_agent_works_on_while_the_board_restarts_and_nothing_is_lost_or_shown_twice
         wait(700);
         team.agents = make(&team.board, &team.vm);
         assert!(team.agents.is_busy(ME), "nobody wakes it before it is found");
+        assert_eq!(team.agents.of(ME)["state"], "busy", "the page does not call it off meanwhile");
         eq!(team.agents.of(ME)["waiting"], 1, "what it has not read is still there");
         team.agents.resume(ME);
         team.until(|| team.rows().iter().any(|row| row["kind"] == "tool" && row["status"] == "completed"));

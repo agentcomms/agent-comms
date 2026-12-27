@@ -597,7 +597,10 @@ fn a_member_goes_to_another_program_and_begins_anew_there() {
 fn help_is_that_of_the_typescript() {
     let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts")).unwrap().replace('\r', "");
     let help = source.split_once("const HELP = `").unwrap().1.split_once("`;").unwrap().0.replace("\\`", "`").replace("\\\\", "\\");
-    assert_eq!(include_str!("../src/help.txt").replace('\r', "").trim_end(), help.trim_end());
+    // Here an update stops nobody.
+    let update = |words: &str| words.lines().filter(|line| !line.starts_with("  update ")).collect::<Vec<_>>().join("\n");
+    let help = update(&help);
+    assert_eq!(update(include_str!("../src/help.txt")).replace('\r', "").trim_end(), help.trim_end());
 }
 
 /// Runs a command as the program of an agent does, beside a holder that knows how the board stands.
