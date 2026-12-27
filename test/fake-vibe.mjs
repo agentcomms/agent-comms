@@ -28,6 +28,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const s = params.sessionId;
     turn = id;
     if (text === "hang") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "sleep", status: "in_progress", rawInput: { command: "sleep" } });
+    if (text === "wait") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "Waiting for background work", status: "in_progress" });
     if (text === "step") {
       const step = { toolCallId: `t-${id}`, title: "npm test" };
       update(s, { sessionUpdate: "tool_call", ...step, status: "in_progress" });
