@@ -1,6 +1,6 @@
 //! test/repo.test.ts
 mod common;
-use agent_comms::repo::{Code, board_words, dead_links, push, pushed, start_of};
+use agent_comms::repo::{Code, Source, board_words, dead_links, push, pushed, start_of, unloaded};
 use common::*;
 use parking_lot::Mutex;
 use std::path::Path;
@@ -73,4 +73,18 @@ fn a_light_copy_knows_where_its_work_started_so_a_push_sends_only_what_is_new() 
 fn finds_what_speaks_of_the_board_in_what_an_agent_adds() {
     let diff = ["--- a/app.js", "+++ b/app.js", "@@ -1 +1,3 @@", "-// T-1 old", "+// T-25 repair: show ingredients", "+const model = 'GT-40';", "+// asked on agent-comms"].join("\n");
     assert_eq!(board_words(&diff), ["app.js: // T-25 repair: show ingredients", "app.js: // asked on agent-comms"]);
+}
+
+#[test]
+fn a_new_part_that_no_page_loads_is_found_before_it_is_handed_in() {
+    let files = [
+        ("game/index.html", r#"<link href="style.css?v=2"><script src="js/app.js"></script>"#),
+        ("game/js/app.js", "import \"./car\"; play(\"weather\"); // (js/weather.js) comes later\nimport(`./level.mjs`);"),
+        ("game/js/weather.js", r#"export const name = "weather.js";"#),
+        ("server/main.js", ""),
+        ("other/index.html", r#"<script src="js/rain.js"></script>"#),
+    ];
+    let files = files.map(|(path, text)| Source { path: path.into(), text: text.into() });
+    let added = ["game/js/weather.js", "game/js/app.js", "game/js/car.js", "game/js/level.mjs", "game/style.css", "game/js/rain.js", "game/test/x.js", "game/vite.config.js", "game/README.md", "server/main.js", ""];
+    assert_eq!(unloaded(&added, &files), ["game/js/weather.js", "game/js/rain.js"]);
 }
