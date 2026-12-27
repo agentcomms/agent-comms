@@ -149,6 +149,8 @@ type Questions = {
   decided?: boolean;
   /** How the coordinator understood the brief and the answers, for the leader to correct. */
   understood?: string;
+  /** What the plan leaves out or limits, as the leader heard it. Empty when it is nothing, missing when nobody said. */
+  leaves?: string[];
 };
 const questionsOf = (goal: TaskRow) => (goal.questions ? (JSON.parse(goal.questions) as Questions) : null);
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
@@ -2110,8 +2112,10 @@ export class Board {
   }
   private howToReview(task: TaskRow): string {
     const name = taskRef(task.id);
+    const last = this.lastOf(task);
+    const beside = last ? `\n\nThis is the last task of ${taskRef(last.id)}, so you also judge the whole. Take pictures of it and put them beside the words of the leader:\n\n${last.body.slice(0, 4000)}\n\nGo through them one by one. Is it there, and would a stranger who sees the picture call it that? "It runs without errors" does not answer that. What is missing or poor goes back. Add to your pr: --compared "for each thing that was asked, what you saw".` : "";
     return task.branch
-      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) ? "" : this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}`
+      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) ? "" : this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}${beside}`
       : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
   /** A reviewer with nothing to do, when enough others can review: one, or two for more than three developers. Who became a reviewer last goes back first. */
@@ -2127,6 +2131,17 @@ export class Board {
   /** Whether merging this puts it online, and the leader has not said yes. Reviewing and publishing are two things. */
   private held(task: TaskRow): boolean {
     return task.kind === "task" && !task.go_live && !!(task.branch || task.commit_id || task.link) && !this.target(task)?.upstream && !!this.projectOf(task)?.live;
+  }
+  /** The goal of which this is the last task that is not finished. */
+  private lastOf(task: TaskRow): TaskRow | null {
+    if (!task.goal_id || this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND id <> ? AND status NOT IN ('done', 'cancelled')", task.goal_id, task.id)) return null;
+    return this.task(task.goal_id);
+  }
+  /** The first task of a goal is the whole in its plainest form. The leader sees it then, while it is cheap to change. */
+  private firstToTry(task: TaskRow): void {
+    const first = task.goal_id && this.get<{ id: number }>("SELECT min(id) id FROM tasks WHERE goal_id = ? AND created_by <> 'leader' AND status <> 'cancelled'", task.goal_id)?.id;
+    if (first !== task.id || !(task.branch || task.link) || this.lastOf(task)) return;
+    this.tell(BOARD, task.goal_id!, `The first version of ${taskRef(task.goal_id!)} is there: ${this.task(task.goal_id!).title}. It is plain, and the rest comes. Press Playtest it, and write in the goal what goes the wrong way: now it is easy to change. Nobody waits for you.`, ["leader"]);
   }
   /** What the reviewer adds, so that the leader can try it and decide. */
   private handOver(task: TaskRow): string {
@@ -2357,10 +2372,37 @@ export class Board {
     if (!asked) return;
     if (asked.answered) {
       if (asked.decided === false) throw new BoardError(`First look at what the leader answered about ${taskRef(id)}. ${this.howToDecide(id, asked)}`);
+      if (!asked.leaves && !this.planned(id)) throw new BoardError(`Put your plan beside every sentence of the leader first. What does it leave out, make smaller, or do in a way that looks or sounds worse, also because of a rule that you made yourself, such as "no pictures by others"? Say each: ask ${taskRef(id)} --leaves-out "People cannot get out of the car" --leaves-out "..." - and the leader decides. If it is nothing: ask ${taskRef(id)} --leaves-out nothing. That stands in the goal, and the leader judges the result by it.`);
       return;
     }
     if (asked.rounds) throw new BoardError(`The leader has not answered your questions about ${taskRef(id)} yet. End your turn: the board wakes you with the answers.`);
     throw new BoardError(`Ask the leader first what the brief of ${taskRef(id)} leaves open: ask ${taskRef(id)} --question "What? | what you would choose" - at most ${ASK.most}, all at once.`);
+  }
+  /** Whether somebody other than the leader made a task of it already. */
+  private planned(id: number): boolean {
+    return !!this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND created_by <> 'leader'", id);
+  }
+  /** What the coordinator leaves out is for the leader to know, and to decide as long as nobody has started. */
+  private leaveOut(actor: Actor, id: number, asked: Questions | null, leaves: string[]) {
+    const goal = this.task(id);
+    const nothing = leaves.length === 1 && /^(nothing|none)\W*$/i.test(leaves[0]!);
+    if (leaves.length > 10) throw new BoardError("Name the 10 that change most.");
+    if (nothing) {
+      if (asked) this.set(id, goal.status, { questions: JSON.stringify({ ...asked, leaves: asked.leaves ?? [] } satisfies Questions) });
+      this.log(actor.name, "goal.leaves", { id: taskRef(id), note: "nothing" });
+      return this.showTask(id);
+    }
+    this.log(actor.name, "goal.leaves", { id: taskRef(id), note: leaves.join("; ") });
+    const words = leaves.map((line, n) => `${n + 1}. ${line}`).join("\n");
+    if (!asked || this.planned(id) || asked.rounds >= ASK.rounds) {
+      if (asked) this.set(id, goal.status, { questions: JSON.stringify({ ...asked, leaves: [...(asked.leaves ?? []), ...leaves] } satisfies Questions) });
+      this.tell(actor, id, `My plan for ${taskRef(id)} leaves this out or limits it:\n\n${words}\n\nIf you do not want that, write it in the goal, and I change the plan. The work goes on meanwhile.`, ["leader"]);
+      return this.showTask(id);
+    }
+    const list = leaves.map((line) => ({ question: `May I leave this out or limit it? ${line}`, choice: "Yes, that is all right", answer: "" }));
+    this.set(id, goal.status, { questions: JSON.stringify({ ...asked, rounds: asked.rounds + 1, answered: false, list, before: [...(asked.before ?? []), ...asked.list], leaves } satisfies Questions) });
+    this.tell(actor, id, `My plan for ${taskRef(id)} would leave this out or limit it:\n\n${words}\n\nSay in the goal whether that is all right. Nobody starts before that.`, ["leader"]);
+    return this.showTask(id);
   }
   /** What the coordinator does with new answers: ask what they leave open, or say how it understood them. */
   private howToDecide(id: number, asked: Questions): string {
@@ -2369,13 +2411,15 @@ export class Board {
     return `Is an answer unclear, does it contradict another one, bring up something new, or need what only the leader has, such as a key or an account? Then ask that: ask ${taskRef(id)} --question "What? | what you would choose". If all is clear, ${clear}. Then plan it.`;
   }
   /** The coordinator asks what a brief leaves open, before anybody starts, each question with what it would choose itself. After each round it asks what the answers leave open, or says how it understood them. */
-  ask(actor: Actor, input: { id?: unknown; questions?: unknown; none?: unknown }) {
+  ask(actor: Actor, input: { id?: unknown; questions?: unknown; none?: unknown; leaves?: unknown }) {
     this.lead(actor);
     const id = ref(input.id, "T");
     return this.change(() => {
       const goal = this.task(id);
       const asked = questionsOf(goal);
       if (goal.kind !== "goal" || goal.status !== "open") throw new BoardError("Questions are about an open goal.");
+      const leaves = this.lines(input.leaves, "leaves-out");
+      if (!asked && leaves.length) return this.leaveOut(actor, id, null, leaves);
       if (!asked) throw new BoardError(`The leader wants no questions about ${taskRef(id)}. Choose what a good maker would.`);
       if (asked.rounds && !asked.answered) throw new BoardError("The leader has not answered yet. End your turn: the board wakes you with the answers.");
       const none = optional(input.none, "none");
@@ -2385,7 +2429,13 @@ export class Board {
         if (asked.rounds && none.length < 25) throw new BoardError(`Not only that it is clear: say how you understood the answers, so that the leader can correct it. Such as --none "A calm game for one child on a phone, without a score."`);
         this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, decided: true, understood: none } satisfies Questions) });
         this.log(actor.name, "goal.clear", { id: taskRef(id), note: none });
-        return this.showTask(id);
+        if (!leaves.length) return this.showTask(id);
+      }
+      if (leaves.length) {
+        const now = questionsOf(this.task(id))!;
+        if (!now.answered) this.mustBeAnswered(id);
+        if (now.decided === false) throw new BoardError(this.howToDecide(id, now));
+        return this.leaveOut(actor, id, now, leaves);
       }
       // A task that the leader added is no plan yet.
       if (asked.rounds >= ASK.rounds || this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND created_by <> 'leader'", id)) {
@@ -2405,7 +2455,7 @@ export class Board {
         return { question, choice, answer: "" };
       });
       if (!questions.length || questions.length > ASK.most) throw new BoardError(`Ask 1 to ${ASK.most} questions: those whose answer changes most what you make.`);
-      this.set(id, goal.status, { questions: JSON.stringify({ rounds: asked.rounds + 1, answered: false, list: questions, before } satisfies Questions) });
+      this.set(id, goal.status, { questions: JSON.stringify({ ...(asked.leaves ? { leaves: asked.leaves } : {}), rounds: asked.rounds + 1, answered: false, list: questions, before } satisfies Questions) });
       this.log(actor.name, "goal.asked", { id: taskRef(id) });
       const opening = !asked.rounds ? `Before I plan ${taskRef(id)}:` : `${questions.length === 1 ? "One more question" : `${questions.length} more questions`} about ${taskRef(id)}. Your answers left this open:`;
       this.tell(actor, id, `${opening}\n\n${questions.map((q, n) => `${n + 1}. ${q.question} I would choose: ${q.choice}`).join("\n")}\n\nAnswer them in the goal. Nobody starts before that.`, ["leader"]);
@@ -2757,7 +2807,7 @@ export class Board {
   /** Every way a task can move on. The board decides; nobody edits a status by hand. */
   update(
     actor: Actor,
-    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown; odd?: unknown; short?: unknown; preview?: unknown; changes?: unknown },
+    input: { id?: unknown; action?: unknown; note?: unknown; commit?: unknown; branch?: unknown; link?: unknown; to?: unknown; as?: unknown; pushed?: unknown; no_code?: unknown; odd?: unknown; short?: unknown; preview?: unknown; changes?: unknown; compared?: unknown },
   ) {
     const id = ref(input.id, "T");
     const note = optional(input.note, "note");
@@ -2888,6 +2938,10 @@ export class Board {
           if (task.status !== "approved" && !passed) throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
           if (passed && !note) throw new BoardError("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
           const link = webLink(text(input.link, "link"));
+          const whole = passed ? this.lastOf(task) : null;
+          const compared = optional(input.compared, "compared");
+          if (whole && (compared?.length ?? 0) < 40) throw new BoardError(`This is the last task of ${taskRef(whole.id)}. Take pictures of the whole and put them beside what the leader asked for, then add: --compared "for each thing that was asked, what you saw". Read it with: read ${taskRef(whole.id)}. If something is missing or poor, reject ${name} instead.`);
+          if (whole) this.tell(actor, whole.id, `I put the result beside what you asked for:\n\n${compared}`, coordinators(), coordinators());
           const [preview, changes] = [webLink(input.preview) ?? task.preview, optional(input.changes, "changes") ?? task.changes];
           if (actor.role !== "leader" && this.held({ ...task, link })) {
             if (!changes) throw new BoardError("The leader decides whether this goes online. Say what is new for the people who use it, and what to try: --changes \"...\".");
@@ -2927,6 +2981,7 @@ export class Board {
             if (!note) throw new BoardError("Say why it is done without a review: --note \"...\".");
           }
           this.set(id, "done", { link: webLink(input.link) ?? task.link, ...(passed ? { reviewer: actor.name } : {}), ...FREE });
+          this.firstToTry(task);
           const last = actor.role === "pr" && task.goal_id && !this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", task.goal_id);
           const over = last ? `\n\nThat was the last task of ${taskRef(task.goal_id!)}. ${actor.name} tried it, so do not try it again. If nothing that the leader asked for is missing, submit ${taskRef(task.goal_id!)} now.` : "";
           // The coordinator need not wake for each one while others go on. It hears of the last.
