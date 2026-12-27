@@ -65,8 +65,8 @@ const finish = (name: Name, id: string, steps: string[], branch: string, commit:
   board.update(as(name), { id, action: "submit", branch, commit, pushed: true, note: how, odd: "Nothing.", decided: ["nothing"] });
   pass(3);
   const link = `https://github.com/example/star-map/pull/${pr}`;
-  board.update(as("luna"), { id, action: "pr", link, note: checked });
-  board.update(as("luna"), { id, action: "done", link, note: checked });
+  board.update(as("luna"), { id, action: "approve", link, note: checked });
+  board.update(as(name), { id, action: "done", link, note: checked });
 };
 pass(1);
 board.update(as("nova"), { id: "T-2", action: "claim" });

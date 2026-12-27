@@ -3150,6 +3150,10 @@ export class Board {
     const here = this.seats().find((s) => s.name === task.owner);
     return here && here.duty === "on" && !here.alert && here.role !== "coordinator" ? here.name : task.reviewer;
   }
+  /** Whether who made it is there to merge it, so that the reviewer only approves. */
+  private authorMerges(task: TaskRow): boolean {
+    return !!task.branch && !this.target(task)?.upstream && !!task.owner && this.mergerOf(task) === task.owner;
+  }
   /** Whether this reviewer sent it back and nothing happened to it since, so that they can still change their mind. */
   private sentBackBy(actor: Actor, task: TaskRow): boolean {
     const last = task.status === "claimed" && this.get<{ actor: string; kind: string }>("SELECT actor, kind FROM events WHERE kind LIKE 'task.%' AND json_extract(detail, '$.id') = ? ORDER BY seq DESC LIMIT 1", taskRef(task.id));
@@ -3264,16 +3268,17 @@ export class Board {
         }
         case "approve":
         case "reject": {
+          if (input.action === "approve" && actor.role === "pr" && task.branch && !this.target(task)?.upstream && this.passes(actor, task)) {
+            if (!note) throw new BoardError("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
+            this.signOff(actor, task, input, webLink(input.link) ?? task.link, note, true);
+            break;
+          }
           // Work can still go back when the pull request shows a problem.
           const late = input.action === "reject" && task.status === "approved" && actor.role !== "dev";
           if (task.status !== "submitted" && !late) throw new BoardError(`${name} is ${task.status}, not submitted.`);
           if (task.owner === actor.name) throw new BoardError("Someone other than the author must review it.");
           if (!note) throw new BoardError("Say what you checked or what must change: --note \"...\".");
           const good = input.action === "approve";
-          if (good && actor.role === "pr" && task.branch && !this.target(task)?.upstream && this.passes(actor, task)) {
-            this.signOff(actor, task, input, task.link, note, true);
-            break;
-          }
           // Without a branch there is nothing to open a pull request from, so the approval is the end of it.
           const code = good && !!(task.branch || task.commit_id || task.link);
           // An approval tells the reviewer to go on, so nothing may hold the task any more.
@@ -3293,6 +3298,7 @@ export class Board {
         }
         case "pr": {
           if (actor.role === "dev") throw new BoardError("The reviewer, the coordinator or the leader adds the pull request.");
+          if (actor.role === "pr" && this.authorMerges(task)) throw new BoardError(`${task.owner} opens the pull request of ${name} and merges it. If it is good: approve ${name} --note "what you did with it, and the worst you found".`);
           const passed = this.passes(actor, task);
           if (task.status !== "approved" && !passed) throw new BoardError(`${name} is ${task.status}. It must be approved first.`);
           if (passed && !note) throw new BoardError("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
@@ -3312,6 +3318,7 @@ export class Board {
           const merges = task.owner === actor.name && task.status === "approved" && this.mergerOf(task) === actor.name;
           if (actor.role === "dev" && !merges) throw new BoardError("A task of yours is done when a reviewer approved it and you merged it: merge T-3. Tick off your own steps with: tick S-3");
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
+          if (actor.role === "pr" && !merges && this.authorMerges(task)) throw new BoardError(`${task.owner} merges ${name}, not you. ${task.status === "approved" ? "The board told them." : `If it is good: approve ${name} --note "what you did with it, and the worst you found".`}`);
           if (actor.role === "coordinator") this.mustLeadTask(actor, task);
           if (actor.role !== "leader" && this.held({ ...task, link: webLink(input.link) ?? task.link })) throw new BoardError(`What is merged in this project goes online, and the leader has not said yes to ${name}. Do not merge it. Add its pull request with: pr ${name} --link URL. The board then asks the leader.`);
           if (actor.role !== "leader" && task.go_live && !note) throw new BoardError("Say where it is online and what you saw there: --note \"...\".");

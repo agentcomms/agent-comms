@@ -106,7 +106,7 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   assert.throws(() => go(a, "submit", { commit: "abc", note: "12 tests pass" }), /which branch/);
   go(a, "submit", { branch: "t-1-export", commit: "abc", note: "12 tests pass" });
   assert.throws(() => go(a, "approve", { note: "fine" }), /other than the author/);
-  assert.throws(() => go(pr, "done"), /Open its pull request/);
+  assert.throws(() => go(pr, "done"), /dev-a merges T-1, not you/);
   go(b, "reject", { note: "empty file fails" });
   assert.throws(() => go(a, "submit", { note: "fixed" }), /Save your progress first/);
   board.save(a, { id: "T-1", done: "fixed", next: "review" });
@@ -116,12 +116,12 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   assert.equal(board.waiting("pr-1"), 1);
   assert.match(board.inbox(pr).messages[0]!.text, /Branch t-1-export\. Commit def/);
   assert.throws(() => go(b, "done"), /when a reviewer approved it/);
-  assert.throws(() => go(pr, "pr", { link: "javascript:alert(1)" }), /https/);
-  assert.equal(go(pr, "pr", { link: "https://example.test/1" }).status, "approved");
-  const closed = go(pr, "done");
+  assert.throws(() => go(pr, "pr", { link: "https://example.test/1" }), /dev-a opens the pull request/);
+  assert.throws(() => go(a, "done", { link: "javascript:alert(1)" }), /https/);
+  const closed = go(a, "done", { link: "https://example.test/1" });
   assert.deepEqual([closed.status, closed.link, closed.branch, closed.reviewer], ["done", "https://example.test/1", "t-1-export", "dev-b"]);
   assert.deepEqual(board.taskLog({ id: "T-1" }).map((e) => e.kind.slice(5)).filter((k) => !["saved", "created", "assigned"].includes(k)), [
-    "claim", "submit", "reject", "submit", "approve", "pr", "done",
+    "claim", "submit", "reject", "submit", "approve", "done",
   ]);
   assert.equal(go(b, "claim", {}, "T-2").owner, "dev-b");
 });
@@ -512,16 +512,16 @@ test("what goes online when it is merged waits for the leader", () => {
   go(a, "claim");
   handIn();
   assert.match(told(pr), /Do not merge it/);
-  assert.throws(() => go(pr, "pr", { link }), /last task of T-1.*--compared/);
-  assert.throws(() => go(pr, "pr", { link, compared: "The page is there, and a stranger would call it a page." }), /--changes/);
-  assert.throws(() => go(pr, "done", { link }), /has not said yes/);
+  assert.throws(() => go(pr, "approve", { link }), /last task of T-1.*--compared/);
+  assert.throws(() => go(pr, "approve", { link, compared: "The page is there, and a stranger would call it a page." }), /--changes/);
+  assert.throws(() => go(pr, "done", { link }), /dev-a merges T-2/);
   assert.throws(() => go(LEADER, "publish"), /does not wait/);
-  assert.equal(go(pr, "pr", { link, changes: "a new page", compared: "The page is there, and a stranger would call it a page." }).to_publish, true);
+  assert.equal(go(pr, "approve", { link, changes: "a new page", compared: "The page is there, and a stranger would call it a page." }).to_publish, true);
   assert.match(told(pr), /do not merge T-2/);
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /ready to go online/);
   board.remindMerges();
   assert.doesNotMatch(told(pr), /merge/i);
-  assert.throws(() => go(pr, "done"), /has not said yes/);
+  assert.throws(() => go(a, "done"), /has not said yes/);
   assert.throws(() => go(lead, "done"), /has not said yes/);
   assert.throws(() => go(pr, "publish"), /leader/);
   // Sent back, it needs a new yes.
@@ -530,8 +530,8 @@ test("what goes online when it is merged waits for the leader", () => {
   go(LEADER, "reject");
   if (board.showTask(2).status === "open") go(a, "claim");
   handIn();
-  assert.throws(() => go(pr, "done", { link }), /has not said yes/);
-  go(pr, "pr", { link, changes: "a better page", compared: "The page is there, and a stranger would call it a page." });
+  assert.throws(() => go(pr, "done", { link }), /dev-a merges T-2/);
+  go(pr, "approve", { link, changes: "a better page", compared: "The page is there, and a stranger would call it a page." });
   go(LEADER, "publish");
   assert.throws(() => go(a, "done", { note: "" }), /where it is online/);
   assert.equal(go(a, "done").status, "done");
@@ -554,9 +554,9 @@ test("a project says how to try its work and how to publish it", () => {
   assert.match(asked, /--preview URL/);
   assert.match(asked, /Push it to the branch preview\./);
   assert.doesNotMatch(asked, /make a release/);
-  assert.throws(() => go(pr, "pr", { link, changes: "a page", compared: "The page is there, and a stranger would call it a page." }), /--preview URL/);
-  assert.throws(() => go(pr, "pr", { link, changes: "a page", preview: "javascript:alert(1)", compared: "The page is there, and a stranger would call it a page." }), /https/);
-  assert.equal(go(pr, "pr", { link, changes: "a page", preview: "https://example.test/preview/", compared: "The page is there, and a stranger would call it a page." }).preview, "https://example.test/preview/");
+  assert.throws(() => go(pr, "approve", { link, changes: "a page", compared: "The page is there, and a stranger would call it a page." }), /--preview URL/);
+  assert.throws(() => go(pr, "approve", { link, changes: "a page", preview: "javascript:alert(1)", compared: "The page is there, and a stranger would call it a page." }), /https/);
+  assert.equal(go(pr, "approve", { link, changes: "a page", preview: "https://example.test/preview/", compared: "The page is there, and a stranger would call it a page." }).preview, "https://example.test/preview/");
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /Try it: https:\/\/example\.test\/preview\/[^]*What is new: a page/);
   go(LEADER, "publish");
   assert.match(told(a), /Merge it, then make a release\./);
@@ -1197,7 +1197,7 @@ test("a reviewer with nothing to do takes a task that waits, and what it approve
   board.update(a, { id: first, action: "submit", note: "ran it", branch: "b-1", pushed: true, odd: "nothing", decided: ["nothing"] });
   const reviewer = board.showTask(1).reviewer!;
   const rev: Actor = { name: reviewer, role: "pr" };
-  board.update(rev, { id: first, action: "pr", link: "https://github.com/me/one/pull/1", note: "used it" });
+  board.update(rev, { id: first, action: "approve", link: "https://github.com/me/one/pull/1", note: "used it" });
   board.inbox(rev);
   add("Three", "dev-a");
   const waits = add("Four");
@@ -1718,11 +1718,11 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   board.update(reviewer, { id, action: "reject", note: "the car leaves the road" });
   assert.equal(board.waiting("lead"), 0);
   board.save(a, { id, done: "it", next: "nothing" });
-  assert.throws(() => board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "I was wrong." }), /is claimed/, "the author works on it again");
+  assert.throws(() => board.update(reviewer, { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "I was wrong." }), /is claimed/, "the author works on it again");
   board.update(a, { id, action: "submit", note: "fixed", odd: "nothing", decided: ["nothing"], branch: "track", commit: "abc1235", pushed: true });
-  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "Drove three laps, and into each wall. The horn is quiet." }).status, "approved");
+  assert.equal(board.update(reviewer, { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "Drove three laps, and into each wall. The horn is quiet." }).status, "approved");
   assert.equal(board.waiting("lead"), 0);
-  const done = board.update(reviewer, { id, action: "done" });
+  const done = board.update(a, { id, action: "done" });
   assert.deepEqual([done.status, done.reviewer], ["done", "rev"]);
   assert.equal(board.waiting("lead"), 1);
   board.createTask(lead, { title: "Next", summary: "s", body: "x", depends_on: [id] });
@@ -1820,8 +1820,8 @@ test("a reviewer can take a rejection back while nothing happened since", () => 
   board.post(a, { to: id, text: "Is one row enough?" });
   assert.equal(board.waiting("lead"), 1);
   board.update(reviewer, { id, action: "reject", note: "the stub is wrong" });
-  assert.throws(() => board.update(enter("rev-b", "reviewer"), { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "fine" }), /is claimed/);
-  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "The stub goes anyway." }).status, "approved");
+  assert.throws(() => board.update(enter("rev-b", "reviewer"), { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "fine" }), /is claimed/);
+  assert.equal(board.update(reviewer, { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "The stub goes anyway." }).status, "approved");
 });
 
 test("a goal is measured by the words of the leader before it is handed in", () => {
@@ -2068,15 +2068,15 @@ test("the leader sees the first version, and the last review stands beside what 
   };
   make("T-2");
   assert.doesNotMatch(told(pr), /real road/);
-  board.update(pr, { id: "T-2", action: "pr", link, note: "drove it" });
-  board.update(pr, { id: "T-2", action: "done", note: "ok" });
+  board.update(pr, { id: "T-2", action: "approve", link, note: "drove it" });
+  board.update(a, { id: "T-2", action: "done", note: "ok" });
   assert.match(leader(), /first version of T-1 is there/);
   make("T-3");
   assert.match(told(pr), /last task of T-1[^]*It must look like a real road/);
-  assert.throws(() => board.update(pr, { id: "T-3", action: "pr", link, note: "drove it", compared: "fine" }), /--compared/);
-  board.update(pr, { id: "T-3", action: "pr", link, note: "drove it", compared: "The road has lanes and wear, a stranger calls it a road." });
+  assert.throws(() => board.update(pr, { id: "T-3", action: "approve", link, note: "drove it", compared: "fine" }), /--compared/);
+  board.update(pr, { id: "T-3", action: "approve", link, note: "drove it", compared: "The road has lanes and wear, a stranger calls it a road." });
   assert.match(leader(), /a stranger calls it a road/);
-  board.update(pr, { id: "T-3", action: "done", note: "ok" });
+  board.update(a, { id: "T-3", action: "done", note: "ok" });
   assert.equal(leader().match(/first version/g)!.length, 1);
 });
 
@@ -2122,8 +2122,8 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   assert.match(texts(board.inbox(LEADER).messages).join("\n"), /I chose: Yes/);
   assert.throws(() => board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Sound? | Loud"], holds: ["T-2"], needs: "permission", looked: "nothing" }), /still has to start/);
   // The gun gets merged, and only what needs the answer waits.
-  board.update(pr, { id: "T-2", action: "pr", link, note: "shot it" });
-  board.update(pr, { id: "T-2", action: "done", note: "ok" });
+  board.update(pr, { id: "T-2", action: "approve", link, note: "shot it" });
+  board.update(a, { id: "T-2", action: "done", note: "ok" });
   assert.throws(() => board.update(a, { id: "T-3", action: "claim" }), /leader must answer first: "Can you collect ammo\?"/);
   assert.throws(() => board.answer(LEADER, { id: "T-1", answers: ["", ""] }), /at least one/);
   told(lead);
