@@ -1193,6 +1193,17 @@ test("the text that a project had before versions becomes its first version", ()
   db.close();
   rmSync(folder, { recursive: true, force: true });
 });
+test("a free developer first gets what other tasks wait for", () => {
+  const { board, lead, a, pass } = setup();
+  board.update(a, { id: board.createTask(lead, { summary: "s", title: "Busy", body: "b", assignee: "dev-a" }).id, action: "claim" });
+  const small = board.createTask(lead, { summary: "s", title: "Small", body: "b" });
+  const key = board.createTask(lead, { summary: "s", title: "Key", body: "b" });
+  board.createTask(lead, { summary: "s", title: "Later", body: "b", depends_on: [key.id] });
+  pass(6);
+  board.offerTasks();
+  assert.deepEqual([small.id, key.id].map((id) => board.showTask(Number(id.slice(2))).assignee), [null, "dev-b"]);
+});
+
 test("a free developer gets a task of any project, but only after the coordinator had time", () => {
   const { board, lead, a, pass } = setup();
   board.saveProject(LEADER, { name: "One", target: "https://github.com/me/one" });
