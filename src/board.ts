@@ -2564,6 +2564,22 @@ export class Board {
       return this.answerSome(actor, goal.id, questionsOf(goal)!, list.map((q) => ({ ...q, answer: DISMISSED })));
     });
   }
+  /** The leader told the coordinator to stop asking, so it clears its own questions and names that message. What only the leader can give stays open. */
+  stopAsking(actor: Actor, input: { id?: unknown; told?: unknown }) {
+    return this.change(() => {
+      const goal = this.task(ref(input.id, "T"));
+      this.mustLeadTask(actor, goal);
+      const said = this.get<MessageRow>("SELECT * FROM messages WHERE id = ?", ref(input.told, "M"));
+      if (said?.sender !== LEADER.name || /^(?:My answers about|I do not understand) /.test(said.text) || !this.get("SELECT 1 FROM inbox WHERE message_id = ? AND recipient = ?", said.id, actor.name)) throw new BoardError("Name the message in which the leader told you to stop asking: --told M-12.");
+      const asked = questionsOf(goal);
+      const gone = this.stillOpen(goal.id).filter((q) => !q.needs && !q.question.startsWith("May I"));
+      if (!asked || !gone.length) throw new BoardError("No question is open that the team could answer itself.");
+      const left = asked.list.filter((q) => !gone.includes(q) && !gone.some((g) => g.question === q.question));
+      this.set(goal.id, goal.status, { questions: JSON.stringify({ ...asked, answered: !left.length, meanwhile: left.length > 0, list: left, chosen: [...(asked.chosen ?? []), ...gone.map(({ unclear: _, holds: __, ...q }) => q)] } satisfies Questions) });
+      this.log(actor.name, "goal.chose", { id: taskRef(goal.id), note: `${gone.length} questions, after M-${said.id}` });
+      return this.showTask(goal.id);
+    });
+  }
   /** The leader does not understand these. They stay open, and whoever asked says them again. */
   unclear(actor: Actor, input: { id?: unknown; question?: unknown; note?: unknown }) {
     this.leader(actor);

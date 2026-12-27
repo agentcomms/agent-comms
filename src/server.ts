@@ -70,6 +70,7 @@ function shared(board: Board, { cli, agents, keeper, machines, leaks }: ServerOp
     task_log: (_, input) => board.taskLog(input),
     task_mentions: (_, input) => board.mentions(input),
     raise: (actor, input) => board.openQuestion(actor, input),
+    stop_asking: (actor, input) => board.stopAsking(actor, input),
     step: (actor, input) => board.addStep(actor, input),
     tick: (actor, input) => board.tick(actor, input),
     need: (actor, input) => board.addNeed(actor, input),
