@@ -89,6 +89,15 @@ export class SignIns {
     this.set(vm, known, "out");
   }
 
+  /** Takes the login out of the VM, with the program's own command. */
+  async signOut(vm: string, program: ProgramId): Promise<void> {
+    const { signIn } = programs[program];
+    if (!signIn || this.of(vm, program) !== "ready") throw new BoardError("Nobody is signed in here.");
+    await this.run(vm, signIn.out, 60);
+    this.again(vm);
+    await this.look(vm, program);
+  }
+
   /** Runs the program's own sign-in in a terminal. `way` is one of those that the program has, so nobody can run anything else here. */
   open(vm: string, program: ProgramId, way: string): { id: string; child: ChildProcess } {
     const chosen = programs[program].signIn?.ways.find((one) => one.id === way);

@@ -143,7 +143,9 @@ test("Codex says that nobody is signed in, and nothing about who is", async () =
   await assert.rejects(codex.request("initialize", { clientInfo: { name: "agent-comms" } }), SignedOut);
   const other = setup().codex;
   assert.deepEqual(await other.request("initialize", { clientInfo: { name: "agent-comms" } }), {});
-  const { signedIn } = program.signIn!;
+  const { signedIn, status, out } = program.signIn!;
+  // Such a command runs without the path that the agent has.
+  assert.ok([status, out].every((command) => command.startsWith("~/.local/bin/codex ")));
   assert.deepEqual(["Logged in using ChatGPT\n", "WARNING: x\nLogged in using ChatGPT", "Not logged in", ""].map(signedIn), [true, true, false, false]);
 });
 

@@ -278,6 +278,14 @@ export async function startServer(board: Board, options: ServerOptions) {
       options.signIns.again(seat.vm);
       return options.signIns.look(seat.vm, seat.program);
     },
+    access_end(_, input) {
+      const seat = board.seat(String(input.seat));
+      if (!seat.vm || !options.signIns) throw new BoardError(`${seat.name} has no VM.`);
+      if (agents && ["busy", "starting"].includes(agents.of(seat.name).state)) throw new BoardError(`${seat.name} is working right now. Sign it out when it is done.`);
+      // Its process still has the login in its memory.
+      agents?.close(seat.name);
+      return options.signIns.signOut(seat.vm, seat.program);
+    },
     terminal_keys: (_, input) => options.signIns?.type(String(input.id), String(input.keys ?? "")),
     agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
     agent_output: (_, input) => ({ rows: board.output(input), agent: agents ? { ...agents.of(board.seat(String(input.seat)).name), unread: agents.unread(board.seat(String(input.seat)).name) } : null }),

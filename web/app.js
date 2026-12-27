@@ -2205,7 +2205,13 @@ function programsPage() {
         el("span", { className: "row nowrap" }, avatar(s.name), el("strong", { textContent: s.name }), el("span", { className: "muted", textContent: s.role_name })),
         id === "vibe" ? null : !s.vm ? el("span", { className: "status", textContent: "No VM" })
           : s.access.state === "out" ? el("button", { className: "main", textContent: "Sign in", "aria-label": `Sign in ${s.name}`, onclick: () => signIn(s.name) })
-            : el("span", { className: `status ${access[s.access.state][0]}`, textContent: access[s.access.state][1] })))) : el("p", { className: "muted", textContent: "No agent uses it." }));
+            : el("span", { className: "row nowrap" }, el("span", { className: `status ${access[s.access.state][0]}`, textContent: access[s.access.state][1] }),
+              s.access.state === "ready" ? el("button", { className: "plain", textContent: "Sign out", "aria-label": `Sign out ${s.name}`, onclick: act(async () => {
+                if (!confirm(`Sign ${s.name} out of ${state.programs[id].name}? The login is taken out of its VM, and it cannot work until you sign in again.`)) return;
+                await call("access_end", { seat: s.name });
+                say(`${s.name} is signed out.`);
+                await refresh();
+              }) }) : null)))) : el("p", { className: "muted", textContent: "No agent uses it." }));
   };
   return [heading("Agent programs", "What your agents run on"),
     el("div", { className: "body stack", "data-scroll": "setup" }, ...Object.keys(state.programs).map(card),
@@ -2335,7 +2341,7 @@ function agentPage(seat) {
   }
   const now = condition(seat);
   const toggle = (panel, picture, title) => el("button", { className: "with-icon", "aria-pressed": chat.panel === panel, onclick: agentPanel(seat.name, chat.panel === panel ? "" : panel) }, icon(picture), title);
-  const hint = !started ? `${seat.name} reads this once it has started` : seat.vm && !listens ? `${seat.name} reads this when it runs again`
+  const hint = seat.access.state === "out" ? `Sign ${seat.name} in first` : !started ? `${seat.name} reads this once it has started` : seat.vm && !listens ? `${seat.name} reads this when it runs again`
     : agent.state === "busy" ? "It reads this when it is done, or press Send now after you send it" : `Message ${seat.name}`;
   return [
     el("header", { className: "top" }, avatar(seat.name),

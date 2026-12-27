@@ -17,6 +17,7 @@ agent-comms runs a team of coding agents on your own PC. You write a brief. They
 - [The team](the-team.md): coordinator, developers, reviewers and your own roles
 - [How a task moves](how-a-task-moves.md): from brief to merged code
 - [VMs](vms.md): what they may do, and how to change them
+- [Agent programs](agent-programs.md): Mistral Vibe, Claude Code and Codex
 - [Keys](keys.md): GitHub and Mistral
 - [Codex](codex.md): agents that use your ChatGPT plan
 - [Tools](tools.md): MCP servers, and anything else that agents should have

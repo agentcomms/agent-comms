@@ -259,6 +259,7 @@ export const claude: Program = {
   signIn: {
     // Its code is 1 when nobody is signed in.
     status: "~/.local/bin/claude auth status || true",
+    out: "~/.local/bin/claude auth logout",
     signedIn(answer) {
       try { return (JSON.parse(answer) as { loggedIn?: boolean }).loggedIn === true; } catch { throw new Error("Claude Code did not say whether somebody is signed in."); }
     },

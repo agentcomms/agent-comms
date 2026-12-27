@@ -176,7 +176,7 @@ cd ~/agent-comms && node src/cli.ts open
 On the page, under Chat:
 
 1. Say in a sentence or two what the team works on.
-2. Add the keys: a Mistral key and a GitHub token for one repository. How to make them: https://agentcomms.github.io/guide/keys.html
+2. Add the keys: a Mistral key and a GitHub token for one repository. How to make them: https://agentcomms.github.io/guide/keys.html . Agents can also run on Claude Code or Codex, without a Mistral key: https://agentcomms.github.io/guide/agent-programs.html . The person signs in there themselves. Never do that for them.
 3. Add the coordinator. Its VM takes a few minutes.
 
 Then under Kanban, **New goal**: write what they want. The repository of the goal needs at least one commit. More: https://agentcomms.github.io/guide/your-first-goal.html

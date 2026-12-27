@@ -326,7 +326,8 @@ export const codex: Program = {
   // The way that OpenAI gives for Linux. It checks what it loads, and puts the command in ~/.local/bin.
   install: '[ -x ~/.local/bin/codex ] || { file=$(mktemp) && curl -fsSL -o "$file" https://chatgpt.com/codex/install.sh && CODEX_NON_INTERACTIVE=1 sh "$file" && rm "$file"; }',
   signIn: {
-    status: "codex login status 2>&1 || true",
+    status: "~/.local/bin/codex login status 2>&1 || true",
+    out: "~/.local/bin/codex logout",
     signedIn: (answer) => /^Logged in using /m.test(answer),
     ways: [{
       id: "device", name: "Sign in with ChatGPT", command: "codex login --device-auth", code: true,
