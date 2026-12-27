@@ -892,7 +892,7 @@ const column = (t) => (t.closed ? "done" : t.status === "blocked" ? "claimed" : 
 const asks = (t) => t.status === "open" && !!t.questions && !t.questions.answered;
 const statusName = (t) => (asks(t) ? "Waits for your answers" : t.kind === "goal"
   ? { open: "Being worked on", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
-  : t.closed ? ENDS[t.closed.as] : t.blocked ? blockName(t) : waitsFor(t).length ? "Waiting" : COLUMNS[column(t)] ?? "Cancelled");
+  : t.closed ? ENDS[t.closed.as] : t.to_publish ? "Ready for you to try" : t.blocked ? blockName(t) : waitsFor(t).length ? "Waiting" : COLUMNS[column(t)] ?? "Cancelled");
 const closed = (t) => ["done", "cancelled"].includes(t.status);
 const goals = () => state.tasks.filter((t) => t.kind === "goal").reverse();
 const inGoal = (id) => state.tasks.filter((t) => t.goal === id && t.status !== "cancelled");
@@ -907,7 +907,7 @@ const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim() });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), live: $("j-live").value === "yes" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
     say("Saved.");
     await show(saved.id)();
@@ -947,6 +947,7 @@ function projectPage(project) {
       el("div", { className: "stack" }, el("div", { className: "row spread" }, el("strong", { textContent: "What agents need to know" }), versions), markdown("j-about", project?.about ?? "", { "aria-label": "What agents need to know" })),
       label("Repository", field("input", "j-repo", project?.repo ?? "", { placeholder: "https://github.com/you/game" }), "Paste its link. If it does not exist yet, leave this empty: the agents make a private one and fill it in."),
       label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
+      label("When work is merged", select("j-live", ["", "yes"], { "": "Nothing goes online", yes: "It goes online at once, so ask me first" }, project?.live ? "yes" : ""), "Choose the second for a website that shows whatever is merged. You then open each change and press Publish."),
       project ? el("section", { className: "stack" }, el("h2", { textContent: "Shared files" }),
         el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
         ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
@@ -1004,7 +1005,7 @@ function tasksMain() {
 /** Who has handed-in work now: the reviewers of the nearest team that has one, or the coordinator. The developer stays its owner, because it goes back to them if something is wrong. */
 function checks(t) {
   if (t.kind !== "task" || !["submitted", "approved"].includes(t.status)) return null;
-  if (t.reviewer) return { names: [t.reviewer], does: t.status === "approved" ? "Merges it" : "Reviews it" };
+  if (t.reviewer) return { names: [t.reviewer], does: t.to_publish ? "Merges it when you press Publish" : t.status === "approved" ? "Merges it" : "Reviews it" };
   const seat = (name) => state.seats.find((s) => s.name === name);
   const reviews = state.seats.filter((s) => s.role === "pr" && s.name !== t.owner);
   let near = [];
@@ -1327,7 +1328,7 @@ function taskParts(t) {
           t.project ? `, project ${t.project.name}` : "",
           t.goal ? [", part of ", el("button", { className: "link", textContent: taskOf(t.goal)?.title ?? t.goal, onclick: () => showTask(t.goal) })] : null)),
       el("div", { className: "row" },
-        opener(t, t.status === "submitted" ? "main" : ""),
+        opener(t, t.status === "submitted" || t.to_publish ? "main" : ""),
         isClosed ? null : el("button", { textContent: "Edit", onclick: () => editTask(t.kind, t) }),
         el("button", { className: "tool", "aria-label": "Close", onclick: () => openTask.node.close() }, icon("close")))),
     goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
@@ -1408,6 +1409,7 @@ function taskParts(t) {
         el("div", { className: "row spread nowrap" }, el("span", { className: "muted", textContent: "Shift+Enter for a new line" }), el("button", { className: "main", textContent: "Send" }))),
       el("div", { className: "row" },
         goal && !isClosed ? move("done", "Close goal", t.status === "submitted") : null,
+        t.to_publish ? move("publish", "Publish", true) : null,
         t.status === "submitted" && !goal ? move("approve", "Approve", true) : null,
         t.status === "submitted" || (t.status === "approved" && !goal) ? move("reject", goal ? "Not there yet" : "Ask for changes") : null,
         !goal && !isClosed ? move("done", "Mark done") : null,

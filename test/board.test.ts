@@ -494,6 +494,46 @@ test("work in a fork goes to the upstream repository", () => {
   assert.match(board.inbox(pr).messages.at(-1)!.text, /goes to https:\/\/github\.com\/them\/game, dev/);
 });
 
+test("what goes online when it is merged waits for the leader", () => {
+  const { board, enter, lead, a } = setup();
+  const pr = enter("pr-1", "pr");
+  const link = "https://github.com/me/site/pull/1";
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  const project = board.saveProject(LEADER, { name: "Site", target: "https://github.com/me/site", live: true });
+  assert.equal(board.projects()[0]!.live, true);
+  assert.throws(() => board.saveProject(lead, { id: project.id, live: false }), /leader/);
+  board.createTask(LEADER, { kind: "goal", title: "Site", body: "x", project: project.id });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Page", body: "x" });
+  const go = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-2", action, note: "tried it", ...more });
+  const handIn = () => {
+    board.save(a, { id: "T-2", done: "x", next: "y", branch: "page" });
+    go(a, "submit", { odd: "nothing", pushed: true });
+  };
+  go(a, "claim");
+  handIn();
+  assert.match(told(pr), /Do not merge it/);
+  assert.throws(() => go(pr, "done", { link }), /has not said yes/);
+  assert.throws(() => go(LEADER, "publish"), /does not wait/);
+  assert.equal(go(pr, "pr", { link }).to_publish, true);
+  assert.match(told(pr), /do not merge T-2/);
+  assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /ready to go online/);
+  board.remindMerges();
+  assert.doesNotMatch(told(pr), /merge/i);
+  assert.throws(() => go(pr, "done"), /has not said yes/);
+  assert.throws(() => go(lead, "done"), /has not said yes/);
+  assert.throws(() => go(pr, "publish"), /leader/);
+  // Sent back, it needs a new yes.
+  assert.equal(go(LEADER, "publish").to_publish, false);
+  assert.match(told(pr), /says yes: merge/);
+  go(LEADER, "reject");
+  if (board.showTask(2).status === "open") go(a, "claim");
+  handIn();
+  assert.throws(() => go(pr, "done", { link }), /has not said yes/);
+  go(pr, "pr", { link });
+  go(LEADER, "publish");
+  assert.equal(go(pr, "done").status, "done");
+});
+
 test("a branch shows on the board as soon as it is saved", () => {
   const { board, lead, a } = setup();
   board.createTask(lead, { summary: "s", title: "Car", body: "x" });

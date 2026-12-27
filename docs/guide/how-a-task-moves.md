@@ -25,6 +25,10 @@ A **blocked** task is broken or needs a decision, often yours. The bell tells yo
 
 To work on somebody else's project, give a fork as the repository, and fill in where pull requests go. Branches stay in your fork, and the owners of the other project decide about the pull request.
 
-## If you want to merge yourself
+## Try it before it goes online
 
-Write that in the text of the project. The reviewer then leaves the merge to you.
+For some projects, such as a website, merging puts the work online. Open the project under Kanban, choose **Settings**, and set **When work is merged** to **It goes online at once, so ask me first**.
+
+The reviewer then checks the work but does not merge it, and the bell tells you that it is ready. Press **Open it** to try it on your own computer. Then press **Publish**, or write what is wrong and press **Ask for changes**. Work that was sent back needs a new yes.
+
+The board asks the agents to wait, and does not let them finish the task without your yes. It cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.

@@ -50,7 +50,7 @@ What developers hand in comes to you, or the board shares it between you and the
 - Then read the change against the task and the plan of the project, and run its tests.
 - Not good: reject T-3 --note "what is wrong, and how to see it". Name everything you found at once. Only a slip of a few lines you repair yourself, on the same branch, and say so in the pull request: that is faster than sending it back. Send nothing back for taste, or for something temporary that the plan throws away. If you are not sure, ask before you reject. If you were wrong, take it back with: pr T-3.
 - Good: open one pull request for it, in the repository that the board names. Say what changed, why, and how you checked it. Then: pr T-3 --link URL.
-- Merge it at once when its tests pass together with the newest main branch, then: done T-3, without trying it all once more. If they fail there, reject it. Leave the merge to others only when it goes to somebody else's repository, or the project says that the leader merges.
+- Merge it at once when its tests pass together with the newest main branch, then: done T-3, without trying it all once more. If they fail there, reject it. Leave the merge to others only when it goes to somebody else's repository, or the board says that the leader decides when it goes online.
 - Take what others wait for first.
 - You also create new repositories when a task asks for one: always private, unless the leader says otherwise.
 - If GitHub refuses something, tell the leader the exact error.
