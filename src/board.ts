@@ -435,6 +435,13 @@ export class Board {
     });
   }
   /** What agents have not read yet when the board stops, so that they get it after the next start. */
+  /** Agents on a plan of the leader that wait for their model and for Start. */
+  awaitingStart(): string[] {
+    return JSON.parse(this.setting("awaiting-start") || "[]") as string[];
+  }
+  keepAwaitingStart(seats: string[]): void {
+    this.run("INSERT INTO settings VALUES ('awaiting-start', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(seats));
+  }
   keepUnread(all: Record<string, unknown[]>): void {
     this.run("INSERT INTO settings VALUES ('unread', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(all));
   }

@@ -342,6 +342,64 @@ test("a pause lets a command finish, starts nothing new, and loses nothing over 
   }
 });
 
+test("nothing runs on a plan before a model is chosen and Start is pressed, also after a restart of the board", async () => {
+  const { board, ready, until } = setup();
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude" });
+  let state: "out" | "ready" = "out";
+  const make = () => new Agents(board, () => spawn(process.execPath, [join(import.meta.dirname, "fake-claude.mjs")], { stdio: "pipe" }), undefined, 300, undefined, 100, { of: () => state, lost() {} });
+  const heard = () => board.output({ seat: "dev-a" }).filter((r) => r.kind === "agent").map((r) => r.text);
+  ready();
+  let agents = make();
+  const again = async () => {
+    agents.closeAll();
+    agents = make();
+    agents.resume("dev-a");
+    await until(() => agents.of("dev-a").state === "idle" && agents.chooses("dev-a"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(heard(), []);
+  };
+  try {
+    agents.start("dev-a", "brief");
+    state = "ready";
+    await again();
+    await agents.send("dev-a", { kind: "board", text: "T-1 is assigned to you" });
+    await agents.restart("dev-a");
+    assert.deepEqual(heard(), [], "a wake-up and Restart do not start it either");
+    await agents.configure("dev-a", "model", "opus");
+    await again();
+    agents.start("dev-a", "from the coordinator");
+    await until(() => agents.of("dev-a").state === "idle");
+    assert.deepEqual(heard(), [], "only the leader presses Start");
+    agents.start("dev-a", "go", true);
+    await until(() => heard().length === 1);
+    assert.deepEqual([heard(), agents.chooses("dev-a"), board.awaitingStart()], [["heard go"], false, []]);
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("Stop ends the turn at once, and nothing of the board starts another before it is on duty", async () => {
+  const { board, agents, ready, said, idle, until } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hang"));
+    await until(() => agents.of("dev-a").doing === "sleep");
+    await agents.send("dev-a", { kind: "board", text: "wake up" });
+    board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+    agents.stop("dev-a");
+    await until(() => agents.of("dev-a").state === "idle");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual([agents.of("dev-a").state, agents.of("dev-a").waiting], ["idle", 1]);
+    const before = said().length;
+    board.setDuty(LEADER, { seat: "dev-a", duty: "on" });
+    agents.goOn("dev-a");
+    await idle();
+    assert.equal(said().length, before + 1);
+  } finally {
+    agents.closeAll();
+  }
+});
+
 test("an agent on Claude Code waits for the sign-in, and loses no message when it is signed out", async () => {
   const { board, ready, until } = setup();
   board.setProgram(LEADER, { seat: "dev-a", program: "claude" });

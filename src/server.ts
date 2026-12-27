@@ -243,6 +243,12 @@ export async function startServer(board: Board, options: ServerOptions) {
     seat_vm(actor, input) {
       return settle(actor, input);
     },
+    duty(actor, input) {
+      const set = board.setDuty(actor, input);
+      if (set.duty === "off") agents?.stop?.(set.seat);
+      else agents?.goOn?.(set.seat);
+      return set;
+    },
     agent_start(actor, input) {
       const { name: seat, duty } = board.seat(String(input.seat));
       running().mustHaveKey(seat);
@@ -251,13 +257,14 @@ export async function startServer(board: Board, options: ServerOptions) {
       const choices = (input.choices ?? {}) as Record<string, unknown>;
       for (const id of ["model", "thinking"]) if (typeof choices[id] === "string") board.setChoice(seat, id, choices[id]);
       const { code } = board.openSeat(actor, { name: seat });
-      running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm), typeof choices.model === "string");
+      running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm), !!board.agentOf(seat).choices.model);
     },
     async agent_say(_, input) {
       const words = String(input.text ?? "").trim();
       if (!words) throw new BoardError("Write a message first.");
       const seat = board.seat(String(input.seat));
       if (!seat.thread_id && !board.agentOf(seat.name).session) throw new BoardError(`Start ${seat.name} first.`);
+      if (running().chooses(seat.name)) throw new BoardError(`Choose a model for ${seat.name} and press Start first.`);
       await running().send(seat.name, { kind: "you", text: words });
       board.wroteWhileAsked(seat.name);
     },
