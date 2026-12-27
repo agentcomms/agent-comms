@@ -48,6 +48,7 @@ type Live = {
   held: boolean;
 };
 type Said = { kind: "you" | "board"; text: string; id?: number; /** It interrupted the turn before it. */ cutIn?: boolean; /** It stands in the chat already. */ shown?: boolean };
+const ONLY_WAITS = /^Waiting for /;
 const CUT_IN = "\n\n[agent-comms board] The leader interrupted you to say this. Act on it, then go on with what you were doing, unless this changes it.";
 
 const WORK = "/home/agent/src";
@@ -103,6 +104,8 @@ export class Agents {
   private readonly grace: number;
   private pausing: NodeJS.Timeout | undefined;
   private overdue = false;
+  /** Work had long enough to stop, so commands are ended too. */
+  private tooLong = false;
 
   /** `open` starts a program in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
   constructor(board: Board, open: Open, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => [], grace = GRACE, access: Access = { of: () => "ready", lost() {} }) {
@@ -128,13 +131,17 @@ export class Agents {
     this.pausing = setTimeout(() => {
       this.overdue = true;
       for (const seat of this.working()) this.hold(seat);
+      this.pausing = setTimeout(() => {
+        this.tooLong = true;
+        for (const seat of this.working()) this.hold(seat);
+      }, 4 * this.grace);
     }, this.grace);
   }
   carryOn(actor: Actor): void {
     this.board.pause(actor, false);
     clearTimeout(this.pausing);
     this.pausing = undefined;
-    this.overdue = false;
+    this.overdue = this.tooLong = false;
     for (const [seat, said] of this.queue) if (said.length && this.vmReady(this.board.seat(seat).vm)) void this.flush(seat);
   }
   /** What a working agent hears from the board while work is paused. */
@@ -146,7 +153,9 @@ export class Agents {
   }
   private hold(seat: string): void {
     const live = this.live.get(seat);
-    if (!live || !this.overdue || live.opening || live.running.size || this.of(seat).state !== "busy") return;
+    if (!live || !this.overdue || live.opening || this.of(seat).state !== "busy") return;
+    // Ending a wait loses nothing. A command gets more time, but one that never ends does not hold up everybody.
+    if (live.running.size && !this.tooLong && !(live.running.size === 1 && ONLY_WAITS.test(this.of(seat).doing))) return;
     live.held = true;
     live.talk.notify("session/cancel", { sessionId: live.session });
   }
