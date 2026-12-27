@@ -250,10 +250,13 @@ export async function startServer(board: Board, options: ServerOptions) {
     agent_start(actor, input) {
       const { name: seat, duty } = board.seat(String(input.seat));
       running().mustHaveKey(seat);
+      const goesOn = !!input.choices && !!board.seat(seat).thread_id && !!board.agentOf(seat).session && running().chooses(seat);
       // On duty, the board also gets its VM to run.
       if (duty === "off") board.setDuty(actor, { seat, duty: "on" });
       const choices = (input.choices ?? {}) as Record<string, unknown>;
       for (const id of ["model", "thinking"]) if (typeof choices[id] === "string") board.setChoice(seat, id, choices[id]);
+      // It worked before and only had no model: nothing is lost, so it goes on where it stopped.
+      if (goesOn && board.agentOf(seat).choices.model) return running().chosen(seat);
       const { code } = board.openSeat(actor, { name: seat });
       running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm), !!board.agentOf(seat).choices.model);
     },

@@ -373,6 +373,20 @@ test("nothing runs on a plan before a model is chosen and Start is pressed, also
     agents.start("dev-a", "go", true);
     await until(() => heard().length === 1);
     assert.deepEqual([heard(), agents.chooses("dev-a"), board.awaitingStart()], [["heard go"], false, []]);
+    // The model was taken away again. It asks for one at once, offers the models without running, and then goes on in its conversation.
+    await until(() => agents.of("dev-a").state === "idle");
+    const { session } = board.agentOf("dev-a");
+    board.setChoice("dev-a", "model", "");
+    agents.closeAll();
+    agents = make();
+    assert.equal(agents.chooses("dev-a"), true);
+    assert.ok(agents.of("dev-a").options[0]!.values.some((v) => v.value === "opus"));
+    await agents.configure("dev-a", "model", "opus");
+    assert.equal(agents.of("dev-a").state, "off", "choosing runs nothing");
+    agents.chosen("dev-a");
+    await agents.send("dev-a", { kind: "board", text: "go on" });
+    await until(() => heard().length === 2);
+    assert.deepEqual([heard()[1], board.agentOf("dev-a").session], ["heard go on", session]);
   } finally {
     agents.closeAll();
   }
@@ -475,7 +489,8 @@ test("an agent on Claude Code waits for the sign-in, and loses no message when i
     assert.deepEqual(starts, ["claude false", "claude true", "claude true", "claude true"]);
     await until(() => agents.of("dev-a").state === "idle");
     agents.leave("dev-a");
-    assert.equal(agents.of("dev-a").options.length, 0);
+    board.setProgram(LEADER, { seat: "dev-a", program: "vibe" });
+    assert.equal(agents.of("dev-a").options.length, 0, "the models of the old program are gone");
   } finally {
     agents.closeAll();
   }

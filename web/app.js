@@ -2102,7 +2102,7 @@ function accessNotice(seat) {
   const name = programName(seat);
   if (seat.access.state === "out") return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} is not signed in to ${name}, so it cannot work.` }),
     el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in", onclick: () => signIn(seat.name) })));
-  if (seat.chooses) return el("div", { className: "notice ask" }, el("p", { textContent: seat.agent?.options.length ? `${seat.name} is signed in to ${name}. Choose its model. It uses nothing of your plan before you press Start.` : `${seat.name} is signed in to ${name}. Its models are being read.` }),
+  if (seat.chooses) return el("div", { className: "notice ask" }, el("p", { textContent: seat.agent?.options.length ? `${seat.name} is signed in to ${name}. Choose its model and press Start. It uses nothing of your plan before that.${seat.thread_id ? " It goes on where it stopped." : ""}` : `${seat.name} is signed in to ${name}. Its models are being read.` }),
     el("div", { className: "row" }, ...modelChoices(seat, "first"), seat.agent?.options.length ? el("button", { className: "main", textContent: "Start", onclick: act(async () => {
       await call("agent_start", { seat: seat.name, choices: Object.fromEntries(seat.agent.options.map((o) => [o.id, $(`first-${o.id}`).value])) });
       await refresh();
@@ -2932,7 +2932,7 @@ document.addEventListener("contextmenu", (event) => {
     choice("Settings", crewPage(`seat ${seat.name}`)),
     choice("Activity", agentPanel(seat.name, "activity")),
     seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
-    seat.vm ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,
+    seat.vm && !seat.chooses ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,
     choice("Delete", deleteAgent(seat)));
   document.body.append(menu);
   menu.showPopover();
