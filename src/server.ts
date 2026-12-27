@@ -51,7 +51,11 @@ function same(a: string, b: string): boolean {
 /** Actions open to agents and to the leader. The board checks the role on each. */
 function shared(board: Board, { cli, agents, keeper, machines, leaks }: ServerOptions, settle: (actor: Actor, input: Input) => unknown): Record<string, (actor: Actor, input: Input) => unknown> {
   return {
-    post: (actor, input) => board.post(actor, input),
+    post(actor, input) {
+      const sent = board.post(actor, input);
+      if (actor.role === "leader") for (const name of sent.told) if (name !== actor.name) board.wroteWhileAsked(name);
+      return sent;
+    },
     read: (actor, input) => board.read(actor, input),
     search: (actor, input) => board.search(actor, input),
     tasks: (_, input) => board.tasks(input),
@@ -238,6 +242,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       const seat = board.seat(String(input.seat));
       if (!seat.thread_id && !board.agentOf(seat.name).session) throw new BoardError(`Start ${seat.name} first.`);
       await running().send(seat.name, { kind: "you", text: words });
+      board.wroteWhileAsked(seat.name);
     },
     agent_send_now: (_, input) => running().sendNow(board.seat(String(input.seat)).name, Number(input.id)),
     agent_unsend: (_, input) => running().unsend(board.seat(String(input.seat)).name, Number(input.id)),

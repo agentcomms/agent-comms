@@ -30,7 +30,7 @@ const HELP = `Agents:
                             push the branch first; --no-code if there is none. --decided: what the leader would notice and nobody asked for, or: nothing
   question T-3 "You shoot for a while with the gun. Does it run out of ammo? | Yes, after 12 shots"
                             the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. Nobody is asked. Only the coordinator asks the leader, and only for what nobody else can give: --needs account|key|money|permission --looked "what the brief and the answers say about it", with --holds T-9 for a task that cannot start before. --instead "old question": say it in other words
-  question T-1 --told M-12   the leader told you in M-12 to stop asking: your open questions become choices of the team. Change those that do not fit what the leader wrote
+  question T-1 --told "their words"   the leader told you to stop asking, in these words: your open questions become choices of the team. Change those that do not fit what the leader wrote
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
@@ -371,7 +371,7 @@ async function run(): Promise<unknown> {
       return push(task.target, process.cwd(), flags.branch);
     }
     case "question":
-      if (flags.told) return act("stop_asking", { id: first, told: flags.told });
+      if (flags.told) return act("stop_asking", { id: first, told: words(flags.told) });
       return act("raise", { id: first, questions: second ? [second] : flags.question, holds: flags.holds, needs: flags.needs, looked: words(flags.looked), instead: words(flags.instead) });
     case "step":
       return act("step", { id: first, title: second });

@@ -2175,21 +2175,30 @@ test("a question that the team can answer itself does not come back to the leade
 });
 
 test("when the leader says to stop asking, the coordinator takes its questions back", () => {
-  const { db, board, lead, a } = setup();
+  const { db, board, lead, a, pass } = setup();
   board.createTask(LEADER, { kind: "goal", title: "Game", body: "Like GTA.", target: "https://github.com/me/game" });
   board.createTask(lead, { summary: "s", goal: "T-1", title: "Guns", body: "x" });
   for (const what of ["Does the pistol run out of ammo?", "How many stars are there?", "May we buy these sounds?"]) board.openQuestion(lead, { id: "T-2", questions: [`You play the game for a while. ${what} | No`], needs: "money", looked: "nothing" });
   const { questions } = db.prepare("SELECT questions FROM tasks WHERE id = 1").get() as { questions: string };
   db.prepare("UPDATE tasks SET questions = ? WHERE id = 1").run(questions.replace(',"needs":"money"', "").replace(',"needs":"money"', ""));
   board.unclear(LEADER, { id: "T-1", question: "How many stars are there?" });
-  const auto = board.inbox(lead).messages.find((m) => /I do not understand/.test(m.text))!;
-  const stop = board.post(LEADER, { to: "lead", text: "Go and look at GTA and stop asking me questions" });
-  const own = board.post(lead, { to: "dev-a", text: "The leader says stop" });
-  for (const told of [auto.id, own.id]) assert.throws(() => board.stopAsking(lead, { id: "T-1", told }), /Name the message/);
-  assert.throws(() => board.stopAsking(a, { id: "T-1", told: stop.id }), /coordinator|lead/i);
-  const now = board.stopAsking(lead, { id: "T-1", told: stop.id }).questions!;
+  assert.throws(() => board.stopAsking(lead, { id: "T-1", told: "I do not understand this question" }), /did not write that/);
+  assert.throws(() => board.stopAsking(lead, { id: "T-1", told: "look at GTA" }), /did not write that/);
+  board.wroteWhileAsked("lead");
+  assert.doesNotMatch(texts(board.inbox(lead).messages).join(), /The leader wrote to/);
+  pass(1);
+  board.post(LEADER, { to: "lead", text: "Go and look at GTA, and stop asking me questions" });
+  board.wroteWhileAsked("lead");
+  board.wroteWhileAsked("lead");
+  const notes = texts(board.inbox(lead).messages).filter((m) => /The leader wrote to/.test(m));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0]!, /2 of your questions[^]*pistol[^]*stars/);
+  assert.doesNotMatch(notes[0]!, /buy these sounds/);
+  const told = "go and look at gta and stop asking";
+  assert.throws(() => board.stopAsking(a, { id: "T-1", told }), /coordinator|lead/i);
+  const now = board.stopAsking(lead, { id: "T-1", told }).questions!;
   assert.deepEqual([now.answered, now.list.map((q) => q.question), now.chosen!.length], [false, ["May we buy these sounds?"], 2], "money stays with the leader");
-  assert.throws(() => board.stopAsking(lead, { id: "T-1", told: stop.id }), /No question is open/);
+  assert.throws(() => board.stopAsking(lead, { id: "T-1", told }), /No question is open/);
 });
 
 test("before the plan, an answer that says the question is unclear keeps the others", () => {

@@ -160,6 +160,7 @@ const DISMISSED = "You decide";
 const whole = (q: Question) => `${q.scene ? `${q.scene} ` : ""}${q.question}`;
 const asChosen = (q: Question) => q.answer === DISMISSED || q.answer.toLowerCase() === q.choice.toLowerCase();
 const inWords = (q: Question) => `- ${whole(q)} ${q.answer === DISMISSED ? `You decide. So it is: ${q.choice}` : q.answer}`;
+const plainWords = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 /** So many questions of a goal may wait for the leader at once, while the work goes on. */
 const OPEN = 3;
 /** Once the work goes on, the leader is asked for nothing else. Everything else the team chooses, as the brief suggests. */
@@ -2564,19 +2565,39 @@ export class Board {
       return this.answerSome(actor, goal.id, questionsOf(goal)!, list.map((q) => ({ ...q, answer: DISMISSED })));
     });
   }
-  /** The leader told the coordinator to stop asking, so it clears its own questions and names that message. What only the leader can give stays open. */
+  /** What the leader wrote to a member in its own words, in its chat or over the board, newest first. */
+  private leaderSaid(name: string): { words: string; at: number }[] {
+    return [
+      ...this.all<{ words: string; at: number }>("SELECT text words, at FROM output WHERE seat = ? AND kind = 'you' ORDER BY id DESC LIMIT 50", name),
+      ...this.all<{ words: string; at: number }>("SELECT m.text words, m.created_at at FROM messages m JOIN inbox i ON i.message_id = m.id WHERE i.recipient = ? AND m.sender = 'leader' ORDER BY m.id DESC LIMIT 50", name)
+        .filter(({ words }) => !/^(?:My answers about|I do not understand) /.test(words)),
+    ].sort((a, b) => b.at - a.at);
+  }
+  /** The leader wrote to a coordinator that still has questions open. The words may answer them, and only the coordinator can tell. */
+  wroteWhileAsked(name: string): void {
+    if (this.seat(name).role !== "coordinator" || !this.leaderSaid(name).length) return;
+    const { at } = this.leaderSaid(name)[0]!;
+    for (const goal of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' AND questions IS NOT NULL")) {
+      const open = this.stillOpen(goal.id).filter((q) => !q.needs && !q.question.startsWith("May I"));
+      // Only what was written after the questions can be about them.
+      const asked = this.get<{ at: number | null }>("SELECT max(at) at FROM events WHERE kind = 'goal.raised' AND json_extract(detail, '$.id') = ?", taskRef(goal.id))?.at ?? 0;
+      if (!open.length || at <= asked || this.get("SELECT 1 FROM messages WHERE sender = 'board' AND place = ? AND created_at >= ? AND text LIKE 'The leader wrote to %'", `task:${goal.id}`, at)) continue;
+      this.change(() => this.tell(BOARD, goal.id, `The leader wrote to ${name}, and ${open.length} of your questions about ${taskRef(goal.id)} are still open:\n${open.map((q) => `- ${q.question} You chose: ${q.choice}`).join("\n")}\n\nDo the words of the leader answer them, or tell you to choose yourself? Then take them back, with those words: question ${taskRef(goal.id)} --told "what the leader wrote". Have changed what was chosen differently. If the words are about something else, do nothing.`, [name]));
+    }
+  }
+  /** The leader told the coordinator to stop asking, so it clears its own questions and quotes their words. What only the leader can give stays open. */
   stopAsking(actor: Actor, input: { id?: unknown; told?: unknown }) {
     return this.change(() => {
       const goal = this.task(ref(input.id, "T"));
       this.mustLeadTask(actor, goal);
-      const said = this.get<MessageRow>("SELECT * FROM messages WHERE id = ?", ref(input.told, "M"));
-      if (said?.sender !== LEADER.name || /^(?:My answers about|I do not understand) /.test(said.text) || !this.get("SELECT 1 FROM inbox WHERE message_id = ? AND recipient = ?", said.id, actor.name)) throw new BoardError("Name the message in which the leader told you to stop asking: --told M-12.");
+      const told = text(input.told, "told", 500);
+      if (told.length < 8 || !this.leaderSaid(actor.name).some(({ words }) => plainWords(words).includes(plainWords(told)))) throw new BoardError(`The leader did not write that to you. Name their own words, as they wrote them: --told "go and look at it yourself".`);
       const asked = questionsOf(goal);
       const gone = this.stillOpen(goal.id).filter((q) => !q.needs && !q.question.startsWith("May I"));
       if (!asked || !gone.length) throw new BoardError("No question is open that the team could answer itself.");
       const left = asked.list.filter((q) => !gone.includes(q) && !gone.some((g) => g.question === q.question));
       this.set(goal.id, goal.status, { questions: JSON.stringify({ ...asked, answered: !left.length, meanwhile: left.length > 0, list: left, chosen: [...(asked.chosen ?? []), ...gone.map(({ unclear: _, holds: __, ...q }) => q)] } satisfies Questions) });
-      this.log(actor.name, "goal.chose", { id: taskRef(goal.id), note: `${gone.length} questions, after M-${said.id}` });
+      this.log(actor.name, "goal.chose", { id: taskRef(goal.id), note: `${gone.length} questions, because the leader wrote: ${told}` });
       return this.showTask(goal.id);
     });
   }
@@ -2650,6 +2671,7 @@ export class Board {
   }
   /** Questions from before they had to say where they come up go back to whoever asked. */
   clearUpQuestions(): void {
+    for (const s of this.seats()) this.wroteWhileAsked(s.name);
     const here = new Set(this.seats().map((s) => s.name));
     for (const goal of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' AND questions IS NOT NULL")) {
       const vague = this.stillOpen(goal.id).filter((q) => !q.scene && !q.unclear && q.by && here.has(q.by) && !q.question.startsWith("May I"));
