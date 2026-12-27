@@ -28,8 +28,8 @@ const HELP = `Agents:
   tick S-4 [--undo]         tick a step off, or open it again
   submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" --decided "What they see there. What did you choose yourself? | your choice"... [--branch NAME --commit ID]
                             push the branch first; --no-code if there is none. --decided: what the leader would notice and nobody asked for, or: nothing
-  question T-3 "You shoot for a while with the gun. Does it run out of ammo? | No" [--holds T-9]
-                            the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. From the coordinator it is a question to the leader. --holds: a task that cannot start before the answer. --instead "old question": say it in other words
+  question T-3 "You shoot for a while with the gun. Does it run out of ammo? | Yes, after 12 shots"
+                            the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. Nobody is asked. Only the coordinator asks the leader, and only for what nobody else can give: --needs account|key|money|permission --looked "what the brief and the answers say about it", with --holds T-9 for a task that cannot start before. --instead "old question": say it in other words
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
@@ -109,6 +109,7 @@ const options = {
   odd: { type: "string" },
   decided: { type: "string", multiple: true },
   holds: { type: "string", multiple: true },
+  needs: { type: "string" },
   instead: { type: "string" },
   short: { type: "string" },
   none: { type: "string" },
@@ -368,7 +369,7 @@ async function run(): Promise<unknown> {
       return push(task.target, process.cwd(), flags.branch);
     }
     case "question":
-      return act("raise", { id: first, questions: second ? [second] : flags.question, holds: flags.holds, instead: words(flags.instead) });
+      return act("raise", { id: first, questions: second ? [second] : flags.question, holds: flags.holds, needs: flags.needs, looked: words(flags.looked), instead: words(flags.instead) });
     case "step":
       return act("step", { id: first, title: second });
     case "need":

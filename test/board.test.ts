@@ -2065,7 +2065,7 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   assert.deepEqual(board.showTask(1).questions!.chosen!.map((q) => [q.by, q.at, q.choice]), [["dev-a", "T-2", "No, it shoots without end"]]);
   assert.equal(board.showTask(1).questions!.answered, true);
   assert.doesNotMatch(texts(board.inbox(LEADER).messages).join("\n"), /shoots without end/);
-  assert.throws(() => board.openQuestion(pr, { id: "T-2", questions: ["You play the game for a while. Can you collect ammo? | No"], holds: ["T-3"] }), /Only the coordinator/);
+  assert.throws(() => board.openQuestion(pr, { id: "T-2", questions: ["You play the game for a while. Can you collect ammo? | No"], needs: "permission" }), /Only the coordinator/);
   board.openQuestion(pr, { id: "T-2", questions: ["You play the game for a while. Is the gun loud? | Quiet"] });
   told(lead);
   const other = board.overrule(LEADER, { id: "T-1", question: "Is the gun loud?", answer: "Loud" });
@@ -2073,12 +2073,18 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   assert.match(other.body, /Is the gun loud\? Loud/);
   assert.match(told(lead), /It was: Quiet \(T-2\)/);
   assert.throws(() => board.overrule(LEADER, { id: "T-1", question: "Is the gun loud?", answer: "Loud" }), /no choice/);
-  board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Do people fall when hit? | Yes"] });
-  board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Can you collect ammo? | No"], holds: ["T-3"] });
-  board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. can you collect ammo? | Yes"] });
+  // The coordinator chooses too. The leader is asked only for what nobody else can give.
+  board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Are people made of blocks? | No, they look real"] });
+  assert.deepEqual([board.showTask(1).questions!.answered, board.showTask(1).questions!.chosen!.at(-1)!.by], [true, "lead"]);
+  assert.throws(() => board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Is it dark? | No"], holds: ["T-3"] }), /No task waits for a choice/);
+  assert.throws(() => board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Is it dark? | No"], needs: "opinion" }), /one of: account, key, money, permission/);
+  assert.throws(() => board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Is it dark? | No"], needs: "money" }), /First read T-1 again/);
+  board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Do people fall when hit? | Yes"], needs: "permission", looked: "nothing" });
+  board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Can you collect ammo? | No"], holds: ["T-3"], needs: "permission", looked: "nothing" });
+  board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. can you collect ammo? | Yes"], needs: "permission", looked: "nothing" });
   assert.deepEqual(board.showTask(1).questions!.list.map((q) => [q.by, q.at]), [["lead", "T-2"], ["lead", "T-2"]], "the same one is asked once");
   assert.match(texts(board.inbox(LEADER).messages).join("\n"), /I chose: Yes/);
-  assert.throws(() => board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Sound? | Loud"], holds: ["T-2"] }), /still has to start/);
+  assert.throws(() => board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Sound? | Loud"], holds: ["T-2"], needs: "permission", looked: "nothing" }), /still has to start/);
   // The gun gets merged, and only what needs the answer waits.
   board.update(pr, { id: "T-2", action: "pr", link, note: "shot it" });
   board.update(pr, { id: "T-2", action: "done", note: "ok" });
@@ -2096,7 +2102,7 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   board.askForWork();
   board.askForWork();
   assert.equal(texts(board.inbox(LEADER).messages).filter((t) => /Only your answers are missing/.test(t)).length, 1);
-  assert.throws(() => board.openQuestion(lead, { id: "T-1", questions: ["One", "Two", "Three"].map((n) => `You play the game for a while. Is there a level ${n}? | Yes`) }), /more than 3 are too many/);
+  assert.throws(() => board.openQuestion(lead, { id: "T-1", questions: ["One", "Two", "Three"].map((n) => `You play the game for a while. Is there a level ${n}? | Yes`), needs: "money", looked: "nothing" }), /more than 3 are too many/);
   board.dismissAll(LEADER, { id: "T-1" });
   assert.match(told(lead), /what was chosen, so go on/);
   assert.equal(hand().status, "submitted");
@@ -2107,7 +2113,7 @@ test("a question that the leader does not understand goes back, and only the lea
   const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
   board.createTask(LEADER, { kind: "goal", title: "Game", body: "Add guns.", target: "https://github.com/me/game" });
   board.createTask(lead, { summary: "s", goal: "T-1", title: "Camera", body: "x" });
-  const ask = (actor: Actor, line?: string, instead?: string) => board.openQuestion(actor, { id: "T-2", questions: line ? [line] : undefined, instead });
+  const ask = (actor: Actor, line?: string, instead?: string) => board.openQuestion(actor, { id: "T-2", questions: line ? [line] : undefined, instead, needs: "permission", looked: "nothing" });
   const list = () => board.showTask(1).questions!.list;
   assert.throws(() => ask(lead, "Camera pull: near or far? | Near"), /not a question/);
   assert.throws(() => ask(lead, "Fog density as near or thick? | Near"), /not a question/);
@@ -2147,6 +2153,24 @@ test("a question that the leader does not understand goes back, and only the lea
   assert.equal(told(lead).match(/The board sends back this question:\n- Is it dark\?/g)?.length, 1);
   assert.equal(list()[0]!.unclear, true);
   assert.equal(board.answer(LEADER, { id: "T-1", questions: ["Is it dark?"], answers: ["At night"] }).questions!.answered, true, "the leader need not wait for other words");
+});
+
+test("a question that the team can answer itself does not come back to the leader in other words", () => {
+  const { db, board, lead } = setup();
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "A realistic game.", target: "https://github.com/me/game" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Intro", body: "x" });
+  for (const what of ["Are the people made of blocks?", "Do the cars make a loud noise?"]) board.openQuestion(lead, { id: "T-2", questions: [`You start a new game and watch. ${what} | No`], needs: "permission", looked: "nothing" });
+  // As they were before the board asked what they need.
+  const { questions } = db.prepare("SELECT questions FROM tasks WHERE id = 1").get() as { questions: string };
+  db.prepare("UPDATE tasks SET questions = ? WHERE id = 1").run(questions.replaceAll(',"needs":"permission"', ""));
+  const again = (old: string) => {
+    board.unclear(LEADER, { id: "T-1", question: old });
+    return board.openQuestion(lead, { id: "T-1", questions: ["You start a new game and watch. Do the " + (old.includes("loud") ? "cars roar" : "people look real") + "? | Yes"], instead: old }).questions!;
+  };
+  const one = again("Are the people made of blocks?");
+  assert.deepEqual([one.answered, one.list.map((q) => q.question), one.chosen!.map((q) => q.question)], [false, ["Do the cars make a loud noise?"], ["Do the people look real?"]]);
+  const two = again("Do the cars make a loud noise?");
+  assert.deepEqual([two.answered, two.list.length, two.chosen!.length], [true, 0, 2]);
 });
 
 test("before the plan, an answer that says the question is unclear keeps the others", () => {
@@ -2197,7 +2221,7 @@ test("the many ways to say that a question is not clear are no answers", () => {
   board.createTask(lead, { summary: "s", goal: "T-1", title: "Camera", body: "x" });
   const said = (answer: string, n: number) => {
     const question = `Is level ${n} dark?`;
-    board.openQuestion(lead, { id: "T-1", questions: [`You play the game for a while. ${question} | No`] });
+    board.openQuestion(lead, { id: "T-1", questions: [`You play the game for a while. ${question} | No`], needs: "permission", looked: "nothing" });
     board.answer(LEADER, { id: "T-1", questions: [question], answers: [answer] });
     const open = board.showTask(1).questions!.list.some((q) => q.question === question && q.unclear);
     if (open) board.dismissAll(LEADER, { id: "T-1" });
