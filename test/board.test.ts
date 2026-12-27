@@ -1774,6 +1774,54 @@ test("who made it opens the pull request, a reviewer approves it, and who made i
   assert.match(board.idle("rev")!.why, /T-4 is approved, and it still has to merge it/);
 });
 
+test("when the work of a goal moves to another branch, everybody who is at it hears it", () => {
+  const { board, lead, a, b } = setup();
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", target: "https://github.com/me/games#game" });
+  board.createTask(lead, { goal: "T-1", title: "Track", summary: "s", body: "x" });
+  board.update(a, { id: "T-2", action: "claim" });
+  for (const one of [lead, a, b]) told(one);
+  board.editTask(LEADER, { id: "T-1", title: "Racing game" });
+  assert.doesNotMatch(told(a), /now goes into/);
+  board.editTask(LEADER, { id: "T-1", target: "https://github.com/me/games" });
+  assert.match(told(a), /now goes into https:\/\/github\.com\/me\/games, its main branch[^]*git merge origin\/main/);
+  assert.match(told(lead), /correct the plan/);
+  assert.equal(told(b), "", "who does not work on it is left alone");
+});
+
+test("tasks that need each other share a branch, and the board has it brought into the main branch", () => {
+  const { board, enter, lead, a, b } = setup();
+  const rev = enter("rev", "reviewer");
+  board.createTask(LEADER, { kind: "goal", title: "Real Car", body: "x", target: "https://github.com/me/games" });
+  const make = (title: string, more = {}) => board.createTask(lead, { goal: "T-1", title, summary: "s", body: "x", ...more }).id;
+  assert.throws(() => board.createTask(lead, { title: "Alone", summary: "s", body: "x", shared: "x" }), /tasks of a goal/);
+  make("Police", { shared: "Police and weapons" });
+  make("Weapons");
+  board.editTask(lead, { id: "T-3", shared: "police and weapons" });
+  const shared = "T-1-real-car/police-and-weapons";
+  assert.deepEqual([2, 3].map((n) => board.showTask(n).target!.branch), [shared, shared]);
+  const finish = (who: Actor, id: string, branch: string) => {
+    board.update(who, { id, action: "claim" });
+    board.save(who, { id, done: "x", next: "y" });
+    board.update(who, { id, action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true, branch });
+    board.update(rev, { id, action: "approve", note: "Tried it.", compared: "Everything that was asked is there, and works together." });
+    board.update(who, { id, action: "done", link: "https://github.com/me/games/pull/1" });
+  };
+  finish(a, "T-2", "p");
+  board.bringShared();
+  assert.equal(board.tasks().length, 2, "the other part is not ready");
+  finish(b, "T-3", "w");
+  board.bringShared();
+  board.bringShared();
+  const join = board.tasks().filter((t) => /^Bring police and weapons/.test(t.title));
+  assert.equal(join.length, 1);
+  assert.deepEqual([join[0]!.work_branch, join[0]!.target!.branch, join[0]!.assignee], [shared, null, "dev-b"]);
+  finish(b, "T-4", shared);
+  board.bringShared();
+  assert.equal(board.tasks().length, 1, "it is in the main branch now");
+  assert.equal(board.editTask(lead, { id: make("Later", { shared: "x" }), shared: "none" }).target!.branch, null);
+});
+
 test("the leader searches everything, or one conversation", () => {
   const { board, lead, a } = setup();
   board.createTask(lead, { title: "Windmill hole", summary: "The sails turn.", body: "x" });

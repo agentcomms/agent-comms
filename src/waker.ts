@@ -100,6 +100,7 @@ export async function wakeRound(board: Board, runner: Runner, options: WakerOpti
     return;
   }
   board.raiseQuietTasks();
+  board.bringShared();
   board.offerTasks();
   board.remindChecks();
   board.shareReviews();

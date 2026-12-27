@@ -127,6 +127,14 @@ export async function startOf(folder: string): Promise<string | null> {
   return /^-(\w+)$/m.exec(await git("-C", folder, "rev-list", "--boundary", "HEAD", "--not", "--remotes"))?.[1] ?? null;
 }
 
+/** Makes the branch that several tasks share, from the main branch, when it is not there yet. */
+async function readyBranch(target: Code): Promise<void> {
+  const name = onGitHub(target.repo);
+  if (!name || !target.branch || await git("ls-remote", "--", target.repo, `refs/heads/${target.branch}`)) return;
+  const start = (await git("ls-remote", "--", target.repo, "HEAD")).split(/\s/)[0]!;
+  // Another member may make it at the same moment.
+  await gh("api", `repos/${name}/git/refs`, "-f", `ref=refs/heads/${target.branch}`, "-f", `sha=${start}`).catch(() => {});
+}
 /** Texts on GitHub stand on their own, so they do not name the tasks of the board. */
 const forGitHub = (words: string) => words.replace(/\s*\(?\b[TMS]-\d+\b\)?/g, "").trim();
 /** The open pull request of a branch, made when there is none. Null when the repository is not on GitHub or belongs to somebody else's project. */
@@ -135,6 +143,7 @@ export async function openPull(target: Code, branch: string, title: string, body
   if (!name || target.upstream) return null;
   const open = await gh("pr", "list", "-R", name, "--head", branch, "--state", "open", "--json", "url", "-q", ".[0].url");
   if (open) return open;
+  await readyBranch(target);
   const said = await gh("pr", "create", "-R", name, "--head", branch, "--base", target.branch ?? await gh("api", `repos/${name}`, "-q", ".default_branch"), "--title", forGitHub(title) || branch, "--body", forGitHub(body) || "-");
   return said.match(/https:\/\/\S+\/pull\/\d+/)?.[0] ?? null;
 }
@@ -182,6 +191,7 @@ export async function push(target: Code, folder: string, wanted?: string) {
  * repository of the project, and a second agent that shares the home folder, get a folder beside it: two agents in one clone would overwrite each other.
  */
 export async function clone(target: Code, seat: string, home = homedir(), project: string | null = null) {
+  await readyBranch(target);
   const note = await freshFork(target);
   const light = await huge(target.repo);
   const name = target.repo.replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).at(-1)!;

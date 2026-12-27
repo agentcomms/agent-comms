@@ -65,8 +65,9 @@ Coordinator:
        [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
        [--repo LINK]       its repository, if not that of the goal or project
+       [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
-  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals
@@ -136,6 +137,7 @@ const options = {
   project: { type: "string" },
   about: { type: "string" },
   repo: { type: "string" },
+  shared: { type: "string" },
   upstream: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
@@ -349,7 +351,7 @@ async function run(): Promise<unknown> {
         summary: words(flags.summary),
         body: words(flags.body),
         goal: flags.goal, project: flags.project,
-        target: flags.repo,
+        target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
         checks: words(flags.check),
         steps: flags.step,
@@ -368,7 +370,7 @@ async function run(): Promise<unknown> {
         body: words(flags.body),
         checks: words(flags.check),
         goal: flags.goal, project: flags.project,
-        target: flags.repo,
+        target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
         paths: flags.path,
         depends_on: flags.after,
@@ -381,7 +383,7 @@ async function run(): Promise<unknown> {
       const into = target.upstream ?? target;
       const next = target.upstream
         ? "This is a fork. Start your branches from the upstream remote, so they hold its latest work, and push them to origin."
-        : `Make your branch from the newest main branch: git switch -c ${result.task.work_branch}`;
+        : `Make your branch from the newest ${into.branch ? `${into.branch}, which other tasks share` : "main branch"}: git switch -c ${result.task.work_branch} origin/${into.branch ?? "HEAD"}. If it is there already: git switch ${result.task.work_branch}`;
       return { ...place, next, pull_requests_go_into: `${into.repo}, ${into.branch ?? "the default branch"}`, notice };
     }
     case "push": {

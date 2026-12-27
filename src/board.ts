@@ -2200,11 +2200,53 @@ export class Board {
   /** Every goal has its own folder of branches, such as T-67-real-car/T-121-car-models. */
   private workBranch(task: TaskRow): string | null {
     if (task.kind !== "task") return null;
-    const slug = (words: string) => words.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean).reduce((all, word) => (`${all}-${word}`.length > 40 ? all : `${all}-${word}`), "");
     const goal = task.goal_id ? this.task(task.goal_id) : null;
     // The folder says already which goal it is.
     const title = goal && task.title.toLowerCase().startsWith(goal.title.toLowerCase()) ? task.title.slice(goal.title.length) : task.title;
-    return `${goal ? `${taskRef(goal.id)}${slug(goal.title)}/` : ""}${taskRef(task.id)}${slug(title)}`;
+    return `${goal ? this.branchFolder(goal) : ""}${taskRef(task.id)}${this.slug(title)}`;
+  }
+  private branchFolder(goal: TaskRow): string {
+    return `${taskRef(goal.id)}${this.slug(goal.title)}/`;
+  }
+  /** Tasks that need the code of each other share a branch. Theirs goes there first, and all of it into the main branch when the last one is ready. */
+  private sharedBranch(goalId: number | null, target: unknown, name: unknown): Record<string, string | null> {
+    if (!goalId) throw new BoardError("Only tasks of a goal share a branch: --goal T-1.");
+    if (target !== undefined) throw new BoardError("Give --repo or --shared, not both.");
+    const goal = this.task(goalId);
+    const words = this.slug(text(name, "shared", 60)).slice(1);
+    if (["none", "nothing", "no"].includes(words)) return { target_repo: null, target_branch: null };
+    const code = this.target(goal);
+    if (!code || code.upstream || !words) throw new BoardError("Name the shared branch in a few words, such as --shared \"police and weapons\". The goal needs a repository of your own.");
+    return { target_repo: code.repo, target_branch: branchName(`${this.branchFolder(goal)}${words}`) };
+  }
+  /** When the last task of a shared branch is merged into it, somebody brings all of it into the main branch. Otherwise it would stay there unseen. */
+  bringShared(): void {
+    const shared = this.all<{ goal: number; branch: string; last: number; open: number }>(
+      `SELECT goal_id goal, target_branch branch, max(CASE WHEN status = 'done' THEN id END) last, sum(status NOT IN ('done', 'cancelled')) open FROM tasks
+       WHERE kind = 'task' AND goal_id IS NOT NULL AND target_branch IS NOT NULL GROUP BY goal_id, target_repo, target_branch`);
+    for (const { goal: goalId, branch, last, open } of shared) {
+      const goal = this.task(goalId);
+      if (open || !last || goal.status !== "open" || !branch.startsWith(this.branchFolder(goal))) continue;
+      if (this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND branch = ? AND id > ?", goalId, branch, last)) continue;
+      const boss = this.leadersOf(this.task(last))[0] ?? this.top()[0];
+      if (!boss) continue;
+      const parts = this.all<TaskRow>("SELECT * FROM tasks WHERE goal_id = ? AND target_branch = ? AND status = 'done' ORDER BY id", goalId, branch);
+      const main = this.target(goal)?.branch ?? "main";
+      const { id } = this.createTask({ name: boss, role: "coordinator" }, {
+        goal: taskRef(goalId), anyway: true, allow_overlap: true, title: `Bring ${branch.split("/").at(-1)!.replaceAll("-", " ")} into the main branch`,
+        summary: "The parts are ready together, so everybody gets them.",
+        body: `${parts.map((t) => `${taskRef(t.id)} ${t.title}`).join("\n")}\n\nThese are all merged into the branch ${branch}. In your clone: git fetch origin && git switch ${branch} && git pull && git merge origin/${main}. Use the parts together, repair what does not fit, push and hand in. Do not make another branch.`,
+      });
+      const task = this.task(Number(id.slice(2)));
+      const maker = this.task(last).owner;
+      this.change(() => {
+        this.set(task.id, "open", { branch });
+        if (maker && this.seats().some((x) => x.name === maker && x.role === "dev" && x.duty === "on")) this.giveTo({ name: boss, role: "coordinator" }, task.id, maker);
+      });
+    }
+  }
+  private slug(words: string): string {
+    return words.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean).reduce((all, word) => (`${all}-${word}`.length > 40 ? all : `${all}-${word}`), "");
   }
   /** Whether merging this puts it online, and the leader has not said yes. Reviewing and publishing are two things. */
   private held(task: TaskRow): boolean {
@@ -2415,7 +2457,7 @@ export class Board {
     actor: Actor,
     input: {
       kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
-      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown; scale?: unknown; /** Whether the coordinator asks the leader before it plans a goal. */ ask?: unknown;
+      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown; scale?: unknown; /** A branch that several tasks of the goal share before their work goes into the main branch. */ shared?: unknown; /** Whether the coordinator asks the leader before it plans a goal. */ ask?: unknown;
     },
   ) {
     this.lead(actor);
@@ -2451,6 +2493,7 @@ export class Board {
         about,
       )!;
       this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream"), scale: kind === "goal" ? scale(input.scale) : "", questions: kind === "goal" && input.ask === true ? JSON.stringify({ rounds: 0, answered: false, list: [] } satisfies Questions) : "" });
+      if (input.shared !== undefined) this.set(id, "open", this.sharedBranch(goalId, input.target, input.shared));
       this.log(actor.name, "task.created", { id: taskRef(id) });
       if (kind === "task") for (const step of this.lines(input.steps, "steps")) this.addStepTo(actor, id, step);
       for (const path of list(input.attach, "attach")) this.attachTo(id, path);
@@ -2812,10 +2855,19 @@ export class Board {
     return this.stillOpen(id).length > 0 && this.planned(id) && !this.get("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", id);
   }
 
+  /** The work of a goal goes somewhere else from now on, so everybody who is at it hears that, and what to do with what they have. */
+  private tellMoved(id: number): void {
+    const code = this.target(this.task(id));
+    if (!code) return;
+    const going = this.all<TaskRow>("SELECT * FROM tasks WHERE goal_id = ? AND status IN ('claimed', 'blocked', 'submitted', 'approved')", id);
+    const to = [...new Set([...this.top(), ...going.flatMap((t) => [t.owner, t.status === "claimed" ? null : t.reviewer])])].filter((name): name is string => !!name && this.seats().some((s) => s.name === name));
+    const main = code.branch ?? "main";
+    this.tell(BOARD, id, `The work of ${taskRef(id)} now goes into ${code.repo}, ${code.branch ? `branch ${code.branch}` : "its main branch"}. That holds for every task of it, also those in work and handed in.\n\nWho has a branch: git fetch origin && git merge origin/${main}, before you go on. Files can have another place there, such as a folder for each project: its README says so. Put new files there too, look that yours came along, test it, and push. Coordinator: correct the plan and the paths in the tasks.`, to);
+  }
   /** Changes what a task says. Moving it on is `update`. */
   editTask(
     actor: Actor,
-    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown; scale?: unknown },
+    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown; scale?: unknown; shared?: unknown },
   ) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -2834,6 +2886,7 @@ export class Board {
       if (input.scale !== undefined && task.kind === "goal") next.scale = scale(input.scale);
       if (task.kind === "task") {
         if (input.goal !== undefined) next.goal_id = this.goalFor(input.goal);
+        if (input.shared !== undefined) Object.assign(next, this.sharedBranch(next.goal_id === undefined ? task.goal_id : Number(next.goal_id), input.target, input.shared));
         if (input.paths !== undefined) {
           next.paths = JSON.stringify(list(input.paths, "paths"));
           const active = !["open"].includes(task.status) && !task.allow_overlap;
@@ -2855,6 +2908,7 @@ export class Board {
       this.set(id, task.status, next as Record<string, SQLInputValue>);
       this.log(actor.name, "task.edited", { id: taskRef(id), changes: changes.join("\n") });
       this.tell(actor, id, `${taskRef(id)} was changed. ${changes.join("\n")}`, [task.owner ?? task.assignee]);
+      if (task.kind === "goal" && ("target_repo" in next && next.target_repo !== task.target_repo || "target_branch" in next && next.target_branch !== task.target_branch)) this.tellMoved(id);
       return this.showTask(id);
     });
   }
