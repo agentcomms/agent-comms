@@ -2344,17 +2344,19 @@ function addMember(first = false, vm = "") {
   if (first) name.value = "coordinator";
   const boss = bossField("s-boss");
   const free = freeVms().map((vm) => vm.name);
-  const place = select("s-vm", [...free, ""], { "": "No VM yet", ...vmTitles() }, vm || free[0] || "");
+  const place = select("s-vm", [...free, ...(state.vm_helper ? ["+"] : []), ""], { "+": "A new VM", "": "No VM yet", ...vmTitles() }, vm || free[0] || (state.vm_helper ? "+" : ""));
   const [model, level] = defaultPicks({}, "s", "As its role has it");
   form(first ? "Add the coordinator" : "Add an agent", "Add", async () => {
     const { seat } = await call("seat", { name: name.value.trim(), role: first ? "coordinator" : "dev", reports_to: boss.value, choices: model ? { model: model.value, thinking: level.value } : {} });
     await openPlace(directPlace(seat))();
-    if (place.value) await call("seat_vm", { seat, vm: place.value });
+    // Making it takes minutes. The page of the agent shows how far it is, and why it failed.
+    if (place.value === "+") call("vm", { action: "add", name: "", seat }).catch((error) => say(error.message)).finally(update);
+    else if (place.value) await call("seat_vm", { seat, vm: place.value });
   },
     el("p", { className: "muted", textContent: first ? "It takes on the other agents and gives them their roles." : "It starts as a developer. The coordinator changes its role as the work needs. You can too, on its page." }),
     label("Name", name), label("Reports to", boss),
     model ? el("div", { className: "keys" }, label("Model", model), label("Effort", level)) : null,
-    label("Runs in", place, free.length ? "It starts there by itself." : "No VM is free. You can make one next."));
+    label("Runs in", place, "It starts there by itself. A new VM takes some minutes."));
 }
 function newRole(from = state.roles[0].id) {
   const name = el("input", { required: true, maxLength: 40, placeholder: "Team coord" });
