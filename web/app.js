@@ -1218,8 +1218,9 @@ async function loadLog() {
   const { id } = openTask;
   const place = `task:${id.slice(2)}`;
   const newest = (list) => [...list].sort((a, b) => new Date(b.at) - new Date(a.at));
-  const [log, comments, mentions] = await Promise.all([call("task_log", { id }), call("history", { place }), call("task_mentions", { id })]);
+  const [log, comments, mentions, whole] = await Promise.all([call("task_log", { id }), call("history", { place }), call("task_mentions", { id }), state.tasks.some((t) => t.id === id && t.light) ? call("read", { id }) : null]);
   if (openTask?.id !== id) return;
+  if (whole) Object.assign(state.tasks.find((t) => t.id === id), whole.task, { light: false });
   // That it was made stands in its history.
   Object.assign(openTask, { log, comments: newest(comments.filter((m) => !/^New (task|goal) T-\d+: /.test(m.text))), mentions: newest(mentions) });
   if (document.visibilityState === "visible" && unreadIn(place)) {
@@ -1698,26 +1699,11 @@ function addExisting(movers, vm) {
 const unanswered = (goal) => (goal.questions && !goal.questions.answered ? goal.questions.list.filter((q) => !q.answer) : []);
 /** Those that wait for the leader, and not for other words. */
 const waiting = (goal) => unanswered(goal).filter((q) => !q.unclear);
-/** A light on the edge of a box. Several strokes on top of each other, each shorter than the one before, give it soft ends. */
-function light(className) {
-  const make = (tag, props) => {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [key, value] of Object.entries(props)) node.setAttribute(key, value);
-    return node;
-  };
-  const svg = make("svg", { class: `light ${className}`, "aria-hidden": "true" });
-  for (let long = 40; long > 0; long -= 2) {
-    const stroke = make("rect", { pathLength: 100, "stroke-dasharray": `${long} ${100 - long}` });
-    stroke.style.setProperty("--middle", `${long / 2}px`);
-    svg.append(stroke);
-  }
-  return svg;
-}
 /** In a chat: that there are questions, and the way to them. */
 function questionsHint(goal) {
   // The same number as in the goal. When all were sent back, there is no hurry.
   const count = waiting(goal).length && unanswered(goal).length;
-  return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, light("glow"), light("edge"), el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
+  return count ? el("button", { className: "to-questions", onclick: () => showTask(goal.id) }, el("span", { className: "grow", textContent: `${count === 1 ? "There is an open question" : `There are ${count} open questions`} for you about ${goal.title}.` }), el("strong", { textContent: "Answer" })) : null;
 }
 /** The questions of the team about a goal, with a field for each. */
 function questionsPart(goal) {
