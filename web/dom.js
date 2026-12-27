@@ -257,6 +257,17 @@ function choosing(root) {
   }, 150);
   return true;
 }
+/** The open step that somebody reads in a chat, and how high it stands on the screen. */
+function readsIn(root) {
+  const chat = root.querySelector(".messages");
+  if (!chat) return null;
+  const { top, bottom } = chat.getBoundingClientRect();
+  for (const step of chat.querySelectorAll("details.step[open][id]")) {
+    const at = step.getBoundingClientRect();
+    if (at.height && at.bottom > top && at.top < bottom) return { id: step.id, top: at.top };
+  }
+  return null;
+}
 export function redraw(root, subject, build) {
   const same = root.dataset.subject === subject;
   if (same && choosing(root)) return;
@@ -270,6 +281,7 @@ export function redraw(root, subject, build) {
   const active = root.contains(document.activeElement) ? document.activeElement : null;
   const cursor = active && [active.selectionStart, active.selectionEnd];
   const scrolls = new Map(scrollers(root).map((s) => [s.dataset.scroll, lastSpot(s)]));
+  const reads = same ? readsIn(root) : null;
   const drawn = build().flat().filter(present).map((node) => (typeof node === "object" ? node : document.createTextNode(node)));
   noteLooks(drawn);
   const editors = new Set(root.querySelectorAll(".md"));
@@ -291,7 +303,12 @@ export function redraw(root, subject, build) {
   for (const s of scrollers(root)) {
     const was = scrolls.get(s.dataset.scroll);
     const follow = s.matches(".messages, .follow") && (!same || !was || was.end);
-    if (follow) s.scrollTop = s.scrollHeight;
+    const step = reads && s.matches(".messages") ? $(reads.id) : null;
+    // What is read stays where it is, also when more comes above or below it.
+    if (step && s.contains(step) && step.getClientRects().length) {
+      s.scrollTop = was?.top ?? s.scrollTop;
+      s.scrollTop += step.getBoundingClientRect().top - reads.top;
+    } else if (follow) s.scrollTop = s.scrollHeight;
     else if (was && (same || s.classList.contains("list"))) Object.assign(s, { scrollTop: was.top, scrollLeft: was.left });
     if (s.clientHeight) { spots.set(s, spotOf(s)); if (!("shown" in s.dataset)) s.dataset.shown = ""; }
     else if (same && was) spots.set(s, was);
