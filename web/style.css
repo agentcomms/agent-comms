@@ -180,7 +180,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 button.to-questions {
   position: relative; flex: none; display: flex; align-items: center; gap: 12px; margin: 14px 16px; padding: 11px 14px; border: 0; border-radius: 8px; text-align: left; white-space: normal;
   background: color-mix(in srgb, var(--accent) var(--warm), var(--raised));
-  animation: warm 3s ease-in-out infinite alternate;
+  animation: warm 5s ease-in-out infinite alternate;
 }
 button.to-questions + .to-questions { margin-top: 0; }
 .to-questions strong { color: var(--accent); }
@@ -191,13 +191,13 @@ button.to-questions + .to-questions { margin-top: 0; }
 .to-questions .glow { inset: -3px; z-index: -1; filter: blur(6px); }
 .to-questions .glow .edge { padding: 6px; border-radius: 11px; background: none; }
 .to-questions .edge::before {
-  content: ""; position: absolute; width: 220px; height: 220px; background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 55%, #fff) 10%, var(--accent) 45%, transparent);
-  offset-path: border-box; offset-rotate: 0deg; animation: around 9s linear infinite;
+  content: ""; position: absolute; width: 800px; height: 800px; background: radial-gradient(closest-side, var(--accent), color-mix(in srgb, var(--accent) 60%, transparent) 40%, transparent);
+  offset-path: border-box; offset-rotate: 0deg; animation: around 30s linear infinite;
 }
 .main-part:has(> .to-questions) { position: relative; z-index: 0; }
 @keyframes around { to { offset-distance: 100%; } }
-@keyframes warm { to { --warm: 20%; } }
-@media (prefers-reduced-motion: reduce) { .to-questions .edge::before { animation-duration: 14s; } }
+@keyframes warm { to { --warm: 14%; } }
+@media (prefers-reduced-motion: reduce) { .to-questions .edge::before { animation-duration: 45s; } }
 .task-body > .questions { grid-column: 1 / -1; margin: 0; }
 #status { z-index: 9; position: fixed; bottom: 20px; left: 50%; translate: -50% 0; max-width: 90vw; padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
 #status:empty { display: none; }
