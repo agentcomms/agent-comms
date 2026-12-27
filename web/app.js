@@ -2369,6 +2369,9 @@ function agentSettings(seat) {
   const { started } = seat;
   const now = condition(seat);
   const picks = modelChoices(seat, "m-pick");
+  // A role that runs another program has no model for this one.
+  const ofRole = state.roles.find((r) => r.id === seat.role_id);
+  const roleChooses = ofRole?.program === seat.program;
   return [
     el("header", { className: "top" }, avatar(seat.name),
       el("div", { className: "grow" },
@@ -2376,16 +2379,16 @@ function agentSettings(seat) {
         el("p", { className: "muted", textContent: `${now.more ? `${now.more} ` : ""}${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : ""}` })),
       el("div", { className: "row" },
         el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
-        !seat.vm || seat.chooses || seat.access.state === "out" ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
+        !seat.vm || seat.chooses || seat.access.state === "out" ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Ends its turn now, and the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
         seat.vm && started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
         seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null)),
     el("div", { className: "body stack agent", "data-scroll": "agent" },
       needsVm(seat), vmProblem(seat), accessNotice(seat),
       el("section", { className: "sizes" }, nameForm(seat), label("Role", role, seat.role === "coordinator" ? "" : "The coordinator changes this as the work needs."), label("Reports to", boss), placeForm(seat),
         label("Program", el("span", { className: "row" }, programPick(seat, "m-pick"))),
-        label("Model", picks.length ? el("span", { className: "row" }, ...picks, Object.keys(seat.own_choices ?? {}).length
-          ? el("button", { type: "button", className: "link", textContent: `Use what role ${seat.role_name} has`, onclick: act(async () => { for (const id of Object.keys(seat.own_choices)) await call("agent_configure", { seat: seat.name, id, value: "" }); await refresh(); }) })
-          : state.roles.find((r) => r.id === seat.role_id).program === seat.program ? el("span", { className: "muted", textContent: `From role ${seat.role_name}` }) : null) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
+        label("Model", picks.length ? el("span", { className: "row" }, ...picks, !roleChooses ? null : Object.keys(seat.own_choices ?? {}).length
+          ? el("button", { type: "button", className: "link", textContent: `Same as role ${seat.role_name}`, onclick: act(async () => { for (const id of Object.keys(seat.own_choices)) await call("agent_configure", { seat: seat.name, id, value: "" }); await refresh(); }) })
+          : el("span", { className: "muted", textContent: `From role ${seat.role_name}` })) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
         keyChoice("seat", seat.name, "github"), seat.program === "vibe" ? keyChoice("seat", seat.name, "mistral") : null),
       el("section", { className: "stack" }, el("h2", { textContent: "Picture" }), pictureForm(seat.name)),
       el("section", { className: "stack" },

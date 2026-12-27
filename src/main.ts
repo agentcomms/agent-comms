@@ -90,7 +90,7 @@ const stopWaker = startWaker(board, {
   doing: (seat) => agents.of(seat).doing,
   cutOff: (seat) => agents.cutOff(seat),
   restart: (seat) => agents.restart(seat),
-  reachable: (seat) => agents.reachable(seat),
+  reachable: (seat) => agents.reachable(seat) && !agents.chooses(seat),
   // It finds none when the sleep is still short, and that is fine.
   endSleep: async (vm) => void await inVm(vmOf(vm), "pkill -x -u agent -O 60 sleep || true"),
 }, { browseMinutes, cli });

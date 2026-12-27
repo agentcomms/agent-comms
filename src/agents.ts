@@ -95,8 +95,8 @@ export class Agents {
   private readonly listeners = new Set<(seat: string) => void>();
   /** The first messages of agents that wait until their VM is up. */
   private readonly briefs = new Map<string, string>();
-  /** Agents that are signed in to a plan of the leader, and run nothing before the leader chose a model for them. */
-  private readonly choosing = new Set<string>();
+  /** Agents that are signed in to a plan of the leader, and run nothing before the leader chose a model and pressed Start. The board keeps them, also over a restart. */
+  private readonly choosing: Set<string>;
   private readonly resumed = new Map<string, number>();
   /** Tasks that a member took in the middle of a turn elsewhere. It finishes them in that conversation, which knows them. */
   private readonly stays = new Map<string, number>();
@@ -113,6 +113,7 @@ export class Agents {
     this.board = board;
     this.open = open;
     this.keys = keys;
+    this.choosing = new Set(board.awaitingStart());
     for (const [seat, said] of Object.entries(board.takeUnread<Said>())) this.queue.set(seat, said.map((one) => ({ ...one, id: ++this.count })));
   }
 
@@ -401,6 +402,9 @@ export class Agents {
   }
   private pump(seat: string, live: Live): void {
     if (live.closed || this.board.paused || this.of(seat).state !== "idle") return;
+    // Every turn begins here, so nothing gets past these two.
+    if (this.queue.get(seat)?.length && this.mustChoose(seat)) return;
+    if (this.queue.get(seat)?.[0]?.kind === "board" && this.board.seat(seat).duty === "off") return;
     if (this.queue.get(seat)?.length && this.place(seat) !== live.folder) {
       this.close(seat);
       return void this.flush(seat);
@@ -492,6 +496,7 @@ export class Agents {
   /** `go` says that the leader pressed Start with the model that it has. */
   start(seat: string, brief: string, go = false): void {
     this.drop(seat);
+    if (go) this.awaitStart(seat, false);
     if (!this.vmReady(this.board.seat(seat).vm)) {
       this.briefs.set(seat, brief);
       this.write(seat, "note", null, "It starts as soon as its VM is up.");
@@ -502,10 +507,8 @@ export class Agents {
       this.write(seat, "note", null, `It starts as soon as ${PROGRAMS[this.board.seat(seat).program]} is there and signed in.`);
       return;
     }
-    if (!go && this.undecided(seat)) {
+    if (this.mustChoose(seat)) {
       this.briefs.set(seat, brief);
-      this.choosing.add(seat);
-      this.write(seat, "note", null, "Choose its model, then press Start. It uses nothing of your plan before that.");
       // Opening the conversation runs no model, and tells which ones there are.
       this.connect(seat).catch((error: Error) => this.write(seat, "note", null, `Its models could not be read: ${error.message}`));
       return;
@@ -573,20 +576,38 @@ export class Agents {
     this.close(seat);
     this.queue.delete(seat);
     this.briefs.delete(seat);
-    this.choosing.delete(seat);
   }
-  /** Whether it runs on a plan of the leader, who has not said yet with which model. */
-  private undecided(seat: string): boolean {
-    return !!programs[this.board.seat(seat).program].signIn && !this.board.agentOf(seat).choices.model;
+  private awaitStart(seat: string, waits: boolean): void {
+    if (this.choosing.has(seat) === waits) return;
+    if (waits) this.choosing.add(seat);
+    else this.choosing.delete(seat);
+    this.board.keepAwaitingStart([...this.choosing]);
   }
-  /** The models are there, and the leader has to choose one before it starts. */
+  /** Whether it runs on a plan of the leader, who has not chosen a model and pressed Start yet. */
+  private mustChoose(seat: string): boolean {
+    if (this.chooses(seat)) return true;
+    if (!programs[this.board.seat(seat).program].signIn || this.board.agentOf(seat).choices.model) return false;
+    this.awaitStart(seat, true);
+    this.write(seat, "note", null, "Choose its model, then press Start. It uses nothing of your plan before that.");
+    return true;
+  }
+  /** The leader has to choose a model before it starts. */
   chooses(seat: string): boolean {
-    return this.choosing.has(seat);
+    return this.choosing.has(seat) && !!programs[this.board.seat(seat).program].signIn;
+  }
+  /** The leader took it off duty: its turn ends now, not when it is done. */
+  stop(seat: string): void {
+    if (this.of(seat).state === "busy") this.interrupt(seat);
+  }
+  /** It is on duty again. What the board had for it meanwhile goes to it now. */
+  goOn(seat: string): void {
+    if (this.queue.get(seat)?.length && this.reachable(seat)) void this.flush(seat);
   }
   /** Forgets the agent and what its old program offered, before it runs on another one. */
   leave(seat: string): void {
     if (["busy", "starting"].includes(this.of(seat).state)) throw new BoardError(`${seat} is working right now. Change its program when it is done.`);
     this.drop(seat);
+    this.awaitStart(seat, false);
     this.status.delete(seat);
   }
   /** Somebody signed in, so whoever waited for that goes on in the next round. */
@@ -609,6 +630,10 @@ export class Agents {
     for (const map of [this.status, this.queue, this.briefs, this.resumed, this.stays] as Map<string, unknown>[]) {
       if (map.has(seat)) map.set(to, map.get(seat));
       map.delete(seat);
+    }
+    if (this.choosing.has(seat)) {
+      this.awaitStart(to, true);
+      this.awaitStart(seat, false);
     }
     this.tell(to);
   }
