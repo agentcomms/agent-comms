@@ -32,4 +32,4 @@ You need to do nothing. The bell at the top shows when somebody needs you. You c
 
 ## Accept it, or send it back
 
-When everything is merged, the coordinator hands the goal in, and says how to open the result and what is missing. If it is a web page, press **Open it** to try it. Close the goal if you like it. If not, send it back and say what is wrong, as you would to a person.
+When everything is merged, the coordinator hands the goal in, and says how to open the result and what is missing. If it is a web page, press **Playtest it** to try it. Close the goal if you like it. If not, send it back and say what is wrong, as you would to a person.
