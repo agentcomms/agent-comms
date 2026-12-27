@@ -32,6 +32,8 @@ export type Seat = {
   reports_to: string | null;
   /** The agent program that it runs on. */
   program: ProgramId;
+  /** The kinds of work that the leader keeps it for, as a JSON list. Empty: everything. */
+  use_for: string;
   instructions: string;
   duty: "on" | "off";
   thread_id: string | null;
@@ -52,6 +54,8 @@ type ProjectRow = {
 };
 type TaskStatus = "open" | "claimed" | "blocked" | "submitted" | "approved" | "done" | "cancelled";
 type TaskRow = {
+  work: string;
+  work_why: string;
   go_live: number;
   preview: string | null;
   changes: string;
@@ -223,6 +227,9 @@ type McpRow = { id: number; name: string; run: string; install: string; rule: st
 type VmMcpRow = { server_id: number; vm: string; state: "busy" | "ready" | "failed"; note: string };
 const RESERVED = new Set(["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const REVIEWS = "reviews";
+const HARD = "hard tasks";
+const usedFor = (seat: Seat) => JSON.parse(seat.use_for) as string[];
 const taskRef = (id: number) => `T-${id}`;
 const messageRef = (id: number) => `M-${id}`;
 /** When an agent counts as hanging: checks without a sign of life, over this time, with a restart that did not help. */
@@ -408,7 +415,7 @@ export class Board {
   }
   seat(name: string): Seat {
     const seat = this.get<Seat>(
-      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.use_for, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?`,
       name,
@@ -650,6 +657,7 @@ export class Board {
       if (actor.role !== "leader") {
         this.mustDirect(actor, seat.name);
         if (input.reports_to !== undefined || role.kind === "coordinator" || seat.role === "coordinator") throw new BoardError("Only the leader decides who coordinates, and who reports to whom.");
+        if (role.kind !== seat.role && usedFor(seat).length) throw new BoardError(`The leader keeps ${seat.name} for ${usedFor(seat).join(" and ")}, so its role stays.`);
         const held = this.current(seat.name);
         if (held) throw new BoardError(`${seat.name} still works on ${taskRef(held.id)}. Give it another role when that is handed in, or reclaim the task first.`);
       }
@@ -658,12 +666,58 @@ export class Board {
       if (role.kind !== "coordinator" && this.under(seat.name).length) throw new BoardError(`${this.under(seat.name).join(", ")} still reports to ${seat.name}.`);
       const boss = input.reports_to === undefined ? seat.reports_to : this.bossFor(input.reports_to, seat.name);
       this.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ? WHERE name = ?", role.kind, role.id, boss, seat.name);
+      // The leader gives it other work than it was kept for.
+      if (role.kind !== seat.role) this.run("UPDATE seats SET use_for = '[]' WHERE name = ?", seat.name);
       if (role.id !== seat.role_id || boss !== seat.reports_to) {
         this.tellChange(actor, [...new Set([seat.name, seat.reports_to, boss])].filter((n) => n !== null));
         this.log(actor.name, "seat.placed", { seat: seat.name, role: role.name, reports_to: boss ?? "leader" });
       }
       return this.seat(seat.name);
     });
+  }
+
+  /** The leader keeps a member for certain work, such as one that runs on a plan with little room. */
+  useFor(actor: Actor, input: { seat?: unknown; use?: unknown }) {
+    this.leader(actor);
+    const seat = this.seat(String(input.seat ?? ""));
+    const use = [...new Map(list(input.use, "use").map((one) => text(one, "use", 40)).map((one) => [one.toLowerCase(), one.toLowerCase() === "hard" ? HARD : one])).values()];
+    if (seat.role === "coordinator" && use.length) throw new BoardError(`${seat.name} coordinates, so it gets no tasks.`);
+    const reviews = use.some((one) => one.toLowerCase() === REVIEWS);
+    if (reviews && use.length > 1) throw new BoardError("One that only reviews does no other work. Choose one of them.");
+    if (use.length && (seat.role === "pr") !== reviews) this.placeSeat(actor, { name: seat.name, role: this.role(reviews ? "pr" : "dev").id });
+    return this.change(() => {
+      this.run("UPDATE seats SET use_for = ? WHERE name = ?", JSON.stringify(reviews ? [REVIEWS] : use), seat.name);
+      // What it was given and did not begin goes to somebody who may do it.
+      for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND assignee = ?", seat.name)) if (this.unfit(this.seat(seat.name), task)) this.set(task.id, "open", { assignee: null });
+      this.log(actor.name, "seat.use", { seat: seat.name, use });
+      const mark = use[0] === HARD ? "hard" : `"${use[0]}"`;
+      const words = !use.length ? `${seat.name} may get any work now.` : reviews ? `${seat.name} only reviews now.`
+        : `The leader keeps ${seat.name} for ${use.join(" and ")}. It gets only tasks with that mark, and they wait for it. Look through the open tasks and mark those that need it, and only those: edit T-3 --for ${mark} --why "why, in one line". New ones the same way: task ... --for ${mark} --why "...".`;
+      this.store(BOARD, NEWS, words, this.bosses(seat.name).filter((name) => this.seat(name).role === "coordinator"));
+      return this.seat(seat.name);
+    });
+  }
+  /** Who the leader keeps for this kind of work, and is there to do it. */
+  private keptFor(work: string): string[] {
+    return work ? this.seats().filter((s) => s.role === "dev" && s.duty === "on" && s.vm && s.thread_id && !s.alert && usedFor(s).includes(work)).map((s) => s.name) : [];
+  }
+  /** Why a task is not for this member, or null when it is. */
+  private unfit(seat: Seat, task: TaskRow): string | null {
+    const use = usedFor(seat);
+    if (use.length) return use.includes(task.work) ? null : `The leader keeps ${seat.name} for ${use.join(" and ")}, and ${taskRef(task.id)} is not marked as that. If it is: edit ${taskRef(task.id)} --for ${use[0] === HARD ? "hard" : `"${use[0]}"`} --why "why".`;
+    const kept = this.keptFor(task.work);
+    return kept.length ? `${taskRef(task.id)} is marked for ${task.work}, so it waits for ${kept.join(" or ")}.` : null;
+  }
+  /** The mark of a task: one of the kinds of work that somebody is kept for. */
+  private workOf(actor: Actor, work: unknown, why: unknown): { work: string; work_why: string } {
+    const said = optional(work, "for") ?? "";
+    if (!said || said === "none") return { work: "", work_why: "" };
+    const known = [...new Set(this.seats().flatMap(usedFor))].filter((one) => one !== REVIEWS);
+    const found = known.find((one) => one.toLowerCase() === said.toLowerCase() || (one === HARD && said.toLowerCase() === "hard"));
+    if (!found) throw new BoardError(known.length ? `The leader keeps nobody for "${said}". There is: ${known.join(", ")}.` : "The leader keeps nobody for certain work, so leave out --for.");
+    const reason = optional(why, "why") ?? "";
+    if (!reason && actor.role !== "leader") throw new BoardError(`Say in one line why it is that: --why "...".`);
+    return { work: found, work_why: reason.slice(0, 300) };
   }
 
   /** Takes a member off the team for good. What it wrote stays, and work it had not finished is free again. */
@@ -1397,7 +1451,7 @@ export class Board {
   /** The developers of a coordinator that have nothing to do, and get none of the tasks that wait for anybody. */
   private standingStill(name: string): string[] {
     const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL").filter((t) => !this.obstacles(t).length);
-    return this.seats().filter((s) => s.role === "dev" && s.vm && s.thread_id && s.duty !== "off" && !s.alert && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.ready(s.name)).map((s) => s.name).slice(open.length);
+    return this.seats().filter((s) => s.role === "dev" && s.vm && s.thread_id && s.duty !== "off" && !s.alert && this.bosses(s.name).includes(name) && !usedFor(s).length && !this.current(s.name) && !this.ready(s.name)).map((s) => s.name).slice(open.length);
   }
   /** Why a member without a task does nothing, in words for the leader. `waits` says that there is work for it, which cannot start yet. */
   idle(name: string): { waits: boolean; why: string } | null {
@@ -1406,6 +1460,11 @@ export class Board {
     const open = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id");
     // The page shows the title in place of the number.
     const named = (t: TaskRow) => taskRef(t.id);
+    const use = usedFor(seat);
+    if (use.length && seat.role === "dev" && !this.ready(name)) {
+      const later = open.filter((t) => use.includes(t.work) && ["open", "blocked"].includes(t.status));
+      return { waits: later.length > 0, why: later.length ? `You keep it for ${use.join(" and ")}, and ${later.slice(0, 3).map((t) => taskRef(t.id)).join(", ")} cannot start yet.` : `You keep it for ${use.join(" and ")}, and no such task is there now.` };
+    }
     const some = (which: TaskRow[]) => `${which.slice(0, 3).map((t) => taskRef(t.id)).join(", ")}${which.length > 3 ? ` and ${which.length - 3} more` : ""}`;
     const who = (t: TaskRow) => (t.status === "submitted" ? `${t.reviewer ?? "Nobody yet"} reviews it` : t.status === "approved" ? (this.held(t) ? "the leader decides when it goes online" : "it is approved and gets merged") : t.owner ? `${t.owner} works on it` : t.blocked_by ? `${t.blocked_by} blocked it` : "nobody has it yet");
     if (seat.role === "pr") {
@@ -1480,7 +1539,7 @@ export class Board {
     for (const { name } of seats.filter((s) => s.role === "coordinator" && !this.waiting(s.name))) {
       // It may be planning right now. Thinking about a plan can take minutes.
       if (this.now() - (this.seat(name).last_seen ?? 0) < (this.turnOpen(name) ? 10 * 60_000 : 30_000)) continue;
-      const team = seats.filter((s) => s.role === "dev" && this.bosses(s.name).includes(name)).map((s) => s.name);
+      const team = seats.filter((s) => s.role === "dev" && this.bosses(s.name).includes(name) && !usedFor(s).length).map((s) => s.name);
       const lined = ready.filter((t) => !t.assignee || team.includes(t.assignee));
       if (!team.length || lined.length >= team.length || this.flooded()) continue;
       const free = this.standingStill(name);
@@ -1780,7 +1839,7 @@ export class Board {
       your_memory: this.memoryOf(name),
       github: this.githubNote(name),
       your_history: this.fileRows().filter((f) => within(f.path, historyFolder(name))).map((f) => f.path),
-      team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty)`),
+      team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty${usedFor(s).length ? `, only for ${usedFor(s).join(" and ")}` : ""})`),
       current_task: task ? this.showTask(task.id, true) : null,
       // Otherwise it starts on a goal by itself, and asks the leader for work.
       ...(!task && seat.role !== "coordinator" && !this.ready(name) ? { now: "You have no task yet. End your turn: the board wakes you when there is one. Do not start on a goal, and ask nobody for work." } : {}),
@@ -2258,7 +2317,7 @@ export class Board {
     // One with instructions of its own was made for something.
     const free = reviewers.filter((s) => !this.handedIn(s.name).length && !this.toMerge(s.name).length && !this.waiting(s.name) && !this.turnOpen(s.name));
     if (reviewers.length - 1 < (free.length < 2 && seats.filter((s) => s.role === "dev").length + 1 > 3 ? 2 : 1)) return null;
-    return free.filter((s) => this.role(s.role_id).builtin).map((s) => s.name).sort((x, y) => since(y) - since(x))[0] ?? null;
+    return free.filter((s) => this.role(s.role_id).builtin && !usedFor(s).length).map((s) => s.name).sort((x, y) => since(y) - since(x))[0] ?? null;
   }
   /** Every goal has its own folder of branches, such as T-67-real-car/T-121-car-models. */
   private workBranch(task: TaskRow): string | null {
@@ -2382,7 +2441,7 @@ export class Board {
     // More work would only make the queue of reviews longer, so who is free reviews. Who has nothing to review any more goes back below.
     const own = (name: string) => this.get<{ n: number }>("SELECT count(*) n FROM tasks WHERE status = 'submitted' AND owner = ?", name)!.n;
     const devs = this.seats().filter((s) => s.role === "dev" && !!s.vm && s.duty === "on" && !s.alert);
-    const helps = devs.length > 1 && this.flooded() ? free.filter((s) => s.vm && this.role(s.role_id).builtin).sort((x, y) => own(x.name) - own(y.name))[0] : undefined;
+    const helps = devs.length > 1 && this.flooded() ? free.filter((s) => s.vm && this.role(s.role_id).builtin && !usedFor(s).length).sort((x, y) => own(x.name) - own(y.name))[0] : undefined;
     if (helps) {
       const role = this.role("pr");
       this.change(() => {
@@ -2397,8 +2456,10 @@ export class Board {
     for (const task of waiting) {
       if (this.obstacles(task).length) continue;
       const maker = this.names("coordinator").includes(task.created_by) ? task.created_by : null;
-      const can = free.filter((s) => !maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name));
+      const can = free.filter((s) => (!maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name)) && !this.unfit(s, task));
       if (!can.length) {
+        // It waits for whoever is kept for it.
+        if (this.keptFor(task.work).length) continue;
         const idle = this.idleReviewer((s) => !maker || !this.seat(maker).reports_to || this.teamOf(maker).has(s.name));
         if (idle) this.change(() => {
           const role = this.role("dev");
@@ -2457,6 +2518,7 @@ export class Board {
       closed: task.closed_as ? { as: task.closed_as, by: task.closed_by, why: task.closed_why } : null,
       assignee: task.assignee,
       owner: task.owner,
+      ...(task.work ? { marked_for: task.work, marked_why: task.work_why } : {}),
       needs: this.needsOf(id).map((n) => ({ id: `N-${n.id}`, title: n.title, by: n.created_by, met: n.met_at !== null, how: n.met_how, ...(n.link ? { link: n.link, until: UNTIL[n.until]!.words, stands: n.standing ? STANDS[n.standing as Standing] : null } : {}) })),
       paths: JSON.parse(task.paths) as string[],
       depends_on: (JSON.parse(task.depends_on) as number[]).map(taskRef),
@@ -2538,7 +2600,7 @@ export class Board {
     actor: Actor,
     input: {
       kind?: unknown; goal?: unknown; project?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; paths?: unknown; steps?: unknown;
-      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown; scale?: unknown; /** A branch that several tasks of the goal share before their work goes into the main branch. */ shared?: unknown; /** Whether the coordinator asks the leader before it plans a goal. */ ask?: unknown;
+      attach?: unknown; depends_on?: unknown; assignee?: unknown; allow_overlap?: unknown; target?: unknown; upstream?: unknown; anyway?: unknown; scale?: unknown; /** A branch that several tasks of the goal share before their work goes into the main branch. */ shared?: unknown; /** The kind of work, when the leader keeps somebody for it. */ work?: unknown; work_why?: unknown; /** Whether the coordinator asks the leader before it plans a goal. */ ask?: unknown;
     },
   ) {
     this.lead(actor);
@@ -2574,6 +2636,7 @@ export class Board {
         about,
       )!;
       this.set(id, "open", { ...this.linkFields(input.target, "target"), ...this.linkFields(input.upstream, "upstream"), scale: kind === "goal" ? scale(input.scale) : "", questions: kind === "goal" && input.ask === true ? JSON.stringify({ rounds: 0, answered: false, list: [] } satisfies Questions) : "" });
+      if (input.work !== undefined && kind === "task") this.set(id, "open", this.workOf(actor, input.work, input.work_why));
       if (input.shared !== undefined) this.set(id, "open", this.sharedBranch(goalId, input.target, input.shared));
       this.log(actor.name, "task.created", { id: taskRef(id) });
       if (kind === "task") for (const step of this.lines(input.steps, "steps")) this.addStepTo(actor, id, step);
@@ -2950,7 +3013,7 @@ export class Board {
   /** Changes what a task says. Moving it on is `update`. */
   editTask(
     actor: Actor,
-    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown; scale?: unknown; shared?: unknown; anyway?: unknown },
+    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown; scale?: unknown; shared?: unknown; anyway?: unknown; work?: unknown; work_why?: unknown },
   ) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -2969,6 +3032,11 @@ export class Board {
       if (input.scale !== undefined && task.kind === "goal") next.scale = scale(input.scale);
       if (task.kind === "task") {
         if (input.goal !== undefined) next.goal_id = this.goalFor(input.goal);
+        if (input.work !== undefined && !(actor.role === "leader" && input.work === task.work)) {
+          Object.assign(next, this.workOf(actor, input.work, input.work_why));
+          // Whoever it was meant for may not be the one now.
+          if (task.status === "open" && task.assignee && this.unfit(this.seat(task.assignee), { ...task, ...next } as TaskRow)) next.assignee = null;
+        }
         if (input.shared !== undefined) Object.assign(next, this.sharedBranch(next.goal_id === undefined ? task.goal_id : Number(next.goal_id), input.target, input.shared));
         if (input.paths !== undefined) {
           next.paths = JSON.stringify(list(input.paths, "paths"));
@@ -2985,7 +3053,7 @@ export class Board {
           next.depends_on = JSON.stringify(depends);
         }
       }
-      const names: Partial<Record<keyof TaskRow, string>> = { title: "The title", scale: "Its size", summary: "In short", body: "The details", checks: "Done when", paths: "The files it changes", depends_on: "The tasks before it", goal_id: "Its goal", project_id: "Its project", target_repo: "The repository", target_branch: "The branch", upstream_repo: "Where pull requests go", upstream_branch: "The branch for pull requests" };
+      const names: Partial<Record<keyof TaskRow, string>> = { title: "The title", work: "What it is marked for", work_why: "Why", assignee: "Assigned to", scale: "Its size", summary: "In short", body: "The details", checks: "Done when", paths: "The files it changes", depends_on: "The tasks before it", goal_id: "Its goal", project_id: "Its project", target_repo: "The repository", target_branch: "The branch", upstream_repo: "Where pull requests go", upstream_branch: "The branch for pull requests" };
       const plain = (field: keyof TaskRow, value: unknown) => (value === null || value === "" ? "nothing" : field === "goal_id" ? taskRef(Number(value)) : field === "project_id" ? `P-${String(value)}`
         : field === "depends_on" ? (JSON.parse(String(value)) as number[]).map(taskRef).join(", ") || "nothing" : field === "paths" ? (JSON.parse(String(value)) as string[]).join(", ") || "nothing" : String(value));
       const changes = (Object.keys(next) as (keyof TaskRow)[]).filter((field) => next[field] !== task[field]).map((field) => (field === "body" || field === "checks" || field === "summary"
@@ -3215,6 +3283,9 @@ export class Board {
   private giveTo(actor: Actor, id: number, who: string): void {
     const seat = this.mayGive(actor, who);
     const { title } = this.task(id);
+    // The leader may give anything to anybody.
+    const unfit = actor.role !== "leader" && this.unfit(seat, this.task(id));
+    if (unfit) throw new BoardError(unfit);
     const reviewed = seat.role === "pr" && [...title.matchAll(/\bT-(\d+)/g)].map((m) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ?", Number(m[1]))).find((t) => t && ["submitted", "approved"].includes(t.status));
     if (reviewed) throw new BoardError(`${seat.name} has ${taskRef(reviewed.id)} already: handed-in work goes to the reviewer by itself, to check and to merge. No task is needed for it.`);
     this.run("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", seat.name, this.now(), id);
@@ -3342,6 +3413,8 @@ export class Board {
           if (task.status !== "open") throw new BoardError(`${name} is ${task.status}${task.owner ? ` (${task.owner})` : ""}. Pick another task.`);
           if (task.assignee && task.assignee !== actor.name) throw new BoardError(`${name} is assigned to ${task.assignee}.`);
           if (this.seat(actor.name).duty === "off") throw new BoardError("You are off duty, so you cannot claim work.");
+          const unfit = !task.assignee && this.unfit(this.seat(actor.name), task);
+          if (unfit) throw new BoardError(unfit);
           const held = this.current(actor.name);
           if (held) throw new BoardError(`Finish or release ${taskRef(held.id)} first: one task at a time.`);
           // Approved work that lies around clashes with what others merge, and those who wait for it stand still.
