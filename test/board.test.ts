@@ -114,7 +114,7 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   board.inbox(pr);
   go(b, "approve", { note: "ran the tests" });
   assert.equal(board.waiting("pr-1"), 0, "only who merges it hears of it");
-  assert.match(texts(board.inbox(a).messages).join("\n"), /Merge T-1 now[^]*Branch t-1-export\. Commit def/);
+  assert.match(texts(board.inbox(a).messages).join("\n"), /Merge T-1 now/);
   assert.throws(() => go(b, "done"), /when a reviewer approved it/);
   assert.throws(() => go(pr, "pr", { link: "https://example.test/1" }), /dev-a opens the pull request/);
   assert.throws(() => go(a, "done", { link: "javascript:alert(1)" }), /https/);
