@@ -4,7 +4,7 @@
 
 use crate::board::{Board, Vm};
 use crate::error::{Error, Res};
-use crate::home::home;
+use crate::home::{home, user_home};
 use crate::js::{cut, len, number_words, slice, trim, truthy};
 use crate::mcp::{commands, wire};
 use crate::secret::unseal;
@@ -666,9 +666,9 @@ pub fn run_tool(args: &[String]) -> Option<i32> {
     };
     let done = match args.first()?.as_str() {
         // In a VM.
-        "vm-keys" => read().and_then(|keys| apply_keys(&serde_json::from_value(keys)?, &crate::home::user_home())),
+        "vm-keys" => read().and_then(|keys| apply_keys(&serde_json::from_value(keys)?, &user_home())),
         "mcp-check" => read().and_then(|wanted| {
-            println!("{}", mcp_check::check(&serde_json::from_value(wanted)?));
+            println!("{}", mcp_check::check(&serde_json::from_value(wanted)?, &user_home()));
             Ok(())
         }),
         // On this PC, once.

@@ -1,14 +1,14 @@
 //! Runs in a VM: src/mcp-check.ts. Installs an MCP server when it has to be, starts it as an agent would, and says which tools it has.
 
 use crate::error::{Error, Res};
-use crate::home::user_home;
-use crate::js::{Fields, cut, len, slice, string, trim, truthy};
+use crate::js::{Fields, cut, len, slice, trim, truthy};
 use crate::{exec, http, re};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
 use std::thread;
@@ -60,8 +60,8 @@ impl Drop for Running {
     }
 }
 /// Runs the instructions that install it. Gives what went wrong.
-fn install(wanted: &Wire) -> Res<Option<Value>> {
-    let folder = user_home().join(".agent-comms").join("mcp");
+fn install(wanted: &Wire, home: &Path) -> Res<Option<Value>> {
+    let folder = home.join(".agent-comms").join("mcp");
     let mark = folder.join(&wanted.name);
     let now: String = Sha256::digest(&wanted.install).iter().map(|byte| format!("{byte:02x}")).collect();
     if fs::read_to_string(&mark).is_ok_and(|before| before == now) {
@@ -70,7 +70,7 @@ fn install(wanted: &Wire) -> Res<Option<Value>> {
     let failed = |words: &str| Ok(Some(wrong(format!("Installing it failed. {}", last(words)))));
     let limit = Instant::now() + Duration::from_secs(20 * 60);
     let mut bash = with_env("bash", wanted);
-    bash.args(["-e", "-o", "pipefail", "-c", &wanted.install]).current_dir(user_home()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    bash.args(["-e", "-o", "pipefail", "-c", &wanted.install]).current_dir(home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match bash.spawn() {
         Ok(child) => Running(child),
         Err(error) => return failed(&error.to_string()),
@@ -164,10 +164,10 @@ enum Heard {
     ErrOver,
 }
 /// Starts a server in the VM and talks to it.
-fn local(wanted: &Wire, limit: Duration) -> Value {
+fn local(wanted: &Wire, home: &Path, limit: Duration) -> Value {
     let program = wanted.command.clone().unwrap_or_default();
     let mut command = with_env(&program, wanted);
-    command.args(&wanted.args).current_dir(user_home().join("src")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(&wanted.args).current_dir(home.join("src")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => Running(child),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return wrong(format!("There is no program named {program} in the VM. Add instructions that say how to install it. This is tried again after that.")),
@@ -233,17 +233,17 @@ fn local(wanted: &Wire, limit: Duration) -> Value {
     let words = if err.is_empty() { &out } else { &err };
     wrong(format!("It ended with code {}. {}", code.map_or("null".into(), |code| code.to_string()), last(words)))
 }
-/// Gives `tools` and `version`, or `error`: the line that the board reads.
-pub fn check(wanted: &Wire) -> Value {
+/// Gives `tools` and `version`, or `error`: the line that the board reads. `home` is the folder of the user.
+pub fn check(wanted: &Wire, home: &Path) -> Value {
     if !wanted.install.is_empty() {
-        match install(wanted) {
+        match install(wanted, home) {
             Ok(None) => {}
             Ok(Some(answer)) => return answer,
-            Err(error) => return wrong(format!("Installing it failed. {}", last(&string(&json!(error.to_string()))))),
+            Err(error) => return wrong(format!("Installing it failed. {}", last(&error.to_string()))),
         }
     }
     match &wanted.url {
         Some(url) if !url.is_empty() => remote(wanted, url).unwrap_or_else(|error| wrong(format!("It could not be reached. {error}"))),
-        _ => local(wanted, Duration::from_secs(180)),
+        _ => local(wanted, home, Duration::from_secs(180)),
     }
 }
