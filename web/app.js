@@ -2102,7 +2102,7 @@ function accessNotice(seat) {
   if (state.vms.find((vm) => vm.name === seat.vm)?.state !== "ready") return null;
   const name = programName(seat);
   if (seat.access.state === "out") return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} is not signed in to ${name}, so it cannot work.` }),
-    el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in", onclick: () => signIn(seat.name) }), el("button", { textContent: "All sign-ins", onclick: crewPage("programs") })));
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in", onclick: () => signIn(seat.name) })));
   if (seat.chooses) return el("div", { className: "notice ask" }, el("p", { textContent: seat.agent?.options.length ? `${seat.name} is signed in to ${name}. Choose its model. It uses nothing of your plan before you press Start.` : `${seat.name} is signed in to ${name}. Its models are being read.` }),
     el("div", { className: "row" }, ...modelChoices(seat, "first"), seat.agent?.options.length ? el("button", { className: "main", textContent: "Start", onclick: act(async () => {
       await call("agent_start", { seat: seat.name, choices: Object.fromEntries(seat.agent.options.map((o) => [o.id, $(`first-${o.id}`).value])) });
