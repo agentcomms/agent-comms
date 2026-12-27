@@ -113,8 +113,8 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   go(a, "submit", { commit: "def", note: "13 tests pass" });
   board.inbox(pr);
   go(b, "approve", { note: "ran the tests" });
-  assert.equal(board.waiting("pr-1"), 1);
-  assert.match(board.inbox(pr).messages[0]!.text, /Branch t-1-export\. Commit def/);
+  assert.equal(board.waiting("pr-1"), 0, "only who merges it hears of it");
+  assert.match(texts(board.inbox(a).messages).join("\n"), /Merge T-1 now/);
   assert.throws(() => go(b, "done"), /when a reviewer approved it/);
   assert.throws(() => go(pr, "pr", { link: "https://example.test/1" }), /dev-a opens the pull request/);
   assert.throws(() => go(a, "done", { link: "javascript:alert(1)" }), /https/);
@@ -1700,7 +1700,7 @@ test("a member without a task is told to wait for one, and not to start on a goa
   assert.equal(board.briefing("dev-a").now, undefined);
 });
 
-test("the PR author merges what was approved, but not in somebody else's repository", () => {
+test("who made it merges what was approved, but not in somebody else's repository", () => {
   const { board, enter, lead, a } = setup();
   const pr = enter("pr", "pr");
   const approve = (upstream?: string) => {
@@ -1709,10 +1709,14 @@ test("the PR author merges what was approved, but not in somebody else's reposit
     board.save(a, { id, done: "it", next: "nothing" });
     board.update(a, { id, action: "submit", note: "tests pass", odd: "nothing", decided: ["nothing"], branch: "part", commit: "abc1234", pushed: true });
     board.update(lead, { id, action: "approve", note: "good" });
-    return texts(board.inbox(pr).messages).find((text) => text.includes("Open its pull request"))!;
+    return [texts(board.inbox(pr).messages).join("\n"), texts(board.inbox(a).messages).join("\n")];
   };
-  assert.match(approve(), /merge it, unless the project says otherwise, and run: done/);
-  assert.doesNotMatch(approve("https://github.com/them/game"), /merge it/);
+  const [reviewer, author] = approve();
+  assert.match(author!, /Merge T-1 now/, "who made it merges it, also when the coordinator approved it");
+  assert.doesNotMatch(reviewer!, /Open its pull request/);
+  board.update(a, { id: "T-1", action: "done", link: "https://github.com/me/game/pull/1" });
+  assert.match(approve("https://github.com/them/game")[0]!, /Open its pull request/);
+  assert.doesNotMatch(approve("https://github.com/them/game")[0]!, /merge it/);
 });
 
 test("the reviewer checks and merges what is handed in, in one go", () => {
@@ -1781,6 +1785,9 @@ test("who made it opens the pull request, a reviewer approves it, and who made i
   told(a);
   assert.deepEqual([board.update(rev, { id, action: "approve", note: "Drove at night." }).status, board.showTask(2).link], ["approved", link]);
   assert.match(told(a), /dev-a, rev approved T-2\. Drove at night\.[^]*merge T-2/);
+  const later = board.createTask(LEADER, { title: "Horn", body: "x", allow_overlap: true });
+  assert.throws(() => board.update(a, { id: later.id, action: "claim" }), /T-2 is approved, so merge it first: merge T-2/);
+  board.update(LEADER, { id: later.id, action: "cancel", note: "test" });
   assert.equal(board.update(a, { id, action: "done", link }).status, "done");
   // When who made it is gone, the reviewer merges.
   const other = make("Weather");
@@ -1789,7 +1796,7 @@ test("who made it opens the pull request, a reviewer approves it, and who made i
   board.update(a, { id: other, action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true, branch: "x", link });
   board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
   board.update(rev, { id: other, action: "approve", note: "It rains." });
-  assert.match(board.idle("rev")!.why, /T-4 is approved, and it still has to merge it/);
+  assert.match(board.idle("rev")!.why, /T-5 is approved, and it still has to merge it/);
 });
 
 test("when the work of a goal moves to another branch, everybody who is at it hears it", () => {
