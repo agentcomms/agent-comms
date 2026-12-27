@@ -246,7 +246,8 @@ pub fn place_commands() -> String {
 fn set_up(vm: &Vm, note: &dyn Fn(&str)) -> Res<()> {
     // Without it nothing works there, so that comes before what takes minutes.
     let program = read_linux_program(&linux_program())?;
-    let script = SETUP.replace("\r\n", "\n");
+    // Another agent may work in this VM already, so its `board` must not change to the one with Node, not even for a moment.
+    let script = SETUP.replace("\r\n", "\n").replace("exec node /opt/agent-comms/src/cli.ts", "exec /opt/agent-comms/agent-comms");
     let mark = digest(&script);
     // The board in TypeScript does not know this mark, so it would bring back its own `board`.
     let ours = format!("{mark}-rust");

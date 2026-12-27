@@ -4,11 +4,11 @@ use crate::board::{LEADER, Vm, account_at};
 use crate::error::{Error, Res};
 use crate::exec;
 use crate::hyperv::HyperV;
-use crate::js::{Fields, json_number, number_words, trim};
+use crate::js::{Fields, json_number, number_words, trim, unique};
 use crate::kvm::Kvm;
 use crate::server;
 use crate::viewer::{Driver, ThreeD, Viewer};
-use crate::vm_design::{Design, design, free_number, limits};
+use crate::vm_design::{Design, design, free_number, limits, standard};
 use crate::vms::{self, keys};
 use crate::waker::Shared;
 use crate::{re, refuse};
@@ -22,6 +22,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+
+/// GB of memory for each agent, when the board chooses who shares a VM. The leader can put more into one.
+const EACH: i64 = 2;
 
 /// A graphics card of this PC that VMs can share. Memory is in GB, or None when nobody knows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -366,7 +369,7 @@ impl Inner {
         }))
     }
     /// Gives another agent a place in a VM: an account of its own there.
-    fn share(&self, vm: &Vm, seat: Option<&str>) -> Res<Value> {
+    fn share(&self, vm: &Vm, seat: Option<&str>, more: &[String]) -> Res<Value> {
         let (name, all) = {
             let board = self.board.lock();
             (board.name_for_vm(&Value::Null, seat)?, board.vms()?)
@@ -374,7 +377,7 @@ impl Inner {
         let taken = |account: &str| all.iter().any(|one| one.address == format!("{account}@{}", vm.address));
         let Some(account) = (2..=9).map(|n| format!("agent-{n}")).find(|account| !taken(account)) else { refuse!("{} is full. Choose another VM.", vm.name) };
         self.host.add_account(vm, &account)?;
-        let design = Design { processors: vm.processors, memory: vm.memory, dynamic: vm.dynamic, disk: vm.disk, programs: vm.programs.clone() };
+        let design = Design { processors: vm.processors, memory: vm.memory, dynamic: vm.dynamic, disk: vm.disk, programs: unique(vm.programs.iter().chain(more).cloned()) };
         self.board.lock().add_vm(&LEADER, &json!({ "name": name, "address": format!("{account}@{}", vm.address), "design": design }))
     }
     /// Checks what was asked, and puts it in the queue when it takes long.
@@ -412,7 +415,8 @@ impl Inner {
             }
             drop(board);
             let seat = asked("seat");
-            return Ok(self.queue(&action, None, seat.clone(), input, true, move |this, _| this.share(&vm, seat.as_deref())));
+            let more = if input.has("programs") { design(&json!({ "programs": input["programs"] }), &Design { programs: vec![], ..standard() }, &limits())?.programs } else { vec![] };
+            return Ok(self.queue(&action, None, seat.clone(), input, true, move |this, _| this.share(&vm, seat.as_deref(), &more)));
         }
         // What a place in a VM shares with the others there goes to that VM.
         if let Some(Vm { inside: Some(machine), .. }) = &old
@@ -556,6 +560,17 @@ impl server::Machines for Machines {
     fn room(&self) -> i64 {
         let making = self.0.jobs.lock().all.iter().filter(|job| job.action.starts_with("add") && job.runs()).count();
         self.0.host.room() - making as i64
+    }
+    fn shared(&self, near: &str) -> Option<String> {
+        let all = self.0.board.lock().vms().ok()?;
+        let near = all.iter().find(|vm| vm.name == near).map(|vm| vm.machine().to_string());
+        let coming: Vec<String> = {
+            let jobs = self.0.jobs.lock();
+            jobs.all.iter().filter(|job| job.action == "share" && job.runs()).filter_map(|job| Some(jobs.asked.get(&job.id)?.string("name"))).collect()
+        };
+        let agents = |vm: &Vm| all.iter().filter(|one| one.machine() == vm.name && (one.inside.is_some() || one.seat.is_some())).count() + coming.iter().filter(|name| **name == vm.name).count();
+        let free = all.iter().filter(|vm| vm.inside.is_none() && vm.state == "ready" && (agents(vm) as i64) < vm.memory / EACH);
+        free.min_by_key(|vm| (Some(&vm.name) != near.as_ref(), agents(vm))).map(|vm| vm.name.clone())
     }
     fn again(&self, id: f64) -> Res<Value> {
         let jobs = self.0.jobs.lock();

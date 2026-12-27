@@ -77,6 +77,10 @@ pub trait Machines: Send + Sync {
     fn jobs(&self) -> Vec<Value>;
     /// How many more VMs fit on this PC.
     fn room(&self) -> i64;
+    /// The VM that takes in another agent when no new one can be made, such as `near`, or None when all are full.
+    fn shared(&self, _near: &str) -> Option<String> {
+        None
+    }
     /// What a failed job was asked to do.
     fn again(&self, id: f64) -> Res<Value>;
     /// Makes the changes that waited for an agent to end its turn.
@@ -413,19 +417,27 @@ impl Hub {
                         wanted.insert("programs".into(), input["programs"].clone());
                     }
                     let programs = design(&wanted.into(), &self.board().usual_design()?, &limits())?.programs;
-                    if machines.room() <= 0 {
+                    let own = self.board().seat(&actor.name)?.vm.unwrap_or_default();
+                    let full = machines.room() <= 0;
+                    let place = if full || self.board().has_all_vms()? { machines.shared(&own) } else { None };
+                    if full && place.is_none() {
                         refuse!("No more VMs fit on this PC. Plan with the team that you have, and give each member more than one part. Do not try again.");
                     }
-                    let seat = self.board().hire(actor, input)?;
-                    if self.board().vm_rule()?.may == "ask" {
+                    let seat = self.board().hire(actor, input, place.is_some())?;
+                    if place.is_none() && self.board().vm_rule()?.may == "ask" {
                         return json(json!({ "seat": seat, "started": false, "brief": format!("The leader decides whether {seat} gets a VM. It starts by itself when it has one. Until then, plan with the team that you have.") }));
                     }
                     agents.must_have_key(&seat)?;
                     // Nobody waits for it: it takes minutes, and the coordinator plans on meanwhile.
                     let (hub, machines, name) = (self.clone(), machines.clone(), seat.clone());
+                    let how = if place.is_some() { "No new VM is possible, so the board makes a place for it in a VM that is there" } else { "The board makes its VM now" };
+                    let order = match place {
+                        Some(vm) => json!({ "action": "share", "name": vm, "seat": seat, "programs": programs }),
+                        None => json!({ "action": "add", "seat": seat, "programs": programs }),
+                    };
                     thread::spawn(move || {
                         let make = || -> Res<()> {
-                            let made = machines.act(&json!({ "action": "add", "seat": name, "programs": programs }))?;
+                            let made = machines.act(&order)?;
                             if hub.board().seat(&name)?.vm.is_none() {
                                 hub.settle(&LEADER, &json!({ "seat": name, "vm": made["vm"] }))?;
                             }
@@ -435,7 +447,7 @@ impl Hub {
                             let _ = hub.board().raise(&name, &format!("it could not get a VM ({})", slice(&error.to_string(), 0, 200)), &format!("Try again with: seat {name} - or go on without it."));
                         }
                     });
-                    return json(json!({ "seat": seat, "started": true, "brief": format!("{seat} is on the team. The board makes its VM now, and {seat} starts to work in a few minutes. Give it tasks already.") }));
+                    return json(json!({ "seat": seat, "started": true, "brief": format!("{seat} is on the team. {how}, and {seat} starts to work in a few minutes. Give it tasks already.") }));
                 }
                 let (mut opened, vm) = {
                     let board = self.board();

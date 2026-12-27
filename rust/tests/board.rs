@@ -2334,16 +2334,20 @@ fn a_new_vm_gets_a_name_that_no_other_board_has() {
 fn the_size_of_a_goal_says_how_many_agents_the_coordinator_may_take_on() {
     let board = Board::new(open_database(":memory:").unwrap());
     let lead = &board.login(s(&v(board.join(&json!({ "code": v(board.open_seat(&LEADER, &json!({ "name": "lead", "role": "coordinator" })))["code"], "thread": "t" }), None))["token"]), None).unwrap();
-    throws(board.hire(lead, &json!({ "name": "dev-a" })), "no open goal");
+    throws(board.hire(lead, &json!({ "name": "dev-a" }), false), "no open goal");
     throws(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "x", "scale": "huge" })), "quick, normal, thorough");
     let goal = v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "x", "scale": "quick" })));
     matches(s(&goal["size"]), "at most 2 agents");
-    eq!(board.hire(lead, &json!({ "name": "dev-a" })).unwrap(), "dev-a");
-    eq!(board.hire(lead, &json!({ "name": "dev-a" })).unwrap(), "dev-a", "it can be tried again");
-    eq!(board.hire(lead, &json!({ "name": "pr", "role": "pr" })).unwrap(), "pr");
-    throws(board.hire(lead, &json!({ "name": "dev-b" })), "You have dev-a, pr");
+    eq!(board.hire(lead, &json!({ "name": "dev-a" }), false).unwrap(), "dev-a");
+    eq!(board.hire(lead, &json!({ "name": "dev-a" }), false).unwrap(), "dev-a", "it can be tried again");
+    let waiting = || board.report(lead, &json!({ "as": "waiting", "note": "dev-a starts soon." }));
+    throws(waiting(), "nothing to wait for");
+    v(board.create_task(lead, &json!({ "title": "Doors", "summary": "It has doors.", "body": "x", "goal": goal["id"] })));
+    eq!(v(waiting())["waiting"], true, "dev-a gets the task when it is there");
+    eq!(board.hire(lead, &json!({ "name": "pr", "role": "pr" }), false).unwrap(), "pr");
+    throws(board.hire(lead, &json!({ "name": "dev-b" }), false), "You have dev-a, pr");
     v(board.edit_task(&LEADER, &json!({ "id": goal["id"], "scale": "normal" })));
-    eq!(board.hire(lead, &json!({ "name": "dev-b" })).unwrap(), "dev-b");
+    eq!(board.hire(lead, &json!({ "name": "dev-b" }), false).unwrap(), "dev-b");
 }
 
 #[test]
@@ -2355,7 +2359,7 @@ fn the_leader_says_whether_the_coordinator_may_add_vms_and_how_many() {
     }
     v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "x" })));
     let rule = |rule: Value| board.set_vm_rule(&LEADER, &rule);
-    let hire = |name: &str| board.hire(lead, &json!({ "name": name }));
+    let hire = |name: &str| board.hire(lead, &json!({ "name": name }), false);
     eq!(board.vm_rule().unwrap(), json!({ "may": "yes", "most": 0 }));
     throws(board.set_vm_rule(lead, &json!({ "may": "yes" })), "[Ll]eader");
     throws(rule(json!({ "may": "yes", "most": 1.5 })), "whole number");
@@ -2368,6 +2372,7 @@ fn the_leader_says_whether_the_coordinator_may_add_vms_and_how_many() {
     rule(json!({ "may": "yes", "most": "1" })).unwrap();
     v(board.add_vm(&LEADER, &json!({ "name": "one", "address": "10.87.0.21" })));
     throws(hire("bob"), "allows 1 VM, and they are all there");
+    eq!(board.hire(lead, &json!({ "name": "bob" }), true).unwrap(), "bob", "a place in a VM is no VM");
 }
 
 #[test]

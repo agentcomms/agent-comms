@@ -141,6 +141,16 @@ fn the_board_makes_and_deletes_vms_through_any_host() {
     v(patient.act(&json!({ "action": "change", "name": "one", "programs": ["docker"] })));
     assert_eq!((first().programs, did.lock().len()), (vec!["docker".to_string()], 1));
 
+    // When no new VM is possible, two agents share its 4 GB.
+    assert_eq!(patient.shared("one"), None, "it does not run");
+    v(shared.lock().note_vm("one", "ready", ""));
+    assert_eq!(patient.shared("one").unwrap(), "one");
+    v(patient.act(&json!({ "action": "share", "name": "one", "seat": "ben", "programs": ["go"] })));
+    let place = shared.lock().vms().unwrap().into_iter().find(|vm| vm.inside.is_some()).unwrap();
+    assert_eq!((place.address.as_str(), place.programs), ("agent-2@10.87.0.12", vec!["docker".to_string(), "go".to_string()]));
+    assert_eq!(patient.shared("one"), None, "it is full");
+    v(vms.act(&json!({ "action": "delete", "name": place.name })));
+
     v(shared.lock().remove_seat(&LEADER, &json!({ "name": "ann" })));
     did.lock().clear();
     v(vms.act(&json!({ "action": "stop", "name": "one" })));

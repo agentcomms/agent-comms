@@ -1758,8 +1758,13 @@ impl Board {
         })
     }
 
-    /// Lets the coordinator take on a member that the board then gives a VM. The leader's size of the open goals says how many.
-    pub fn hire(&self, actor: &Actor, input: &Value) -> Res<String> {
+    /// Whether there are as many VMs as the leader allows. A place in a VM is no VM.
+    pub fn has_all_vms(&self) -> Res<bool> {
+        let most = self.vm_rule()?.most;
+        Ok(most > 0 && self.vms()?.iter().filter(|vm| vm.inside.is_none()).count() as i64 >= most)
+    }
+    /// Lets the coordinator take on a member that the board then gives a VM, or a place in one that is there (`shares`). The leader's size of the open goals says how many.
+    pub fn hire(&self, actor: &Actor, input: &Value, shares: bool) -> Res<String> {
         self.lead(actor)?;
         let name = member(input, "name").to_lowercase();
         let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'", [])?;
@@ -1776,12 +1781,12 @@ impl Board {
         if may == "no" {
             refuse!("The leader makes the VMs, so nobody can be taken on. {go}");
         }
-        if vms > 0 && self.vms()?.len() as i64 >= vms {
+        if !shares && self.has_all_vms()? {
             refuse!("The leader allows {vms} VM{}, and they are all there. {go}", if vms > 1 { "s" } else { "" });
         }
         let mut input = input.clone();
         input["name"] = json!(name);
-        if may == "ask" {
+        if may == "ask" && !shares {
             if self.seats()?.iter().any(|s| s.name == name) {
                 refuse!("The leader was asked for a VM for {name}, and decides. Go on with the team that you have.");
             }
@@ -2570,13 +2575,15 @@ impl Board {
             for t in &tasks {
                 seen = seen || (t.link.as_ref().is_some_and(|link| !link.is_empty()) && t.link_standing != "merged") || self.exists("SELECT 1 FROM needs WHERE task_id = ? AND met_at IS NULL AND link <> ''", [t.id])?;
             }
+            let ready = self.can_start(&tasks)?;
+            // Whoever was just taken on gets the next task as soon as it is there.
+            seen = seen || (!ready.is_empty() && self.seats()?.iter().any(|s| s.role == "dev" && s.thread_id.is_none() && s.duty != "off" && s.alert.is_none()));
             if how == "waiting" && !seen {
                 refuse!("The board sees nothing to wait for: no task is running, and no pull request is watched. Name it first with: need T-3 --link URL --until merged. Or line up new tasks, or report complete or blocked.");
             }
             if how == "blocked" && !going.is_empty() {
                 refuse!("Not everything is blocked: {} goes on.", refs(&going));
             }
-            let ready = self.can_start(&tasks)?;
             if how == "blocked" && !ready.is_empty() {
                 refuse!("Not everything is blocked: {} can start.", refs(&ready));
             }
@@ -4676,12 +4683,12 @@ impl Board {
         self.change(|| {
             let goal = self.task(reference(&input.string("id"), 'T')?)?;
             self.must_lead_task(actor, &goal)?;
+            let gone: Vec<Question> = self.still_open(goal.id)?.into_iter().filter(Question::is_open_to_team).collect();
+            let Some(mut asked) = questions_of(&goal)?.filter(|_| !gone.is_empty()) else { refuse!("No question is open that the team could answer itself.") };
             let told = text(input.at("told"), "told", 500)?;
             if len(&told) < 8 || !self.leader_said(&actor.name)?.iter().any(|(words, _)| plain_words(words).contains(&plain_words(&told))) {
                 refuse!("The leader did not write that to you. Name their own words, as they wrote them: --told \"go and look at it yourself\".");
             }
-            let gone: Vec<Question> = self.still_open(goal.id)?.into_iter().filter(Question::is_open_to_team).collect();
-            let Some(mut asked) = questions_of(&goal)?.filter(|_| !gone.is_empty()) else { refuse!("No question is open that the team could answer itself.") };
             asked.list.retain(|q| !gone.iter().any(|g| g.question == q.question));
             asked.answered = asked.list.is_empty();
             asked.meanwhile = Some(!asked.list.is_empty());
@@ -4851,7 +4858,7 @@ impl Board {
             if !leaves.is_empty() && asked.as_ref().is_none_or(Questions::is_meanwhile) {
                 return self.leave_out(actor, id, asked, leaves);
             }
-            let Some(asked) = asked else { refuse!("The leader wants no questions about {name}. Choose what a good maker would.") };
+            let Some(asked) = asked else { refuse!("{name} was set to go on without questions, so nothing is open and nothing is to be taken back. Choose what a good maker would, and plan.") };
             if asked.rounds > 0 && !asked.answered {
                 refuse!("The leader has not answered yet. End your turn: the board wakes you with the answers.");
             }

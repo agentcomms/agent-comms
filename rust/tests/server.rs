@@ -304,6 +304,8 @@ impl Agents for Starts {
 struct Pc {
     board: Shared,
     asked: Mutex<Vec<Value>>,
+    /// The VM with a place for another agent.
+    place: Mutex<Option<String>>,
     room: AtomicI64,
     /// The number of the VM before the first one that it makes.
     before: usize,
@@ -333,6 +335,9 @@ impl Machines for Pc {
     }
     fn room(&self) -> i64 {
         self.room.load(Ordering::SeqCst)
+    }
+    fn shared(&self, _: &str) -> Option<String> {
+        self.place.lock().clone()
     }
     fn again(&self, _: f64) -> Res<Value> {
         Ok(json!({ "action": "add" }))
@@ -369,7 +374,7 @@ fn a_member_moves_into_a_new_vm_or_a_free_one_and_starts_there() {
     }
     v(board.lock().set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
     let agents = Arc::new(Starts { without_key: Some("dev-c"), ..Starts::default() });
-    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), room: 1.into(), before: 0 });
+    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), place: Mutex::default(), room: 1.into(), before: 0 });
     let running = serve(&board, ServerOptions { agents: Some(agents.clone()), machines: Some(machines.clone()), ..ServerOptions::default() });
     let post = |action: &str, body: Value| send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &body, vec![("cookie", "board=k".into())]);
     let seat = |name: &str| v(board.lock().seat(name));
@@ -399,7 +404,7 @@ fn a_coordinator_in_a_vm_takes_on_a_member_and_the_board_makes_its_vm_and_starts
     let code = v(board.lock().set_vm(&LEADER, &json!({ "seat": "lead", "vm": "agent-1" })))["code"].clone();
     v(board.lock().create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "x" })));
     let agents = Arc::new(Starts::default());
-    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), room: 0.into(), before: 1 });
+    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), place: Mutex::default(), room: 0.into(), before: 1 });
     let running = serve(&board, ServerOptions { agents: Some(agents.clone()), machines: Some(machines.clone()), ..ServerOptions::default() });
     let door = format!("http://127.0.0.1:{}/agent", running.open_port("agent-1").unwrap());
     let token = told(&send(&format!("{door}/join"), &json!({ "code": code }), vec![]))["token"].clone();
@@ -413,6 +418,12 @@ fn a_coordinator_in_a_vm_takes_on_a_member_and_the_board_makes_its_vm_and_starts
     eq!(*machines.asked.lock(), [json!({ "action": "add", "seat": "dev-a", "programs": ["browser"] })]);
     eq!(v(board.lock().seat("dev-a"))["vm"], "agent-2");
     assert_eq!(*agents.started.lock(), ["dev-a true"]);
+    // No other VM fits, but there is a place in one.
+    machines.room.store(0, Ordering::SeqCst);
+    *machines.place.lock() = Some("agent-1".into());
+    matches(&seat(json!({ "name": "dev-b", "role": "dev" })).text(), "a place for it in a VM that is there");
+    until(|| agents.started.lock().len() == 2);
+    eq!(machines.asked.lock()[1], json!({ "action": "share", "name": "agent-1", "seat": "dev-b", "programs": [] }));
     running.close();
 }
 
