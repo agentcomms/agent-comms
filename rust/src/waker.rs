@@ -38,6 +38,10 @@ pub trait Runner: Send + Sync {
     fn doing(&self, _seat: &str) -> String {
         String::new()
     }
+    /// Whether its program is installed and signed in. Until then there is nobody to wake.
+    fn reachable(&self, _seat: &str) -> bool {
+        true
+    }
     /// Ends the sleep commands in its VM that run longer than a minute. What follows them goes on.
     fn end_sleep(&self, _vm: &str) -> Res<()> {
         Ok(())
@@ -131,9 +135,12 @@ fn visit(shared: &Shared, runner: &dyn Runner, seat: &Seat, options: &WakerOptio
         if vm_state(&board, vm)?.is_some_and(|state| state != "ready") {
             return Ok(());
         }
-        board.check_again(name, now + RECHECK)?;
         (now, why)
     };
+    if !runner.reachable(name) {
+        return Ok(());
+    }
+    shared.lock().check_again(name, now + RECHECK)?;
 
     let state = runner.state(name)?;
     let board = shared.lock();
@@ -174,6 +181,7 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
         if !paused {
             board.raise_quiet_tasks()?;
             board.bring_shared()?;
+            board.pass_on_work()?;
             board.offer_tasks()?;
             board.remind_checks()?;
             board.share_reviews()?;

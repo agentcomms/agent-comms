@@ -1,8 +1,9 @@
 pub mod acp;
-// pub mod agents;
+pub mod agents;
 pub mod away;
 pub mod board;
 pub mod brief;
+pub mod changes;
 pub mod claude;
 pub mod cli;
 pub mod codex;
@@ -16,6 +17,7 @@ pub mod home;
 pub mod http;
 pub mod js;
 pub mod leaks;
+pub mod look;
 pub mod mcp;
 pub mod paths;
 pub mod picture;
