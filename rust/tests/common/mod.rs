@@ -1,0 +1,275 @@
+//! What the tests share. Everything that the board gives is compared as JSON, the way agents and the page see it.
+#![allow(dead_code)]
+
+use agent_comms::board::{Actor, Board, LEADER};
+use agent_comms::db::open_database;
+use agent_comms::error::Res;
+use agent_comms::js::{self, truthy};
+use agent_comms::vm_design::Design;
+use agent_comms::waker::{Runner, Shared, State, WakerOptions};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use parking_lot::{Mutex, ReentrantMutex, ReentrantMutexGuard};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+
+/// Compares two things as JSON.
+#[macro_export]
+macro_rules! eq {
+    ($left:expr, $right:expr $(, $($note:tt)+)?) => { assert_eq!(serde_json::json!($left), serde_json::json!($right) $(, $($note)+)?) };
+}
+#[macro_export]
+macro_rules! ne {
+    ($left:expr, $right:expr $(, $($note:tt)+)?) => { assert_ne!(serde_json::json!($left), serde_json::json!($right) $(, $($note)+)?) };
+}
+
+pub struct Team {
+    pub shared: Shared,
+    pub lead: Actor,
+    pub a: Actor,
+    pub b: Actor,
+    clock: Arc<AtomicI64>,
+}
+impl Team {
+    pub fn board(&self) -> ReentrantMutexGuard<'_, Board> {
+        self.shared.lock()
+    }
+    pub fn enter(&self, name: &str, role: &str) -> Actor {
+        let board = self.board();
+        let code = v(board.open_seat(&LEADER, &json!({ "name": name, "role": role })))["code"].clone();
+        let joined = v(board.join(&json!({ "code": code, "thread": format!("thread:{name}") }), None));
+        board.login(s(&joined["token"]), None).unwrap()
+    }
+    pub fn pass(&self, minutes: i64) -> i64 {
+        self.clock.fetch_add(minutes * 60_000, Ordering::SeqCst) + minutes * 60_000
+    }
+}
+pub fn setup() -> Team {
+    let clock = Arc::new(AtomicI64::new(1_000_000_000_000));
+    let now = clock.clone();
+    let nobody = Actor::new("", "");
+    let mut team = Team { shared: ReentrantMutex::new(Board::with_clock(open_database(":memory:").unwrap(), move || now.load(Ordering::SeqCst))), lead: nobody.clone(), a: nobody.clone(), b: nobody, clock };
+    team.lead = team.enter("lead", "coordinator");
+    team.a = team.enter("dev-a", "dev");
+    team.b = team.enter("dev-b", "dev");
+    team
+}
+/// A team of which each lives in a VM.
+pub fn housed() -> Team {
+    let team = setup();
+    let board = team.board();
+    for (i, seat) in ["lead", "dev-a", "dev-b"].iter().enumerate() {
+        let vm = format!("agent-{}", i + 1);
+        v(board.add_vm(&LEADER, &json!({ "name": vm, "address": format!("10.87.0.{}", 11 + i) })));
+        let code = v(board.set_vm(&LEADER, &json!({ "seat": seat, "vm": vm })))["code"].clone();
+        board.note_vm(&vm, "ready", "").unwrap();
+        let joined = v(board.join(&json!({ "code": code, "thread": "vibe" }), Some(&vm)));
+        board.login(s(&joined["token"]), Some(&vm)).unwrap();
+    }
+    drop(board);
+    team
+}
+type Hook = Box<dyn Fn(&str) + Send + Sync>;
+/// Runs agents that only write down what they are told.
+#[derive(Default)]
+pub struct Runs {
+    pub states: Value,
+    pub sent: Mutex<Vec<String>>,
+    pub restart: Option<Hook>,
+    pub doing: Option<fn(&str) -> &'static str>,
+    pub end_sleep: Option<Hook>,
+}
+impl Runs {
+    pub fn sent(&self) -> Vec<String> {
+        self.sent.lock().clone()
+    }
+    pub fn clear(&self) {
+        self.sent.lock().clear();
+    }
+}
+pub fn runs(states: Value) -> Runs {
+    Runs { states, ..Runs::default() }
+}
+impl Runner for Runs {
+    fn state(&self, seat: &str) -> Res<State> {
+        Ok(if self.states[seat] == "busy" { State::Busy } else { State::Idle })
+    }
+    fn send(&self, seat: &str, message: &str) -> Res<()> {
+        self.sent.lock().push(format!("{seat}: {message}"));
+        Ok(())
+    }
+    fn restarts(&self) -> bool {
+        self.restart.is_some()
+    }
+    fn restart(&self, seat: &str) -> Res<()> {
+        self.restart.iter().for_each(|hook| hook(seat));
+        Ok(())
+    }
+    fn doing(&self, seat: &str) -> String {
+        self.doing.map_or("", |doing| doing(seat)).into()
+    }
+    fn end_sleep(&self, vm: &str) -> Res<()> {
+        self.end_sleep.iter().for_each(|hook| hook(vm));
+        Ok(())
+    }
+}
+pub fn options() -> WakerOptions {
+    WakerOptions { browse_minutes: 30.0, cli: "C:/board/cli.ts".into() }
+}
+
+/// What came back, as JSON.
+#[track_caller]
+pub fn v<T: Serialize>(got: Res<T>) -> Value {
+    serde_json::to_value(got.unwrap()).unwrap()
+}
+#[track_caller]
+pub fn throws<T>(got: Res<T>, words: &str) {
+    match got {
+        Ok(_) => panic!("Nothing was refused. Expected: {words}"),
+        Err(error) => matches(&error.to_string(), words),
+    }
+}
+#[track_caller]
+pub fn matches(words: &str, pattern: &str) {
+    assert!(js::pattern(pattern).is_match(words), "{pattern}\nis not in: {words}");
+}
+#[track_caller]
+pub fn lacks(words: &str, pattern: &str) {
+    assert!(!js::pattern(pattern).is_match(words), "{pattern}\nis in: {words}");
+}
+pub fn is(words: &str, pattern: &str) -> bool {
+    js::pattern(pattern).is_match(words)
+}
+/// Who a value of the board speaks of: `{ name, role }`.
+pub fn actor(value: &Value) -> Actor {
+    Actor::new(s(&value["name"]), s(&value["role"]))
+}
+#[track_caller]
+pub fn slice(value: &Value, from: usize, to: usize) -> Value {
+    match value {
+        Value::String(words) => json!(js::slice(words, from, to)),
+        _ => json!(list(value).into_iter().take(to).skip(from).collect::<Vec<_>>()),
+    }
+}
+/// A text of the board.
+#[track_caller]
+pub fn s(value: &Value) -> &str {
+    value.as_str().unwrap_or_else(|| panic!("{value} is no text"))
+}
+#[track_caller]
+pub fn int(value: &Value) -> i64 {
+    value.as_i64().unwrap_or_else(|| panic!("{value} is no number"))
+}
+#[track_caller]
+pub fn list(value: &Value) -> Vec<Value> {
+    value.as_array().unwrap_or_else(|| panic!("{value} is no list")).clone()
+}
+#[track_caller]
+pub fn count(value: &Value) -> usize {
+    value.as_str().map_or_else(|| list(value).len(), js::len)
+}
+#[track_caller]
+pub fn last(value: &Value, back: usize) -> Value {
+    let all = list(value);
+    all.len().checked_sub(back).map_or(Value::Null, |at| all[at].clone())
+}
+#[track_caller]
+pub fn map<T: Serialize>(value: &Value, with: impl Fn(&Value) -> T) -> Value {
+    json!(list(value).iter().map(with).collect::<Vec<_>>())
+}
+#[track_caller]
+pub fn filter(value: &Value, test: impl Fn(&Value) -> bool) -> Value {
+    json!(list(value).into_iter().filter(|one| test(one)).collect::<Vec<_>>())
+}
+#[track_caller]
+pub fn find(value: &Value, test: impl Fn(&Value) -> bool) -> Value {
+    list(value).into_iter().find(|one| test(one)).unwrap_or_default()
+}
+#[track_caller]
+pub fn some(value: &Value, test: impl Fn(&Value) -> bool) -> bool {
+    list(value).iter().any(test)
+}
+#[track_caller]
+pub fn every(value: &Value, test: impl Fn(&Value) -> bool) -> bool {
+    list(value).iter().all(test)
+}
+#[track_caller]
+pub fn includes(all: &Value, one: &Value) -> bool {
+    match all {
+        Value::String(words) => words.contains(s(one)),
+        _ => list(all).contains(one),
+    }
+}
+#[track_caller]
+pub fn sorted(value: &Value) -> Value {
+    let mut all = list(value);
+    all.sort_by_key(js::string);
+    json!(all)
+}
+#[track_caller]
+pub fn join(value: &Value, between: &str) -> String {
+    list(value).iter().map(js::string).collect::<Vec<_>>().join(between)
+}
+#[track_caller]
+pub fn texts(messages: &Value) -> Value {
+    map(messages, |m| m["text"].clone())
+}
+pub fn or(value: &Value, other: &Value) -> Value {
+    if value.is_null() { other.clone() } else { value.clone() }
+}
+pub fn yes(value: &Value) -> bool {
+    truthy(value)
+}
+/// `{ ...one, ...other }`
+pub fn merge(all: &[&Value]) -> Value {
+    json!(all.iter().filter_map(|one| one.as_object()).flatten().map(|(key, value)| (key.clone(), value.clone())).collect::<serde_json::Map<_, _>>())
+}
+/// `[...one, ...other]`
+pub fn concat(all: &[&Value]) -> Value {
+    json!(all.iter().flat_map(|one| list(one)).collect::<Vec<_>>())
+}
+pub fn bytes(words: &str) -> String {
+    BASE64_STANDARD.encode(words)
+}
+pub fn unbytes(words: &str) -> String {
+    String::from_utf8(BASE64_STANDARD.decode(words).unwrap()).unwrap()
+}
+pub fn design(value: &Value) -> Design {
+    serde_json::from_value(value.clone()).unwrap()
+}
+pub fn sealed(board: &Board, name: &str) -> Value {
+    json!({ "github": board.sealed_key(name, "github").unwrap(), "mistral": board.sealed_key(name, "mistral").unwrap() })
+}
+
+/// An empty folder that goes away with the test.
+pub struct Folder(pub PathBuf);
+impl Folder {
+    pub fn new(name: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join(format!("agent-comms-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&folder).unwrap();
+        Folder(folder.canonicalize().map(|at| PathBuf::from(at.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap())
+    }
+}
+impl std::ops::Deref for Folder {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+/// Runs git and gives what it says.
+#[track_caller]
+pub fn git(args: &[&str]) -> String {
+    let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@example.test"];
+    all.extend(args);
+    let mut command = agent_comms::exec::command("git");
+    command.args(&all);
+    String::from_utf8(agent_comms::exec::run(command, None, std::time::Duration::from_secs(60)).unwrap()).unwrap().trim().to_string()
+}

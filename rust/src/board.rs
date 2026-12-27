@@ -1,0 +1,6001 @@
+//! Every rule of the board: src/board.ts, with the same names in the same order.
+
+use crate::error::{Error, Res};
+use crate::files::{EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, clean_path, within};
+use crate::github::{Standing, place};
+use crate::js::{Fields, cut, iso, json_number, keep, len, month_start, string, slice, trim, trim_end, truthy, unique};
+use crate::leaks::{LeakCheck, leak_list};
+use crate::paths::overlaps;
+use crate::picture::{check_picture, hex};
+use crate::repo::{Code, Target, branch_name, parse_target};
+use crate::roles::defaults;
+use crate::vm_design::{Design, standard};
+use crate::{re, refuse};
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, general_purpose::URL_SAFE_NO_PAD};
+use base64::{Engine, alphabet, prelude::BASE64_STANDARD};
+use regex::Regex;
+use rusqlite::types::{FromSql, Value as Sql};
+use rusqlite::{Connection, Params, Row, ToSql, params, params_from_iter};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
+
+/// What it may do is its role: coordinator, dev, pr (the reviewer) or leader.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Actor {
+    pub name: String,
+    pub role: String,
+}
+impl Actor {
+    pub fn new(name: &str, role: &str) -> Self {
+        Actor { name: name.into(), role: role.into() }
+    }
+    fn is(&self, role: &str) -> bool {
+        self.role == role
+    }
+}
+pub static LEADER: LazyLock<Actor> = LazyLock::new(|| Actor::new("leader", "leader"));
+
+/// A row of a table, read by the names of its columns.
+pub trait FromRow: Sized {
+    fn from_row(row: &Row) -> rusqlite::Result<Self>;
+}
+macro_rules! rows {
+    ($($(#[$note:meta])* $name:ident { $($(#[$about:meta])* $field:ident: $kind:ty),* $(,)? })*) => {$(
+        $(#[$note])*
+        #[derive(Clone, Debug, PartialEq, Serialize)]
+        pub struct $name { $($(#[$about])* pub $field: $kind),* }
+        impl FromRow for $name {
+            fn from_row(row: &Row) -> rusqlite::Result<Self> {
+                Ok($name { $($field: row.get(stringify!($field).trim_start_matches("r#"))?),* })
+            }
+        }
+    )*};
+}
+rows! {
+    Seat {
+        name: String,
+        /// What it may do.
+        role: String,
+        role_id: i64,
+        role_name: String,
+        reports_to: Option<String>,
+        instructions: String,
+        duty: String,
+        thread_id: Option<String>,
+        cwd: Option<String>,
+        machine: Option<String>,
+        /// The VM it lives in. Without one, no agent runs for it.
+        vm: Option<String>,
+        last_seen: Option<i64>,
+        last_wake: Option<i64>,
+        next_check: i64,
+        silent_wakes: i64,
+        work_wakes: i64,
+        alert: Option<String>,
+    }
+    ProjectRow {
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String,
+        target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
+    }
+    /// Its status is open, claimed, blocked, submitted, approved, done or cancelled.
+    TaskRow {
+        go_live: i64, preview: Option<String>, changes: String, leaks: String, not_secret: Option<String>,
+        blocked_by: Option<String>, blocked_why: String, blocked_as: String,
+        summary: String, link_standing: String, scale: String, questions: String,
+        closed_as: String, closed_by: Option<String>, closed_why: String,
+        id: i64, kind: String, goal_id: Option<i64>, project_id: Option<i64>, checks: String, branch: Option<String>, reviewer: Option<String>,
+        target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
+        created_by: String, title: String, body: String, paths: String, depends_on: String, allow_overlap: i64, status: String,
+        assignee: Option<String>, owner: Option<String>, claimed_at: Option<i64>, saved_at: Option<i64>,
+        commit_id: Option<String>, evidence: Option<String>, link: Option<String>, updated_at: i64,
+    }
+    NeedRow {
+        id: i64, task_id: i64, title: String, created_by: String, created_at: i64, met_by: Option<String>, met_at: Option<i64>, met_how: String,
+        link: String, until: String, standing: String,
+    }
+    /// Its kind is you, board, agent, thought, tool, plan or note.
+    OutputRow { id: i64, rev: i64, at: i64, kind: String, title: String, status: String, text: String }
+    /// One row of `output`, with whose it is.
+    SaidRow { id: i64, seat: String, at: i64, kind: String, text: String }
+    KeyRow { id: i64, name: String, kind: String, sealed: String, changed_at: i64 }
+    KeyUse { scope: String, target: String, kind: String, key_id: Option<i64> }
+    RoleRow { id: i64, name: String, kind: String, builtin: i64, text: Option<String>, choices: String }
+    StepRow { id: i64, task_id: i64, title: String, created_by: String, done_at: Option<i64> }
+    FileRow { id: i64, path: String, version: i64, saved_by: String, saved_at: i64, size: i64 }
+    MessageRow { id: i64, place: String, sender: String, text: String, reply_to: Option<i64>, urgent: i64, created_at: i64 }
+    Attachment { task_id: i64, path: String }
+    SetupRow { id: i64, name: String, text: String, rule: String, version: i64 }
+    VmSetupRow { vm: String, state: String, note: String, at: i64 }
+    McpRow { id: i64, name: String, run: String, install: String, rule: String, names: String, sealed: String, version: i64 }
+    VmMcpRow { vm: String, state: String, note: String }
+    Event { seq: i64, at: i64, actor: String, kind: String, detail: String }
+}
+/// A VM on the board, with who lives in it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Vm {
+    pub name: String,
+    pub address: String,
+    pub state: String,
+    pub note: String,
+    pub since: i64,
+    pub problem: Option<String>,
+    pub processors: i64,
+    pub memory: i64,
+    pub disk: i64,
+    pub programs: Vec<String>,
+    pub programs_note: String,
+    pub label: String,
+    pub dynamic: bool,
+    pub seat: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Role {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub builtin: bool,
+    pub changed: bool,
+    pub text: String,
+    pub choices: Map<String, Value>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Channel {
+    pub name: String,
+    pub topic: String,
+    pub writers: Vec<String>,
+    pub readers: Vec<String>,
+}
+/// A project as agents and the page see it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub repo: String,
+    pub upstream: String,
+    pub files: String,
+    pub closed: bool,
+    pub live: bool,
+    pub preview: String,
+    pub publish: String,
+}
+/// What an agent does now, as the program that runs it says.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Doing {
+    pub state: String,
+    pub since: i64,
+    pub doing: String,
+}
+/// What a member runs with. `choices` is its own choice, or else the default of its role.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AgentOf {
+    pub session: Option<String>,
+    pub choices: Map<String, Value>,
+    pub own: Map<String, Value>,
+}
+/// A piece of an agent's output.
+#[derive(Default)]
+pub struct Piece<'a> {
+    pub kind: &'a str,
+    pub key: Option<&'a str>,
+    pub text: &'a str,
+    pub title: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub append: bool,
+}
+/// Where a member works now: a task, and the folder of its project in ~/src.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Workplace {
+    pub task: i64,
+    pub folder: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Idle {
+    pub waits: bool,
+    pub why: String,
+}
+/// A link to look at on GitHub, and the member whose key can see it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Watched {
+    pub link: String,
+    pub checks: bool,
+    pub member: Option<String>,
+}
+
+/// The board itself, when it has something to say.
+static BOARD: LazyLock<Actor> = LazyLock::new(|| Actor::new("board", "leader"));
+const NEWS: &str = "#announcements";
+/// How long a coordinator has to give a task to someone, before the board gives it to a developer who is free.
+const UNCLAIMED_MS: i64 = 15_000;
+/// How long a reviewer may leave something that it approved, once it has stopped working.
+const MERGE_MS: i64 = 60_000;
+/// So many submissions for each reviewer are too many.
+const FLOOD: usize = 3;
+/// So long the board does not tell a coordinator again that reviews pile up.
+const REVIEWS_AGAIN: i64 = 20 * 60_000;
+pub const SILENT: &str = "it does not react to wake-ups";
+const KEY_KINDS: [&str; 2] = ["github", "mistral"];
+
+fn is_name(name: &str) -> bool {
+    re!(r"^[a-z][a-z0-9-]{0,30}$").is_match(name)
+}
+/// Ends for a task that nobody has to work on any more.
+fn ends(as_: &str) -> Option<&'static str> {
+    Some(match as_ {
+        "already_done" => "already done",
+        "not_possible" => "not possible",
+        "not_needed" => "not needed",
+        _ => return None,
+    })
+}
+/// Why a task is blocked, in words that follow its number. What it only waits for is a need or another task, and finished work is closed.
+fn blocks(as_: &str) -> Option<&'static str> {
+    Some(match as_ {
+        "decision" => "needs a decision",
+        "problem" => "is stuck",
+        "stopped" => "is stopped",
+        _ => return None,
+    })
+}
+struct Until {
+    words: &'static str,
+    good: &'static [Standing],
+    never: &'static [Standing],
+}
+/// What a watched pull request must become: the words for it, and how it stands then.
+fn until_of(name: &str) -> Option<Until> {
+    use Standing::{Closed, Failing, Invalid, Merged};
+    Some(match name {
+        "merged" => Until { words: "is merged", good: &[Merged], never: &[Closed, Invalid] },
+        "rejected" => Until { words: "is turned down", good: &[Closed, Invalid], never: &[Merged] },
+        "failed" => Until { words: "fails its checks or is turned down", good: &[Failing, Closed, Invalid], never: &[Merged] },
+        "decided" => Until { words: "is merged or turned down", good: &[Merged, Closed, Invalid], never: &[] },
+        _ => return None,
+    })
+}
+fn stands(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Open => "is still open",
+        Standing::Failing => "fails its checks",
+        Standing::Merged => "is merged",
+        Standing::Closed => "was closed without a merge",
+        Standing::Invalid => "is marked as invalid",
+        Standing::Unseen => "cannot be found on GitHub, or the key may not see it",
+    }
+}
+/// How long an agent may write on a task. People read it.
+struct Brief {
+    reason: usize,
+    summary: usize,
+    comment: usize,
+    evidence: usize,
+}
+const BRIEF: Brief = Brief { reason: 240, summary: 400, comment: 500, evidence: 1500 };
+/// Before a goal is planned: how many questions at once, how often, and how long a brief must be to be clear without any.
+struct Ask {
+    most: usize,
+    rounds: i64,
+    clear: usize,
+}
+const ASK: Ask = Ask { most: 5, rounds: 5, clear: 200 };
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    pub choice: String,
+    pub answer: String,
+    /// What the leader sees or hears where it comes up. They have not seen the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    /// Who raised it, at which task, and which tasks cannot start before the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// What only the leader can give, so the team cannot choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Vec<i64>>,
+    /// The leader did not understand it, so it waits for other words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclear: Option<bool>,
+    /// The words that the leader did not understand, when these came in their place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+}
+impl Question {
+    fn is_unclear(&self) -> bool {
+        self.unclear == Some(true)
+    }
+    fn whole(&self) -> String {
+        format!("{}{}", self.scene.as_ref().filter(|s| !s.is_empty()).map_or(String::new(), |scene| format!("{scene} ")), self.question)
+    }
+    fn as_chosen(&self) -> bool {
+        self.answer == DISMISSED || self.answer.to_lowercase() == self.choice.to_lowercase()
+    }
+    fn in_words(&self) -> String {
+        let answer = if self.answer == DISMISSED { format!("You decide. So it is: {}", self.choice) } else { self.answer.clone() };
+        format!("- {} {answer}", self.whole())
+    }
+    /// Whether the team could have answered it itself.
+    fn is_open_to_team(&self) -> bool {
+        self.needs.as_deref().unwrap_or("").is_empty() && !self.question.starts_with("May I")
+    }
+}
+/// How the leader dismisses a question: the choice that came with it stands.
+const DISMISSED: &str = "You decide";
+fn plain_words(words: &str) -> String {
+    trim(&re!(r"[^\p{L}\p{N}]+").replace_all(&words.to_lowercase(), " ")).to_string()
+}
+/// So many questions of a goal may wait for the leader at once, while the work goes on.
+const OPEN: usize = 3;
+/// Once the work goes on, the leader is asked for nothing else. Everything else the team chooses, as the brief suggests.
+const ONLY_LEADER: [&str; 4] = ["account", "key", "money", "permission"];
+/// An answer that says that the question was not understood is no answer.
+fn is_lost(answer: &str) -> bool {
+    re!(r"(?i)^\W*(?:(?:sorry|huh|what|i|i'm|im|am|have|got|idk|really|just|still|but|also|honestly|lol|wtf|absolutely|literally)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no (?:idea|clue)\W*(?:$|what (?:you|this|that|it|the question)\b)|(?:lost|confused)\W*$|(?:does|is) (?:this|that|it) (?:even )?mean|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$").is_match(answer)
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Questions {
+    pub rounds: i64,
+    pub answered: bool,
+    pub list: Vec<Question>,
+    /// The rounds before this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Vec<Question>>,
+    /// False while the coordinator has not said whether the answers leave something open. Goals from before this rule have no such field, and go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<bool>,
+    /// How the coordinator understood the brief and the answers, for the leader to correct.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub understood: Option<String>,
+    /// What the plan leaves out or limits, as the leader heard it. Empty when it is nothing, missing when nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<Vec<String>>,
+    /// The work goes on while these wait for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meanwhile: Option<bool>,
+    /// What the team chose itself. The leader can read and change it, and nothing waits for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<Vec<Question>>,
+}
+impl Questions {
+    fn is_meanwhile(&self) -> bool {
+        self.meanwhile == Some(true)
+    }
+    fn before(&self) -> Vec<Question> {
+        self.before.clone().unwrap_or_default()
+    }
+    fn chosen(&self) -> Vec<Question> {
+        self.chosen.clone().unwrap_or_default()
+    }
+    fn sql(&self) -> Sql {
+        Sql::Text(serde_json::to_string(self).expect("questions are plain values"))
+    }
+}
+fn may_i(line: &str) -> Question {
+    Question { question: format!("May I leave this out or limit it? {line}"), choice: "Yes, that is all right".into(), ..Default::default() }
+}
+/// How an open question looks: where it comes up, the question, and the choice.
+const EXAMPLE: &str = "\"You shoot in the street and people stand nearby. How close must they be for the police to come? | Across the street\"";
+/// The leader uses the result and does not know how it is made, so a question must make sense without that.
+fn plainly(q: Question) -> Res<Question> {
+    let all = format!("{} {} {}", q.scene.as_deref().unwrap_or(""), q.question, q.choice);
+    if let Some(inside) = re!(r"\bT-\d+\b|\b[\w-]+\.(?:js|ts|css|html|json|md|py|rs)\b|\b[a-z]+[A-Z]\w*|\b\w+_\w+|\b(?:waypoints?|occlusion|pinned|radii|radius|vignette|tint|cycles|exponential|triggers?|arrays?|null|malformed|Key[A-Z]|spawn\w*|seed(?:ed|s)?|nodes?|mesh(?:es)?|shaders?|schema|instances?|API|JSON|enum|boolean|callback|refactor\w*)\b").find(&all) {
+        refuse!("\"{}\" says how it is made. Ask as you would ask somebody who only uses the result, such as \"Do people walk on country roads? | On some of them\". If they would not notice the difference, it is no question for the leader: decide it yourself.", inside.as_str());
+    }
+    // Such as "Fog density: near or far?"
+    let head = q.question.split(':').next().unwrap_or("");
+    if re!(r"(?i)\bor\b").is_match(&q.question) && !re!(r"(?i)^(?:(?:and|if|when|in|on|at|from|for|to|with|by|until|after|before)\b.*)?\b(?:who|whose|what|when|where|which|why|how|is|are|was|were|do|does|did|can|could|may|might|should|shall|will|would|has|have|must)\b").is_match(head) {
+        refuse!("\"{}\" is a note, not a question. Write a whole sentence that somebody understands who has not seen your work, such as \"Does the camera move closer when a building hides the car? | Yes\".", cut(&q.question, 80));
+    }
+    let scene = len(q.scene.as_deref().unwrap_or(""));
+    if scene < 25 {
+        refuse!("\"{}\" is too vague: the leader has not seen your work and does not know where this comes up. Say first what they would see or hear there, then ask one thing, then your choice: {EXAMPLE}", cut(&q.question, 80));
+    }
+    if scene > 220 {
+        refuse!("The part before the question is too long. One or two short sentences about what the leader would see: {EXAMPLE}");
+    }
+    if len(&q.question) > 140 || len(&q.choice) > 100 {
+        refuse!("Too long: \"{}...\". One short question, and your choice in a few words: \"Do people walk on country roads? | On some of them\". How it is built belongs in the task.", cut(if len(&q.question) > 140 { &q.question } else { &q.choice }, 60));
+    }
+    Ok(q)
+}
+fn questions_of(goal: &TaskRow) -> Res<Option<Questions>> {
+    if goal.questions.is_empty() {
+        return Ok(None);
+    }
+    // Read as a value first: like JavaScript, that takes the last one when a name stands there twice.
+    let all: Value = serde_json::from_str(&goal.questions)?;
+    Ok(Some(serde_json::from_value(all)?))
+}
+type Change = Vec<(&'static str, Sql)>;
+fn sql(value: impl ToSql) -> Sql {
+    use rusqlite::types::ToSqlOutput;
+    match value.to_sql().expect("a plain value") {
+        ToSqlOutput::Owned(value) => value,
+        ToSqlOutput::Borrowed(value) => value.into(),
+        _ => Sql::Null,
+    }
+}
+/// What to write in which column.
+macro_rules! change {
+    ($($column:ident: $value:expr),* $(,)?) => { vec![$((stringify!($column), sql(&$value))),*] as Change };
+}
+const NOBODY: Option<String> = None;
+fn free() -> Change {
+    change! { blocked_by: NOBODY, blocked_why: "", blocked_as: "" }
+}
+struct Scale {
+    agents: usize,
+    words: &'static str,
+}
+const SCALES: [&str; 3] = ["quick", "normal", "thorough"];
+/// How much work a goal deserves, as the leader chose it, and how many agents the coordinator may take on for it, whatever their roles.
+fn scale_of(name: &str) -> Scale {
+    match name {
+        "quick" => Scale { agents: 2, words: "Quick: a first version soon. Only what the leader named, in one to three big tasks. Take on at most 2 agents: one makes it, one reviews. Who is on the team already helps too." },
+        "thorough" => Scale { agents: 6, words: "Thorough: every part worked out with detail, variety and polish, and improved after somebody tried it. Take on at most 6 agents, such as 4 developers and 2 reviewers. Who is on the team already helps too, also beyond that." },
+        _ => Scale { agents: 4, words: "Normal: everything the leader named, finished and pleasant to use. Take on at most 4 agents, such as 3 developers and a reviewer. Who is on the team already helps too, also beyond that." },
+    }
+}
+fn scale(value: &Value) -> Res<String> {
+    let wanted = if truthy(value) { string(value) } else { "normal".into() };
+    if !SCALES.contains(&wanted.as_str()) {
+        refuse!("Choose how much work the goal deserves: {}.", SCALES.join(", "));
+    }
+    Ok(wanted)
+}
+/// How long an agent may take to set something up before the board takes it as failed.
+const SETUP_TIME: i64 = 45 * 60_000;
+const RESERVED: [&str; 9] = ["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"];
+fn hash(value: &str) -> String {
+    hex(&Sha256::digest(value))
+}
+fn random<const N: usize>() -> Res<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|error| Error::Other(error.to_string()))?;
+    Ok(bytes)
+}
+fn task_ref(id: i64) -> String {
+    format!("T-{id}")
+}
+fn message_ref(id: i64) -> String {
+    format!("M-{id}")
+}
+/// The place of the conversation between two.
+fn dm(a: &str, b: &str) -> String {
+    if a <= b { format!("dm:{a}+{b}") } else { format!("dm:{b}+{a}") }
+}
+/// When an agent counts as hanging: checks without a sign of life, over this time, with a restart that did not help.
+struct Hangs {
+    checks: i64,
+    time: i64,
+}
+const HANGS: Hangs = Hangs { checks: 3, time: 10 * 60_000 };
+const REMIND: i64 = 5 * 60_000;
+const QUIET: i64 = 2 * 60_000;
+const JUST_SAVED: i64 = 15 * 60_000;
+const MAX_MEMORY: usize = 12_000;
+/// With more text about projects than this, AGENTS.md only names the file of each.
+const MAX_GUIDE: usize = 8_000;
+fn memory_file(name: &str) -> String {
+    format!("agents/{name}/memory.md")
+}
+fn history_folder(name: &str) -> String {
+    format!("agents/{name}/history")
+}
+/// From here on an agent is asked to tidy its memory, well before a part of it is left out.
+struct Tidy {
+    memory: usize,
+    month: usize,
+    age: i64,
+    every: i64,
+}
+const TIDY: Tidy = Tidy { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
+const QUIET_MS: i64 = 45 * 60_000;
+/// An agent whose last step is this recent is at work.
+const WORKING_MS: i64 = 10 * 60_000;
+/// What can be made before the code is there.
+const CUT_OFF: &str = "cut off from them what needs no code of others, and make it tasks now: each 3D model, picture, texture, sound, text or level is a file of its own, and somebody can make the real one today, not a draft of it.";
+/// Somebody who did something this recently is at work, so the task stays there.
+const AT_IT_MS: i64 = 5 * 60_000;
+/// How long a coordinator that was asked for work may answer that it looked and found none.
+const HEARD_MS: i64 = 15 * 60_000;
+/// How long too few tasks may be lined up before the coordinator is asked for more, how long after that it is asked again, and how often in all. Each time costs a run, so after that only a change wakes it.
+struct Asks {
+    first: i64,
+    again: i64,
+    most: i64,
+}
+const IDLE: Asks = Asks { first: 20_000, again: 5 * 60_000, most: 2 };
+
+const ODD: &str = "\n\nOdd, or not tried: ";
+/// Whether a message asked something of somebody.
+const LOUD: &str = "NOT EXISTS (SELECT 1 FROM inbox WHERE message_id = messages.id AND quiet = 1)";
+
+/// What an agent program lets one choose, in the order in which it is set: the model decides which thinking levels there are.
+pub const CHOICES: [&str; 2] = ["model", "thinking"];
+const LONG: usize = 20_000;
+
+fn text(value: &Value, field: &str, max: usize) -> Res<String> {
+    let words = value.as_str().unwrap_or("");
+    if trim(words).is_empty() {
+        refuse!("`{field}` is required.");
+    }
+    if len(words) > max {
+        refuse!("`{field}` is over {max} characters. Share a file or commit instead.");
+    }
+    Ok(trim(words).to_string())
+}
+fn optional(value: &Value, field: &str) -> Res<Option<String>> {
+    if value.is_null() || value == "" { Ok(None) } else { text(value, field, LONG).map(Some) }
+}
+/// An agent says what a task is about in plain words, because the leader does not read the details.
+fn summary(actor: &Actor, value: &Value) -> Res<String> {
+    let words = optional(value, "summary")?.unwrap_or_default();
+    if actor.is("leader") {
+        return Ok(words);
+    }
+    if words.is_empty() {
+        refuse!("Say what it is about for the leader, in two or three plain sentences without IDs or file names: --summary \"...\". The details for the agents go in --body.");
+    }
+    brief(actor, Some(&words), BRIEF.summary)?;
+    Ok(words)
+}
+/// What an agent writes on a task stays short, so that the leader can follow it.
+fn brief(actor: &Actor, words: Option<&str>, max: usize) -> Res<()> {
+    let long = len(words.unwrap_or(""));
+    // It is told the shorter length. One that goes a little over would spend minutes on cutting words.
+    if 2 * long <= 3 * max || actor.is("leader") {
+        return Ok(());
+    }
+    refuse!("Too long for a task: {long} characters, and {max} is the most. Start with the answer. Say only what is new, in plain words. Put details in a shared file with put, and name it.")
+}
+/// A longer message from an agent that the leader reads needs paragraphs.
+fn paragraphs(actor: &Actor, words: &str) -> Res<()> {
+    if actor.is("leader") {
+        return Ok(());
+    }
+    // A part ends at an empty line, or before the next point of a list.
+    let (mut rest, mut part) = (words, 0);
+    let mut longest = 0;
+    while let Some(c) = rest.chars().next() {
+        if let Some(gap) = re!(r"^\n\s*\n").find(rest) {
+            (longest, part) = (longest.max(part), 0);
+            rest = &rest[gap.end()..];
+            continue;
+        }
+        if re!(r"^\n\s*(?:[-*]|\d+\.)\s").is_match(rest) {
+            (longest, part) = (longest.max(part), 0);
+        } else {
+            part += c.len_utf16();
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    if longest.max(part) > 400 {
+        refuse!("Hard to read: one paragraph is over 250 characters. Two short sentences are enough for one. Put an empty line between two thoughts, and use a list for three or more things. Send it from a file or with - to keep the lines.");
+    }
+    Ok(())
+}
+/// The start of a text. It ends after a whole word, and a link stays whole, because half a link leads nowhere.
+fn start(words: &str, max: usize) -> String {
+    if len(words) <= max {
+        return words.into();
+    }
+    let from = cut(words, max + 1).rfind(' ').map_or(0, |at| at + 1);
+    let kept = match re!(r"^\S*https?://\S+").find(&words[from..]) {
+        Some(link) => &words[..from + link.end()],
+        None => trim_end(if from > 0 { &words[..from] } else { cut(words, max) }),
+    };
+    if kept.len() < words.len() { format!("{kept} ...") } else { kept.into() }
+}
+/// What was added to and removed from a text, by sentence.
+fn difference(before: &str, after: &str) -> String {
+    let parts = |value: &str| -> Vec<String> {
+        let mut found = Vec::new();
+        let mut from = 0;
+        for gap in re!(r"\s+").find_iter(value) {
+            if value[..gap.start()].ends_with(['.', '!', '?']) || gap.as_str().contains('\n') {
+                found.push(&value[from..gap.start()]);
+                from = gap.end();
+            }
+        }
+        found.push(&value[from..]);
+        found.into_iter().map(|part| trim(part).to_string()).filter(|part| !part.is_empty()).collect()
+    };
+    let (old, now) = (parts(before), parts(after));
+    let show = |words: &str, all: Vec<&String>| -> String {
+        if all.is_empty() {
+            return String::new();
+        }
+        let first = all.iter().take(3).map(|part| format!("\"{}\"", start(part, 160))).collect::<Vec<_>>().join(" ");
+        let more = if all.len() > 3 { format!(" and {} more", all.len() - 3) } else { String::new() };
+        format!(" {words}: {first}{more}.")
+    };
+    let words = format!("{}{}", show("Added", now.iter().filter(|part| !old.contains(part)).collect()), show("Removed", old.iter().filter(|part| !now.contains(part)).collect()));
+    if words.is_empty() { " Only the order or the spacing.".into() } else { words }
+}
+/// The number in an id such as T-3. The letter is T, M, S, N or U.
+fn reference(value: &str, letter: char) -> Res<i64> {
+    let found = re!(r"^([A-Za-z])-(\d{1,12})$").captures(trim(value)).filter(|found| found[1].eq_ignore_ascii_case(&letter.to_string()));
+    match found {
+        Some(found) => Ok(found[2].parse().expect("at most 12 digits")),
+        None => refuse!("Give an id such as {letter}-3."),
+    }
+}
+fn web_link(value: &Value) -> Res<Option<String>> {
+    let link = optional(value, "link")?;
+    if link.as_ref().is_some_and(|link| !re!(r"(?i)^https?://\S+$").is_match(link)) {
+        refuse!("`link` must start with https://");
+    }
+    Ok(link)
+}
+/// Checks a pasted key before it is encrypted. The strict form also makes it safe to write into a settings file.
+pub fn key_value(kind: &str, value: &str) -> Res<String> {
+    let key = trim(value);
+    let github = re!(r"^(github_pat_|gh[a-z]_)").is_match(key);
+    if !KEY_KINDS.contains(&kind) {
+        refuse!("A key is for GitHub or for Mistral.");
+    }
+    if !re!(r"^[\w.-]{20,400}$").is_match(key) {
+        refuse!("This does not look like a key. Copy the whole key, without spaces or line breaks.");
+    }
+    if kind == "github" && !github {
+        refuse!("A GitHub key starts with github_pat_ or ghp_.");
+    }
+    if kind == "mistral" && github {
+        refuse!("This is a GitHub key, not a Mistral key.");
+    }
+    Ok(key.into())
+}
+fn list(value: &Value, field: &str) -> Res<Vec<String>> {
+    if value.is_null() {
+        return Ok(vec![]);
+    }
+    let all = value.as_array().filter(|all| all.len() <= 100 && all.iter().all(|one| one.as_str().is_some_and(|words| !trim(words).is_empty())));
+    match all {
+        Some(all) => Ok(all.iter().map(string).collect()),
+        None => refuse!("`{field}` must be a list of text values."),
+    }
+}
+
+fn where_(branch: Option<&str>, commit: Option<&str>) -> String {
+    let said = |name: &str, value: Option<&str>| value.filter(|value| !value.is_empty()).map_or(String::new(), |value| format!(" {name} {value}."));
+    format!("{}{}", said("Branch", branch), said("Commit", commit))
+}
+
+fn goes_into(code: Option<&Code>) -> String {
+    match code {
+        Some(Code { repo, upstream: Some(upstream), .. }) => format!(" The branch is in {repo}. The pull request goes to {}, {}.", upstream.repo, upstream.branch.as_deref().unwrap_or("main branch")),
+        Some(Code { branch: Some(branch), .. }) => format!(" It goes into {branch}."),
+        _ => String::new(),
+    }
+}
+
+/// The model and effort that somebody chose, on top of `old`. An empty value takes a choice back.
+fn choices_from(value: &Value, old: &Map<String, Value>) -> Res<Map<String, Value>> {
+    let mut next = old.clone();
+    for (id, chosen) in value.as_object().into_iter().flatten() {
+        if !CHOICES.contains(&id.as_str()) {
+            refuse!("There is no choice \"{id}\".");
+        }
+        if truthy(chosen) {
+            next.insert(id.clone(), json!(text(chosen, id, 100)?));
+        } else {
+            next.shift_remove(id);
+        }
+    }
+    Ok(next)
+}
+
+fn numbers(list: &str) -> Vec<i64> {
+    serde_json::from_str(list).unwrap_or_default()
+}
+fn words_of(list: &str) -> Vec<String> {
+    serde_json::from_str(list).unwrap_or_default()
+}
+fn object(words: &str) -> Map<String, Value> {
+    serde_json::from_str(words).unwrap_or_default()
+}
+fn or<'a>(words: &'a str, other: &'a str) -> &'a str {
+    if words.is_empty() { other } else { words }
+}
+/// Minutes in whole numbers, as Math.round gives them.
+fn minutes(ms: i64) -> i64 {
+    (ms as f64 / 60_000.0 + 0.5).floor() as i64
+}
+fn joined<T>(all: impl IntoIterator<Item = T>, with: &str, say: impl FnMut(T) -> String) -> String {
+    all.into_iter().map(say).collect::<Vec<_>>().join(with)
+}
+fn refs(tasks: &[TaskRow]) -> String {
+    joined(tasks, ", ", |t| task_ref(t.id))
+}
+fn plural<'a>(n: usize, many: &'a str, one: &'a str) -> &'a str {
+    if n > 1 { many } else { one }
+}
+/// A name from a command, without the @ in front.
+fn member(input: &Value, key: &str) -> String {
+    let words = input.words(key);
+    words.strip_prefix('@').unwrap_or(&words).to_string()
+}
+/// `{ ...one, ...more }`
+fn joined_with(mut one: Value, more: Value) -> Value {
+    if let (Some(all), Value::Object(more)) = (one.as_object_mut(), more) {
+        all.extend(more);
+    }
+    one
+}
+/// The words as a pattern for LIKE, with \\ before what has a meaning there.
+fn like(words: &str) -> String {
+    format!("%{}%", re!(r"[\\%_]").replace_all(words, r"\$0"))
+}
+fn is_over(status: &str) -> bool {
+    matches!(status, "done" | "cancelled")
+}
+fn is_empty(words: &Option<String>) -> bool {
+    words.as_deref().unwrap_or("").is_empty()
+}
+/// Whether there is something to merge.
+fn has_code(task: &TaskRow) -> bool {
+    !(is_empty(&task.branch) && is_empty(&task.commit_id) && is_empty(&task.link))
+}
+impl TaskRow {
+    /// Who is at it, or who it is for.
+    fn who(&self) -> Option<String> {
+        self.owner.clone().or_else(|| self.assignee.clone())
+    }
+    /// A column that somebody can change.
+    fn field(&self, name: &str) -> Sql {
+        match name {
+            "title" => sql(&self.title),
+            "scale" => sql(&self.scale),
+            "summary" => sql(&self.summary),
+            "body" => sql(&self.body),
+            "checks" => sql(&self.checks),
+            "paths" => sql(&self.paths),
+            "depends_on" => sql(&self.depends_on),
+            "goal_id" => sql(self.goal_id),
+            "project_id" => sql(self.project_id),
+            "target_repo" => sql(&self.target_repo),
+            "target_branch" => sql(&self.target_branch),
+            "upstream_repo" => sql(&self.upstream_repo),
+            _ => sql(&self.upstream_branch),
+        }
+    }
+}
+fn sql_words(value: &Sql) -> String {
+    match value {
+        Sql::Integer(n) => n.to_string(),
+        Sql::Text(words) => words.clone(),
+        _ => String::new(),
+    }
+}
+/// What stands in a column, in words for people.
+fn in_field(field: &str, value: &Sql) -> String {
+    let words = match (field, value) {
+        ("goal_id", Sql::Integer(id)) => task_ref(*id),
+        ("project_id", Sql::Integer(id)) => format!("P-{id}"),
+        ("depends_on", _) => joined(numbers(&sql_words(value)), ", ", task_ref),
+        ("paths", _) => words_of(&sql_words(value)).join(", "),
+        _ => sql_words(value),
+    };
+    or(&words, "nothing").into()
+}
+/// Reads base64 as leniently as Node does: the end may be cut short.
+fn from_base64(words: &str) -> Vec<u8> {
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent).with_decode_allow_trailing_bits(true));
+    let words = words.trim_end_matches('=');
+    LENIENT.decode(&words[..words.len() - usize::from(words.len() % 4 == 1)]).unwrap_or_default()
+}
+/// Whether an agent said that there is nothing to say.
+fn is_nothing(words: &str) -> bool {
+    re!(r"(?i)^(nothing|none)\W*$").is_match(words)
+}
+fn is_nearly_nothing(words: &str) -> bool {
+    re!(r"(?i)^(nothing|none)\b.{0,3}$").is_match(words)
+}
+type Names = Vec<Option<String>>;
+fn all_of(names: Vec<String>) -> Names {
+    names.into_iter().map(Some).collect()
+}
+
+/// What goes with a message.
+#[derive(Default)]
+struct Extra {
+    reply_to: Option<i64>,
+    urgent: bool,
+    key: Option<String>,
+    /// Those for whom it is only news, so it does not wake them.
+    quiet: Vec<String>,
+}
+struct Around {
+    boss: String,
+    team: String,
+    members: Vec<String>,
+}
+struct Silence {
+    checks: i64,
+    since: i64,
+    restarted: bool,
+}
+
+pub struct Board {
+    pub db: Connection,
+    now: Box<dyn Fn() -> i64 + Send>,
+    listeners: RefCell<Vec<Box<dyn Fn() + Send>>>,
+}
+/// Takes a change back when it did not come to its end, also when the program had a mistake in the middle of it.
+struct Whole<'a>(Option<&'a Connection>);
+impl Drop for Whole<'_> {
+    fn drop(&mut self) {
+        if let Some(db) = self.0 {
+            let _ = db.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+impl Board {
+    pub fn new(db: Connection) -> Self {
+        Self::with_clock(db, || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |past| past.as_millis() as i64))
+    }
+    pub fn with_clock(db: Connection, now: impl Fn() -> i64 + Send + 'static) -> Self {
+        Board { db, now: Box::new(now), listeners: RefCell::default() }
+    }
+    pub fn now(&self) -> i64 {
+        (self.now)()
+    }
+
+    // ---- plumbing ----
+
+    fn get<T: FromRow>(&self, sql: &str, args: impl Params) -> Res<Option<T>> {
+        let mut found = self.db.prepare_cached(sql)?;
+        let mut rows = found.query(args)?;
+        Ok(rows.next()?.map(T::from_row).transpose()?)
+    }
+    fn all<T: FromRow>(&self, sql: &str, args: impl Params) -> Res<Vec<T>> {
+        Ok(self.db.prepare_cached(sql)?.query_map(args, |row| T::from_row(row))?.collect::<rusqlite::Result<_>>()?)
+    }
+    fn map<T>(&self, sql: &str, args: impl Params, with: impl FnMut(&Row) -> rusqlite::Result<T>) -> Res<Vec<T>> {
+        Ok(self.db.prepare_cached(sql)?.query_map(args, with)?.collect::<rusqlite::Result<_>>()?)
+    }
+    /// The first column of the first row, when there is one and it holds something.
+    fn value<T: FromSql>(&self, sql: &str, args: impl Params) -> Res<Option<T>> {
+        let mut found = self.db.prepare_cached(sql)?;
+        let mut rows = found.query(args)?;
+        Ok(match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => None,
+        })
+    }
+    /// The first column of every row.
+    fn column<T: FromSql>(&self, sql: &str, args: impl Params) -> Res<Vec<T>> {
+        Ok(self.db.prepare_cached(sql)?.query_map(args, |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+    fn exists(&self, sql: &str, args: impl Params) -> Res<bool> {
+        Ok(self.db.prepare_cached(sql)?.exists(args)?)
+    }
+    fn count(&self, sql: &str, args: impl Params) -> Res<i64> {
+        Ok(self.value(sql, args)?.unwrap_or(0))
+    }
+    fn run(&self, sql: &str, args: impl Params) -> Res<usize> {
+        Ok(self.db.prepare_cached(sql)?.execute(args)?)
+    }
+    fn insert(&self, sql: &str, args: impl Params) -> Res<i64> {
+        self.value(sql, args)?.ok_or_else(|| Error::Other("no id came back".into()))
+    }
+
+    /// Runs one change as a whole or not at all, then tells the web page.
+    fn change<T>(&self, work: impl FnOnce() -> Res<T>) -> Res<T> {
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let mut whole = Whole(Some(&self.db));
+        let result = work()?;
+        self.db.execute_batch("COMMIT")?;
+        whole.0 = None;
+        for listener in self.listeners.borrow().iter() {
+            listener();
+        }
+        Ok(result)
+    }
+
+    pub fn on_change(&self, listener: impl Fn() + Send + 'static) {
+        self.listeners.borrow_mut().push(Box::new(listener));
+    }
+
+    pub fn log(&self, actor: &str, kind: &str, detail: &Value) -> Res<()> {
+        self.run("INSERT INTO events (at, actor, kind, detail) VALUES (?, ?, ?, ?)", params![self.now(), actor, kind, detail.to_string()])?;
+        Ok(())
+    }
+
+    fn lead(&self, actor: &Actor) -> Res<()> {
+        if !actor.is("coordinator") && !actor.is("leader") {
+            refuse!("Only the coordinator or the leader can do this.");
+        }
+        Ok(())
+    }
+    fn leader(&self, actor: &Actor) -> Res<()> {
+        if !actor.is("leader") {
+            refuse!("Only the leader can do this.");
+        }
+        Ok(())
+    }
+    fn names(&self, role: &str) -> Res<Vec<String>> {
+        self.column("SELECT name FROM seats WHERE role = ? ORDER BY name", [role])
+    }
+    pub fn seat(&self, name: &str) -> Res<Seat> {
+        let seat = self.get(
+            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+         s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
+         FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?",
+            [name],
+        )?;
+        match seat {
+            Some(seat) => Ok(seat),
+            None => refuse!("There is no seat named \"{name}\". There are: {}.", self.column::<String>("SELECT name FROM seats ORDER BY name", [])?.join(", ")),
+        }
+    }
+    pub fn seats(&self) -> Res<Vec<Seat>> {
+        self.column::<String>("SELECT name FROM seats ORDER BY role = 'coordinator' DESC, name", [])?.iter().map(|name| self.seat(name)).collect()
+    }
+    fn is_seat(&self, name: &str) -> Res<bool> {
+        self.exists("SELECT 1 FROM seats WHERE name = ?", [name])
+    }
+    fn role_of(&self, name: &str) -> Res<String> {
+        Ok(self.seat(name)?.role)
+    }
+    pub fn setting(&self, key: &str) -> Res<String> {
+        Ok(self.value("SELECT value FROM settings WHERE key = ?", [key])?.unwrap_or_default())
+    }
+
+    /// While work is paused, nobody is woken and no turn begins. The leader decides when it goes on.
+    pub fn paused(&self) -> Res<bool> {
+        Ok(!self.setting("paused")?.is_empty())
+    }
+    pub fn pause(&self, actor: &Actor, on: bool) -> Res<()> {
+        self.leader(actor)?;
+        if on == self.paused()? {
+            return Ok(());
+        }
+        self.change(|| {
+            self.run(if on { "INSERT INTO settings VALUES ('paused', '1')" } else { "DELETE FROM settings WHERE key = 'paused'" }, [])?;
+            self.log(&actor.name, if on { "work.paused" } else { "work.continued" }, &json!({}))
+        })
+    }
+    /// What agents have not read yet when the board stops, so that they get it after the next start.
+    pub fn keep_unread(&self, all: &Value) -> Res<()> {
+        self.run("INSERT INTO settings VALUES ('unread', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [all.to_string()])?;
+        Ok(())
+    }
+    pub fn take_unread(&self) -> Res<Value> {
+        let kept = self.setting("unread")?;
+        self.run("DELETE FROM settings WHERE key = 'unread'", [])?;
+        Ok(serde_json::from_str(or(&kept, "{}"))?)
+    }
+
+    /// What agents offered last, so that a role can have a default while none runs: the models, and the thinking levels of each.
+    pub fn agent_menu(&self) -> Res<Value> {
+        Ok(serde_json::from_str(or(&self.setting("agent-menu")?, "{\"models\":[],\"levels\":{}}"))?)
+    }
+    /// `model` holds the value and the values to choose from. `levels` are the thinking levels of that model.
+    pub fn note_menu(&self, model: Option<(&str, &Value)>, levels: Option<&Value>) -> Res<()> {
+        let Some((model, models)) = model else { return Ok(()) };
+        let old = self.agent_menu()?;
+        let mut next = json!({ "models": models, "levels": old["levels"] });
+        if let Some(levels) = levels {
+            next["levels"][model] = levels.clone();
+        }
+        if next != old {
+            self.run("INSERT INTO settings VALUES ('agent-menu', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [next.to_string()])?;
+        }
+        Ok(())
+    }
+
+    // ---- who reports to whom ----
+
+    /// The coordinators that report to nobody but the leader.
+    fn top(&self) -> Res<Vec<String>> {
+        self.column("SELECT name FROM seats WHERE role = 'coordinator' AND reports_to IS NULL ORDER BY name", [])
+    }
+    fn under(&self, boss: &str) -> Res<Vec<String>> {
+        self.column("SELECT name FROM seats WHERE reports_to = ? ORDER BY name", [boss])
+    }
+    /// Everyone below a coordinator, at any depth.
+    fn team_of(&self, boss: &str) -> Res<Vec<String>> {
+        let mut found: Vec<String> = Vec::new();
+        let mut look = vec![boss.to_string()];
+        while let Some(name) = look.pop() {
+            for member in self.under(&name)? {
+                if !found.contains(&member) {
+                    found.push(member.clone());
+                    look.push(member);
+                }
+            }
+        }
+        Ok(found)
+    }
+    /// Who a member answers to. Without a set boss, that is every top coordinator.
+    fn bosses(&self, name: &str) -> Res<Vec<String>> {
+        Ok(match self.seat(name)?.reports_to {
+            Some(boss) => vec![boss],
+            None => self.top()?.into_iter().filter(|n| n != name).collect(),
+        })
+    }
+    /// A top coordinator directs everyone but other top coordinators. One with a boss directs its own team.
+    fn directs(&self, actor: &Actor, name: &str) -> Res<bool> {
+        if actor.is("leader") {
+            return Ok(true);
+        }
+        if !actor.is("coordinator") {
+            return Ok(false);
+        }
+        if self.seat(&actor.name)?.reports_to.is_some() {
+            return Ok(self.team_of(&actor.name)?.iter().any(|n| n == name));
+        }
+        Ok(name != actor.name && !self.top()?.iter().any(|n| n == name))
+    }
+    fn must_direct(&self, actor: &Actor, name: &str) -> Res<()> {
+        self.lead(actor)?;
+        if !self.directs(actor, name)? {
+            refuse!("{name} is not in your team. Ask {}.", or(&self.bosses(&actor.name)?.join(" or "), "the leader"));
+        }
+        Ok(())
+    }
+    /// A coordinator with a boss manages the tasks of its own team.
+    fn must_lead_task(&self, actor: &Actor, task: &TaskRow) -> Res<()> {
+        self.lead(actor)?;
+        if actor.is("leader") || self.seat(&actor.name)?.reports_to.is_none() {
+            return Ok(());
+        }
+        let mut team = self.team_of(&actor.name)?;
+        team.push(actor.name.clone());
+        let who = task.owner.as_ref().or(task.assignee.as_ref());
+        if !team.contains(&task.created_by) && !who.is_some_and(|who| team.contains(who)) {
+            refuse!("{} belongs to another team.", task_ref(task.id));
+        }
+        Ok(())
+    }
+    /// The coordinators to tell about a task: the boss of who works on it, and who made it.
+    fn leaders_of(&self, task: &TaskRow, worker: Option<&str>) -> Res<Vec<String>> {
+        let who = task.owner.as_deref().or(task.assignee.as_deref()).or(worker);
+        let mut found = match who {
+            Some(who) => self.bosses(who)?,
+            None => self.top()?,
+        };
+        if self.names("coordinator")?.contains(&task.created_by) && !found.contains(&task.created_by) {
+            found.push(task.created_by.clone());
+        }
+        Ok(found)
+    }
+    /// The reviewers of the nearest team that has one.
+    fn pr_for(&self, name: Option<&str>) -> Res<Vec<String>> {
+        let mut boss = match name {
+            Some(name) => self.seat(name)?.reports_to,
+            None => None,
+        };
+        while let Some(now) = boss {
+            let near = keep(self.under(&now)?, |n| Ok(self.role_of(n)? == "pr"))?;
+            if !near.is_empty() {
+                return Ok(near);
+            }
+            boss = self.seat(&now)?.reports_to;
+        }
+        let general = keep(self.names("pr")?, |n| {
+            let boss = self.seat(n)?.reports_to;
+            Ok(boss.is_none() || self.top()?.contains(&boss.unwrap()))
+        })?;
+        if general.is_empty() { self.names("pr") } else { Ok(general) }
+    }
+
+    // ---- roles ----
+
+    pub fn roles(&self) -> Res<Vec<Role>> {
+        let rows: Vec<RoleRow> = self.all("SELECT * FROM roles ORDER BY builtin DESC, id", [])?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Role { id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), choices: object(&r.choices), name: r.name, kind: r.kind })
+            .collect())
+    }
+    /// Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones.
+    pub fn role(&self, value: &str) -> Res<Role> {
+        let wanted = trim(value).to_lowercase();
+        let roles = self.roles()?;
+        let found = roles.iter().find(|r| r.id.to_string() == wanted || r.name.to_lowercase() == wanted).or_else(|| roles.iter().find(|r| r.builtin && r.kind == wanted));
+        match found {
+            Some(role) => Ok(role.clone()),
+            None => refuse!("There is no role \"{wanted}\". Roles: {}.", joined(&roles, ", ", |r| r.name.clone())),
+        }
+    }
+    fn role_by(&self, id: i64) -> Res<Role> {
+        self.role(&id.to_string())
+    }
+    fn role_name(&self, value: &Value, own: Option<i64>) -> Res<String> {
+        let name = text(value, "name", 40)?;
+        let lower = name.to_lowercase();
+        if re!(r"^\d+$").is_match(&name) || self.roles()?.iter().any(|r| Some(r.id) != own && (r.name.to_lowercase() == lower || r.kind == lower)) {
+            refuse!("Another role has this name. Pick a different one.");
+        }
+        Ok(name)
+    }
+    /// A new role starts as a copy, and may do what the role it was copied from may do.
+    pub fn copy_role(&self, actor: &Actor, input: &Value) -> Res<Role> {
+        self.leader(actor)?;
+        self.change(|| {
+            let from = self.role(&input.words("from"))?;
+            let id = self.insert("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", params![self.role_name(input.at("name"), None)?, from.kind, from.text, json!(from.choices).to_string()])?;
+            let role = self.role_by(id)?;
+            self.log(&actor.name, "role.created", &json!({ "role": id, "name": role.name, "from": from.name }))?;
+            Ok(role)
+        })
+    }
+    /// A coordinator makes the roles that its goal needs. Such a role adds to what a developer or a reviewer is told, and may do no more than they may.
+    /// It can change only the roles that a coordinator made.
+    pub fn make_role(&self, actor: &Actor, input: &Value) -> Res<Role> {
+        self.lead(actor)?;
+        self.change(|| {
+            let words = text(input.at("text"), "text", BRIEF.evidence)?;
+            let wanted = trim(&input.words("name")).to_lowercase();
+            if let Some(known) = self.roles()?.into_iter().find(|r| r.name.to_lowercase() == wanted) {
+                let maker: Option<String> = self.value("SELECT actor FROM events WHERE kind = 'role.created' AND json_extract(detail, '$.role') = ? ORDER BY seq DESC LIMIT 1", [known.id])?;
+                if known.builtin || maker.is_none_or(|maker| maker == "leader") {
+                    refuse!("The leader decides what {} says. Make a role with another name.", known.name);
+                }
+                if input.has("like") && self.role(&input.words("like"))?.kind != known.kind {
+                    refuse!("{} is like {}. Make a role with another name.", known.name, if known.kind == "pr" { "reviewer" } else { "dev" });
+                }
+                self.run("UPDATE roles SET text = ? WHERE id = ?", params![format!("{{base}}\n\n## As {}\n\n{words}", known.name), known.id])?;
+                self.tell_change(actor, &self.with_role(known.id)?, &[])?;
+                self.log(&actor.name, "role.changed", &json!({ "role": known.name }))?;
+                return self.role_by(known.id);
+            }
+            let like = self.role(&if input.at("like").is_null() { "dev".into() } else { input.words("like") })?;
+            if like.kind == "coordinator" {
+                refuse!("Only the leader decides who coordinates. Use --like dev or --like reviewer.");
+            }
+            let name = self.role_name(input.at("name"), None)?;
+            let id = self.insert("INSERT INTO roles (name, kind, text, choices) VALUES (?, ?, ?, ?) RETURNING id", params![name, like.kind, format!("{{base}}\n\n## As {name}\n\n{words}"), json!(like.choices).to_string()])?;
+            self.log(&actor.name, "role.created", &json!({ "role": id, "name": name, "from": like.name }))?;
+            self.role_by(id)
+        })
+    }
+    fn with_role(&self, id: i64) -> Res<Vec<String>> {
+        Ok(self.seats()?.into_iter().filter(|s| s.role_id == id).map(|s| s.name).collect())
+    }
+    /// Changes a role's name, text, or default model and thinking level, or gives a built-in role its original text back.
+    pub fn edit_role(&self, actor: &Actor, input: &Value) -> Res<Role> {
+        self.leader(actor)?;
+        self.change(|| {
+            let role = self.role(&input.words("id"))?;
+            let restore = *input.at("restore") == true;
+            if restore && !role.builtin {
+                refuse!("Only a built-in role has an original text.");
+            }
+            if input.has("name") && !role.builtin {
+                self.run("UPDATE roles SET name = ? WHERE id = ?", params![self.role_name(input.at("name"), Some(role.id))?, role.id])?;
+            }
+            if restore {
+                self.run("UPDATE roles SET text = NULL WHERE id = ?", [role.id])?;
+            } else if input.has("text") {
+                let words = Some(text(input.at("text"), "text", LONG)?).filter(|words| !role.builtin || words != defaults(&role.kind));
+                self.run("UPDATE roles SET text = ? WHERE id = ?", params![words, role.id])?;
+            }
+            if input.at("choices").is_object() {
+                self.run("UPDATE roles SET choices = ? WHERE id = ?", params![json!(choices_from(input.at("choices"), &role.choices)?).to_string(), role.id])?;
+            }
+            let now = self.role_by(role.id)?;
+            if now.text != role.text {
+                self.tell_change(actor, &self.with_role(role.id)?, &[])?;
+            }
+            self.log(&actor.name, "role.changed", &json!({ "role": now.name }))?;
+            Ok(now)
+        })
+    }
+    pub fn delete_role(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let role = self.role(&input.words("id"))?;
+            if role.builtin {
+                refuse!("A built-in role stays. You can change its text.");
+            }
+            let users = self.with_role(role.id)?;
+            if !users.is_empty() {
+                refuse!("{} still has this role. Give them another one first.", users.join(", "));
+            }
+            self.run("DELETE FROM key_uses WHERE scope = 'role' AND target = ?", [role.id.to_string()])?;
+            self.run("DELETE FROM roles WHERE id = ?", [role.id])?;
+            self.log(&actor.name, "role.deleted", &json!({ "role": role.name }))?;
+            Ok(json!({ "deleted": role.name }))
+        })
+    }
+    /// Agents that already joined are told to read their instructions again.
+    fn tell_change(&self, actor: &Actor, names: &[String], wake: &[String]) -> Res<()> {
+        for name in names {
+            let seat = self.seat(name)?;
+            if seat.last_seen.unwrap_or(0) == 0 {
+                continue;
+            }
+            let words = format!("Your instructions or your place in the team changed. {} - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.", if seat.vm.is_some() { "Read ~/src/AGENTS.md again" } else { "Run: me" });
+            self.store(&BOARD, &dm(&actor.name, name), &words, vec![name.clone()], Extra { quiet: if wake.contains(name) { vec![] } else { vec![name.clone()] }, ..Default::default() })?;
+        }
+        Ok(())
+    }
+    /// After an update of the board: whoever has a built-in role with a new text is told to read it.
+    pub fn tell_new_roles(&self) -> Res<()> {
+        for role in self.roles()?.into_iter().filter(|r| r.builtin && !r.changed) {
+            let (key, now) = (format!("role-text:{}", role.id), hash(&role.text));
+            if self.setting(&key)? == now {
+                continue;
+            }
+            self.change(|| {
+                self.run("INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", [&key, &now])?;
+                self.tell_change(&LEADER, &self.with_role(role.id)?, &[])
+            })?;
+        }
+        Ok(())
+    }
+    fn boss_for(&self, value: &str, member: Option<&str>) -> Res<Option<String>> {
+        if value.is_empty() || value == "leader" {
+            return Ok(None);
+        }
+        let boss = self.seat(&value.strip_prefix('@').unwrap_or(value).to_lowercase())?;
+        if boss.role != "coordinator" {
+            refuse!("{} is not a coordinator, so nobody can report to it.", boss.name);
+        }
+        if let Some(member) = member
+            && (boss.name == member || self.team_of(member)?.contains(&boss.name))
+        {
+            refuse!("{} is in the team of {member}.", boss.name);
+        }
+        Ok(Some(boss.name))
+    }
+    /// Gives a member another role or another boss. A coordinator may make a developer of its team a reviewer, and the other way round.
+    pub fn place_seat(&self, actor: &Actor, input: &Value) -> Res<Seat> {
+        self.lead(actor)?;
+        self.change(|| {
+            let seat = self.seat(&member(input, "name").to_lowercase())?;
+            let role = if input.has("role") { self.role(&input.words("role"))? } else { self.role_by(seat.role_id)? };
+            if !actor.is("leader") {
+                self.must_direct(actor, &seat.name)?;
+                if input.has("reports_to") || role.kind == "coordinator" || seat.role == "coordinator" {
+                    refuse!("Only the leader decides who coordinates, and who reports to whom.");
+                }
+                if let Some(held) = self.current(&seat.name)? {
+                    refuse!("{} still works on {}. Give it another role when that is handed in, or reclaim the task first.", seat.name, task_ref(held.id));
+                }
+            }
+            // A reviewer does no tasks, so what waited for it is for somebody else.
+            if role.kind == "pr" && seat.role != "pr" {
+                self.run("UPDATE tasks SET assignee = NULL WHERE assignee = ? AND status = 'open'", [&seat.name])?;
+            }
+            let under = self.under(&seat.name)?;
+            if role.kind != "coordinator" && !under.is_empty() {
+                refuse!("{} still reports to {}.", under.join(", "), seat.name);
+            }
+            let boss = if input.has("reports_to") { self.boss_for(&input.words("reports_to"), Some(&seat.name))? } else { seat.reports_to.clone() };
+            self.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ? WHERE name = ?", params![role.kind, role.id, boss, seat.name])?;
+            if role.id != seat.role_id || boss != seat.reports_to {
+                let hear = unique([Some(seat.name.clone()), seat.reports_to.clone(), boss.clone()].into_iter().flatten());
+                self.tell_change(actor, &hear, &[])?;
+                self.log(&actor.name, "seat.placed", &json!({ "seat": seat.name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
+            }
+            self.seat(&seat.name)
+        })
+    }
+
+    /// Takes a member off the team for good. What it wrote stays, and work it had not finished is free again.
+    pub fn remove_seat(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let Seat { name, reports_to: boss, .. } = self.seat(&input.string("name"))?;
+            let coordinators = self.bosses(&name)?;
+            let held: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE owner = ? AND status IN ('claimed', 'blocked')", [&name])?;
+            for task in &held {
+                self.set(task.id, "open", change! { owner: NOBODY, assignee: NOBODY })?;
+            }
+            self.run("UPDATE tasks SET blocked_by = NULL, blocked_why = '' WHERE blocked_by = ?", [&name])?;
+            self.run("UPDATE tasks SET assignee = NULL WHERE assignee = ?", [&name])?;
+            self.run("UPDATE tasks SET owner = NULL WHERE owner = ?", [&name])?;
+            self.run("UPDATE seats SET reports_to = ? WHERE reports_to = ?", params![boss, name])?;
+            for channel in self.channels()? {
+                let without = |names: &[String]| json!(names.iter().filter(|n| **n != name).collect::<Vec<_>>()).to_string();
+                self.run("UPDATE channels SET writers = ?, readers = ? WHERE name = ?", [without(&channel.writers), without(&channel.readers), channel.name.clone()])?;
+            }
+            self.run("DELETE FROM key_uses WHERE scope = 'seat' AND target = ?", [&name])?;
+            self.run("DELETE FROM inbox WHERE recipient = ?", [&name])?;
+            self.run("DELETE FROM output WHERE seat = ?", [&name])?;
+            self.run("DELETE FROM pictures WHERE name = ?", [&name])?;
+            self.run("DELETE FROM seats WHERE name = ?", [&name])?;
+            for task in &held {
+                self.tell(&BOARD, task.id, &format!("{} is free again, because {name} left the team.", task_ref(task.id)), all_of(coordinators.clone()), vec![])?;
+            }
+            self.log(&actor.name, "seat.deleted", &json!({ "seat": name }))?;
+            Ok(json!({ "deleted": name }))
+        })
+    }
+
+    // ---- seats and login ----
+
+    pub fn pictures(&self) -> Res<Value> {
+        let mut found = self.db.prepare_cached("SELECT name, picture FROM pictures")?;
+        let all: Map<String, Value> = found.query_map([], |row| Ok((row.get::<_, String>(0)?, Value::String(row.get(1)?))))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Value::Object(all))
+    }
+    /// Gives an agent or the leader a picture. An empty one means the face drawn from the name.
+    pub fn set_picture(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let name = if *input.at("name") == "leader" { "leader".into() } else { self.seat(&input.string("name"))?.name };
+        let picture = check_picture(&input.words("picture"))?;
+        self.change(|| {
+            if picture.is_empty() {
+                self.run("DELETE FROM pictures WHERE name = ?", [&name])?;
+            } else {
+                self.run("INSERT INTO pictures VALUES (?, ?) ON CONFLICT DO UPDATE SET picture = excluded.picture", [&name, &picture])?;
+            }
+            Ok(json!({ "saved": true }))
+        })
+    }
+    /// Checks a new name for a member, before anything changes. Gives the old and the new one.
+    pub fn new_name(&self, actor: &Actor, input: &Value) -> Res<(String, String)> {
+        self.leader(actor)?;
+        let name = self.seat(&input.string("name"))?.name;
+        let to = input.words("to");
+        let to = trim(&to);
+        let to = to.strip_prefix('@').unwrap_or(to).to_lowercase();
+        if !is_name(&to) || RESERVED.contains(&to.as_str()) {
+            refuse!("Use a short name such as dev-a: letters, digits and hyphens.");
+        }
+        if to != name && self.is_seat(&to)? {
+            refuse!("There is already an agent named {to}.");
+        }
+        if self.is_channel(&to)? {
+            refuse!("A channel has this name. Pick another one.");
+        }
+        if to != name && self.file_rows()?.iter().any(|f| within(&f.path, &format!("agents/{to}"))) {
+            refuse!("The files of an earlier {to} are still in agents/{to}. Pick another name, or move those files first.");
+        }
+        Ok((name, to))
+    }
+    /// Gives a member another name. Its login, work, conversations, files and record all go along. Only the words of old messages stay as they were.
+    pub fn rename_seat(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let (name, to) = self.new_name(actor, input)?;
+        if name == to {
+            return Ok(json!({ "seat": to }));
+        }
+        self.change(|| {
+            self.run("PRAGMA defer_foreign_keys = ON", [])?;
+            self.run("UPDATE seats SET name = ? WHERE name = ?", [&to, &name])?;
+            // It keeps its face, which comes from its first name.
+            self.run("INSERT OR IGNORE INTO pictures VALUES (?, ?)", [&name, &format!("face:{name}")])?;
+            let places: [(&str, &[&str]); 12] = [
+                ("pictures", &["name"]),
+                ("seats", &["reports_to"]),
+                ("messages", &["sender"]),
+                ("inbox", &["recipient"]),
+                ("tasks", &["assignee", "owner", "reviewer", "created_by", "blocked_by", "closed_by"]),
+                ("needs", &["created_by", "met_by"]),
+                ("steps", &["created_by", "done_by"]),
+                ("checkpoints", &["seat"]),
+                ("events", &["actor"]),
+                ("file_versions", &["saved_by"]),
+                ("project_texts", &["saved_by"]),
+                ("output", &["seat"]),
+            ];
+            for (table, columns) in places {
+                for column in columns {
+                    self.run(&format!("UPDATE {table} SET {column} = ? WHERE {column} = ?"), [&to, &name])?;
+                }
+            }
+            self.run("UPDATE key_uses SET target = ? WHERE scope = 'seat' AND target = ?", [&to, &name])?;
+            for key in ["$.seat", "$.to"] {
+                self.run("UPDATE events SET detail = json_set(detail, ?1, ?2) WHERE json_extract(detail, ?1) = ?3", [key, &to, &name])?;
+            }
+            for place in self.column::<String>("SELECT DISTINCT place FROM messages WHERE place LIKE 'dm:%'", [])? {
+                let pair: Vec<&str> = place[3..].split('+').collect();
+                if pair.contains(&name.as_str()) {
+                    let mut pair: Vec<&str> = pair.into_iter().map(|n| if n == name { &to } else { n }).collect();
+                    pair.sort_unstable();
+                    self.run("UPDATE messages SET place = ? WHERE place = ?", [&format!("dm:{}", pair.join("+")), &place])?;
+                }
+            }
+            for channel in self.channels()? {
+                let renamed = |names: &[String]| json!(names.iter().map(|n| if *n == name { &to } else { n }).collect::<Vec<_>>()).to_string();
+                self.run("UPDATE channels SET writers = ?, readers = ? WHERE name = ?", [renamed(&channel.writers), renamed(&channel.readers), channel.name.clone()])?;
+            }
+            let old = format!("agents/{name}");
+            for f in self.file_rows()?.into_iter().filter(|f| within(&f.path, &old)) {
+                self.run("UPDATE files SET path = ? WHERE id = ?", params![format!("agents/{to}{}", &f.path[old.len()..]), f.id])?;
+            }
+            for a in self.attachments()?.into_iter().filter(|a| within(&a.path, &old)) {
+                self.run("UPDATE OR REPLACE attachments SET path = ? WHERE task_id = ? AND path = ?", params![format!("agents/{to}{}", &a.path[old.len()..]), a.task_id, a.path])?;
+            }
+            self.log(&actor.name, "seat.renamed", &json!({ "seat": to, "from": name }))?;
+            self.store(&BOARD, &dm("leader", &to), &format!("Your name is now {to}, not {name}. Your login, tasks and memory are the same, and your folder on the board is now agents/{to}. Run: me - and go on with your work."), vec![to.clone()], Extra::default())?;
+            let others = self.seats()?.into_iter().filter(|s| s.name != to && s.role == "coordinator").map(|s| s.name).collect();
+            self.store(&BOARD, NEWS, &format!("{name} is now called {to}."), others, Extra::default())?;
+            Ok(json!({ "seat": to }))
+        })
+    }
+    /// Creates a seat, or gives an existing one a new code. A new code locks out the old agent.
+    pub fn open_seat(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.lead(actor)?;
+        let name = member(input, "name").to_lowercase();
+        if !is_name(&name) || RESERVED.contains(&name.as_str()) {
+            refuse!("Use a short name such as dev-a: letters, digits and hyphens.");
+        }
+        self.change(|| {
+            let code = hex(&random::<5>()?).to_uppercase();
+            let known = self.is_seat(&name)?;
+            if known {
+                self.must_direct(actor, &name)?;
+                self.run(
+                    "UPDATE seats SET code_hash = ?, token_hash = NULL, thread_id = NULL, session_id = NULL, sessions = '{}', cwd = NULL, machine = NULL, last_seen = NULL,
+             last_wake = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0, alert = NULL WHERE name = ?",
+                    [&hash(&code), &name],
+                )?;
+                // Items the old agent was handed but may not have acted on go to the new one.
+                self.run("UPDATE inbox SET delivered_at = NULL WHERE recipient = ? AND read_at IS NULL", [&name])?;
+            } else {
+                let role = self.role(&if input.at("role").is_null() { "dev".into() } else { input.words("role") })?;
+                if role.kind == "coordinator" {
+                    self.leader(actor)?;
+                }
+                let own = if actor.is("coordinator") { &actor.name } else { "" };
+                let boss = self.boss_for(&if input.at("reports_to").is_null() { own.into() } else { input.words("reports_to") }, None)?;
+                if actor.is("coordinator") && boss.as_ref() != Some(&actor.name) {
+                    self.must_direct(actor, boss.as_deref().unwrap_or("leader"))?;
+                }
+                if self.is_channel(&name)? {
+                    refuse!("A channel has this name. Pick another one.");
+                }
+                // The leader can choose before it starts. What a coordinator takes on runs as its role does.
+                let choices = if actor.is("leader") { choices_from(input.at("choices"), &Map::new())? } else { Map::new() };
+                self.run(
+                    "INSERT INTO seats (name, role, role_id, reports_to, instructions, choices, code_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![name, role.kind, role.id, boss, optional(input.at("instructions"), "instructions")?.unwrap_or_default(), json!(choices).to_string(), hash(&code), self.now()],
+                )?;
+            }
+            self.log(&actor.name, if known { "seat.replaced" } else { "seat.created" }, &json!({ "seat": name }))?;
+            Ok(json!({ "seat": name, "code": code, "replaced": known }))
+        })
+    }
+
+    /// Lets the coordinator take on a member that the board then gives a VM. The leader's size of the open goals says how many.
+    pub fn hire(&self, actor: &Actor, input: &Value) -> Res<String> {
+        self.lead(actor)?;
+        let name = member(input, "name").to_lowercase();
+        let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'", [])?;
+        if goals.is_empty() {
+            refuse!("There is no open goal, so there is nothing to take somebody on for.");
+        }
+        let most = goals.iter().map(|g| scale_of(&g.scale).agents).max().unwrap_or(0);
+        let same: Vec<String> = self.seats()?.into_iter().filter(|s| s.name != name && s.duty == "on" && s.role != "coordinator").map(|s| s.name).collect();
+        if same.len() >= most {
+            refuse!("You have {}, and the size that the leader chose allows no more. Give the work to them, or give one of them another role: seat NAME --role ROLE.", same.join(", "));
+        }
+        let mut input = input.clone();
+        input["name"] = json!(name);
+        Ok(self.open_seat(actor, &input)?.words("seat"))
+    }
+
+    /// `from` is the VM whose connection the call came through, or None for this PC.
+    pub fn join(&self, input: &Value, from: Option<&str>) -> Res<Value> {
+        let code = trim(&input.words("code")).to_uppercase();
+        self.change(|| {
+            let Some(name) = self.value::<String>("SELECT name FROM seats WHERE code_hash = ?", [hash(&code)])? else {
+                refuse!("This code is unknown or was already used. Ask the coordinator for a new one.");
+            };
+            self.must_come_from(&name, from)?;
+            let token = URL_SAFE_NO_PAD.encode(random::<32>()?);
+            self.run(
+                "UPDATE seats SET code_hash = NULL, token_hash = ?, thread_id = ?, cwd = ?, machine = ?, last_seen = ? WHERE name = ?",
+                params![hash(&token), optional(input.at("thread"), "thread")?, optional(input.at("cwd"), "cwd")?, optional(input.at("machine"), "machine")?, self.now(), name],
+            )?;
+            self.log(&name, "seat.joined", &json!({}))?;
+            let mut answer = json!({ "token": token });
+            answer.as_object_mut().expect("an object").extend(self.briefing(&name)?.as_object().cloned().unwrap_or_default());
+            Ok(answer)
+        })
+    }
+
+    /// A member of a VM is only itself there, so a login or code copied to another machine is useless.
+    fn must_come_from(&self, name: &str, from: Option<&str>) -> Res<()> {
+        match self.seat(name)?.vm {
+            vm if vm.as_deref() == from => Ok(()),
+            Some(vm) => refuse!("{name} belongs in the VM {vm}. Start its agent there."),
+            None => refuse!("{name} does not belong in the VM {}.", from.unwrap_or("null")),
+        }
+    }
+
+    /// The seat a login belongs to. Every contact also counts as a sign of life.
+    pub fn login(&self, token: &str, from: Option<&str>) -> Res<Actor> {
+        let name: Option<String> = if token.is_empty() { None } else { self.value("SELECT name FROM seats WHERE token_hash = ?", [hash(token)])? };
+        let Some(name) = name else { refuse!("You are not joined, or this seat was given to a new agent. If you have a code, run: join CODE. If not, stop work.") };
+        self.must_come_from(&name, from)?;
+        self.run("UPDATE seats SET last_seen = ?, silent_wakes = 0, alert = NULL WHERE name = ?", params![self.now(), name])?;
+        Ok(Actor { role: self.role_of(&name)?, name })
+    }
+
+    // ---- VMs ----
+
+    pub fn vms(&self) -> Res<Vec<Vm>> {
+        let found = self.map("SELECT * FROM vms ORDER BY name", [], |row| {
+            Ok(Vm {
+                name: row.get("name")?,
+                address: row.get("address")?,
+                state: row.get("state")?,
+                note: row.get("note")?,
+                since: row.get("since")?,
+                problem: row.get("problem")?,
+                processors: row.get("processors")?,
+                memory: row.get("memory")?,
+                disk: row.get("disk")?,
+                programs: words_of(&row.get::<_, String>("programs")?),
+                programs_note: row.get("programs_note")?,
+                label: row.get("label")?,
+                dynamic: row.get::<_, i64>("dynamic")? != 0,
+                seat: None,
+            })
+        })?;
+        found.into_iter().map(|vm| Ok(Vm { seat: self.member_in(&vm.name)?, ..vm })).collect()
+    }
+    fn vm(&self, name: &str) -> Res<Option<Vm>> {
+        Ok(self.vms()?.into_iter().find(|vm| vm.name == name))
+    }
+    /// Whether a VM was never ready: it is still being set up for the first time.
+    pub fn is_fresh(&self, name: &str, state: &str) -> Res<bool> {
+        // A deleted VM may have had the same name.
+        Ok(state != "ready"
+            && !self.exists(
+                "SELECT 1 FROM events WHERE kind = 'vm.ready' AND json_extract(detail, '$.vm') = ?1
+      AND seq > coalesce((SELECT max(seq) FROM events WHERE kind = 'vm.added' AND json_extract(detail, '$.vm') = ?1), 0) LIMIT 1",
+                [name],
+            )?)
+    }
+    pub fn member_in(&self, vm: &str) -> Res<Option<String>> {
+        self.value("SELECT name FROM seats WHERE vm = ?", [vm])
+    }
+    /// What a new VM is made of when nothing else is asked for.
+    pub fn usual_design(&self) -> Res<Design> {
+        let own = object(&self.setting("vm")?);
+        Ok(serde_json::from_value(joined_with(json!(standard()), Value::Object(own)))?)
+    }
+    pub fn set_usual_design(&self, actor: &Actor, next: &Design) -> Res<()> {
+        self.leader(actor)?;
+        self.change(|| {
+            self.run("INSERT INTO settings (key, value) VALUES ('vm', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [json!(next).to_string()])?;
+            self.log(&actor.name, "vm.usual", &json!(next))
+        })
+    }
+    /// Notes what a VM is made of. Its programs are installed, or tried again, after this.
+    pub fn set_design(&self, actor: &Actor, name: &str, next: &Design) -> Res<()> {
+        self.leader(actor)?;
+        self.change(|| {
+            self.run(
+                "UPDATE vms SET processors = ?, memory = ?, dynamic = ?, disk = ?, programs = ?, programs_note = '' WHERE name = ?",
+                params![next.processors, next.memory, next.dynamic, next.disk, json!(next.programs).to_string(), name],
+            )?;
+            self.log(&actor.name, "vm.changed", &joined_with(json!({ "vm": name }), json!(next)))
+        })
+    }
+    /// Gives a VM another name on the board. Windows, the network and the events keep the first one.
+    pub fn rename_vm(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let vms = self.vms()?;
+        let Some(vm) = vms.iter().find(|v| *input.at("name") == v.name.as_str()) else { refuse!("There is no such VM.") };
+        let label = text(input.at("label"), "name", 40)?;
+        let same = |other: &String| other.to_lowercase() == label.to_lowercase();
+        if vms.iter().any(|v| v.name != vm.name && (same(&v.name) || same(&v.label))) {
+            refuse!("There is already a VM named {label}.");
+        }
+        self.change(|| self.run("UPDATE vms SET label = ? WHERE name = ?", [if label == vm.name { "" } else { &label }, &vm.name]).map(drop))
+    }
+    pub fn note_programs_of(&self, name: &str, note: &str) -> Res<()> {
+        self.change(|| self.run("UPDATE vms SET programs_note = ? WHERE name = ?", [cut(note, 600), name]).map(drop))
+    }
+    /// The name of a new VM: the one asked for, or the next free one.
+    pub fn name_for_vm(&self, wanted: &Value, seat: Option<&str>) -> Res<String> {
+        let taken: Vec<String> = self.vms()?.into_iter().map(|vm| vm.name).collect();
+        if wanted.is_null() || wanted == "" {
+            // Other boards on this PC have VMs too, and this one cannot see their names. So a part of it is random.
+            let about = re!(r"^[a-z][a-z0-9-]*").find(seat.unwrap_or("")).map_or("", |found| cut(found.as_str(), 9).trim_end_matches('-'));
+            loop {
+                let end: String = random::<5>()?.iter().map(|byte| char::from(b"abcdefghijkmnpqrstuvwxyz23456789"[usize::from(byte % 32)])).collect();
+                let name = format!("{}-{end}", or(about, "agent"));
+                if !taken.contains(&name) {
+                    return Ok(name);
+                }
+            }
+        }
+        let name = string(wanted);
+        if !re!(r"^[a-z][a-z0-9-]{0,14}$").is_match(&name) {
+            refuse!("The name of a VM starts with a small letter and has at most 15 small letters, digits and hyphens.");
+        }
+        if taken.contains(&name) {
+            refuse!("There is already a VM named {name}.");
+        }
+        Ok(name)
+    }
+    pub fn add_vm(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let made: Design = if input.at("design").is_null() { standard() } else { serde_json::from_value(input["design"].clone())? };
+        let (name, address) = (input.string("name"), input.string("address"));
+        // This range is the private network that vm/create-vm.ps1 makes.
+        if !re!(r"^[a-z][a-z0-9-]{0,14}$").is_match(&name) || !re!(r"^10\.87\.0\.(1[1-9]|[2-9]\d|1\d\d|2[0-4]\d|250)$").is_match(&address) {
+            refuse!("Give a VM name and its address, 10.87.0.11 to 10.87.0.250.");
+        }
+        if self.vms()?.iter().any(|vm| vm.name == name || vm.address == address) {
+            refuse!("There is already a VM with this name or address.");
+        }
+        self.change(|| {
+            self.run(
+                "INSERT INTO vms (name, address, since, processors, memory, dynamic, disk, programs) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                params![name, address, self.now(), made.processors, made.memory, made.dynamic, made.disk, json!(made.programs).to_string()],
+            )?;
+            self.log(&actor.name, "vm.added", &json!({ "vm": name }))?;
+            Ok(json!({ "vm": name }))
+        })
+    }
+    /// Forgets a VM that was deleted. A member that lived there stays on the team, without a machine.
+    pub fn remove_vm(&self, actor: &Actor, name: &str) -> Res<()> {
+        self.leader(actor)?;
+        if let Some(member) = self.member_in(name)? {
+            self.set_vm(actor, &json!({ "seat": member, "vm": "" }))?;
+        }
+        self.change(|| {
+            self.run("DELETE FROM vms WHERE name = ?", [name])?;
+            self.run("DELETE FROM vm_mcp WHERE vm = ?", [name])?;
+            self.run("DELETE FROM vm_setups WHERE vm = ?", [name])?;
+            self.log(&actor.name, "vm.deleted", &json!({ "vm": name }))
+        })
+    }
+    /// Moves a member into a VM, or out of it. The agent it had is locked out: a new one starts there.
+    pub fn set_vm(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let seat = self.seat(&input.string("seat"))?;
+        let name = optional(input.at("vm"), "vm")?;
+        if let Some(name) = &name {
+            let Some(vm) = self.vm(name)? else { refuse!("There is no VM named \"{name}\".") };
+            if seat.vm.as_ref() != Some(name) && vm.problem.is_some_and(|problem| !problem.is_empty()) {
+                refuse!("{name} has a problem. Choose another VM.");
+            }
+            if let Some(other) = vm.seat.filter(|other| *other != seat.name) {
+                refuse!("{name} is already used by {other}. Each VM holds one member.");
+            }
+        }
+        if name == seat.vm {
+            return Ok(json!({ "seat": seat.name, "vm": name }));
+        }
+        self.change(|| {
+            self.run("UPDATE seats SET vm = ? WHERE name = ?", params![name, seat.name])?;
+            self.log(&actor.name, "seat.moved", &json!({ "seat": seat.name, "to": name }))
+        })?;
+        Ok(joined_with(self.open_seat(actor, &json!({ "name": seat.name }))?, json!({ "vm": name })))
+    }
+    pub fn note_vm(&self, name: &str, state: &str, note: &str) -> Res<()> {
+        let Some(vm) = self.vm(name)? else { return Ok(()) };
+        if vm.state == state && vm.note == note {
+            return Ok(());
+        }
+        self.change(|| {
+            self.run("UPDATE vms SET state = ?, note = ?, since = ? WHERE name = ?", params![state, note, if vm.state == state { vm.since } else { self.now() }, name])?;
+            if state == "ready" {
+                self.run("UPDATE vms SET problem = NULL WHERE name = ?", [name])?;
+            }
+            if vm.state != state {
+                self.log("board", &format!("vm.{state}"), &json!({ "vm": name }))?;
+            }
+            Ok(())
+        })
+    }
+    /// Notes that a VM cannot be brought up. The first time it tells the leader and the coordinator.
+    pub fn vm_problem(&self, name: &str, problem: &str) -> Res<()> {
+        let Some(vm) = self.vm(name)? else { return Ok(()) };
+        if vm.problem.as_deref() == Some(problem) {
+            return Ok(());
+        }
+        self.change(|| {
+            self.run("UPDATE vms SET problem = ? WHERE name = ?", [problem, name])?;
+            let (false, Some(seat)) = (vm.problem.is_some_and(|old| !old.is_empty()), vm.seat) else { return Ok(()) };
+            self.log("board", "vm.problem", &json!({ "vm": name, "problem": problem }))?;
+            let mut hear = vec!["leader".to_string()];
+            hear.extend(self.bosses(&seat)?);
+            let words = format!("{seat}: its VM {name} has a problem. {problem} The board keeps trying. To move {seat} to a new VM, its coordinator runs: new-vm {seat}. The leader can do it on the page of {seat}.");
+            self.store(&BOARD, "#alerts", &words, hear, Extra::default()).map(drop)
+        })
+    }
+    /// A new VM costs disk and memory, and leaves behind what was not saved. So an agent needs a good reason, and gets one only once a day per member.
+    pub fn may_replace_vm(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let why = optional(input.at("note"), "note")?;
+        let seat = self.seat(&member(input, "seat"))?;
+        self.must_direct(actor, &seat.name)?;
+        let Some(vm) = self.vm(seat.vm.as_deref().unwrap_or(""))? else { refuse!("{} has no VM.", seat.name) };
+        let last: Option<i64> = self.value("SELECT max(at) at FROM events WHERE kind = 'vm.replaced' AND json_extract(detail, '$.seat') = ?", [&seat.name])?;
+        if !actor.is("leader") && last.is_some_and(|last| last != 0 && self.now() - last < 24 * 60 * 60_000) {
+            refuse!("{} already got a new VM in the last 24 hours. Ask the leader.", seat.name);
+        }
+        if !actor.is("leader") && vm.problem.is_none_or(|problem| problem.is_empty()) {
+            if why.is_none() {
+                refuse!("The VM answers, so say why it must go: --note \"...\".");
+            }
+            if let Some(task) = self.current(&seat.name)?.filter(|task| task.saved_at.unwrap_or(0) <= self.now() - JUST_SAVED) {
+                let Silence { checks, since, restarted } = self.silence(&seat.name)?;
+                let hangs = checks >= HANGS.checks && self.now() - since >= HANGS.time && restarted;
+                // Nothing is lost when it has just saved. When it cannot save any more, that has to be sure first.
+                if !hangs {
+                    refuse!(
+                        "{0} works on {1} and has not saved in the last {2} minutes. Tell it to push its branches and save, then try again. If it does not answer, first run: restart {0} - and check it {3} times over {4} minutes. Quiet checks so far: {checks}{5}.",
+                        seat.name, task_ref(task.id), JUST_SAVED / 60_000, HANGS.checks, HANGS.time / 60_000, if restarted { ", and it was restarted" } else { "" }
+                    );
+                }
+            }
+        }
+        Ok(json!({ "seat": seat.name, "vm": vm.name, "why": why }))
+    }
+    /// How long an agent has shown no sign of life, and what was done about it since.
+    fn silence(&self, name: &str) -> Res<Silence> {
+        let said: Option<i64> = self.value("SELECT max(at) at FROM output WHERE seat = ? AND kind IN ('agent', 'thought', 'tool', 'plan')", [name])?;
+        let life = self.seat(name)?.last_seen.unwrap_or(0).max(said.unwrap_or(0));
+        let count = |kind: &str, after: i64| -> Res<(i64, Option<i64>)> {
+            let found = self.map("SELECT count(*) n, min(at) first FROM events WHERE kind = ? AND at > ? AND json_extract(detail, '$.seat') = ?", params![kind, after, name], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(found[0])
+        };
+        // Moments after it did something, nobody can call it silent.
+        let (checks, first) = count("seat.checked", life + QUIET)?;
+        Ok(Silence { checks, since: first.unwrap_or_else(|| self.now()), restarted: count("seat.restarted", life)?.0 > 0 })
+    }
+    /// A look at a member, for whoever directs it. The board reminds a coordinator to look again while there is no sign of life.
+    pub fn check(&self, actor: &Actor, input: &Value, now: Option<&Doing>) -> Res<Value> {
+        let seat = self.seat(&member(input, "seat"))?;
+        self.must_direct(actor, &seat.name)?;
+        self.change(|| {
+            self.log(&actor.name, "seat.checked", &json!({ "seat": seat.name }))?;
+            let Silence { checks, restarted, .. } = self.silence(&seat.name)?;
+            let ago = |at: Option<i64>| match at {
+                None | Some(0) => "never".to_string(),
+                Some(at) => format!("{} minutes ago", minutes(self.now() - at).max(0)),
+            };
+            let vm = self.vm(seat.vm.as_deref().unwrap_or(""))?;
+            let task = self.current(&seat.name)?;
+            let last = self.map("SELECT at, title FROM output WHERE seat = ? AND kind IN ('agent', 'thought', 'tool', 'plan') ORDER BY id DESC LIMIT 1", [&seat.name], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?.pop();
+            let unread = self.waiting(&seat.name)?;
+            let works = now.is_some_and(|now| now.state == "busy" || now.state == "starting");
+            let advice = if checks == 0 {
+                "It is alive.".into()
+            } else if task.is_none() && unread == 0 && !works {
+                "It has nothing to do, so it sleeps. Send it a message or a task and it wakes.".into()
+            } else {
+                let looks = if checks == 1 { "last look".into() } else { format!("last {checks} looks") };
+                let next = if restarted {
+                    format!("After {} quiet checks over {} minutes you may give it a clean VM: new-vm {} --note \"why\"", HANGS.checks, HANGS.time / 60_000, seat.name)
+                } else {
+                    format!("If it should have answered by now: restart {}", seat.name)
+                };
+                format!("No sign of life since your {looks}. A long command, such as a build, is normal. The board reminds you to look again in {} minutes, so end your turn. {next}.", REMIND / 60_000)
+            };
+            let titled = |title: &str| if title.is_empty() { String::new() } else { format!(": {title}") };
+            Ok(json!({
+                "seat": seat.name,
+                "duty": seat.duty,
+                "vm": match vm {
+                    None => "none".to_string(),
+                    Some(Vm { problem: Some(problem), .. }) if !problem.is_empty() => format!("problem: {problem}"),
+                    Some(vm) if vm.state == "ready" => "running and answers".into(),
+                    _ => "does not answer now".into(),
+                },
+                "agent": now.map_or("unknown".into(), |now| format!("{}{}{}", now.state, titled(&now.doing), if now.since != 0 { format!(", since {}", ago(Some(now.since))) } else { String::new() })),
+                "used_the_board": ago(seat.last_seen),
+                "last_did_something": last.map_or("never".into(), |(at, title)| format!("{}{}", ago(Some(at)), titled(cut(&title, 120)))),
+                "unread_messages": unread,
+                "task": task.map(|task| format!("{} ({}), saved {}", task_ref(task.id), task.status, ago(task.saved_at))),
+                "quiet_checks": checks,
+                "advice": advice,
+            }))
+        })
+    }
+    pub fn restarted(&self, actor: &Actor, input: &Value) -> Res<String> {
+        let name = self.seat(&member(input, "seat"))?.name;
+        self.must_direct(actor, &name)?;
+        self.change(|| {
+            // The board may wake it again: the restart may have helped.
+            self.run("UPDATE seats SET alert = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0 WHERE name = ?", [&name])?;
+            self.log(&actor.name, "seat.restarted", &json!({ "seat": name }))
+        })?;
+        Ok(name)
+    }
+    /// Wakes a coordinator to look again at a member that was silent, so it does not have to wait for that.
+    pub fn remind_checks(&self) -> Res<()> {
+        for Seat { name, .. } in self.seats()? {
+            if self.silence(&name)?.checks == 0 || !(self.current(&name)?.is_some() || self.waiting(&name)? > 0) {
+                continue;
+            }
+            let last = self.map("SELECT seq, at, actor FROM events WHERE kind = 'seat.checked' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&name], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))?.pop();
+            let Some((seq, at, asker)) = last else { continue };
+            if asker == "leader" || self.now() - at < REMIND || self.now() - at > 6 * REMIND || !self.is_seat(&asker)? {
+                continue;
+            }
+            if self.exists("SELECT 1 FROM events WHERE kind = 'seat.reminded' AND seq > ? AND json_extract(detail, '$.seat') = ?", params![seq, name])? {
+                continue;
+            }
+            self.change(|| {
+                self.log("board", "seat.reminded", &json!({ "seat": name }))?;
+                self.store(&BOARD, &dm(&asker, &name), &format!("{name} still shows no sign of life. Look again: check {name}"), vec![asker.clone()], Extra::default())
+            })?;
+        }
+        Ok(())
+    }
+    pub fn replacing_vm(&self, actor: &Actor, seat: &str, vm: &str, why: Option<&str>) -> Res<()> {
+        let why = why.filter(|why| !why.is_empty());
+        self.change(|| {
+            let detail = json!({ "seat": seat, "vm": vm });
+            self.log(&actor.name, "vm.replaced", &if let Some(why) = why { joined_with(detail, json!({ "why": why })) } else { detail })?;
+            if !actor.is("leader") {
+                let reason = why.map_or(String::new(), |why| format!(" Reason: {why}"));
+                self.store(&BOARD, "#alerts", &format!("{} gives {seat} a clean VM.{reason} The old one, {vm}, is switched off and stays until you delete it.", actor.name), vec!["leader".into()], Extra::default())?;
+            }
+            self.run("UPDATE vms SET problem = ? WHERE name = ?", [&format!("{seat} moves to another VM. This takes a few minutes."), vm])?;
+            Ok(())
+        })
+    }
+
+    // ---- agents that the board runs itself ----
+
+    /// `choices` is what it should run with: its own choice, or else the default of its role.
+    pub fn agent_of(&self, name: &str) -> Res<AgentOf> {
+        let found = self.map("SELECT session_id, choices FROM seats WHERE name = ?", [name], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?.pop();
+        let Some((session, own)) = found else { return Err(Error::Other(format!("no seat {name}"))) };
+        let own = object(&own);
+        let mut choices = self.role_by(self.seat(name)?.role_id)?.choices;
+        choices.extend(own.clone());
+        Ok(AgentOf { session, choices, own })
+    }
+    /// Notes that a turn began or ended. A turn that never ended was cut off, also by a restart of the board.
+    pub fn note_turn(&self, session: &str, going: bool) -> Res<()> {
+        self.run(if going { "INSERT INTO settings VALUES (?1, '1') ON CONFLICT (key) DO NOTHING" } else { "DELETE FROM settings WHERE key = ?" }, [format!("turn:{session}")])?;
+        Ok(())
+    }
+    pub fn turn_open(&self, name: &str) -> Res<bool> {
+        match self.agent_of(name)?.session.filter(|session| !session.is_empty()) {
+            Some(session) => Ok(!self.setting(&format!("turn:{session}"))?.is_empty()),
+            None => Ok(false),
+        }
+    }
+    /// Its conversations, by the folder in ~/src where each began.
+    fn sessions(&self, name: &str) -> Res<Map<String, Value>> {
+        Ok(object(&self.value::<String>("SELECT sessions FROM seats WHERE name = ?", [name])?.unwrap_or_default()))
+    }
+    pub fn session_in(&self, name: &str, folder: &str) -> Res<Option<String>> {
+        Ok(self.sessions(name)?.get(folder).filter(|session| !session.is_null()).map(string))
+    }
+    /// The folder of the conversation it is in.
+    pub fn folder_now(&self, name: &str) -> Res<String> {
+        let session = self.agent_of(name)?.session;
+        Ok(self.sessions(name)?.into_iter().find(|(_, one)| one.as_str() == session.as_deref()).map(|(folder, _)| folder).unwrap_or_default())
+    }
+    pub fn set_session(&self, name: &str, session: &str, folder: &str) -> Res<()> {
+        let mut all = self.sessions(name)?;
+        all.insert(folder.into(), json!(session));
+        self.run("UPDATE seats SET session_id = ?, sessions = ? WHERE name = ?", [session, &json!(all).to_string(), name])?;
+        Ok(())
+    }
+    /// The task that it is at or could start now, and the folder of that project's code in ~/src. A coordinator looks after all projects, so it stays in ~/src.
+    pub fn workplace(&self, name: &str) -> Res<Option<Workplace>> {
+        if self.role_of(name)? == "coordinator" {
+            return Ok(None);
+        }
+        let task = match self.current(name)? {
+            Some(task) => Some(task),
+            None => match self.handed_in(name)?.into_iter().next() {
+                Some(task) => Some(task),
+                None => self.ready(name)?,
+            },
+        };
+        let Some(task) = task else { return Ok(None) };
+        let Some(project) = self.project_of(&task)? else { return Ok(None) };
+        Ok(self.target(&task)?.map(|_| Workplace { task: task.id, folder: project.folder }))
+    }
+    /// Without a value it follows its role again.
+    pub fn set_choice(&self, name: &str, id: &str, value: &str) -> Res<()> {
+        if value.is_empty() {
+            self.run("UPDATE seats SET choices = json_remove(choices, '$.' || ?) WHERE name = ?", [id, name])?;
+        } else {
+            self.run("UPDATE seats SET choices = json_set(choices, '$.' || ?, ?) WHERE name = ?", [id, value, name])?;
+        }
+        Ok(())
+    }
+    /// Adds a piece of an agent's output, or changes the piece with the same key.
+    pub fn add_output(&self, seat: &str, piece: &Piece) -> Res<()> {
+        // An agent may print the key it was given. It must not stay in the database.
+        let text = re!(r"\b(github_pat_|gh[a-z]_)\w{16,}").replace_all(piece.text, "${1}[hidden]");
+        let rev = self.count("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", [seat])?;
+        self.run(
+            "INSERT INTO output (seat, rev, at, kind, key, title, status, text) VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ''), coalesce(?7, ''), ?8)
+         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, title = coalesce(?6, title), status = coalesce(?7, status),
+           text = CASE WHEN ?9 THEN text || ?8 WHEN ?8 = '' THEN text ELSE ?8 END",
+            params![seat, rev, self.now(), piece.kind, piece.key, piece.title, piece.status, text, piece.append],
+        )?;
+        // Commands and thoughts are counted apart from what was said, so many of them do not push out the conversation.
+        if rev % 200 == 0 {
+            for work in [0, 1] {
+                self.run("DELETE FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 AND id < (SELECT id FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 ORDER BY id DESC LIMIT 1 OFFSET 2000)", params![seat, work])?;
+            }
+        }
+        Ok(())
+    }
+    /// A tool that was still running when the turn ended will not report back.
+    pub fn close_output(&self, seat: &str) -> Res<()> {
+        let rev = self.count("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", [seat])?;
+        self.run("UPDATE output SET status = 'stopped', rev = ? WHERE seat = ? AND kind = 'tool' AND status IN ('pending', 'in_progress')", params![rev, seat])?;
+        Ok(())
+    }
+    /// The newest output, or what changed after `after`.
+    pub fn output(&self, input: &Value) -> Res<Vec<Value>> {
+        let name = self.seat(&input.string("seat"))?.name;
+        let after = Some(input.number("after")).filter(|after| !after.is_nan()).unwrap_or(0.0);
+        let mut found: Vec<OutputRow> = Vec::new();
+        for work in [0, 1] {
+            found.extend(self.all::<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? AND (kind IN ('tool', 'thought')) = ? ORDER BY id DESC LIMIT 400", params![name, after, work])?);
+        }
+        found.sort_by_key(|row| row.id);
+        found
+            .into_iter()
+            .map(|row| {
+                let wakes = row.kind == "board" && re!(r" new board items?\. ").is_match(&row.text);
+                let about = if wakes { json!({ "about": self.woke_for(&name, row.at)? }) } else { json!({}) };
+                Ok(joined_with(json!(row), about))
+            })
+            .collect()
+    }
+    /// The messages that woke a member at this moment: those that it had not fetched by then.
+    fn woke_for(&self, name: &str, at: i64) -> Res<Vec<Value>> {
+        let found: Vec<MessageRow> = self.all(
+            "SELECT m.* FROM inbox i JOIN messages m ON m.id = i.message_id
+       WHERE i.recipient = ?1 AND i.quiet = 0 AND m.created_at <= ?2 AND (i.delivered_at IS NULL OR i.delivered_at >= ?2) ORDER BY m.id LIMIT 20",
+            params![name, at],
+        )?;
+        Ok(found.into_iter().map(|m| json!({ "id": message_ref(m.id), "from": m.sender, "text": m.text })).collect())
+    }
+
+    // ---- keys ----
+
+    /// Everything about the keys but their value.
+    pub fn keys(&self) -> Res<Value> {
+        let uses: Vec<KeyUse> = self.all("SELECT * FROM key_uses", [])?;
+        let list = self.map("SELECT id, name, kind, changed_at FROM keys ORDER BY kind, name", [], |row| {
+            Ok(json!({ "id": row.get::<_, i64>(0)?, "name": row.get::<_, String>(1)?, "kind": row.get::<_, String>(2)?, "changed_at": row.get::<_, i64>(3)? }))
+        })?;
+        Ok(json!({ "list": list, "uses": uses.iter().map(|u| json!({ "scope": u.scope, "target": u.target, "kind": u.kind, "key": u.key_id })).collect::<Vec<_>>() }))
+    }
+    /// The names and values of the keys of this kind that somebody uses, still sealed.
+    pub fn used_keys(&self, kind: &str) -> Res<Vec<(String, String)>> {
+        self.map("SELECT name, sealed FROM keys WHERE kind = ? AND id IN (SELECT key_id FROM key_uses) ORDER BY name", [kind], |row| Ok((row.get(0)?, row.get(1)?)))
+    }
+    fn key(&self, id: &Value) -> Res<KeyRow> {
+        let id = Some(crate::js::number(id)).filter(|id| !id.is_nan()).unwrap_or(0.0);
+        match self.get("SELECT * FROM keys WHERE id = ?", [id])? {
+            Some(key) => Ok(key),
+            None => refuse!("There is no such key."),
+        }
+    }
+    /// Adds a key, or replaces the value of one. `sealed` is the encrypted value.
+    pub fn save_key(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let (now, sealed) = (self.now(), input.string("sealed"));
+            if input.has("id") {
+                let key = self.key(input.at("id"))?;
+                if *input.at("kind") != key.kind.as_str() {
+                    refuse!("{} is a {} key. Add a new key instead.", key.name, key.kind);
+                }
+                self.run("UPDATE keys SET sealed = ?, changed_at = ? WHERE id = ?", params![sealed, now, key.id])?;
+                self.log(&actor.name, "key.replaced", &json!({ "key": key.name }))?;
+                return Ok(json!({ "id": key.id }));
+            }
+            let name = text(input.at("name"), "name", 60)?;
+            if self.exists("SELECT 1 FROM keys WHERE name = ?", [&name])? {
+                refuse!("Another key has this name. Pick a different one, or replace that key.");
+            }
+            let id = self.insert("INSERT INTO keys (name, kind, sealed, changed_at) VALUES (?, ?, ?, ?) RETURNING id", params![name, input.string("kind"), sealed, now])?;
+            self.log(&actor.name, "key.added", &json!({ "key": name }))?;
+            Ok(json!({ "id": id }))
+        })
+    }
+    pub fn delete_key(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let key = self.key(input.at("id"))?;
+            self.run("DELETE FROM key_uses WHERE key_id = ?", [key.id])?;
+            self.run("DELETE FROM keys WHERE id = ?", [key.id])?;
+            self.log(&actor.name, "key.deleted", &json!({ "key": key.name }))?;
+            Ok(json!({ "deleted": key.name }))
+        })
+    }
+    /// Gives a key to everyone, a role or a member. `key` is its id, "none", or empty to follow the wider choice.
+    pub fn use_key(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let (scope, kind) = (input.words("scope"), input.words("kind"));
+        if !KEY_KINDS.contains(&kind.as_str()) || !["everyone", "role", "seat"].contains(&scope.as_str()) {
+            refuse!("Say who gets the key, and which kind it is.");
+        }
+        let (target, to) = match scope.as_str() {
+            "everyone" => (String::new(), "everyone".to_string()),
+            "role" => {
+                let role = self.role(&input.words("target"))?;
+                (role.id.to_string(), role.name)
+            }
+            _ => {
+                let name = self.seat(&input.string("target"))?.name;
+                (name.clone(), name)
+            }
+        };
+        let choice = input.words("key");
+        self.change(|| {
+            let key = if choice.is_empty() || choice == "none" { None } else { Some(self.key(&json!(choice))?) };
+            if let Some(key) = key.as_ref().filter(|key| key.kind != kind) {
+                refuse!("{} is a {} key.", key.name, key.kind);
+            }
+            if choice.is_empty() {
+                self.run("DELETE FROM key_uses WHERE scope = ? AND target = ? AND kind = ?", [&scope, &target, &kind])?;
+            } else {
+                self.run("INSERT INTO key_uses VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET key_id = excluded.key_id", params![scope, target, kind, key.as_ref().map(|key| key.id)])?;
+            }
+            self.log(&actor.name, "key.given", &json!({ "to": to, "kind": kind, "key": key.map_or_else(|| or(&choice, "default").to_string(), |key| key.name) }))?;
+            Ok(json!({ "saved": true }))
+        })
+    }
+    /// The encrypted key of a member. Only the part of the board that fills the VMs may call this.
+    pub fn sealed_key(&self, name: &str, kind: &str) -> Res<Option<String>> {
+        let seat = self.seat(name)?;
+        for (scope, target) in [("seat", seat.name), ("role", seat.role_id.to_string()), ("everyone", String::new())] {
+            if let Some(used) = self.get::<KeyUse>("SELECT * FROM key_uses WHERE scope = ? AND target = ? AND kind = ?", [scope, &target, kind])? {
+                return Ok(match used.key_id {
+                    Some(id) => Some(self.key(&json!(id))?.sealed),
+                    None => None,
+                });
+            }
+        }
+        Ok(None)
+    }
+
+    /// Tells a member whether it can use GitHub, and how.
+    pub fn github_note(&self, name: &str) -> Res<String> {
+        Ok(if self.sealed_key(name, "github")?.is_some_and(|key| !key.is_empty()) {
+            "You have a GitHub key. git and gh use it by themselves. Other tools find it in GITHUB_TOKEN and GH_TOKEN. Never print it. It is a token for https, not an SSH key, so do not look for one in ~/.ssh and do not test with ssh. Check it with: gh auth status, or git ls-remote and the https link. What it may do depends on the key. To look something up, use GitHub's REST or GraphQL API through gh, not git: they allow far more requests. gh pr list and gh issue view use them for you. REST gets one thing: gh api repos/OWNER/NAME/commits/main --jq .sha for the newest commit, or gh api repos/OWNER/NAME/contents/PATH for one file. GraphQL gets many things in one request, such as pull requests with their reviews and checks: gh api graphql -f query='{ repository(owner: \"OWNER\", name: \"NAME\") { pullRequests(first: 20, states: OPEN) { nodes { number title reviewDecision } } } }'. Agents with keys of one account share the limit of 5000 an hour for each API, and searches have a much lower one, so do not ask in a loop. Use git to clone, fetch and push, and to read many files. When GitHub answers 429, git waits and tries again by itself, so let it run."
+        } else {
+            "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, on your page under Agents. Do not run gh auth login, and do not use SSH links."
+        }
+        .into())
+    }
+
+    // ---- duty and instructions ----
+
+    pub fn set_duty(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.lead(actor)?;
+        let seat = self.seat(&member(input, "seat"))?;
+        self.must_direct(actor, &seat.name)?;
+        let duty = input.at("duty").as_str().unwrap_or("");
+        if duty != "on" && duty != "off" {
+            refuse!("`duty` is on or off.");
+        }
+        let done = json!({ "seat": seat.name, "duty": duty });
+        self.change(|| {
+            self.run("UPDATE seats SET duty = ?, silent_wakes = 0, work_wakes = 0, next_check = 0, alert = NULL WHERE name = ?", [duty, &seat.name])?;
+            self.log(&actor.name, "seat.duty", &done)?;
+            let words = if duty == "on" { "You are on duty. Check the board and carry on with your work." } else { "You are off duty. Save your progress, then stop. You will not be woken until you are back on duty." };
+            if seat.duty == duty || seat.name == actor.name {
+                return Ok(());
+            }
+            // An older duty notice that was never seen would contradict this one.
+            self.run(
+                "UPDATE inbox SET delivered_at = ?1, read_at = ?1 WHERE recipient = ?2 AND delivered_at IS NULL
+           AND message_id IN (SELECT id FROM messages WHERE text LIKE 'You are o% duty. %')",
+                params![self.now(), seat.name],
+            )?;
+            // The board itself starts and wakes an agent in a VM, so without a task there is nothing to tell it.
+            if seat.vm.is_some() && self.current(&seat.name)?.is_none() {
+                return Ok(());
+            }
+            let from = if actor.is("leader") { &BOARD } else { actor };
+            self.store(from, &dm(&actor.name, &seat.name), words, vec![seat.name.clone()], Extra { urgent: true, ..Default::default() }).map(drop)
+        })?;
+        Ok(done)
+    }
+
+    pub fn set_instructions(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let value = input.words("text");
+        let value = cut(&value, 20_000);
+        self.change(|| {
+            if input.truthy("seat") {
+                let seat = self.seat(&input.string("seat"))?;
+                self.run("UPDATE seats SET instructions = ? WHERE name = ?", [value, &seat.name])?;
+                if value != seat.instructions {
+                    self.tell_change(actor, &[seat.name], &[])?;
+                }
+            } else {
+                if input.string("key") != "theme" {
+                    refuse!("Unknown page.");
+                }
+                self.run("INSERT INTO settings VALUES ('theme', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [value])?;
+            }
+            self.log(&actor.name, "instructions.changed", &json!({ "page": if input.at("seat").is_null() { input.at("key") } else { input.at("seat") } }))?;
+            Ok(json!({ "saved": true }))
+        })
+    }
+
+    /// Who a member reports to and who reports to it, in words.
+    fn around(&self, seat: &Seat) -> Res<Around> {
+        let top = self.top()?;
+        let boss = seat.reports_to.clone().unwrap_or_else(|| if seat.role == "coordinator" { String::new() } else { top.join(" and ") });
+        let only = if top.len() == 1 { top.first() } else { None };
+        let members: Vec<String> = self.seats()?.into_iter().filter(|s| s.reports_to.as_ref().or(only) == Some(&seat.name) && s.name != seat.name).map(|s| s.name).collect();
+        Ok(Around { boss: or(&boss, "the leader").into(), team: or(&members.join(", "), "nobody yet").into(), members })
+    }
+    /// The text of a member's role, as that member gets it.
+    pub fn role_text(&self, name: &str) -> Res<String> {
+        let seat = self.seat(name)?;
+        let fill = self.around(&seat)?;
+        let role = self.role_by(seat.role_id)?;
+        // A role that only adds to a built-in one follows that one when it changes.
+        let base = self.roles()?.into_iter().find(|r| r.builtin && r.kind == role.kind).map(|r| r.text).unwrap_or_default();
+        let whole = role.text.replacen("{base}", &base, 1);
+        Ok(re!(r"\{(name|boss|team)\}").replace_all(&whole, |found: &regex::Captures| match &found[1] { "name" => seat.name.clone(), "boss" => fill.boss.clone(), _ => fill.team.clone() }).into_owned())
+    }
+    /// What a member noted for later. Only its beginning when it grew too long, because it costs room every time.
+    fn memory_of(&self, name: &str) -> Res<String> {
+        let (all, file) = (self.file_text(&memory_file(name))?, memory_file(name));
+        if all.is_empty() {
+            return Ok(format!("Nothing yet. Keep it in {file}, once per finished task: only what the next one needs to know and the board does not say."));
+        }
+        if len(&all) <= MAX_MEMORY {
+            return Ok(all);
+        }
+        Ok(format!("{}\n\n[The rest is left out. Shorten {file} to {MAX_MEMORY} characters.]", cut(&all, MAX_MEMORY)))
+    }
+    /// Adds a dated line to the member's history of this month. Nobody gets that by itself, so it may grow.
+    pub fn note(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let words = text(input.at("text"), "text", 1000)?;
+        let words = re!(r"\s+").replace_all(&words, " ");
+        let task = self.current(&actor.name)?;
+        let project = match &task {
+            Some(task) => self.project_of(task)?,
+            None => None,
+        };
+        let about: Vec<String> = [task.map(|task| task_ref(task.id)), project.map(|project| project.name)].into_iter().flatten().collect();
+        let about = if about.is_empty() { String::new() } else { format!(" ({})", about.join(", ")) };
+        let day = &iso(self.now())[..10];
+        let month = &day[..7];
+        let path = format!("{}/{month}.md", history_folder(&actor.name));
+        let old = self.file_rows()?.into_iter().find(|f| f.path == path);
+        let before = if old.is_some() { trim_end(&self.file_text(&path)?).to_string() } else { format!("# {month}\n") };
+        let mut file = json!({ "path": path, "base64": BASE64_STANDARD.encode(format!("{before}\n- {day}{about}: {words}\n")) });
+        if let Some(old) = old {
+            file["base"] = json!(old.version);
+        }
+        let saved = self.save_file(actor, &file)?;
+        Ok(json!({ "path": path, "version": saved["version"] }))
+    }
+    /// The coordinator passes the work back to the leader. Only when all of it is complete, or when there is nothing left that anybody could do.
+    pub fn report(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        if !actor.is("coordinator") || self.seat(&actor.name)?.reports_to.is_some() {
+            refuse!("Only the coordinator at the top reports to the leader. Tell yours.");
+        }
+        let how = input.words("as");
+        if !["complete", "blocked", "waiting"].contains(&how.as_str()) {
+            refuse!("Say which: report complete \"what was reached\", report blocked \"what stops everything, and what you need\", or report waiting \"what must happen before there is new work\".");
+        }
+        let why = text(input.at("note"), "note", LONG)?;
+        brief(actor, Some(&why), BRIEF.comment)?;
+        let looked = optional(input.at("looked"), "looked")?;
+        brief(actor, looked.as_deref(), BRIEF.comment)?;
+        let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id", [])?;
+        if how == "complete" {
+            let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id", [])?;
+            if !goals.is_empty() {
+                refuse!("These goals are still open: {}. Hand in each one that is reached: submit {} --note \"how you checked it\".", refs(&goals), task_ref(goals[0].id));
+            }
+            if !tasks.is_empty() {
+                refuse!("Not everything is finished: {}.", refs(&tasks));
+            }
+        } else {
+            let going = keep(tasks.clone(), |t| Ok(["claimed", "submitted"].contains(&t.status.as_str()) && t.blocked_by.is_none() && self.waits_for(t)?.is_empty()))?;
+            // The board must be able to see it open up. Otherwise the coordinator would sleep on.
+            let mut seen = !going.is_empty();
+            for t in &tasks {
+                seen = seen || (t.link.as_ref().is_some_and(|link| !link.is_empty()) && t.link_standing != "merged") || self.exists("SELECT 1 FROM needs WHERE task_id = ? AND met_at IS NULL AND link <> ''", [t.id])?;
+            }
+            if how == "waiting" && !seen {
+                refuse!("The board sees nothing to wait for: no task is running, and no pull request is watched. Name it first with: need T-3 --link URL --until merged. Or line up new tasks, or report complete or blocked.");
+            }
+            if how == "blocked" && !going.is_empty() {
+                refuse!("Not everything is blocked: {} goes on.", refs(&going));
+            }
+            let ready = self.can_start(&tasks)?;
+            if how == "blocked" && !ready.is_empty() {
+                refuse!("Not everything is blocked: {} can start.", refs(&ready));
+            }
+            let free = self.standing_still(&actor.name)?;
+            // Waiting for one thing is no reason for others to do nothing.
+            let later = self.cannot_start(&tasks)?;
+            // It must have been asked, or it says that it looked without knowing that somebody is free. In a team at work something changes all the time, so that is no reason to ask again: it would only make work up.
+            let heard = self.exists(
+                "SELECT 1 FROM events WHERE kind IN ('work.none', 'work.wanted') AND at >= ? AND json_extract(detail, '$.free') > 0 AND coalesce(json_extract(detail, '$.seat'), actor) = ?",
+                params![self.last_change()?.min(self.now() - HEARD_MS), actor.name],
+            )?;
+            if !free.is_empty() && !(looked.is_some() && heard) {
+                self.log(&actor.name, "work.none", &json!({ "free": free.len() }))?;
+                let wait = if later.is_empty() { String::new() } else { format!(" {} cannot start yet, so {CUT_OFF}", refs(&later)) };
+                refuse!(
+                    "{} {} nothing to do. That some tasks wait does not stop other work.{wait} Read the project again, look for new work in all of it, and create those tasks. Only if you find none that can start now: report {how} \"...\" --looked \"where you looked, what you found, and why none of it can start\".",
+                    free.join(" and "), plural(free.len(), "have", "has")
+                );
+            }
+        }
+        self.change(|| {
+            let mut detail = json!({ "seat": actor.name, "as": how, "note": why, "free": if how == "complete" { 0 } else { self.standing_still(&actor.name)?.len() } });
+            if let Some(looked) = &looked {
+                detail["looked"] = json!(looked);
+            }
+            self.log(&actor.name, "work.reported", &detail)?;
+            // This is only for the board, which then leaves the coordinator alone until something changes.
+            if how == "waiting" {
+                return Ok(json!({ "waiting": true }));
+            }
+            let looked = looked.as_ref().map_or(String::new(), |looked| format!("\n\nLooked for other work: {looked}"));
+            self.store(actor, &dm("leader", &actor.name), &format!("{}: {why}{looked}", if how == "complete" { "The work is complete" } else { "Everything is blocked" }), vec!["leader".into()], Extra::default())
+        })
+    }
+    /// The open tasks of these that nothing holds up.
+    fn can_start(&self, tasks: &[TaskRow]) -> Res<Vec<TaskRow>> {
+        keep(tasks.iter().filter(|t| t.status == "open").cloned().collect(), |t| Ok(self.obstacles(t)?.is_empty()))
+    }
+    fn cannot_start(&self, tasks: &[TaskRow]) -> Res<Vec<TaskRow>> {
+        keep(tasks.iter().filter(|t| t.status == "open").cloned().collect(), |t| Ok(!self.obstacles(t)?.is_empty()))
+    }
+    /// What the leader still wants, in the words of the leader: the open goals. Without one, the projects that never had a goal.
+    fn aims(&self) -> Res<Vec<String>> {
+        let short = |words: &str| {
+            let words = trim(words);
+            let start = re!(r"\n\s*\n").split(words).next().unwrap_or("");
+            if len(start) > 600 { format!("{}...", cut(start, 600)) } else { start.to_string() }
+        };
+        let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id", [])?;
+        if !goals.is_empty() {
+            return Ok(goals.iter().map(|t| format!("Goal {} {}: {}{}", task_ref(t.id), t.title, short(&t.body), if t.scale.is_empty() { String::new() } else { format!("\n{}", scale_of(&t.scale).words) })).collect());
+        }
+        // One whose goals are all done is finished, also when nobody archived it.
+        let projects: Vec<ProjectRow> = self.all("SELECT * FROM projects WHERE closed_at IS NULL AND trim(about) <> '' AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL) ORDER BY id", [])?;
+        Ok(projects.iter().map(|p| format!("{}: {}", p.name, short(&p.about))).collect())
+    }
+    /// The developers of a coordinator that have nothing to do, and get none of the tasks that wait for anybody.
+    fn standing_still(&self, name: &str) -> Res<Vec<String>> {
+        let open = self.can_start(&self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL", [])?)?;
+        let still = keep(self.seats()?, |s| {
+            Ok(s.role == "dev" && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none() && self.bosses(&s.name)?.iter().any(|n| n == name) && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none())
+        })?;
+        Ok(still.into_iter().map(|s| s.name).skip(open.len()).collect())
+    }
+    /// Why a member without a task does nothing, in words for the leader. `waits` says that there is work for it, which cannot start yet.
+    pub fn idle(&self, name: &str) -> Res<Option<Idle>> {
+        let seat = self.seat(name)?;
+        if self.current(name)?.is_some() {
+            return Ok(None);
+        }
+        let say = |why: String| Ok(Some(Idle { waits: false, why }));
+        let open: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id", [])?;
+        // The page shows the title in place of the number.
+        let some = |which: &[TaskRow]| format!("{}{}", refs(&which[..which.len().min(3)]), if which.len() > 3 { format!(" and {} more", which.len() - 3) } else { String::new() });
+        let who = |t: &TaskRow| -> Res<String> {
+            Ok(match t.status.as_str() {
+                "submitted" => format!("{} reviews it", t.reviewer.as_deref().unwrap_or("Nobody yet")),
+                "approved" => if self.held(t)? { "the leader decides when it goes online" } else { "it is approved and gets merged" }.into(),
+                _ => match (&t.owner, &t.blocked_by) {
+                    (Some(owner), _) => format!("{owner} works on it"),
+                    (_, Some(by)) => format!("{by} blocked it"),
+                    _ => "nobody has it yet".into(),
+                },
+            })
+        };
+        let merges = |merge: &[TaskRow]| format!("{} is approved, and it still has to merge {}.", some(merge), plural(merge.len(), "them", "it"));
+        if seat.role == "pr" {
+            let review = self.to_review(name)?;
+            if !review.is_empty() {
+                return say(format!("{} can be reviewed. The board wakes it for that.", review.join(", ")));
+            }
+            let merge = self.to_merge(name)?;
+            if !merge.is_empty() {
+                return say(merges(&merge));
+            }
+            let coming: Vec<String> = open.iter().filter(|t| t.status == "claimed").take(3).map(|t| format!("{} works on {}", t.owner.as_deref().unwrap_or("null"), task_ref(t.id))).collect();
+            return say(if coming.is_empty() { "Nothing to review, and nobody works on a task.".into() } else { format!("Nothing to review until somebody hands in. {}.", coming.join(". ")) });
+        }
+        if seat.role == "coordinator" {
+            let moving = self.moving()?;
+            return say(if moving.is_empty() { "Nothing to plan.".into() } else { format!("All work is handed out, and the team works on {}. The board wakes it when work runs out or somebody needs it.", some(&moving)) });
+        }
+        let merge = self.to_merge(name)?;
+        if !merge.is_empty() {
+            return say(merges(&merge));
+        }
+        let mut mine = Vec::new();
+        for t in open.iter().filter(|t| t.owner.as_deref() == Some(name) && t.status == "submitted") {
+            mine.push(format!("{}, and {}", task_ref(t.id), who(t)?));
+        }
+        let handed = if mine.is_empty() { String::new() } else { format!(" It handed in {}.", mine.join("; ")) };
+        let next: Vec<TaskRow> = open.iter().filter(|t| t.status == "open" && t.assignee.as_deref().is_none_or(|n| n == name)).cloned().collect();
+        if let Some(ready) = self.can_start(&next)?.first() {
+            return say(format!("{} can start. The board gives it to whoever is free.{handed}", task_ref(ready.id)));
+        }
+        if next.is_empty() {
+            return say(format!("No task is left.{}", or(&handed, " The coordinator has not planned more.")));
+        }
+        // What holds up the most is worth more than a list of everything.
+        let (mut first, mut other, mut seen) = (Vec::<TaskRow>::new(), None, HashSet::new());
+        let mut look: Vec<TaskRow> = next.iter().rev().cloned().collect();
+        while let Some(task) = look.pop() {
+            if !seen.insert(task.id) {
+                continue;
+            }
+            let mut before = Vec::new();
+            for id in numbers(&task.depends_on) {
+                before.push(self.task(id)?);
+            }
+            before.retain(|t| t.status != "done");
+            if task.status != "open" {
+                first.push(task);
+            } else if !before.is_empty() {
+                look.extend(before.into_iter().rev());
+            } else if other.is_none() {
+                other = Some(format!("{} waits: {}", task_ref(task.id), self.obstacles(&task)?.first().map_or("nobody has it yet", String::as_str)));
+            }
+        }
+        let mut causes = Vec::new();
+        for t in first.iter().take(2) {
+            causes.push(format!("{} ({})", task_ref(t.id), who(t)?));
+        }
+        let why = if causes.is_empty() { other.unwrap_or_else(|| "undefined".into()) } else { format!("{} cannot start before {}", some(&next), causes.join(" and ")) };
+        Ok(Some(Idle { waits: true, why: format!("{why}.{handed}") }))
+    }
+    /// When something last changed that can make new work possible.
+    fn last_change(&self) -> Res<i64> {
+        Ok(self
+            .count("SELECT max(updated_at) at FROM tasks WHERE status <> 'claimed' AND NOT (kind = 'goal' AND status = 'done')", [])?
+            .max(self.count(&format!("SELECT max(created_at) at FROM messages WHERE (sender = 'leader' OR (sender = 'board' AND place LIKE 'task:%')) AND {LOUD}"), [])?))
+    }
+    /// The tasks that go on without the coordinator: somebody works on them or checks them, or the board can give them out.
+    fn moving(&self) -> Res<Vec<TaskRow>> {
+        keep(self.all("SELECT * FROM tasks WHERE kind = 'task' AND status IN ('open', 'claimed', 'submitted', 'approved')", [])?, |t: &TaskRow| {
+            Ok(t.blocked_by.is_none() && if t.status == "open" { self.obstacles(t)?.is_empty() } else { self.waits_for(t)?.is_empty() })
+        })
+    }
+    /// When a report that the coordinator waits last ran out. While the team works, only the leader or a change to a goal ends it: one finished task is no reason to wake it.
+    fn stale(&self) -> Res<i64> {
+        if self.moving()?.is_empty() {
+            return self.last_change();
+        }
+        Ok(self
+            .count("SELECT max(updated_at) at FROM tasks WHERE kind = 'goal' AND status <> 'done'", [])?
+            .max(self.count(&format!("SELECT max(created_at) at FROM messages WHERE sender = 'leader' AND {LOUD}"), [])?))
+    }
+    /// Why a coordinator sleeps long, or None when it does not. It ends as soon as something opens up.
+    pub fn resting(&self, name: &str) -> Res<Option<String>> {
+        let report = self.map(
+            "SELECT at, coalesce(json_extract(detail, '$.free'), 0) free, json_extract(detail, '$.as') how, json_extract(detail, '$.note') note FROM events WHERE kind = 'work.reported' AND actor = ? ORDER BY seq DESC LIMIT 1",
+            [name],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
+        )?;
+        let Some((at, free, how, note)) = report.into_iter().next() else { return Ok(None) };
+        if at < if how == "waiting" { self.stale()? } else { self.last_change()? } {
+            return Ok(None);
+        }
+        // A report does not hold once more developers have nothing to do than it was about.
+        Ok(if how == "complete" || self.standing_still(name)?.len() as i64 <= free { Some(note) } else { None })
+    }
+    /// Wakes the coordinator when fewer tasks are lined up than it has developers. After its report, or when it does not react, the board waits for something to change instead of asking again.
+    pub fn ask_for_work(&self) -> Res<()> {
+        for goal in keep(self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'", [])?, |g| self.only_answers_missing(g.id))? {
+            self.alert_once(goal.id, &format!("All tasks of {} are done. Only your answers are missing before it can be finished: {}", task_ref(goal.id), joined(self.still_open(goal.id)?, " ", |q| q.question)))?;
+        }
+        if self.only_asking()? {
+            return Ok(());
+        }
+        // Nothing is wanted any more: every goal is reached, or waits for the leader to look at it.
+        if !self.exists("SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' UNION SELECT 1 FROM projects WHERE closed_at IS NULL AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL)", [])? {
+            return Ok(());
+        }
+        let seats: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none()).collect();
+        let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id", [])?;
+        let ready = self.can_start(&tasks)?;
+        for Seat { name, .. } in keep(seats.clone(), |s| Ok(s.role == "coordinator" && self.waiting(&s.name)? == 0))? {
+            // It may be planning right now. Thinking about a plan can take minutes.
+            if self.now() - self.seat(&name)?.last_seen.unwrap_or(0) < if self.turn_open(&name)? { 10 * 60_000 } else { 30_000 } {
+                continue;
+            }
+            let name = &name;
+            let mine = |role: &str| -> Res<Vec<Seat>> { keep(seats.clone(), |s| Ok(s.role == role && self.bosses(&s.name)?.contains(name))) };
+            let team: Vec<String> = mine("dev")?.into_iter().map(|s| s.name).collect();
+            let lined = ready.iter().filter(|t| t.assignee.as_ref().is_none_or(|n| team.contains(n))).count();
+            if team.is_empty() || lined >= team.len() || self.flooded()? {
+                continue;
+            }
+            let free = self.standing_still(name)?;
+            let changed = self.last_change()?;
+            let (asked, at) = self.map("SELECT count(*) n, max(at) at FROM events WHERE kind = 'work.wanted' AND at > ? AND json_extract(detail, '$.seat') = ? AND json_extract(detail, '$.free') >= ?", params![changed, name, free.len() as i64], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?[0];
+            if self.resting(name)?.is_some_and(|note| !note.is_empty()) {
+                continue;
+            }
+            // Nobody stands still yet, so once is enough.
+            if asked > 0 && free.is_empty() {
+                continue;
+            }
+            if self.now() - changed.max(at.unwrap_or(0)) < if asked > 0 { IDLE.again } else { IDLE.first } {
+                continue;
+            }
+            if asked >= IDLE.most {
+                if !self.exists("SELECT 1 FROM events WHERE kind = 'work.unanswered' AND at > ? AND json_extract(detail, '$.seat') = ?", params![changed, name])? {
+                    self.change(|| {
+                        self.log("board", "work.unanswered", &json!({ "seat": name }))?;
+                        self.store(&BOARD, "#alerts", &format!("{name} was asked for work for {}, and neither gave any nor said why. The board does not ask again until something changes. Write to {name}, or set a goal.", free.join(" and ")), vec!["leader".into()], Extra::default())
+                    })?;
+                }
+                continue;
+            }
+            let later = self.cannot_start(&tasks)?;
+            // One of the reviewers stays one.
+            let resting: Vec<String> = if later.is_empty() {
+                vec![]
+            } else {
+                keep(mine("pr")?, |s| Ok(self.current(&s.name)?.is_none() && self.to_review(&s.name)?.is_empty()))?.into_iter().map(|s| s.name).skip(1).collect()
+            };
+            let none = |words: &Option<String>| words.as_deref().unwrap_or("").is_empty();
+            let over: Vec<TaskRow> = tasks.iter().filter(|t| t.status == "approved" && none(&t.branch) && none(&t.commit_id) && none(&t.link)).cloned().collect();
+            let blocked: Vec<TaskRow> = tasks.iter().filter(|t| t.blocked_by.as_ref() == Some(name)).cloned().collect();
+            let mut parts = vec![if free.is_empty() {
+                format!("{} {} lined up for {} developer{}.", if lined == 0 { "No".into() } else { lined.to_string() }, if lined == 1 { "task is" } else { "tasks are" }, team.len(), plural(team.len(), "s", ""))
+            } else {
+                format!("{} {} no assigned work.", free.join(" and "), plural(free.len(), "have", "has"))
+            }];
+            parts.extend(self.aims()?);
+            parts.push("Only what those texts ask for is work. Tools, tests or upkeep around it are not, unless they ask for that. The full text: projects.".into());
+            parts.push(format!("Line up at least {} tasks that bring the goal or project closer and can start now. Leave out --to: the board gives each one to the next developer who is free. Only new work counts. Reviewing what others made, or what is already checked, does not.", team.len()));
+            if !over.is_empty() {
+                parts.push(format!("{} is approved and has no code, so finish it with done.", refs(&over)));
+            }
+            if !blocked.is_empty() {
+                parts.push(format!("You blocked {}. Decide yourself what you can. If somebody else is already doing the same work, let the task wait for theirs instead of asking: unblock it, then need T-3 --link URL --until rejected.", refs(&blocked)));
+            }
+            if !free.is_empty() {
+                parts.push(format!("Tasks that wait, such as for a merge, are no reason to stop: {}", if later.is_empty() { "look for other work in all of the project.".into() } else { format!("{} cannot start yet, so {CUT_OFF}", refs(&later)) }));
+            }
+            if !resting.is_empty() {
+                parts.push(format!("{} {} nothing to review, and one reviewer is enough until more is handed in. Make a developer of {} meanwhile: seat {} --role dev.", resting.join(" and "), plural(resting.len(), "have", "has"), plural(resting.len(), "each", "it"), resting[0]));
+            }
+            parts.push("Is there no more to do now? Then say which: report complete \"what was reached\", report blocked \"what stops everything, and what you need\", or report waiting \"what must happen before there is new work\". Then the board lets you sleep until something opens up.".into());
+            self.change(|| {
+                self.log("board", "work.wanted", &json!({ "seat": name, "free": free.len() }))?;
+                self.store(&BOARD, &dm("leader", name), &parts.join("\n\n"), vec![name.clone()], Extra::default())
+            })?;
+        }
+        Ok(())
+    }
+    /// What the agents set up in their VMs, and how far each VM is.
+    pub fn setups(&self) -> Res<Vec<Value>> {
+        let vms: Vec<Vm> = self.vms()?.into_iter().filter(|vm| vm.seat.is_some()).collect();
+        self.all::<SetupRow>("SELECT * FROM setups ORDER BY id", [])?
+            .into_iter()
+            .map(|s| {
+                let rows = self.setup_rows(&s)?;
+                let each: Vec<Value> = vms.iter().map(|vm| {
+                    let row = rows.iter().find(|r| r.vm == vm.name);
+                    json!({ "vm": vm.name, "seat": vm.seat, "state": row.map_or("waits", |r| &r.state), "note": row.map_or("", |r| &r.note), "at": row.map(|r| r.at) })
+                }).collect();
+                Ok(json!({ "id": format!("U-{}", s.id), "name": s.name, "text": s.text, "rule": s.rule, "vms": each }))
+            })
+            .collect()
+    }
+    fn setup_rows(&self, setup: &SetupRow) -> Res<Vec<VmSetupRow>> {
+        self.all("SELECT * FROM vm_setups WHERE setup_id = ? AND version = ?", [setup.id, setup.version])
+    }
+    fn setup_of(&self, id: &Value) -> Res<SetupRow> {
+        let id = string(id);
+        match self.get("SELECT * FROM setups WHERE id = ?", [reference(&id, 'U')?])? {
+            Some(row) => Ok(row),
+            None => refuse!("There is no {id}."),
+        }
+    }
+    pub fn save_setup(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let (name, words) = (text(input.at("name"), "name", 60)?, text(input.at("text"), "text", LONG)?);
+        let rule = optional(input.at("rule"), "rule")?.unwrap_or_default();
+        self.change(|| {
+            if !input.truthy("id") {
+                let id = format!("U-{}", self.insert("INSERT INTO setups (name, text, rule, version, created_at) VALUES (?, ?, ?, 1, ?) RETURNING id", params![name, words, rule, self.now()])?);
+                self.log(&actor.name, "setup.added", &json!({ "id": id, "title": name }))?;
+                return Ok(json!({ "id": id }));
+            }
+            let old = self.setup_of(input.at("id"))?;
+            let (id, again) = (format!("U-{}", old.id), old.text != words);
+            self.run("UPDATE setups SET name = ?, text = ?, rule = ?, version = ? WHERE id = ?", params![name, words, rule, old.version + i64::from(again), old.id])?;
+            self.log(&actor.name, "setup.changed", &json!({ "id": id, "title": name }))?;
+            Ok(json!({ "id": id, "again": again }))
+        })
+    }
+    /// The agents are not asked for it any more. What is in the VMs already stays there.
+    pub fn delete_setup(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        self.change(|| {
+            let setup = self.setup_of(input.at("id"))?;
+            self.run("DELETE FROM setups WHERE id = ?", [setup.id])?;
+            self.log(&actor.name, "setup.deleted", &json!({ "id": format!("U-{}", setup.id), "title": setup.name }))
+        })
+    }
+    /// Lets the VMs where it did not work try again.
+    pub fn retry_setup(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        self.change(|| self.run("DELETE FROM vm_setups WHERE setup_id = ? AND state = 'failed'", [self.setup_of(input.at("id"))?.id]).map(drop))
+    }
+    /// An agent says how a setup went in its VM.
+    pub fn report_setup(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let vm = self.seat(&actor.name)?.vm.unwrap_or_default();
+        let failed = optional(input.at("failed"), "failed")?;
+        let state = if failed.is_some() { "failed" } else { "done" };
+        let note = match failed {
+            Some(note) => note,
+            None => text(input.at("done"), "done", 1000)?,
+        };
+        self.change(|| {
+            let setup = self.setup_of(input.at("id"))?;
+            if vm.is_empty() || !self.setup_rows(&setup)?.iter().any(|r| r.vm == vm) {
+                refuse!("The board did not ask you for U-{}, or its text changed since. Read your inbox.", setup.id);
+            }
+            self.finish_setup(&setup, &vm, &actor.name, state, cut(&note, 1000))?;
+            let mut answer = json!({ "id": format!("U-{}", setup.id), "state": state });
+            if state == "done" {
+                answer["next"] = json!("End your turn. Your program starts again after it, so new tools are there next time.");
+            }
+            Ok(answer)
+        })
+    }
+    fn finish_setup(&self, setup: &SetupRow, vm: &str, seat: &str, state: &str, note: &str) -> Res<()> {
+        self.run("UPDATE vm_setups SET state = ?, note = ?, at = ? WHERE setup_id = ? AND vm = ?", params![state, note, self.now(), setup.id, vm])?;
+        self.log(seat, &format!("setup.{state}"), &json!({ "id": format!("U-{}", setup.id), "title": setup.name, "note": note }))?;
+        // A server may have waited for just this program.
+        if state == "done" {
+            self.run("DELETE FROM vm_mcp WHERE vm = ? AND state = 'failed'", [vm])?;
+        } else {
+            let rest = if self.setup_rows(setup)?.iter().any(|r| r.state == "done") { "" } else { "The other agents wait for that." };
+            let words = format!("{seat} could not set up {}: {note}\n\nEdit it in Settings, under Tools, or try again there. {rest}", setup.name);
+            self.store(&BOARD, "#alerts", trim(&words), vec!["leader".into()], Extra::default())?;
+        }
+        Ok(())
+    }
+    /// Gives each member with nothing to do the setups that its VM does not have yet. One tries a new one first, so that a question or a mistake comes once and not from everybody.
+    pub fn ask_to_set_up(&self) -> Res<()> {
+        let setups: Vec<SetupRow> = self.all("SELECT * FROM setups ORDER BY id", [])?;
+        if setups.is_empty() {
+            return Ok(());
+        }
+        for setup in &setups {
+            for row in self.setup_rows(setup)? {
+                let seat = self.member_in(&row.vm)?;
+                let at_it = match &seat {
+                    Some(seat) => self.turn_open(seat)?,
+                    None => false,
+                };
+                if row.state == "asked" && self.now() - row.at > SETUP_TIME && !at_it {
+                    self.change(|| self.finish_setup(setup, &row.vm, seat.as_deref().unwrap_or("board"), "failed", "It did not say how it went."))?;
+                }
+            }
+        }
+        for seat in self.seats()? {
+            let name = &seat.name;
+            let Some(vm) = &seat.vm else { continue };
+            if !self.is_free(&seat)? || !self.handed_in(name)?.is_empty() || self.turn_open(name)? {
+                continue;
+            }
+            let (mut next, mut busy) = (None, false);
+            for setup in &setups {
+                let rows = self.setup_rows(setup)?;
+                busy = busy || rows.iter().any(|r| r.vm == *vm && r.state == "asked");
+                if next.is_none() && !rows.iter().any(|r| r.vm == *vm) && (rows.is_empty() || rows.iter().any(|r| r.state == "done")) {
+                    next = Some(setup);
+                }
+            }
+            // One after the other: the next one may need the one before.
+            let Some(next) = next.filter(|_| !busy) else { continue };
+            self.change(|| {
+                let id = format!("U-{}", next.id);
+                self.run("INSERT INTO vm_setups VALUES (?1, ?2, ?3, 'asked', '', ?4) ON CONFLICT DO UPDATE SET version = ?3, state = 'asked', note = '', at = ?4", params![next.id, vm, next.version, self.now()])?;
+                self.log("board", "setup.asked", &json!({ "id": id, "title": next.name, "seat": name }))?;
+                let mut parts = vec![
+                    format!("Set this up in your VM: {}. The leader wants it, and allows the downloads and changes it names. Nobody sits next to you, so do not wait for a yes.", next.name),
+                    format!("---\n{}\n---", next.text),
+                ];
+                if let Some(first) = self.setup_rows(next)?.into_iter().find(|r| r.state == "done") {
+                    parts.push(format!("{} has it already, and said: \"{}\" Make yours the same: the same version, in the same place.", self.member_in(&first.vm)?.unwrap_or(first.vm), first.note));
+                }
+                parts.push(format!("If it leaves something open, choose it yourself. Only when nobody but the leader can know it: setup {id} --failed \"the question, and what you would choose\"."));
+                parts.push("Do not change ~/src/AGENTS.md: the board writes it, and adds what belongs there. Tell nobody else to do this, the board asks them.".into());
+                parts.push(format!("When it works, and you tried it: setup {id} --done \"the name and version, and where it is\". If it cannot work: setup {id} --failed \"why\"."));
+                self.store(&BOARD, &dm("leader", name), &parts.join("\n\n"), vec![name.clone()], Extra::default())
+            })?;
+        }
+        Ok(())
+    }
+    /// An agent in a VM that is on duty and has nothing to do.
+    fn is_free(&self, seat: &Seat) -> Res<bool> {
+        Ok(seat.vm.is_some() && seat.thread_id.is_some() && seat.duty != "off" && seat.alert.is_none() && self.current(&seat.name)?.is_none() && self.waiting(&seat.name)? == 0 && self.ready(&seat.name)?.is_none())
+    }
+    /// The MCP servers of all agents, and how each VM does with them.
+    pub fn mcp(&self) -> Res<Vec<Value>> {
+        let vms: Vec<Vm> = self.vms()?.into_iter().filter(|vm| vm.seat.is_some()).collect();
+        self.mcp_rows()?
+            .into_iter()
+            .map(|s| {
+                let rows = self.vm_mcp(&s)?;
+                let each: Vec<Value> = vms.iter().map(|vm| {
+                    let row = rows.iter().find(|r| r.vm == vm.name);
+                    json!({ "vm": vm.name, "seat": vm.seat, "state": row.map_or("waits", |r| &r.state), "note": row.map_or("", |r| &r.note) })
+                }).collect();
+                Ok(json!({ "id": format!("U-{}", s.id), "name": s.name, "run": s.run, "install": s.install, "rule": s.rule, "names": words_of(&s.names), "vms": each }))
+            })
+            .collect()
+    }
+    fn mcp_rows(&self) -> Res<Vec<McpRow>> {
+        self.all("SELECT * FROM mcp_servers ORDER BY name", [])
+    }
+    fn vm_mcp(&self, server: &McpRow) -> Res<Vec<VmMcpRow>> {
+        self.all("SELECT * FROM vm_mcp WHERE server_id = ? AND version = ?", [server.id, server.version])
+    }
+    pub fn mcp_server(&self, id: &Value) -> Res<McpRow> {
+        let id = string(id);
+        match self.get("SELECT * FROM mcp_servers WHERE id = ?", [reference(&id, 'U')?])? {
+            Some(row) => Ok(row),
+            None => refuse!("There is no {id}."),
+        }
+    }
+    /// `sealed` holds its keys and settings, and `names` how they are called.
+    pub fn save_mcp(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let (name, run) = (text(input.at("name"), "name", 40)?, text(input.at("run"), "command or address", 2000)?);
+        if !re!(r"^[a-z0-9_-]+$").is_match(&name) {
+            refuse!("The name can have small letters, digits, - and _.");
+        }
+        if run.contains('\n') {
+            refuse!("The command is one line. What has to be installed first is something for Add instructions.");
+        }
+        let install = optional(input.at("install"), "install")?.unwrap_or_default();
+        let rule = optional(input.at("rule"), "rule")?.unwrap_or_default();
+        self.change(|| {
+            let old = if input.truthy("id") { Some(self.mcp_server(input.at("id"))?) } else { None };
+            if self.mcp_rows()?.iter().any(|s| s.name == name && Some(s.id) != old.as_ref().map(|old| old.id)) {
+                refuse!("There is a server named {name} already.");
+            }
+            let id = match &old {
+                Some(old) => old.id,
+                None => self.insert("INSERT INTO mcp_servers (name, run, install, rule, names, sealed) VALUES (?, '', '', '', '[]', '') RETURNING id", [&name])?,
+            };
+            let kept = |new: &Value, old: Option<&String>, none: &str| if new.is_null() { old.map_or(none, String::as_str).to_string() } else { string(new) };
+            let sealed = kept(input.at("sealed"), old.as_ref().map(|old| &old.sealed), "");
+            let names = if input.at("names").is_null() { kept(&Value::Null, old.as_ref().map(|old| &old.names), "[]") } else { input["names"].to_string() };
+            // Another rule needs no new start.
+            let again = old.as_ref().is_none_or(|old| old.name != name || old.run != run || old.install != install || old.sealed != sealed);
+            self.run("UPDATE mcp_servers SET name = ?, run = ?, install = ?, rule = ?, names = ?, sealed = ?, version = version + ? WHERE id = ?", params![name, run, install, rule, names, sealed, again, id])?;
+            self.log(&actor.name, if old.is_some() { "mcp.changed" } else { "mcp.added" }, &json!({ "id": format!("U-{id}"), "title": name }))?;
+            Ok(json!({ "id": format!("U-{id}") }))
+        })
+    }
+    /// Agents do not get it any more. Its program stays in the VMs.
+    pub fn delete_mcp(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        self.change(|| {
+            let server = self.mcp_server(input.at("id"))?;
+            self.run("DELETE FROM mcp_servers WHERE id = ?", [server.id])?;
+            self.log(&actor.name, "mcp.deleted", &json!({ "id": format!("U-{}", server.id), "title": server.name }))
+        })
+    }
+    pub fn retry_mcp(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        self.change(|| self.run("DELETE FROM vm_mcp WHERE server_id = ? AND state = 'failed'", [self.mcp_server(input.at("id"))?.id]).map(drop))
+    }
+    /// The servers that work in this VM, for its agent.
+    pub fn mcp_for(&self, vm: &str) -> Res<Vec<McpRow>> {
+        keep(self.mcp_rows()?, |s| Ok(self.vm_mcp(s)?.iter().any(|r| r.vm == vm && r.state == "ready")))
+    }
+    /// The next server that this VM has to install and try.
+    pub fn start_mcp(&self, vm: &str) -> Res<Option<McpRow>> {
+        if self.member_in(vm)?.is_none() {
+            return Ok(None);
+        }
+        let Some(next) = keep(self.mcp_rows()?, |s| Ok(!self.vm_mcp(s)?.iter().any(|r| r.vm == vm)))?.into_iter().next() else { return Ok(None) };
+        self.change(|| self.run("INSERT INTO vm_mcp VALUES (?1, ?2, ?3, 'busy', '') ON CONFLICT DO UPDATE SET version = ?3, state = 'busy', note = ''", params![next.id, vm, next.version]))?;
+        Ok(Some(next))
+    }
+    /// How that went: whether it is ready, and a note. Without a result, such as after a lost connection, it is tried again.
+    pub fn end_mcp(&self, id: i64, version: i64, vm: &str, result: Option<(bool, &str)>) -> Res<()> {
+        self.change(|| {
+            let Some(server) = self.get::<McpRow>("SELECT * FROM mcp_servers WHERE id = ? AND version = ?", [id, version])? else { return Ok(()) };
+            let Some((ready, note)) = result else { return self.run("DELETE FROM vm_mcp WHERE server_id = ? AND vm = ?", params![id, vm]).map(drop) };
+            self.run("UPDATE vm_mcp SET state = ?, note = ? WHERE server_id = ? AND vm = ?", params![if ready { "ready" } else { "failed" }, cut(note, 1000), id, vm])?;
+            self.log("board", if ready { "mcp.ready" } else { "mcp.failed" }, &json!({ "id": format!("U-{id}"), "title": server.name, "seat": self.member_in(vm)?, "note": cut(note, 300) }))
+        })
+    }
+    /// After a start of the board nothing is being tried any more.
+    pub fn forget_mcp(&self) -> Res<()> {
+        self.change(|| self.run("DELETE FROM vm_mcp WHERE state = 'busy'", []).map(drop))
+    }
+    /// Asks a member with nothing to do to shorten its memory, or to sum up an old month. The full text stays as an earlier version of the file.
+    pub fn ask_to_tidy(&self) -> Res<()> {
+        for seat in self.seats()? {
+            let name = &seat.name;
+            if !self.is_free(&seat)? {
+                continue;
+            }
+            let asked = self.count("SELECT max(at) at FROM events WHERE kind = 'memory.tidy' AND json_extract(detail, '$.seat') = ?", [name])?;
+            if self.now() - asked < TIDY.every {
+                continue;
+            }
+            let mut old = Vec::new();
+            for f in self.file_rows()?.into_iter().filter(|f| within(&f.path, &history_folder(name))) {
+                let Some(month) = re!(r"/(\d{4})-(\d\d)\.md$").captures(&f.path) else { continue };
+                // The first day of the next month.
+                let number = |at: usize| month[at].parse::<i64>().expect("digits");
+                if self.now() - month_start(number(1), number(2) + 1) < TIDY.age {
+                    continue;
+                }
+                let words = self.file_text(&f.path)?;
+                if len(&words) > TIDY.month && !words.starts_with("# Summary") {
+                    old.push(f.path.clone());
+                }
+            }
+            let mut jobs = Vec::new();
+            if len(&self.file_text(&memory_file(name))?) > TIDY.memory {
+                jobs.push(format!("{} is getting long. Merge lines that say the same, delete what is no longer true, and move what you rarely need to your history with note. Aim for half its size.", memory_file(name)));
+            }
+            if !old.is_empty() {
+                jobs.push(format!("Sum up these old months: {}. Move what still matters to your memory. Then replace each file with a summary of at most 20 lines that starts with \"# Summary of\" and the month.", old.join(", ")));
+            }
+            if jobs.is_empty() {
+                continue;
+            }
+            self.change(|| {
+                self.log("board", "memory.tidy", &json!({ "seat": name }))?;
+                let words = format!("Time to tidy your memory. {} Get the files with: pull agents/{name} - and put them back when you are done. The board keeps the old versions.", jobs.join(" "));
+                self.store(&BOARD, &dm("leader", name), &words, vec![name.clone()], Extra { quiet: vec![name.clone()], ..Default::default() })
+            })?;
+        }
+        Ok(())
+    }
+    /// The files that the board writes in the work folder of a member's VM, ~/src. Its agent has the text of AGENTS.md in front of it
+    /// all the time, also after it sums up a long conversation. What it only read once is gone by then. So nothing that changes often belongs here.
+    pub fn guide(&self, name: &str) -> Res<Map<String, Value>> {
+        struct Text {
+            name: String,
+            repo: bool,
+            files: String,
+            folder: String,
+            file: String,
+            text: String,
+        }
+        let seat = self.seat(name)?;
+        let Around { boss, members, .. } = self.around(&seat)?;
+        let texts: Vec<Text> = self
+            .projects()?
+            .into_iter()
+            .filter(|p| !p.closed)
+            .map(|p| {
+                let folder = p.files.split('/').nth(1).unwrap_or("").to_string();
+                let line = |words: &str, value: &str| if value.is_empty() { String::new() } else { format!("{words}{value}\n") };
+                let text = format!("# {}\n\n{}\n{}{}", p.name, or(trim(&p.about), "The leader has not written yet what this project is about."), line("\nRepository: ", &p.repo), line("Pull requests go to: ", &p.upstream));
+                Text { file: format!(".board/about/{folder}.md"), folder, text, name: p.name, repo: !p.repo.is_empty(), files: p.files }
+            })
+            .collect();
+        let all = texts.iter().map(|p| len(&p.text)).sum::<usize>() <= MAX_GUIDE;
+        let down = |words: &str| re!(r"(?m)^#+ ").replace_all(trim(words), |marks: &regex::Captures| format!("{} ", "#".repeat((marks[0].len() + 1).min(6)))).into_owned();
+        let mut main = vec![
+            format!("# You are {name}\n\nRole: {}. You report to {boss}. Your team: {}.\n\nThe board writes this file and keeps it up to date. Do not change it.", seat.role_name, members.join(",")),
+            format!("## Overall instructions\n\n{}", down(&re!(r"^# [^\r\n]*\n").replace(&self.file_text(RULES_FILE)?, ""))),
+        ];
+        if let Some(vm) = &seat.vm {
+            let set_up = keep(self.all::<SetupRow>("SELECT * FROM setups ORDER BY id", [])?, |s| Ok(self.setup_rows(s)?.iter().any(|r| r.vm == *vm && r.state == "done")))?;
+            let tools: Vec<String> = set_up.into_iter().map(|s| (s.name, s.rule)).chain(self.mcp_for(vm)?.into_iter().map(|s| (s.name, s.rule))).filter(|(_, rule)| !rule.is_empty()).map(|(name, rule)| format!("### {name}\n\n{}", down(&rule))).collect();
+            if !tools.is_empty() {
+                main.push(format!("## Your tools\n\n{}", tools.join("\n\n")));
+            }
+        }
+        let role: Vec<String> = [self.role_text(name)?, seat.instructions].into_iter().filter(|part| !trim(part).is_empty()).collect();
+        main.push(format!("## Your role\n\n{}", down(&role.join("\n\n"))));
+        if !texts.is_empty() {
+            let each = joined(&texts, "\n\n", |p| format!("### {}\n\n{}", p.name, if all { down(&p.text[p.text.find('\n').unwrap_or(0)..]) } else { format!("Read ~/src/{} first.", p.file) }));
+            main.push(format!("## Projects\n\nThis is what the leader wants. If something is not part of it, do not do it.\n\n{each}"));
+        }
+        let mut files = vec!["- ~/src/AGENTS.md: this file".to_string()];
+        files.extend(texts.iter().map(|p| format!("- ~/src/{}: what {} is about, and its rules", p.file, p.name)));
+        files.extend(texts.iter().filter(|p| p.repo).map(|p| format!("- ~/src/{}: the code of {}. `board clone T-3` puts it there", p.folder, p.name)));
+        files.push(format!("- ~/src/.board/{}: your memory. Read it when you start", memory_file(name)));
+        files.push(format!("- ~/src/.board/{}: what you did before", history_folder(name)));
+        files.extend(texts.iter().map(|p| format!("- ~/src/.board/{}: files the team shares about {}", p.files, p.name)));
+        files.push("\n`board pull` brings the files in ~/src/.board up to date. `board help` lists all commands.".into());
+        main.push(format!("## Your files\n\n{}\n\n{}", if texts.iter().any(|p| p.repo) { "Each project has its code in a folder of its own. You start in the one of your task." } else { "You work in ~/src." }, files.join("\n")));
+        let mut guide = Map::new();
+        guide.insert("AGENTS.md".into(), json!(format!("{}\n", main.join("\n\n"))));
+        for p in texts {
+            guide.insert(p.file, json!(p.text));
+        }
+        Ok(guide)
+    }
+    /// What an agent needs to start, or to take over from another agent.
+    pub fn briefing(&self, name: &str) -> Res<Value> {
+        let seat = self.seat(name)?;
+        let task = self.current(name)?;
+        let fill = self.around(&seat)?;
+        let in_vm = seat.vm.is_some();
+        let mut answer = json!({
+            "seat": name,
+            "role": seat.role_name,
+            "reports_to": fill.boss,
+            "your_team": fill.members,
+            "duty": seat.duty,
+            "theme": self.setting("theme")?,
+            "packages": self.file_text(PACKAGES_FILE)?,
+            // In a VM all of this is in AGENTS.md.
+            "projects": self.projects()?.iter().filter(|p| !p.closed).map(|p| json!({ "id": p.id, "name": p.name, "about": p.about })).collect::<Vec<_>>(),
+            "rules_for_everyone": self.file_text(RULES_FILE)?,
+            "role_instructions": self.role_text(name)?,
+            "your_instructions": if in_vm { "They are in ~/src/AGENTS.md. Follow them." } else { &seat.instructions },
+            "your_memory": self.memory_of(name)?,
+            "github": self.github_note(name)?,
+            "your_history": self.file_rows()?.into_iter().map(|f| f.path).filter(|path| within(path, &history_folder(name))).collect::<Vec<_>>(),
+            "team": self.seats()?.iter().map(|s| format!("{} ({}, {}{} duty)", s.name, s.role_name, s.reports_to.as_ref().map_or(String::new(), |boss| format!("reports to {boss}, ")), s.duty)).collect::<Vec<_>>(),
+            "current_task": match &task { Some(task) => self.show_task(task.id, true)?, None => Value::Null },
+        });
+        let fields = answer.as_object_mut().expect("an object");
+        if in_vm {
+            for key in ["projects", "rules_for_everyone", "role_instructions"] {
+                fields.shift_remove(key);
+            }
+        }
+        // Otherwise it starts on a goal by itself, and asks the leader for work.
+        if task.is_none() && seat.role != "coordinator" && self.ready(name)?.is_none() {
+            fields.insert("now".into(), json!("You have no task yet. End your turn: the board wakes you when there is one. Do not start on a goal, and ask nobody for work."));
+        }
+        let started = task.is_some_and(|task| task.saved_at.unwrap_or(0) != 0);
+        fields.insert("takeover".into(), if started { json!("This task was already started. Compare the last checkpoint with the real files before you continue, and do not redo finished steps.") } else { Value::Null });
+        fields.insert("unread".into(), json!(self.unread(name)?));
+        Ok(answer)
+    }
+
+    // ---- messages ----
+
+    fn store(&self, actor: &Actor, place: &str, body: &str, to: Vec<String>, extra: Extra) -> Res<Value> {
+        let mut told = unique(to);
+        for found in re!(r"(?:^|[^\w@])@([a-z][a-z0-9-]*)").captures_iter(body) {
+            told.push(found[1].to_string());
+        }
+        // Whatever the leader says, the coordinator hears it too.
+        if actor.name == "leader" {
+            told.extend(self.top()?);
+        }
+        // Whoever left the team can still be named in an old conversation.
+        let told = keep(unique(told), |name| Ok(*name != actor.name && (name == "leader" || (self.is_seat(name)? && self.may_read(&Actor::new(name, &self.role_of(name)?), place)?))))?;
+        let id = self.insert(
+            "INSERT INTO messages (place, sender, text, reply_to, urgent, client_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            params![place, actor.name, body, extra.reply_to, extra.urgent, extra.key, self.now()],
+        )?;
+        for name in &told {
+            self.run("INSERT INTO inbox (message_id, recipient, quiet) VALUES (?, ?, ?)", params![id, name, extra.quiet.contains(name)])?;
+        }
+        self.log(&actor.name, "message", &json!({ "id": message_ref(id), "place": place, "told": told }))?;
+        Ok(json!({ "id": message_ref(id), "told": told }))
+    }
+
+    pub fn post(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let body = text(input.at("text"), "text", LONG)?;
+        let to = input.words("to");
+        let to = trim(&to);
+        let key = optional(input.at("key"), "key")?;
+        let urgent = *input.at("urgent") == true;
+        if urgent {
+            self.lead(actor)?;
+        }
+        self.change(|| {
+            if let Some(key) = &key
+                && let Some(repeat) = self.value::<i64>("SELECT id FROM messages WHERE sender = ? AND client_key = ?", [&actor.name, key])?
+            {
+                return Ok(json!({ "id": message_ref(repeat), "told": [], "repeated": true }));
+            }
+            let extra = Extra { urgent, key: key.clone(), ..Default::default() };
+            if to == "all" {
+                self.lead(actor)?;
+                self.must_write(actor, NEWS)?;
+                let everyone = keep(self.seats()?, |s| Ok(s.name == actor.name || self.directs(actor, &s.name)?))?;
+                return self.store(actor, NEWS, &body, everyone.into_iter().map(|s| s.name).collect(), extra);
+            }
+            // A shell reads "#general" as a comment, so the plain name works too.
+            if to.starts_with('#') || self.is_channel(to)? {
+                let channel = to.strip_prefix('#').unwrap_or(to).to_lowercase();
+                if !self.is_channel(&channel)? {
+                    let open = keep(self.channels()?, |c| self.may_read(actor, &format!("#{}", c.name)))?;
+                    refuse!("No channel {to}. Channels: {}.", joined(open, ", ", |c| format!("#{}", c.name)));
+                }
+                let place = format!("#{channel}");
+                self.must_write(actor, &place)?;
+                return self.store(actor, &place, &body, vec![], extra);
+            }
+            if re!(r"(?i)^M-\d+$").is_match(to) {
+                let parent = self.message(reference(to, 'M')?)?;
+                self.must_write(actor, &parent.place)?;
+                if parent.place.starts_with("task:") {
+                    brief(actor, Some(&body), BRIEF.comment)?;
+                }
+                if re!(r"^task:|\bleader\b").is_match(&parent.place) {
+                    paragraphs(actor, &body)?;
+                }
+                let mut told = vec![parent.sender];
+                if let Some(pair) = parent.place.strip_prefix("dm:") {
+                    told.extend(pair.split('+').map(String::from));
+                }
+                return self.store(actor, &parent.place, &body, told, Extra { reply_to: Some(parent.id), ..extra });
+            }
+            if re!(r"(?i)^T-\d+$").is_match(to) {
+                brief(actor, Some(&body), BRIEF.comment)?;
+                paragraphs(actor, &body)?;
+                let task = self.task(reference(to, 'T')?)?;
+                let mut told: Vec<String> = task.owner.iter().chain(if task.owner.is_none() { task.assignee.as_ref() } else { None }).cloned().collect();
+                told.extend(self.leaders_of(&task, Some(actor.name.as_str()).filter(|_| !actor.is("leader")))?);
+                // Whoever has it handed in tells more about it. That is news, unless it asks something.
+                let news = actor.is("dev") && task.owner.as_ref() == Some(&actor.name) && ["submitted", "approved"].contains(&task.status.as_str()) && !body.contains('?');
+                let quiet = if news { told.clone() } else { vec![] };
+                return self.store(actor, &format!("task:{}", task.id), &body, told, Extra { quiet, ..extra });
+            }
+            let name = to.strip_prefix('@').unwrap_or(to);
+            if name != "leader" {
+                self.seat(name)?;
+            } else {
+                paragraphs(actor, &body)?;
+            }
+            if name == actor.name {
+                refuse!("You cannot message yourself.");
+            }
+            let whose = if !actor.is("leader") && name != "leader" && self.role_of(name)? == "dev" { self.whose(&body, name)? } else { String::new() };
+            self.store(actor, &dm(&actor.name, name), &(body.clone() + &whose), vec![name.into()], extra)
+        })
+    }
+
+    fn message(&self, id: i64) -> Res<MessageRow> {
+        match self.get("SELECT * FROM messages WHERE id = ?", [id])? {
+            Some(row) => Ok(row),
+            None => refuse!("There is no message {}.", message_ref(id)),
+        }
+    }
+    fn show_message(&self, row: &MessageRow) -> Value {
+        let place = row.place.strip_prefix("task:").map_or_else(|| row.place.clone(), |id| format!("T-{id}"));
+        let mut shown = json!({ "id": message_ref(row.id), "place": place, "from": row.sender, "text": row.text });
+        if let Some(parent) = row.reply_to.filter(|id| *id != 0) {
+            shown["reply_to"] = json!(message_ref(parent));
+        }
+        if row.urgent != 0 {
+            shown["urgent"] = json!(true);
+        }
+        shown["at"] = json!(iso(row.created_at));
+        shown
+    }
+
+    pub fn unread(&self, name: &str) -> Res<i64> {
+        self.count("SELECT count(*) n FROM inbox WHERE recipient = ? AND read_at IS NULL", [name])
+    }
+    /// Items that ask something of the agent and that it has not been handed yet. Only these are worth waking it for.
+    pub fn waiting(&self, name: &str) -> Res<i64> {
+        self.count("SELECT count(*) n FROM inbox WHERE recipient = ? AND delivered_at IS NULL AND quiet = 0", [name])
+    }
+
+    /// Counts the items handed over last time as read, and hands over the next ones.
+    fn take(&self, name: &str) -> Res<Vec<Value>> {
+        self.run("UPDATE inbox SET read_at = ? WHERE recipient = ? AND delivered_at IS NOT NULL AND read_at IS NULL", params![self.now(), name])?;
+        let rows: Vec<MessageRow> = self.all(
+            "SELECT m.* FROM inbox i JOIN messages m ON m.id = i.message_id
+         WHERE i.recipient = ? AND i.read_at IS NULL ORDER BY m.urgent DESC, m.sender = 'leader' DESC, m.id LIMIT 20",
+            [name],
+        )?;
+        for row in &rows {
+            self.run("UPDATE inbox SET delivered_at = ? WHERE recipient = ? AND message_id = ?", params![self.now(), name, row.id])?;
+        }
+        Ok(rows.iter().map(|row| self.show_message(row)).collect())
+    }
+
+    pub fn inbox(&self, actor: &Actor) -> Res<Value> {
+        self.change(|| {
+            let messages = self.take(&actor.name)?;
+            if !messages.is_empty() {
+                self.log(&actor.name, "inbox", &json!({ "ids": messages.iter().map(|m| &m["id"]).collect::<Vec<_>>() }))?;
+            }
+            Ok(json!({ "messages": messages, "more": self.count("SELECT count(*) n FROM inbox WHERE recipient = ? AND delivered_at IS NULL", [&actor.name])? }))
+        })
+    }
+
+    /// The web page shows messages without a hand-over, so the leader marks them read by place.
+    pub fn mark_read(&self, place: Option<&str>) -> Res<()> {
+        self.change(|| {
+            self.run("UPDATE messages SET seen = 1 WHERE seen = 0 AND (?1 IS NULL OR place = ?1)", [place])?;
+            self.run(
+                "UPDATE inbox SET delivered_at = ?1, read_at = ?1 WHERE recipient = 'leader' AND read_at IS NULL
+           AND message_id IN (SELECT id FROM messages WHERE ?2 IS NULL OR place = ?2)",
+                params![self.now(), place],
+            )?;
+            Ok(())
+        })
+    }
+
+    fn is_channel(&self, name: &str) -> Res<bool> {
+        self.exists("SELECT 1 FROM channels WHERE name = ?", [name.to_lowercase()])
+    }
+    pub fn channels(&self) -> Res<Vec<Channel>> {
+        self.map("SELECT * FROM channels ORDER BY name", [], |row| {
+            Ok(Channel { name: row.get("name")?, topic: row.get("topic")?, writers: words_of(&row.get::<_, String>("writers")?), readers: words_of(&row.get::<_, String>("readers")?) })
+        })
+    }
+    fn channel_of(&self, place: &str) -> Res<Option<Channel>> {
+        let Some(name) = place.strip_prefix('#') else { return Ok(None) };
+        Ok(self.channels()?.into_iter().find(|c| c.name == name))
+    }
+    fn allows(&self, actor: &Actor, list: &[String]) -> bool {
+        actor.is("leader") || list.iter().any(|one| one == "everyone" || *one == actor.name || (one == "coordinators" && actor.is("coordinator")))
+    }
+    /// Whether someone may see what is said in a place. Only channels can be closed. Who may write there may also read.
+    fn may_read(&self, actor: &Actor, place: &str) -> Res<bool> {
+        Ok(self.channel_of(place)?.is_none_or(|channel| self.allows(actor, &channel.readers) || self.allows(actor, &channel.writers)))
+    }
+    fn must_read(&self, actor: &Actor, place: &str) -> Res<()> {
+        if !self.may_read(actor, place)? {
+            refuse!("You may not read {place}. The leader decides who can.");
+        }
+        Ok(())
+    }
+    fn must_write(&self, actor: &Actor, place: &str) -> Res<()> {
+        self.must_read(actor, place)?;
+        if self.channel_of(place)?.is_some_and(|channel| !self.allows(actor, &channel.writers)) {
+            refuse!("You may read {place}, but not write there. Use help, or write to someone directly.");
+        }
+        Ok(())
+    }
+    /// Changes what a channel is for, or who may write and read there.
+    pub fn edit_channel(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let Some(channel) = self.channels()?.into_iter().find(|c| *input.at("name") == c.name.as_str()) else { refuse!("There is no such channel.") };
+        let list = |key: &str, now: &[String]| -> Res<String> {
+            if !input.has(key) {
+                return Ok(json!(now).to_string());
+            }
+            let names = unique(input[key].as_array().into_iter().flatten().map(string));
+            for name in names.iter().filter(|name| *name != "everyone" && *name != "coordinators") {
+                self.seat(name)?;
+            }
+            Ok(if names.iter().any(|name| name == "everyone") { json!(["everyone"]) } else { json!(names) }.to_string())
+        };
+        self.change(|| {
+            let topic = if input.has("topic") { optional(input.at("topic"), "topic")?.unwrap_or_default() } else { channel.topic.clone() };
+            self.run("UPDATE channels SET topic = ?, writers = ?, readers = ? WHERE name = ?", [&topic, &list("writers", &channel.writers)?, &list("readers", &channel.readers)?, &channel.name])?;
+            let changed = json!({ "channel": format!("#{}", channel.name) });
+            self.log(&actor.name, "channel.changed", &changed)?;
+            Ok(changed)
+        })
+    }
+    pub fn add_channel(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.lead(actor)?;
+        let name = input.words("name");
+        let name = name.strip_prefix('#').unwrap_or(&name).to_lowercase();
+        if !is_name(&name) || self.is_seat(&name)? {
+            refuse!("Use a short channel name that no seat has: letters, digits and hyphens.");
+        }
+        if self.is_channel(&name)? {
+            self.must_write(actor, &format!("#{name}"))?;
+        }
+        self.change(|| {
+            self.run("INSERT INTO channels (name, topic) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET topic = excluded.topic", [&name, &optional(input.at("topic"), "topic")?.unwrap_or_default()])?;
+            Ok(json!({ "channel": format!("#{name}") }))
+        })
+    }
+
+    fn place(&self, value: &str) -> Res<String> {
+        let place = trim(value);
+        if re!(r"(?i)^T-\d+$").is_match(place) {
+            return Ok(format!("task:{}", reference(place, 'T')?));
+        }
+        if place == "alerts" || self.is_channel(place)? {
+            return Ok(format!("#{}", place.to_lowercase()));
+        }
+        // "dev-a+dev-b" is the conversation between those two.
+        Ok(match place.split_once('+') {
+            Some((a, b)) if re!(r"^[\w-]+\+[\w-]+$").is_match(place) => dm(a, b),
+            _ => place.into(),
+        })
+    }
+    /// Opens a message with its replies, a task, or the latest messages of a channel or conversation.
+    pub fn read(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let id = input.words("id");
+        let id = trim(&id);
+        if re!(r"(?i)^M-").is_match(id) {
+            let row = self.message(reference(id, 'M')?)?;
+            self.must_read(actor, &row.place)?;
+            let replies: Vec<MessageRow> = self.all("SELECT * FROM messages WHERE reply_to = ? ORDER BY id LIMIT 50", [row.id])?;
+            return Ok(json!({ "message": self.show_message(&row), "replies": replies.iter().map(|r| self.show_message(r)).collect::<Vec<_>>() }));
+        }
+        if re!(r"(?i)^T-").is_match(id) {
+            return Ok(json!({ "task": self.show_task(reference(id, 'T')?, true)?, "messages": self.history(&self.place(id)?, None, 30)? }));
+        }
+        let place = self.place(id)?;
+        self.must_read(actor, &place)?;
+        let before = if input.truthy("before") { Some(reference(&input.string("before"), 'M')?) } else { None };
+        Ok(json!({ "place": place, "messages": self.history(&place, before, 30)? }))
+    }
+    pub fn history(&self, place: &str, before: Option<i64>, limit: i64) -> Res<Vec<Value>> {
+        let rows: Vec<MessageRow> = self.all("SELECT * FROM messages WHERE place = ? AND id < ? ORDER BY id DESC LIMIT ?", params![place, before.unwrap_or(i64::MAX), limit])?;
+        Ok(rows.iter().rev().map(|row| self.show_message(row)).collect())
+    }
+    /// Who wrote these messages and how they start, for the leader's page.
+    pub fn glimpses(&self, input: &Value) -> Res<Vec<Value>> {
+        let mut found = Vec::new();
+        for id in list(input.at("ids"), "ids")?.iter().take(200) {
+            if let Some(row) = self.get::<MessageRow>("SELECT * FROM messages WHERE id = ?", [reference(id, 'M')?])? {
+                found.push(json!({ "id": message_ref(row.id), "from": row.sender, "at": row.created_at, "text": cut(&row.text, 400) }));
+            }
+        }
+        Ok(found)
+    }
+    /// The newest first, read or not, so that they keep their places. An unread one stays in the list however old it is.
+    pub fn notifications(&self) -> Res<Vec<Value>> {
+        let rows = self.map(
+            "SELECT m.*, i.read_at FROM inbox i JOIN messages m ON m.id = i.message_id
+         WHERE i.recipient = 'leader' AND (i.read_at IS NULL OR m.id IN (SELECT message_id FROM inbox WHERE recipient = 'leader' ORDER BY message_id DESC LIMIT 40))
+         ORDER BY m.id DESC LIMIT 200",
+            [],
+            |row| Ok((MessageRow::from_row(row)?, row.get::<_, Option<i64>>("read_at")?)),
+        )?;
+        Ok(rows.into_iter().map(|(row, read_at)| joined_with(self.show_message(&row), json!({ "text": cut(&row.text, 300), "place": row.place, "unread": read_at.is_none() }))).collect())
+    }
+    /// Every conversation. `unread` counts what the leader was told and what others said there since the leader last opened it.
+    pub fn places(&self) -> Res<Vec<Value>> {
+        self.map(
+            "SELECT place, max(id) last, sender, created_at at, (SELECT count(*) FROM messages u WHERE u.place = messages.place
+         AND ((u.seen = 0 AND u.sender NOT IN ('leader', 'board')) OR EXISTS (SELECT 1 FROM inbox i WHERE i.message_id = u.id AND i.recipient = 'leader' AND i.read_at IS NULL))) unread
+       FROM messages GROUP BY place ORDER BY last DESC LIMIT 200",
+            [],
+            |row| Ok(json!({ "place": row.get::<_, String>(0)?, "last": row.get::<_, i64>(1)?, "sender": row.get::<_, String>(2)?, "at": row.get::<_, i64>(3)?, "unread": row.get::<_, i64>(4)? })),
+        )
+    }
+    pub fn search(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let like = like(&text(input.at("text"), "text", 200)?);
+        let closed: Vec<String> = keep(self.channels()?, |c| Ok(!self.may_read(actor, &format!("#{}", c.name))?))?.into_iter().map(|c| format!("#{}", c.name)).collect();
+        let messages: Vec<MessageRow> = self.all("SELECT * FROM messages WHERE text LIKE ? ESCAPE '\\' AND place NOT IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT 20", [&like, &json!(closed).to_string()])?;
+        let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT 20", [&like])?;
+        Ok(json!({
+            "tasks": tasks.iter().map(|t| json!({ "id": task_ref(t.id), "title": t.title, "status": t.status })).collect::<Vec<_>>(),
+            "messages": messages.iter().map(|m| joined_with(self.show_message(m), json!({ "text": cut(&m.text, 200) }))).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Searches all that the leader can see, one conversation, what one member wrote or worked on, the tasks with their comments, or the files. Every hit is a piece of the text around the words.
+    pub fn find(&self, input: &Value) -> Res<Value> {
+        let words = text(input.at("text"), "text", 200)?;
+        let like = like(&words);
+        let place = optional(input.at("place"), "place")?;
+        let by = if input.truthy("by") { Some(self.seat(&input.string("by"))?.name) } else { None };
+        let only = input.at("only").as_str().filter(|only| ["tasks", "files"].contains(only)).unwrap_or("");
+        let seat = match (&by, &place) {
+            (None, Some(place)) => self.seats()?.into_iter().map(|s| s.name).find(|name| *place == dm(name, "leader")),
+            _ => by.clone(),
+        };
+        let low = words.to_lowercase();
+        let around = |whole: &str| {
+            let lower = whole.to_lowercase();
+            let at = lower.find(&low).map_or(0, |byte| len(&lower[..byte]));
+            let from = if at < 60 { 0 } else { at - 50 };
+            let end = at + len(&words) + 140;
+            let piece = re!(r"\s+").replace_all(slice(whole, from, end), " ").into_owned();
+            format!("{}{}{}", if from > 0 { "..." } else { "" }, trim(&piece), if len(whole) > end { "..." } else { "" })
+        };
+        let mut talk = Vec::new();
+        if only != "files" {
+            let messages: Vec<MessageRow> = self.all("SELECT * FROM messages WHERE text LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR place = ?2) AND (?3 IS NULL OR sender = ?3) AND (?4 = 0 OR place LIKE 'task:%') ORDER BY id DESC LIMIT 40", params![like, place, by, !only.is_empty()])?;
+            talk.extend(messages.iter().map(|m| json!({ "kind": "message", "id": message_ref(m.id), "place": m.place, "from": m.sender, "at": m.created_at, "text": around(&m.text) })));
+        }
+        // What an agent only thought or printed is not what it said.
+        if only.is_empty() && (place.is_none() || seat.is_some()) {
+            let said: Vec<SaidRow> = self.all("SELECT * FROM output WHERE (kind = 'agent' OR (kind = 'you' AND ?3 = 0)) AND text LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR seat = ?2) ORDER BY id DESC LIMIT 40", params![like, seat, by.is_some()])?;
+            talk.extend(said.iter().map(|o| json!({ "kind": "said", "row": o.id, "place": dm(&o.seat, "leader"), "from": if o.kind == "you" { "leader" } else { &o.seat }, "at": o.at, "text": around(&o.text), "whole": cut(&o.text, 20_000) })));
+        }
+        talk.sort_by_key(|one| std::cmp::Reverse(one["at"].as_i64()));
+        talk.truncate(40);
+        if place.is_some() {
+            return Ok(json!({ "talk": talk, "tasks": [], "files": [] }));
+        }
+        let mut tasks = Vec::new();
+        if only != "files" {
+            let found: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE (?2 IS NULL OR coalesce(owner, assignee) = ?2) AND ('T-' || id = upper(?3) OR title LIKE ?1 ESCAPE '\\' OR summary LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\' OR evidence LIKE ?1 ESCAPE '\\') ORDER BY 'T-' || id = upper(?3) DESC, title LIKE ?1 ESCAPE '\\' DESC, id DESC LIMIT 20", params![like, by, words])?;
+            tasks.extend(found.iter().map(|t| {
+                let part = [Some(&t.summary), Some(&t.body), t.evidence.as_ref()].into_iter().flatten().find(|part| part.to_lowercase().contains(&low)).unwrap_or(&t.summary);
+                json!({ "id": task_ref(t.id), "title": t.title, "text": around(part) })
+            }));
+        }
+        let mut files = Vec::new();
+        if only != "tasks" {
+            files = self.map(
+                "SELECT f.path, CASE WHEN length(v.content) < 300000 AND instr(v.content, x'00') = 0 THEN CAST(v.content AS TEXT) END content
+         FROM files f JOIN file_versions v ON v.file_id = f.id AND v.version = f.version
+         WHERE f.deleted_at IS NULL AND (?2 IS NULL OR v.saved_by = ?2) AND (f.path LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\') ORDER BY f.path LIKE ?1 ESCAPE '\\' DESC, v.saved_at DESC LIMIT 20",
+                params![like, by],
+                |row| {
+                    // A file need not be good text.
+                    let content = row.get_ref(1)?.as_bytes_or_null()?.map(String::from_utf8_lossy).unwrap_or_default();
+                    Ok(json!({ "path": row.get::<_, String>(0)?, "text": if content.to_lowercase().contains(&low) { around(&content) } else { String::new() } }))
+                },
+            )?;
+        }
+        Ok(json!({ "talk": talk, "tasks": tasks, "files": files }))
+    }
+
+    // ---- projects ----
+
+    fn show_project(&self, p: ProjectRow) -> Project {
+        let link = |repo: Option<String>, branch: Option<String>| repo.filter(|repo| !repo.is_empty()).map_or(String::new(), |repo| format!("{repo}{}", branch.filter(|branch| !branch.is_empty()).map_or(String::new(), |branch| format!("#{branch}"))));
+        Project {
+            id: format!("P-{}", p.id),
+            repo: link(p.target_repo, p.target_branch),
+            upstream: link(p.upstream_repo, p.upstream_branch),
+            files: format!("projects/{}", p.folder),
+            closed: p.closed_at.is_some(),
+            live: p.live != 0,
+            name: p.name,
+            about: p.about,
+            preview: p.preview,
+            publish: p.publish,
+        }
+    }
+    pub fn projects(&self) -> Res<Vec<Project>> {
+        Ok(self.all("SELECT * FROM projects ORDER BY closed_at IS NOT NULL, name", [])?.into_iter().map(|p| self.show_project(p)).collect())
+    }
+    /// The versions of the text of every project, newest first, without the text itself.
+    pub fn project_versions(&self) -> Res<Vec<Value>> {
+        self.map("SELECT 'P-' || project_id project, version, saved_by \"by\", saved_at \"at\" FROM project_texts ORDER BY project_id, version DESC", [], |row| {
+            Ok(json!({ "project": row.get::<_, String>(0)?, "version": row.get::<_, i64>(1)?, "by": row.get::<_, String>(2)?, "at": row.get::<_, i64>(3)? }))
+        })
+    }
+    /// An earlier text of a project. Saving it again brings it back, as a new version.
+    pub fn project_text(&self, input: &Value) -> Res<Value> {
+        let project = self.project(&input.string("id"))?;
+        let version = Some(input.number("version")).filter(|version| !version.is_nan()).unwrap_or(0.0);
+        let row = self.map("SELECT version, text FROM project_texts WHERE project_id = ? AND version = ?", params![project.id, version], |row| Ok(json!({ "version": row.get::<_, i64>(0)?, "text": row.get::<_, String>(1)? })))?.pop();
+        match row {
+            Some(row) => Ok(row),
+            None => refuse!("{} has no version {}.", project.name, input.string("version")),
+        }
+    }
+    /// A project by its P-1 or its name.
+    fn project(&self, value: &str) -> Res<ProjectRow> {
+        match self.get("SELECT * FROM projects WHERE 'P-' || id = upper(?1) OR name = ?1", [trim(value)])? {
+            Some(row) => Ok(row),
+            None => refuse!("There is no project {value}. Projects: {}.", or(&joined(self.projects()?, ", ", |p| format!("{} {}", p.id, p.name)), "none yet")),
+        }
+    }
+    fn project_of(&self, task: &TaskRow) -> Res<Option<ProjectRow>> {
+        let id = match task.goal_id {
+            Some(goal) => self.task(goal)?.project_id,
+            None => task.project_id,
+        };
+        self.get("SELECT * FROM projects WHERE id = ?", [id])
+    }
+    /// For a goal, or a task without a goal.
+    fn project_for(&self, value: &Value) -> Res<Option<i64>> {
+        if value.is_null() || value == "" {
+            return Ok(None);
+        }
+        let row = self.project(&string(value))?;
+        if row.closed_at.is_some() {
+            refuse!("The project {} is archived.", row.name);
+        }
+        Ok(Some(row.id))
+    }
+    /// The leader makes, renames and closes projects. A coordinator may fill in the rest, such as a repository that was just made.
+    pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
+        self.lead(actor)?;
+        let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
+        if old.is_none() || ["name", "closed", "live", "preview", "publish"].iter().any(|key| input.has(key)) {
+            self.leader(actor)?;
+        }
+        self.change(|| {
+            let name = match &old {
+                Some(old) if !input.has("name") => old.name.clone(),
+                _ => text(input.at("name"), "name", 60)?,
+            };
+            if self.exists("SELECT 1 FROM projects WHERE name = ? AND id <> ?", params![name, old.as_ref().map_or(0, |old| old.id)])? {
+                refuse!("There is already a project named {name}.");
+            }
+            let id = match &old {
+                Some(old) => old.id,
+                None => {
+                    // The folder keeps its name when the project gets another one, so its files stay where they are.
+                    let lower = name.to_lowercase();
+                    let plain = re!(r"[^a-z0-9]+").replace_all(&lower, "-");
+                    let plain = plain.strip_prefix('-').unwrap_or(&plain);
+                    let plain = or(plain.strip_suffix('-').unwrap_or(plain), "project");
+                    let taken: Vec<String> = self.column("SELECT folder FROM projects", [])?;
+                    let folder = std::iter::once(plain.to_string()).chain((2..).map(|n| format!("{plain}-{n}"))).find(|folder| !taken.contains(folder)).expect("there is always a next one");
+                    self.insert("INSERT INTO projects (name, folder) VALUES (?, ?) RETURNING id", [&name, &folder])?
+                }
+            };
+            let words = |key: &str| Ok::<_, Error>(optional(input.at(key), key)?.unwrap_or_default());
+            let mut next = change! { name: name };
+            let mut about = None;
+            if input.has("about") {
+                let new = words("about")?;
+                next.extend(change! { about: new });
+                about = Some(new);
+            }
+            for field in ["target", "upstream"] {
+                if input.has(field) {
+                    next.extend(self.link_fields(input.at(field), field)?);
+                }
+            }
+            if input.has("live") {
+                next.extend(change! { live: input.truthy("live") });
+            }
+            if input.has("preview") {
+                next.extend(change! { preview: words("preview")? });
+            }
+            if input.has("publish") {
+                next.extend(change! { publish: words("publish")? });
+            }
+            if input.has("closed") {
+                let closed = input.truthy("closed");
+                if closed && self.tasks(false)?.iter().any(|t| t["project"]["id"] == format!("P-{id}").as_str()) {
+                    refuse!("Finish or cancel its open goals and tasks first.");
+                }
+                next.extend(change! { closed_at: closed.then(|| self.now()) });
+            }
+            let columns = joined(&next, ", ", |(column, _)| format!("{column} = ?"));
+            self.run(&format!("UPDATE projects SET {columns} WHERE id = ?"), params_from_iter(next.into_iter().map(|(_, value)| value).chain([Sql::Integer(id)])))?;
+            if let Some(about) = about.filter(|about| *about != old.as_ref().map_or("", |old| &old.about)) {
+                self.run("INSERT INTO project_texts SELECT ?1, coalesce(max(version), 0) + 1, ?2, ?3, ?4 FROM project_texts WHERE project_id = ?1", params![id, about, actor.name, self.now()])?;
+                // It can mean new work, and that is for the coordinator to see. The others hear it when they work again.
+                if old.is_some() {
+                    let others: Vec<String> = self.seats()?.into_iter().map(|s| s.name).filter(|n| *n != actor.name).collect();
+                    self.tell_change(actor, &others, &self.top()?)?;
+                }
+            }
+            self.log(&actor.name, if old.is_some() { "project.changed" } else { "project.created" }, &json!({ "project": format!("P-{id}"), "name": name }))?;
+            Ok(self.show_project(self.project(&format!("P-{id}"))?))
+        })
+    }
+
+    // ---- tasks ----
+
+    fn task(&self, id: i64) -> Res<TaskRow> {
+        match self.get("SELECT * FROM tasks WHERE id = ?", [id])? {
+            Some(row) => Ok(row),
+            None => refuse!("There is no task {}.", task_ref(id)),
+        }
+    }
+    pub fn current(&self, name: &str) -> Res<Option<TaskRow>> {
+        self.get("SELECT * FROM tasks WHERE owner = ? AND status IN ('claimed', 'blocked') ORDER BY id LIMIT 1", [name])
+    }
+    /// Work this seat could start now.
+    pub fn ready(&self, name: &str) -> Res<Option<TaskRow>> {
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND assignee = ? ORDER BY id", [name])? {
+            if self.obstacles(&task)?.is_empty() {
+                return Ok(Some(task));
+            }
+        }
+        Ok(None)
+    }
+    fn handed_in(&self, name: &str) -> Res<Vec<TaskRow>> {
+        if self.role_of(name)? != "pr" {
+            return Ok(vec![]);
+        }
+        let all: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status = 'submitted' AND blocked_by IS NULL ORDER BY updated_at, id", [])?;
+        let mut found = Vec::new();
+        for t in all {
+            if t.reviewer.as_deref().is_none_or(|n| n.is_empty() || n == name) && t.owner.as_deref() != Some(name) && self.pr_for(t.owner.as_deref())?.iter().any(|n| n == name) && self.waits_for(&t)?.is_empty() {
+                found.push((self.holds_up(t.id)?, t));
+            }
+        }
+        found.sort_by_key(|(holds, _)| std::cmp::Reverse(*holds));
+        Ok(found.into_iter().map(|(_, t)| t).collect())
+    }
+    /// How many tasks cannot go on before this one is done.
+    fn holds_up(&self, id: i64) -> Res<usize> {
+        let others: Vec<i64> = self.column("SELECT id FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND id <> ? AND depends_on <> '[]'", [id])?;
+        Ok(keep(others, |other| self.leads_to(*other, id, &mut HashSet::new()))?.len())
+    }
+    /// The task that a reviewer is at. Nobody says which one they check, but their commands name it.
+    pub fn reviewing(&self, name: &str) -> Res<Option<String>> {
+        let queue = self.handed_in(name)?;
+        let named = self.named_in(name, &queue)?;
+        Ok(named.or(if queue.len() == 1 { Some(queue[0].id) } else { None }).map(task_ref))
+    }
+    fn named_in(&self, name: &str, queue: &[TaskRow]) -> Res<Option<i64>> {
+        if queue.is_empty() {
+            return Ok(None);
+        }
+        let tests: Vec<(i64, Regex)> = queue.iter().map(|t| (t.id, crate::js::pattern(&format!(r"(?i)(?:\b(?:t|rc|b)-?){}\b", t.id)))).collect();
+        for title in self.column::<String>("SELECT title FROM output WHERE seat = ? AND kind = 'tool' AND at > ? ORDER BY id DESC LIMIT 60", params![name, self.now() - 20 * 60_000])? {
+            let found: Vec<i64> = tests.iter().filter(|(_, test)| test.is_match(&title)).map(|(id, _)| *id).collect();
+            if let [one] = found[..] {
+                return Ok(Some(one));
+            }
+        }
+        Ok(None)
+    }
+    fn reviewers(&self) -> Res<Vec<String>> {
+        Ok(self.seats()?.into_iter().filter(|s| s.role == "pr" && s.vm.is_some() && s.thread_id.is_some() && s.duty == "on" && s.alert.is_none()).map(|s| s.name).collect())
+    }
+    /// Whether so much waits for a review that more work would only make the queue longer.
+    fn flooded(&self) -> Res<bool> {
+        let waiting = keep(self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'submitted' AND blocked_by IS NULL", [])?, |t| Ok(self.waits_for(t)?.is_empty()))?;
+        Ok(waiting.len() >= FLOOD * self.reviewers()?.len().max(1))
+    }
+    /// What was handed in and waits for this member to review it.
+    pub fn to_review(&self, name: &str) -> Res<Vec<String>> {
+        Ok(self.handed_in(name)?.iter().map(|t| task_ref(t.id)).collect())
+    }
+    /// Who of these has the least to check.
+    fn least_to_check(&self, names: Vec<String>) -> Res<Option<String>> {
+        let mut found: Option<(usize, String)> = None;
+        for name in names {
+            let queue = self.handed_in(&name)?.len();
+            if found.as_ref().is_none_or(|(least, _)| queue < *least) {
+                found = Some((queue, name));
+            }
+        }
+        Ok(found.map(|(_, name)| name))
+    }
+    /// The reviewer for work of this member: who knows it already, or else who has the least to check.
+    fn reviewer_for(&self, owner: &str, before: Option<&str>) -> Res<Option<String>> {
+        let can = keep(self.pr_for(Some(owner))?, |n| Ok(n != owner && self.seat(n)?.duty == "on"))?;
+        match can.iter().find(|n| Some(n.as_str()) == before) {
+            Some(name) => Ok(Some(name.clone())),
+            None => self.least_to_check(can),
+        }
+    }
+    /// Only reviewers review. One with nothing to check takes a task from one who has several. When all of them have too much, the coordinator hears who could become a reviewer too.
+    pub fn share_reviews(&self) -> Res<()> {
+        let reviewers = self.reviewers()?;
+        let owner = |task: &TaskRow| task.owner.clone().unwrap_or_else(|| "null".into());
+        let give = |task: &TaskRow, to: &str, why: String, from: Option<&String>| {
+            self.change(|| {
+                self.set(task.id, "submitted", change! { reviewer: to })?;
+                self.log("board", "review.shared", &json!({ "id": task_ref(task.id), "to": to }))?;
+                let words = format!("{to}, you review {} by {}, because {why}.{} {}{}", task_ref(task.id), owner(task), where_(task.branch.as_deref(), task.commit_id.as_deref()), task.evidence.as_deref().unwrap_or("null"), self.how_to_review(task)?);
+                self.tell(&BOARD, task.id, &words, vec![Some(to.into())], vec![])?;
+                if let Some(from) = from {
+                    self.tell(&BOARD, task.id, &format!("{to} reviews {}, so leave it to them.", task_ref(task.id)), vec![Some(from.clone())], vec![from.clone()])?;
+                }
+                Ok(())
+            })
+        };
+        for t in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'submitted' AND reviewer IS NOT NULL", [])? {
+            let now = t.reviewer.clone().unwrap_or_default();
+            if reviewers.contains(&now) {
+                continue;
+            }
+            let can: Vec<String> = self.pr_for(t.owner.as_deref())?.into_iter().filter(|n| Some(n) != t.owner.as_ref() && reviewers.contains(n)).collect();
+            if let Some(other) = self.least_to_check(can)? {
+                give(&t, &other, format!("{now} does not review now"), None)?;
+            }
+        }
+        for name in &reviewers {
+            let queue = self.handed_in(name)?;
+            if queue.len() < 2 {
+                continue;
+            }
+            let doing = self.named_in(name, &queue)?.unwrap_or(queue[0].id);
+            let waiting: Vec<TaskRow> = queue.into_iter().filter(|t| t.id != doing && self.now() - t.updated_at >= UNCLAIMED_MS).collect();
+            for task in &waiting {
+                let can = keep(self.pr_for(task.owner.as_deref())?, |n| Ok(Some(n) != task.owner.as_ref() && reviewers.contains(n) && self.handed_in(n)?.is_empty()))?;
+                if let Some(free) = can.first() {
+                    give(task, free, format!("{name} has more to check and you have time"), Some(name))?;
+                }
+            }
+            let left: Vec<TaskRow> = self.handed_in(name)?.into_iter().filter(|t| waiting.iter().any(|w| w.id == t.id)).collect();
+            let Some(boss) = self.seat(name)?.reports_to else { continue };
+            if left.is_empty() || self.role_of(&boss)? != "coordinator" {
+                continue;
+            }
+            let idle = self.standing_still(&boss)?;
+            let told = self.count("SELECT max(at) at FROM events WHERE kind = 'review.queue' AND json_extract(detail, '$.seat') = ?", [name])?;
+            if idle.is_empty() || self.now() - told < REVIEWS_AGAIN {
+                continue;
+            }
+            self.change(|| {
+                self.log("board", "review.queue", &json!({ "seat": name, "waiting": left.iter().map(|t| task_ref(t.id)).collect::<Vec<_>>(), "to": boss }))?;
+                let words = format!(
+                    "{} {} for {name}, who is busy with {}. {} {} nothing to do. If there is no new work for them, make one a reviewer: seat {} --role reviewer. The board then gives them a review.",
+                    refs(&left), plural(left.len(), "wait", "waits"), task_ref(doing), idle.join(" and "), plural(idle.len(), "have", "has"), idle[0]
+                );
+                self.tell(&BOARD, left[0].id, &words, vec![Some(boss.clone())], vec![])
+            })?;
+        }
+        Ok(())
+    }
+    fn has_upstream(&self, task: &TaskRow) -> Res<bool> {
+        Ok(self.target(task)?.is_some_and(|code| code.upstream.is_some()))
+    }
+    fn how_to_review(&self, task: &TaskRow) -> Res<String> {
+        let name = task_ref(task.id);
+        let Some(_) = task.branch.as_ref().filter(|branch| !branch.is_empty()) else {
+            return Ok(format!("\n\nCheck it. Wrong: reject {name} --note \"what must change\". Good: done {name} --note \"what you checked\"."));
+        };
+        let again = if self.exists("SELECT 1 FROM events WHERE kind = 'task.reject' AND actor = ? AND json_extract(detail, '$.id') = ?", params![task.reviewer, name])? {
+            "\n\nYou sent this back before. Check what you asked for and what that change can have broken, not everything once more. Only what is wrong for the person who uses it sends it back again: the rest is a new task, so tell the coordinator."
+        } else {
+            ""
+        };
+        let beside = match self.last_of(task)? {
+            Some(last) => format!(
+                "\n\nThis is the last task of {}, so you also judge the whole. Take pictures of it and put them beside the words of the leader:\n\n{}\n\nGo through them one by one. Is it there, and would a stranger who sees the picture call it that? \"It runs without errors\" does not answer that. What is missing or poor goes back. Add to your pr: --compared \"for each thing that was asked, what you saw\".",
+                task_ref(last.id), cut(&last.body, 4000)
+            ),
+            None => String::new(),
+        };
+        let (upstream, held) = (self.has_upstream(task)?, self.held(task)?);
+        let good = if upstream { format!("open its pull request and run: pr {name} --link URL") } else { format!("approve {name}") };
+        let over = if held { format!(" {}", self.hand_over(task)?) } else { ".".into() };
+        let merges = if held || upstream { String::new() } else { format!(" {} then merges it, so do not merge it yourself.", task.owner.as_deref().unwrap_or("null")) };
+        Ok(format!(
+            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject {name} --note \"what must change\". Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{}{again}{beside}",
+            goes_into(self.target(task)?.as_ref())
+        ))
+    }
+    /// Whether a coordinator may use this member. Without one, or with one at the top, that is everybody.
+    fn in_reach(&self, maker: Option<&str>, name: &str) -> Res<bool> {
+        Ok(match maker {
+            Some(maker) => self.seat(maker)?.reports_to.is_none() || self.team_of(maker)?.iter().any(|n| n == name),
+            None => true,
+        })
+    }
+    /// A reviewer with nothing to do, when enough others can review: one with nothing to do either, or else two for more than three developers. Who became a reviewer last goes back first.
+    fn idle_reviewer(&self, maker: Option<&str>) -> Res<Option<String>> {
+        let seats = keep(self.seats()?, |s| Ok(s.vm.is_some() && s.thread_id.is_some() && s.duty == "on" && s.alert.is_none() && self.in_reach(maker, &s.name)?))?;
+        let reviewers: Vec<Seat> = seats.iter().filter(|s| s.role == "pr").cloned().collect();
+        let enough = reviewers.len();
+        // One with instructions of its own was made for something.
+        let free = keep(reviewers, |s| Ok(self.handed_in(&s.name)?.is_empty() && self.to_merge(&s.name)?.is_empty() && self.waiting(&s.name)? == 0 && !self.turn_open(&s.name)?))?;
+        let most = if free.len() < 2 && seats.iter().filter(|s| s.role == "dev").count() + 1 > 3 { 2 } else { 1 };
+        if enough < most + 1 {
+            return Ok(None);
+        }
+        let mut found: Option<(i64, String)> = None;
+        for s in keep(free, |s| Ok(self.role_by(s.role_id)?.builtin))? {
+            let since = self.count("SELECT max(seq) seq FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ?", [&s.name])?;
+            if found.as_ref().is_none_or(|(last, _)| since > *last) {
+                found = Some((since, s.name));
+            }
+        }
+        Ok(found.map(|(_, name)| name))
+    }
+    /// Every goal has its own folder of branches, such as T-67-real-car/T-121-car-models.
+    fn work_branch(&self, task: &TaskRow) -> Res<Option<String>> {
+        if task.kind != "task" {
+            return Ok(None);
+        }
+        let goal = task.goal_id.map(|goal| self.task(goal)).transpose()?;
+        // The folder says already which goal it is.
+        let title = match &goal {
+            Some(goal) if task.title.to_lowercase().starts_with(&goal.title.to_lowercase()) => slice(&task.title, len(&goal.title), usize::MAX),
+            _ => &task.title,
+        };
+        Ok(Some(format!("{}{}{}", goal.map_or(String::new(), |goal| self.branch_folder(&goal)), task_ref(task.id), self.slug(title))))
+    }
+    fn branch_folder(&self, goal: &TaskRow) -> String {
+        format!("{}{}/", task_ref(goal.id), self.slug(&goal.title))
+    }
+    /// Tasks that need the code of each other share a branch. Theirs goes there first, and all of it into the main branch when the last one is ready.
+    fn shared_branch(&self, goal: Option<i64>, input: &Value) -> Res<Change> {
+        let Some(goal) = goal else { refuse!("Only tasks of a goal share a branch: --goal T-1.") };
+        if input.has("target") {
+            refuse!("Give --repo or --shared, not both.");
+        }
+        let goal = self.task(goal)?;
+        let slug = self.slug(&text(input.at("shared"), "shared", 60)?);
+        let words = slug.strip_prefix('-').unwrap_or("");
+        if ["none", "nothing", "no"].contains(&words) {
+            return Ok(change! { target_repo: NOBODY, target_branch: NOBODY });
+        }
+        match self.target(&goal)?.filter(|code| code.upstream.is_none() && !words.is_empty()) {
+            Some(code) => Ok(change! { target_repo: code.repo, target_branch: branch_name(&format!("{}{words}", self.branch_folder(&goal)))? }),
+            None => refuse!("Name the shared branch in a few words, such as --shared \"police and weapons\". The goal needs a repository of your own."),
+        }
+    }
+    /// When the last task of a shared branch is merged into it, somebody brings all of it into the main branch. Otherwise it would stay there unseen.
+    pub fn bring_shared(&self) -> Res<()> {
+        let shared = self.map(
+            "SELECT goal_id goal, target_branch branch, max(CASE WHEN status = 'done' THEN id END) last, sum(status NOT IN ('done', 'cancelled')) open FROM tasks
+       WHERE kind = 'task' AND goal_id IS NOT NULL AND target_branch IS NOT NULL GROUP BY goal_id, target_repo, target_branch",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<i64>>(2)?, row.get::<_, i64>(3)?)),
+        )?;
+        for (goal_id, branch, last, open) in shared {
+            let goal = self.task(goal_id)?;
+            let Some(last) = last.filter(|_| open == 0 && goal.status == "open" && branch.starts_with(&self.branch_folder(&goal))) else { continue };
+            if self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND branch = ? AND id > ?", params![goal_id, branch, last])? {
+                continue;
+            }
+            let Some(boss) = self.leaders_of(&self.task(last)?, None)?.into_iter().chain(self.top()?).next() else { continue };
+            let boss = Actor::new(&boss, "coordinator");
+            let parts: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE goal_id = ? AND target_branch = ? AND status = 'done' ORDER BY id", params![goal_id, branch])?;
+            let main = self.target(&goal)?.and_then(|code| code.branch).unwrap_or_else(|| "main".into());
+            let made = self.create_task(&boss, &json!({
+                "goal": task_ref(goal_id), "anyway": true, "allow_overlap": true,
+                "title": format!("Bring {} into the main branch", branch.rsplit('/').next().unwrap_or("").replace('-', " ")),
+                "summary": "The parts are ready together, so everybody gets them.",
+                "body": format!("{}\n\nThese are all merged into the branch {branch}. In your clone: git fetch origin && git switch {branch} && git pull && git merge origin/{main}. Use the parts together, repair what does not fit, push and hand in. Do not make another branch.", joined(&parts, "\n", |t| format!("{} {}", task_ref(t.id), t.title))),
+            }))?;
+            let id = reference(&made.words("id"), 'T')?;
+            let maker = self.task(last)?.owner;
+            self.change(|| {
+                self.set(id, "open", change! { branch: branch })?;
+                match maker {
+                    Some(maker) if self.seats()?.iter().any(|x| x.name == maker && x.role == "dev" && x.duty == "on") => self.give_to(&boss, id, &maker),
+                    _ => Ok(()),
+                }
+            })?;
+        }
+        Ok(())
+    }
+    fn slug(&self, words: &str) -> String {
+        let plain = words.nfkd().collect::<String>().to_lowercase();
+        let mut all = String::new();
+        for word in plain.split(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit()).filter(|word| !word.is_empty()) {
+            if all.len() + 1 + word.len() <= 40 {
+                all = format!("{all}-{word}");
+            }
+        }
+        all
+    }
+    /// Whether merging this puts it online, and the leader has not said yes. Reviewing and publishing are two things.
+    fn held(&self, task: &TaskRow) -> Res<bool> {
+        Ok(task.kind == "task" && task.go_live == 0 && has_code(task) && !self.has_upstream(task)? && self.project_of(task)?.is_some_and(|project| project.live != 0))
+    }
+    /// The goal of which this is the last task that is not finished.
+    fn last_of(&self, task: &TaskRow) -> Res<Option<TaskRow>> {
+        let Some(goal) = task.goal_id else { return Ok(None) };
+        if self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND id <> ? AND status NOT IN ('done', 'cancelled')", [goal, task.id])? {
+            return Ok(None);
+        }
+        self.task(goal).map(Some)
+    }
+    /// The first task of a goal is the whole in its plainest form. The leader sees it then, while it is cheap to change.
+    fn first_to_try(&self, task: &TaskRow) -> Res<()> {
+        let Some(goal) = task.goal_id else { return Ok(()) };
+        let first: Option<i64> = self.value("SELECT min(id) id FROM tasks WHERE goal_id = ? AND created_by <> 'leader' AND status <> 'cancelled'", [goal])?;
+        if first != Some(task.id) || (is_empty(&task.branch) && is_empty(&task.link)) || self.last_of(task)?.is_some() {
+            return Ok(());
+        }
+        let words = format!("The first version of {} is there: {}. It is plain, and the rest comes. Press Playtest it, and write in the goal what goes the wrong way: now it is easy to change. Nobody waits for you.", task_ref(goal), self.task(goal)?.title);
+        self.tell(&BOARD, goal, &words, vec![Some("leader".into())], vec![])
+    }
+    /// What the reviewer adds, so that the leader can try it and decide.
+    fn hand_over(&self, task: &TaskRow) -> Res<String> {
+        let preview = self.project_of(task)?.map_or(String::new(), |project| project.preview);
+        let (link, how) = if preview.is_empty() { ("", String::new()) } else { (" --preview URL", format!("\n\nBefore you approve it, put it where the leader can try it. The leader wrote how:\n{preview}")) };
+        Ok(format!("--changes \"what is new for the people who use it, and what to try\"{link}. Everyone will see it, so look first for what is not for everyone: names, addresses, private links, notes about the work, also in pictures. Do not merge it: it goes online only when the leader says yes, and the board tells you.{how}"))
+    }
+    /// Keys and passwords that were found in what is handed on. A key of the team is never let through. The others can be a mistake of the search, so somebody may say so.
+    pub fn note_leaks(&self, _actor: &Actor, input: &Value, LeakCheck { leaks, missed }: &LeakCheck) -> Res<()> {
+        let id = input.string("id");
+        let task = self.task(re!(r"(?i)^T-").replace(&id, "").parse().unwrap_or(0))?;
+        let name = task_ref(task.id);
+        let said = optional(input.at("not_secret"), "not_secret")?.or(if *input.at("action") == "publish" { task.not_secret.filter(|said| !said.is_empty()) } else { None });
+        let ours: Vec<_> = leaks.iter().filter(|l| l.ours).cloned().collect();
+        if !ours.is_empty() {
+            self.alert_once(task.id, &format!("A key of your team is on GitHub: {}, in the branch of {name}. Make a new one and delete the old one now. Taking it out of the files is not enough.", leak_list(&ours)))?;
+        }
+        if !ours.is_empty() || (!leaks.is_empty() && said.is_none()) {
+            let (which, rest) = if ours.is_empty() { (leaks, " If you looked and it is no secret, add --not-secret \"what it is\".") } else { (&ours, "") };
+            refuse!("Not handed on. The branch of {name} holds {}. Whoever can see the repository can read it, also in older commits. Make a new branch without it, from the main branch, and tell the leader which key must be replaced.{rest}", leak_list(which));
+        }
+        let words = match missed.as_ref().filter(|missed| !missed.is_empty()) {
+            Some(missed) => format!("Not searched: {missed}."),
+            None if leaks.is_empty() => "None found in its commits.".into(),
+            None => format!("Found {}. Said to be no secret: {}", leak_list(leaks), said.as_deref().unwrap_or("null")),
+        };
+        self.change(|| self.run("UPDATE tasks SET leaks = ?, not_secret = ? WHERE id = ?", params![words, said.filter(|_| !leaks.is_empty()), task.id]).map(drop))
+    }
+    fn alert_once(&self, id: i64, words: &str) -> Res<()> {
+        if !self.exists("SELECT 1 FROM messages WHERE place = ? AND text = ?", [&format!("task:{id}"), words])? {
+            self.change(|| self.tell(&BOARD, id, words, vec![Some("leader".into())], vec![]))?;
+        }
+        Ok(())
+    }
+    /// What is approved, and this member has to merge.
+    fn to_merge(&self, name: &str) -> Res<Vec<TaskRow>> {
+        keep(self.all("SELECT * FROM tasks WHERE status = 'approved' AND (link IS NOT NULL OR branch IS NOT NULL) ORDER BY id", [])?, |t: &TaskRow| {
+            Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)?)
+        })
+    }
+    /// Something can come between the approval and the merge, such as a restart. It says so once, because some projects leave the merge to the leader.
+    pub fn remind_merges(&self) -> Res<()> {
+        for seat in keep(self.seats()?, |s| Ok(s.duty == "on" && !self.turn_open(&s.name)?))? {
+            for task in self.to_merge(&seat.name)? {
+                let id = task_ref(task.id);
+                if self.now() - task.updated_at < MERGE_MS || self.exists("SELECT 1 FROM events WHERE kind = 'merge.reminded' AND at >= ? AND json_extract(detail, '$.id') = ?", params![task.updated_at, id])? {
+                    continue;
+                }
+                self.change(|| {
+                    self.log("board", "merge.reminded", &json!({ "id": id, "to": seat.name }))?;
+                    let what = task.link.as_ref().or(task.branch.as_ref()).map_or("", String::as_str);
+                    self.tell(&BOARD, task.id, &format!("{}, {id} is approved and not merged yet: {what}. Run: merge {id}. Leave it only if the project says that the leader merges.", seat.name), vec![Some(seat.name.clone())], vec![])
+                })?;
+            }
+        }
+        Ok(())
+    }
+    /// Makes a member a developer or a reviewer, as the board sees fit.
+    fn becomes(&self, name: &str, kind: &str) -> Res<()> {
+        let (role, boss) = (self.role(kind)?, self.seat(name)?.reports_to);
+        self.run("UPDATE seats SET role = ?, role_id = ? WHERE name = ?", params![role.kind, role.id, name])?;
+        self.log("board", "seat.placed", &json!({ "seat": name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
+        self.tell_change(&LEADER, &[name.to_string()], &[])
+    }
+    /// Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before.
+    pub fn offer_tasks(&self) -> Res<()> {
+        let mut free = keep(self.seats()?, |s| Ok(s.role == "dev" && s.duty == "on" && s.thread_id.is_some() && s.alert.is_none() && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none()))?;
+        // More work would only make the queue of reviews longer, so who is free reviews. Who has nothing to review any more goes back below.
+        let devs = self.seats()?.iter().filter(|s| s.role == "dev" && s.vm.is_some() && s.duty == "on" && s.alert.is_none()).count();
+        if devs > 1 && self.flooded()? {
+            let mut helps: Option<(i64, String)> = None;
+            for s in free.iter().filter(|s| s.vm.is_some()) {
+                let own = self.count("SELECT count(*) n FROM tasks WHERE status = 'submitted' AND owner = ?", [&s.name])?;
+                if self.role_by(s.role_id)?.builtin && helps.as_ref().is_none_or(|(least, _)| own < *least) {
+                    helps = Some((own, s.name.clone()));
+                }
+            }
+            if let Some((_, name)) = helps {
+                self.change(|| self.becomes(&name, "pr"))?;
+                self.share_reviews()?;
+                free.retain(|s| s.name != name);
+            }
+        }
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL AND updated_at < ? ORDER BY id", [self.now() - UNCLAIMED_MS])? {
+            if !self.obstacles(&task)?.is_empty() {
+                continue;
+            }
+            let maker = Some(task.created_by.as_str()).filter(|maker| self.names("coordinator").is_ok_and(|all| all.iter().any(|n| n == maker)));
+            let can = keep(free.iter().map(|s| s.name.clone()).collect(), |name| self.in_reach(maker, name))?;
+            if can.is_empty() {
+                if let Some(idle) = self.idle_reviewer(maker)? {
+                    self.change(|| {
+                        self.becomes(&idle, "dev")?;
+                        let bosses = self.leaders_of(&task, None)?;
+                        self.tell(&BOARD, task.id, &format!("{idle} had nothing to review, so it is a developer now and takes {}.", task_ref(task.id)), all_of(bosses.clone()), bosses)?;
+                        self.give_to(&BOARD, task.id, &idle)
+                    })?;
+                }
+                continue;
+            }
+            // Who knows the project already goes first.
+            let project = self.project_of(&task)?.map(|project| project.id);
+            let knows = keep(can.clone(), |name| {
+                let last: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE owner = ? ORDER BY updated_at DESC LIMIT 1", [name])?;
+                Ok(match last {
+                    Some(last) => project.is_some() && self.project_of(&last)?.map(|project| project.id) == project,
+                    None => false,
+                })
+            })?;
+            let name = knows.first().unwrap_or(&can[0]);
+            self.change(|| self.give_to(&BOARD, task.id, name))?;
+            free.retain(|s| s.name != *name);
+        }
+        Ok(())
+    }
+    /// With `full`, the task also says what its project is about. Lists leave that out.
+    pub fn show_task(&self, id: i64, full: bool) -> Res<Value> {
+        let task = self.task(id)?;
+        let last = self.map("SELECT seat, done, next, blocker, commit_id, created_at FROM checkpoints WHERE task_id = ? ORDER BY id DESC LIMIT 1", [id], |row| {
+            Ok(json!({ "by": row.get::<_, String>(0)?, "done": row.get::<_, String>(1)?, "next": row.get::<_, String>(2)?, "blocker": row.get::<_, Option<String>>(3)?, "commit": row.get::<_, Option<String>>(4)?, "at": iso(row.get(5)?) }))
+        })?;
+        let steps: Vec<StepRow> = self.all("SELECT * FROM steps WHERE task_id = ? ORDER BY id", [id])?;
+        let project = self.project_of(&task)?.map(|project| {
+            let short = json!({ "id": format!("P-{}", project.id), "name": project.name });
+            if full { joined_with(short, json!({ "about": project.about, "files": format!("projects/{}", project.folder) })) } else { short }
+        });
+        let mut shown = json!({ "id": task_ref(id), "kind": task.kind, "goal": task.goal_id.map(task_ref), "project": project, "title": task.title, "summary": task.summary, "body": task.body });
+        if !task.scale.is_empty() {
+            shown["scale"] = json!(task.scale);
+            shown["size"] = json!(scale_of(&task.scale).words);
+        }
+        if let Some(asked) = questions_of(&task)? {
+            let understood = asked.understood.as_ref().filter(|words| !words.is_empty());
+            if !asked.list.is_empty() || understood.is_some() || asked.chosen.is_some() {
+                let mut questions = json!({ "answered": asked.answered, "round": asked.rounds, "list": asked.list, "meanwhile": asked.is_meanwhile() });
+                if let Some(chosen) = &asked.chosen {
+                    questions["chosen"] = json!(chosen);
+                }
+                if let Some(understood) = understood {
+                    questions["understood"] = json!(understood);
+                }
+                shown["questions"] = questions;
+            }
+        }
+        let needs: Vec<Value> = self.needs_of(id)?.into_iter().map(|n| {
+            let need = json!({ "id": format!("N-{}", n.id), "title": n.title, "by": n.created_by, "met": n.met_at.is_some(), "how": n.met_how });
+            if n.link.is_empty() {
+                return need;
+            }
+            joined_with(need, json!({ "link": n.link, "until": until_of(&n.until).map(|until| until.words), "stands": Standing::from_name(&n.standing).map(stands) }))
+        }).collect();
+        let to_publish = task.status == "approved" && !is_empty(&task.link) && self.held(&task)?;
+        let work_branch = match &task.branch {
+            Some(branch) => Some(branch.clone()),
+            None => self.work_branch(&task)?,
+        };
+        Ok(joined_with(shown, json!({
+            "checks": task.checks,
+            "steps": steps.iter().map(|s| json!({ "id": format!("S-{}", s.id), "title": s.title, "by": s.created_by, "done": s.done_at.is_some() })).collect::<Vec<_>>(),
+            "attached": self.attached(id)?,
+            "created_by": task.created_by,
+            "updated": iso(task.updated_at),
+            "reviewer": task.reviewer,
+            "target": self.target(&task)?,
+            "own_target": task.target_repo.is_some(),
+            "own_upstream": task.upstream_repo.is_some(),
+            "branch": task.branch,
+            "work_branch": work_branch,
+            "status": task.status,
+            "blocked": task.blocked_by.as_ref().filter(|by| !by.is_empty()).map(|by| json!({ "by": by, "as": Some(&task.blocked_as).filter(|as_| !as_.is_empty()), "why": task.blocked_why })),
+            "closed": Some(&task.closed_as).filter(|as_| !as_.is_empty()).map(|as_| json!({ "as": as_, "by": task.closed_by, "why": task.closed_why })),
+            "assignee": task.assignee,
+            "owner": task.owner,
+            "needs": needs,
+            "paths": words_of(&task.paths),
+            "depends_on": numbers(&task.depends_on).into_iter().map(task_ref).collect::<Vec<_>>(),
+            "commit": task.commit_id,
+            "evidence": task.evidence,
+            "link": task.link,
+            "preview": task.preview,
+            "changes": task.changes,
+            "leaks": task.leaks,
+            "to_publish": to_publish,
+            "last_checkpoint": last.into_iter().next(),
+        })))
+    }
+    /// The tasks that are not over, and with `all` also the last ones that are.
+    pub fn tasks(&self, all: bool) -> Res<Vec<Value>> {
+        let more = if all { "OR id IN (SELECT id FROM tasks WHERE status IN ('done', 'cancelled') ORDER BY updated_at DESC LIMIT 200)" } else { "" };
+        let ids: Vec<i64> = self.column(&format!("SELECT id FROM tasks WHERE status NOT IN ('done', 'cancelled') {more} ORDER BY id DESC"), [])?;
+        ids.into_iter().map(|id| self.show_task(id, false)).collect()
+    }
+
+    /// Where the finished code goes: the task's own repository, or that of its goal or project. A branch is optional.
+    fn target(&self, task: &TaskRow) -> Res<Option<Code>> {
+        let some = |repo: &Option<String>, branch: &Option<String>| repo.clone().filter(|repo| !repo.is_empty()).map(|repo| Target { repo, branch: branch.clone() });
+        let upstream = some(&task.upstream_repo, &task.upstream_branch);
+        // The goal's upstream belongs to the goal's repository, so a task with another repository does not take it.
+        if let Some(own) = some(&task.target_repo, &task.target_branch) {
+            return Ok(Some(Code { repo: own.repo, branch: own.branch, upstream }));
+        }
+        // What a task takes over: from its goal, which has it from the project, or from the project itself.
+        let goal = match task.goal_id {
+            Some(goal) => self.target(&self.task(goal)?)?,
+            None => self.project_of(task)?.and_then(|project| some(&project.target_repo, &project.target_branch).map(|code| Code { repo: code.repo, branch: code.branch, upstream: some(&project.upstream_repo, &project.upstream_branch) })),
+        };
+        Ok(goal.map(|goal| Code { upstream: upstream.or(goal.upstream), ..goal }))
+    }
+    fn link_fields(&self, value: &Value, field: &str) -> Res<Change> {
+        let (repo, branch) = optional(value, field)?.map(|link| parse_target(&link)).transpose()?.map_or((None, None), |target| (Some(target.repo), target.branch));
+        Ok(if field == "target" { change! { target_repo: repo, target_branch: branch } } else { change! { upstream_repo: repo, upstream_branch: branch } })
+    }
+    fn lines(&self, value: &Value, field: &str) -> Res<Vec<String>> {
+        list(value, field)?.into_iter().map(|line| text(&json!(line), field, 300)).collect()
+    }
+    fn goal_for(&self, value: &Value) -> Res<Option<i64>> {
+        if value.is_null() || value == "" {
+            return Ok(None);
+        }
+        let goal = self.task(reference(&string(value), 'T')?)?;
+        if goal.kind != "goal" {
+            refuse!("{} is not a goal.", task_ref(goal.id));
+        }
+        if is_over(&goal.status) {
+            refuse!("The goal {} is {}.", task_ref(goal.id), goal.status);
+        }
+        Ok(Some(goal.id))
+    }
+    /// The ids of the tasks in a list, each once.
+    fn tasks_in(&self, value: &Value, field: &str) -> Res<Vec<i64>> {
+        Ok(unique(list(value, field)?.iter().map(|id| Ok(self.task(reference(id, 'T')?)?.id)).collect::<Res<Vec<_>>>()?))
+    }
+    /// The leader sets goals. Tasks belong to a goal, and steps are the small parts of a task.
+    /// Tasks in the same project that were closed without work and sound like a new one. Nobody should look into them twice.
+    fn ended_like(&self, title: &str, paths: &[String], project: Option<i64>) -> Res<Vec<String>> {
+        let words = |value: &str| -> HashSet<String> {
+            let lower = value.to_lowercase();
+            re!(r"[\p{L}\p{N}][\p{L}\p{N}._-]*[\p{L}\p{N}]").find_iter(&lower).map(|word| word.as_str().to_string()).filter(|word| len(word) > 2 && !["the", "and", "for", "with", "into", "from", "that", "this"].contains(&word.as_str())).collect()
+        };
+        let wanted = words(title);
+        let found = keep(self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND closed_as IN ('already_done', 'not_possible') ORDER BY updated_at DESC", [])?, |task| {
+            let of = match task.goal_id {
+                Some(goal) => self.task(goal)?.project_id,
+                None => task.project_id,
+            };
+            if of != project {
+                return Ok(false);
+            }
+            let known = words(&task.title);
+            let both: Vec<&String> = wanted.intersection(&known).collect();
+            // A name such as R2.H1 says more than ordinary words do.
+            Ok(both.iter().any(|word| re!(r"\d").is_match(word) && re!(r"\p{L}").is_match(word) && len(word) > 3)
+                || (both.len() > 1 && both.len() as f64 / wanted.len().min(known.len()) as f64 >= 0.6)
+                || (!both.is_empty() && words_of(&task.paths).iter().any(|path| re!(r"\.\w+$").is_match(path) && paths.contains(path))))
+        })?;
+        Ok(found
+            .iter()
+            .take(3)
+            .map(|task| {
+                let words = format!("{} \"{}\" was closed as {}: {}", task_ref(task.id), task.title, ends(&task.closed_as).unwrap_or(""), or(&task.closed_why, "no reason given"));
+                let words = trim_end(&words);
+                format!("{}.", words.strip_suffix('.').unwrap_or(words))
+            })
+            .collect())
+    }
+    /// Finished and closed goals and tasks, the newest first, in a few words each. All the words must be in one.
+    pub fn finished(&self, input: &Value) -> Res<Vec<Value>> {
+        let words = input.words("text");
+        let likes: Vec<String> = re!(r"\s+").split(&words).filter(|word| !word.is_empty()).take(8).map(like).collect();
+        let test = joined(1..=likes.len(), " ", |n| format!("AND ('T-' || id || ' ' || title || ' ' || body || ' ' || paths || ' ' || closed_why || ' ' || coalesce(evidence, '')) LIKE ?{n} ESCAPE '\\'"));
+        let found: Vec<TaskRow> = self.all(&format!("SELECT * FROM tasks WHERE status IN ('done', 'cancelled') {test} ORDER BY updated_at DESC, id DESC LIMIT 100"), params_from_iter(likes))?;
+        Ok(found
+            .iter()
+            .map(|task| {
+                json!({
+                    "id": task_ref(task.id), "title": task.title, "ended": ends(&task.closed_as).unwrap_or(&task.status),
+                    "why": or(&task.closed_why, cut(task.evidence.as_deref().unwrap_or(""), 300)), "by": task.closed_by.as_ref().or(task.owner.as_ref()), "link": task.link, "at": iso(task.updated_at),
+                })
+            })
+            .collect())
+    }
+    pub fn create_task(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.lead(actor)?;
+        let is_goal = *input.at("kind") == "goal";
+        let kind = if is_goal { "goal" } else { "task" };
+        if is_goal {
+            self.leader(actor)?;
+        }
+        let title = text(input.at("title"), "title", 200)?;
+        let about = summary(actor, input.at("summary"))?;
+        let body = text(input.at("body"), "body", LONG)?;
+        let paths = if is_goal { vec![] } else { list(input.at("paths"), "paths")? };
+        self.change(|| {
+            let depends = if is_goal { vec![] } else { self.tasks_in(input.at("depends_on"), "depends_on")? };
+            let goal = if is_goal { None } else { self.goal_for(input.at("goal"))? };
+            let project = if !is_goal && input.truthy("goal") { None } else { self.project_for(input.at("project"))? };
+            if let Some(goal) = goal.filter(|_| !actor.is("leader")) {
+                self.must_be_answered(goal)?;
+            }
+            if !is_goal && !actor.is("leader") && *input.at("anyway") != true {
+                let of = match goal {
+                    Some(goal) => self.task(goal)?.project_id,
+                    None => project,
+                };
+                let before = self.ended_like(&title, &paths, of)?;
+                if !before.is_empty() {
+                    refuse!("This looks like work that was closed before. {} Read that first. If yours is something else, or that changed, add --anyway.", before.join(" "));
+                }
+            }
+            let id = self.insert(
+                "INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks, project_id, summary)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id",
+                params![title, body, json!(paths).to_string(), json!(depends).to_string(), *input.at("allow_overlap") == true, actor.name, self.now(), kind, goal, optional(input.at("checks"), "checks")?.unwrap_or_default(), project, about],
+            )?;
+            let mut more = self.link_fields(input.at("target"), "target")?;
+            more.extend(self.link_fields(input.at("upstream"), "upstream")?);
+            if is_goal {
+                more.extend(change! { scale: scale(input.at("scale"))? });
+                if *input.at("ask") == true {
+                    more.push(("questions", Questions::default().sql()));
+                }
+            }
+            self.set(id, "open", more)?;
+            if input.has("shared") {
+                self.set(id, "open", self.shared_branch(goal, input)?)?;
+            }
+            self.log(&actor.name, "task.created", &json!({ "id": task_ref(id) }))?;
+            if !is_goal {
+                for step in self.lines(input.at("steps"), "steps")? {
+                    self.add_step_to(actor, id, &step)?;
+                }
+            }
+            for path in list(input.at("attach"), "attach")? {
+                self.attach_to(id, &path)?;
+            }
+            if input.truthy("assignee") && !is_goal {
+                self.give_to(actor, id, &input.string("assignee"))?;
+            } else if actor.is("leader") {
+                self.tell(actor, id, &format!("New {kind} {}: {title}", task_ref(id)), vec![], vec![])?;
+            }
+            self.show_task(id, false)
+        })
+    }
+
+    fn must_be_answered(&self, id: i64) -> Res<()> {
+        let Some(asked) = questions_of(&self.task(id)?)?.filter(|asked| !asked.is_meanwhile()) else { return Ok(()) };
+        let name = task_ref(id);
+        if asked.answered {
+            if asked.decided == Some(false) {
+                refuse!("First look at what the leader answered about {name}. {}", self.how_to_decide(id, &asked));
+            }
+            if asked.leaves.is_none() && !self.planned(id)? {
+                refuse!("Put your plan beside every sentence of the leader first. What does it leave out, make smaller, or do in a way that looks or sounds worse, also because of a rule that you made yourself, such as \"no pictures by others\"? Say each: ask {name} --leaves-out \"People cannot get out of the car\" --leaves-out \"...\" - and the leader decides. If it is nothing: ask {name} --leaves-out nothing. That stands in the goal, and the leader judges the result by it.");
+            }
+            return Ok(());
+        }
+        if asked.rounds > 0 {
+            refuse!("The leader has not answered your questions about {name} yet. End your turn: the board wakes you with the answers.");
+        }
+        refuse!("Ask the leader first what the brief of {name} leaves open: ask {name} --question \"What? | what you would choose\" - at most {}, all at once.", ASK.most)
+    }
+    /// Whether somebody other than the leader made a task of it already.
+    fn planned(&self, id: i64) -> Res<bool> {
+        self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND created_by <> 'leader'", [id])
+    }
+    fn set_questions(&self, id: i64, status: &str, questions: &Questions) -> Res<()> {
+        self.set(id, status, vec![("questions", questions.sql())])
+    }
+    /// What the coordinator leaves out is for the leader to know, and to decide as long as nobody has started.
+    fn leave_out(&self, actor: &Actor, id: i64, asked: Option<Questions>, leaves: Vec<String>) -> Res<Value> {
+        let (goal, name) = (self.task(id)?, task_ref(id));
+        if leaves.len() > 10 {
+            refuse!("Name the 10 that change most.");
+        }
+        if leaves.len() == 1 && is_nothing(&leaves[0]) {
+            if let Some(mut asked) = asked {
+                asked.leaves.get_or_insert_default();
+                self.set_questions(id, &goal.status, &asked)?;
+            }
+            self.log(&actor.name, "goal.leaves", &json!({ "id": name, "note": "nothing" }))?;
+            return self.show_task(id, false);
+        }
+        self.log(&actor.name, "goal.leaves", &json!({ "id": name, "note": leaves.join("; ") }))?;
+        let words = joined(leaves.iter().enumerate(), "\n", |(n, line)| format!("{}. {line}", n + 1));
+        let to = vec![Some("leader".to_string())];
+        match asked {
+            Some(asked) if !self.planned(id)? && asked.rounds < ASK.rounds => {
+                let mut before = asked.before();
+                before.extend(asked.list.clone());
+                self.set_questions(id, &goal.status, &Questions { rounds: asked.rounds + 1, answered: false, list: leaves.iter().map(|line| may_i(line)).collect(), before: Some(before), leaves: Some(leaves), ..asked })?;
+                self.tell(actor, id, &format!("My plan for {name} would leave this out or limit it:\n\n{words}\n\nSay in the goal whether that is all right. Nobody starts before that."), to, vec![])?;
+            }
+            asked => {
+                let mut old = asked.unwrap_or(Questions { answered: true, ..Default::default() });
+                old.leaves.get_or_insert_default().extend(leaves.clone());
+                self.leave_open(&goal, old, leaves.iter().map(|line| Question { by: Some(actor.name.clone()), ..may_i(line) }).collect())?;
+                self.tell(actor, id, &format!("My plan for {name} leaves this out or limits it:\n\n{words}\n\nSay in the goal whether that is all right. The work goes on meanwhile."), to, vec![])?;
+            }
+        }
+        self.show_task(id, false)
+    }
+    /// Adds questions that wait in the goal while the work goes on. The goal is not finished before they are answered.
+    fn leave_open(&self, goal: &TaskRow, mut old: Questions, more: Vec<Question>) -> Res<()> {
+        let mut before = old.before();
+        if old.answered {
+            before.append(&mut old.list);
+            old.rounds += 1;
+        }
+        old.list.extend(more);
+        self.set_questions(goal.id, &goal.status, &Questions { answered: false, decided: Some(true), meanwhile: Some(true), before: Some(before), ..old })
+    }
+    /// The questions of a goal that wait while the work goes on.
+    fn still_open(&self, goal: impl Into<Option<i64>>) -> Res<Vec<Question>> {
+        let Some(goal) = goal.into() else { return Ok(vec![]) };
+        Ok(questions_of(&self.task(goal)?)?.filter(|asked| asked.is_meanwhile() && !asked.answered).map_or(vec![], |asked| asked.list))
+    }
+    /// What a member decided itself becomes a question for the leader. The work goes on with that choice.
+    pub fn open_question(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.change(|| self.add_questions(actor, input))
+    }
+    fn add_questions(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let task = self.task(reference(&input.string("id"), 'T')?)?;
+        let goal = self.task(if task.kind == "goal" { task.id } else { task.goal_id.unwrap_or(0) })?;
+        let name = task_ref(goal.id);
+        if let Some(instead) = optional(input.at("instead"), "instead")? {
+            return self.say_again(actor, &goal, &instead, input.at("questions"));
+        }
+        if goal.status != "open" {
+            refuse!("{name} is {}, so there is nothing left to ask.", goal.status);
+        }
+        if task.kind == "goal" && !actor.is("leader") {
+            self.must_lead_task(actor, &task)?;
+        }
+        let mut old = questions_of(&goal)?.unwrap_or(Questions { answered: true, ..Default::default() });
+        if !old.is_meanwhile() && !old.answered {
+            refuse!("Nobody has started {name} yet. Use ask.");
+        }
+        let mut holds = Vec::new();
+        for one in list(input.at("holds"), "holds")? {
+            let held = self.task(reference(&one, 'T')?)?;
+            if held.goal_id != Some(goal.id) || held.status != "open" {
+                refuse!("{} is no task of {name} that still has to start.", task_ref(held.id));
+            }
+            holds.push(held.id);
+        }
+        let known: Vec<String> = old.before().iter().chain(&old.list).chain(&old.chosen()).map(|q| plain_words(&q.question)).collect();
+        let more: Vec<Question> = self.question_lines(input.at("questions"))?.into_iter().map(plainly).collect::<Res<Vec<_>>>()?.into_iter().filter(|q| !known.contains(&plain_words(&q.question))).collect();
+        if more.len() > 3 {
+            refuse!("At most 3 at once: those that the leader would notice most. What the goal answers, such as with 'realistic', is no question: build it that way.");
+        }
+        if more.is_empty() {
+            return self.show_task(goal.id, false);
+        }
+        let needs = optional(input.at("needs"), "needs")?;
+        if needs.as_ref().is_some_and(|needs| !ONLY_LEADER.contains(&needs.as_str())) {
+            refuse!("--needs is one of: {}. Anything else you choose yourselves, as the brief suggests.", ONLY_LEADER.join(", "));
+        }
+        if self.role_of(&actor.name)? != "coordinator" && needs.is_some() {
+            refuse!("Only the coordinator asks the leader. Tell them what you need.");
+        }
+        let signed = |q: &Question| Question { by: Some(actor.name.clone()), at: Some(task_ref(task.id)), ..q.clone() };
+        // The brief is there to choose by. The leader is not asked for every decision.
+        let Some(needs) = needs else {
+            if !holds.is_empty() {
+                refuse!("No task waits for a choice that the team can make. Choose as the brief suggests, and go on.");
+            }
+            old.chosen.get_or_insert_default().extend(more.iter().map(signed));
+            self.set_questions(goal.id, &goal.status, &old)?;
+            self.log(&actor.name, "goal.chose", &json!({ "id": name, "note": joined(&more, "; ", |q| format!("{} {}", q.question, q.choice)) }))?;
+            let bosses = self.leaders_of(&task, Some(&actor.name))?;
+            let words = format!("I chose this myself:\n\n{}\n\nIt stands in {name}, where the leader can change it. Coordinator: check it against the brief and what the leader answered already. If it does not fit, have it built as they say.", joined(&more, "\n", |q| format!("- {} {}", q.whole(), q.choice)));
+            self.tell(actor, task.id, &words, all_of(bosses.clone()), bosses)?;
+            return self.show_task(goal.id, false);
+        };
+        if optional(input.at("looked"), "looked")?.is_none() {
+            refuse!("First read {name} again: the brief, and what the leader answered already. Does it follow from that? Then build it so, and ask nothing. If not, ask again with --looked \"what they say about it, and why that is not enough\".");
+        }
+        let open = self.still_open(goal.id)?.len();
+        if open + more.len() > OPEN {
+            refuse!("{open} questions wait for the leader already, and more than {OPEN} are too many. Go on with what does not need this.");
+        }
+        let holds = Some(holds).filter(|holds| !holds.is_empty());
+        self.leave_open(&goal, old, more.iter().map(|q| Question { needs: Some(needs.clone()), holds: holds.clone(), ..signed(q) }).collect())?;
+        self.log(&actor.name, "goal.raised", &json!({ "id": name, "note": joined(&more, " ", |q| q.question.clone()) }))?;
+        let words = format!("{} from {}:\n\n{}\n\nThe work goes on with that. Answer in the goal, which is not finished before.", if more.len() == 1 { "An open question" } else { "Open questions" }, task_ref(task.id), joined(&more, "\n", |q| format!("- {} I chose: {}", q.whole(), q.choice)));
+        self.tell(actor, goal.id, &words, vec![Some("leader".into())], vec![])?;
+        self.show_task(goal.id, false)
+    }
+    /// The leader wants something else than the team chose.
+    pub fn overrule(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let goal = self.task(reference(&input.string("id"), 'T')?)?;
+            let found = questions_of(&goal)?.and_then(|now| {
+                let at = now.chosen.as_ref()?.iter().position(|q| *input.at("question") == q.question.as_str())?;
+                Some((now, at))
+            });
+            let Some((mut now, at)) = found else { refuse!("That is no choice of the team any more.") };
+            if goal.status != "open" {
+                refuse!("{} is {}. Write what you want instead as a comment.", task_ref(goal.id), goal.status);
+            }
+            let answer = text(input.at("answer"), "answer", 1000)?;
+            let one = now.chosen.get_or_insert_default().remove(at);
+            let question = one.question.clone();
+            self.leave_open(&goal, now, vec![one])?;
+            let next = questions_of(&self.task(goal.id)?)?.unwrap_or_default();
+            let answers = next.list.iter().map(|q| if q.question == question { answer.clone() } else { String::new() }).collect();
+            self.answer_some(actor, goal.id, next, answers)
+        })
+    }
+    /// The leader has better things to do: every open question goes, and the choices of the team stand.
+    pub fn dismiss_all(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let goal = self.task(reference(&input.string("id"), 'T')?)?;
+            let open = self.still_open(goal.id)?.len();
+            if open == 0 {
+                refuse!("No question is open.");
+            }
+            self.answer_some(actor, goal.id, questions_of(&goal)?.unwrap_or_default(), vec![DISMISSED.into(); open])
+        })
+    }
+    /// What the leader wrote to a member in its own words, in its chat or over the board, newest first.
+    fn leader_said(&self, name: &str) -> Res<Vec<(String, i64)>> {
+        let pair = |row: &Row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?));
+        let mut said = self.map("SELECT text words, at FROM output WHERE seat = ? AND kind = 'you' ORDER BY id DESC LIMIT 50", [name], pair)?;
+        let sent = self.map("SELECT m.text words, m.created_at at FROM messages m JOIN inbox i ON i.message_id = m.id WHERE i.recipient = ? AND m.sender = 'leader' ORDER BY m.id DESC LIMIT 50", [name], pair)?;
+        said.extend(sent.into_iter().filter(|(words, _)| !words.starts_with("My answers about ") && !words.starts_with("I do not understand ")));
+        said.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        Ok(said)
+    }
+    /// The leader wrote to a coordinator that still has questions open. The words may answer them, and only the coordinator can tell.
+    pub fn wrote_while_asked(&self, name: &str) -> Res<()> {
+        if self.role_of(name)? != "coordinator" {
+            return Ok(());
+        }
+        let Some((_, at)) = self.leader_said(name)?.into_iter().next() else { return Ok(()) };
+        for goal in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' AND questions IS NOT NULL", [])? {
+            let open: Vec<Question> = self.still_open(goal.id)?.into_iter().filter(Question::is_open_to_team).collect();
+            let id = task_ref(goal.id);
+            // Only what was written after the questions can be about them.
+            let asked = self.count("SELECT max(at) at FROM events WHERE kind = 'goal.raised' AND json_extract(detail, '$.id') = ?", [&id])?;
+            if open.is_empty() || at <= asked || self.exists("SELECT 1 FROM messages WHERE sender = 'board' AND place = ? AND created_at >= ? AND text LIKE 'The leader wrote to %'", params![format!("task:{}", goal.id), at])? {
+                continue;
+            }
+            let words = format!("The leader wrote to {name}, and {} of your questions about {id} are still open:\n{}\n\nDo the words of the leader answer them, or tell you to choose yourself? Then take them back, with those words: question {id} --told \"what the leader wrote\". Have changed what was chosen differently. If the words are about something else, do nothing.", open.len(), joined(&open, "\n", |q| format!("- {} You chose: {}", q.question, q.choice)));
+            self.change(|| self.tell(&BOARD, goal.id, &words, vec![Some(name.into())], vec![]))?;
+        }
+        Ok(())
+    }
+    /// The leader told the coordinator to stop asking, so it clears its own questions and quotes their words. What only the leader can give stays open.
+    pub fn stop_asking(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.change(|| {
+            let goal = self.task(reference(&input.string("id"), 'T')?)?;
+            self.must_lead_task(actor, &goal)?;
+            let told = text(input.at("told"), "told", 500)?;
+            if len(&told) < 8 || !self.leader_said(&actor.name)?.iter().any(|(words, _)| plain_words(words).contains(&plain_words(&told))) {
+                refuse!("The leader did not write that to you. Name their own words, as they wrote them: --told \"go and look at it yourself\".");
+            }
+            let gone: Vec<Question> = self.still_open(goal.id)?.into_iter().filter(Question::is_open_to_team).collect();
+            let Some(mut asked) = questions_of(&goal)?.filter(|_| !gone.is_empty()) else { refuse!("No question is open that the team could answer itself.") };
+            asked.list.retain(|q| !gone.iter().any(|g| g.question == q.question));
+            asked.answered = asked.list.is_empty();
+            asked.meanwhile = Some(!asked.list.is_empty());
+            let count = gone.len();
+            asked.chosen.get_or_insert_default().extend(gone.into_iter().map(|q| Question { unclear: None, holds: None, ..q }));
+            self.set_questions(goal.id, &goal.status, &asked)?;
+            self.log(&actor.name, "goal.chose", &json!({ "id": task_ref(goal.id), "note": format!("{count} questions, because the leader wrote: {told}") }))?;
+            self.show_task(goal.id, false)
+        })
+    }
+    /// The leader does not understand these. They stay open, and whoever asked says them again.
+    pub fn unclear(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let id = reference(&input.string("id"), 'T')?;
+            let one = questions_of(&self.task(id)?)?.filter(|asked| !asked.answered).and_then(|asked| asked.list.into_iter().find(|q| *input.at("question") == q.question.as_str()));
+            let Some(one) = one else { refuse!("This question is not open any more.") };
+            if !one.is_unclear() {
+                self.send_back(actor, id, &[(one.question, cut(trim(&input.words("note")), 1000).to_string())])?;
+            }
+            self.show_task(id, false)
+        })
+    }
+    /// `questions` holds what the leader wrote about each.
+    fn send_back(&self, actor: &Actor, id: i64, questions: &[(String, String)]) -> Res<()> {
+        let goal = self.task(id)?;
+        let mut asked = questions_of(&goal)?.unwrap_or_default();
+        let about = |q: &Question| questions.iter().find(|(question, _)| *question == q.question).map(|(_, words)| words);
+        let lost: Vec<Question> = asked.list.iter().filter(|q| about(q).is_some()).cloned().collect();
+        for q in asked.list.iter_mut().filter(|q| about(q).is_some()) {
+            q.answer.clear();
+            q.unclear = Some(true);
+        }
+        self.set_questions(id, &goal.status, &asked)?;
+        self.log(&actor.name, "goal.unclear", &json!({ "id": task_ref(id), "note": joined(&lost, " ", |q| q.question.clone()) }))?;
+        let mut askers: Vec<(String, Vec<Question>)> = Vec::new();
+        for q in lost {
+            let names = match &q.by {
+                Some(by) if self.is_seat(by)? => vec![by.clone()],
+                _ => self.top()?,
+            };
+            for name in names {
+                match askers.iter_mut().find(|(asker, _)| *asker == name) {
+                    Some((_, all)) => all.push(q.clone()),
+                    None => askers.push((name, vec![q.clone()])),
+                }
+            }
+        }
+        let board = actor.name == BOARD.name;
+        for (name, all) in askers {
+            let wrote = |q: &Question| about(q).filter(|words| !words.is_empty()).map_or(String::new(), |words| format!(" I wrote: {words}"));
+            let words = format!(
+                "{} {}:\n{}\n\n{}Read the goal first: if it gives the answer, build that, also when it is more work, and make it your choice. Say it again as you would to somebody who only uses the result and has never seen your work. Once the work goes on, it then stands in the goal as your choice, and the leader is not asked again. question {} \"What they see there. What? | your choice\" --instead \"the old question\"",
+                if board { "The board sends back" } else { "I do not understand" }, if all.len() == 1 { "this question" } else { "these questions" },
+                joined(&all, "\n", |q| format!("- {}{}", q.whole(), wrote(q))), if board { "Nothing says where it comes up in the result. " } else { "" }, task_ref(id)
+            );
+            self.tell(actor, id, &words, vec![Some(name)], vec![])?;
+        }
+        Ok(())
+    }
+    /// Other words for a question that the leader did not understand. Nobody but the leader takes a question away or changes it.
+    fn say_again(&self, actor: &Actor, goal: &TaskRow, old: &str, questions: &Value) -> Res<Value> {
+        let name = task_ref(goal.id);
+        let mut asked = questions_of(goal)?.unwrap_or(Questions { answered: true, ..Default::default() });
+        let is_open = |q: &&Question| !asked.answered && q.answer.is_empty();
+        let Some(at) = asked.list.iter().position(|q| is_open(&q) && plain_words(&q.question) == plain_words(old)) else {
+            let open: Vec<&Question> = asked.list.iter().filter(is_open).collect();
+            refuse!("\"{}\" is no open question of {name}. {}", cut(old, 80), if open.is_empty() { "None is open.".into() } else { format!("These are:\n{}", joined(open, "\n", |q| format!("- {}", q.question))) });
+        };
+        let one = asked.list[at].clone();
+        if one.by.as_ref() != Some(&actor.name) {
+            self.must_lead_task(actor, goal)?;
+        }
+        let mut lines = self.question_lines(questions)?.into_iter().map(plainly).collect::<Res<Vec<_>>>()?.into_iter();
+        let (again, more) = (lines.next(), lines.next());
+        if more.is_some() {
+            refuse!("One question in place of one.");
+        }
+        let Some(again) = again else { refuse!("Only the leader can take a question away. Say it in other words: question {name} \"What they see there. What? | your choice\" --instead \"{}\"", one.question) };
+        if !one.is_unclear() {
+            refuse!("The leader may be answering this one right now, so it stays as it is.");
+        }
+        if asked.list.iter().enumerate().any(|(n, q)| n != at && plain_words(&q.question) == plain_words(&again.question)) {
+            refuse!("That question is open already.");
+        }
+        if plain_words(&again.question) == plain_words(&one.question) {
+            refuse!("Those are the words that the leader did not understand.");
+        }
+        let mut next = Question { question: again.question.clone(), choice: again.choice.clone(), answer: again.answer.clone(), scene: again.scene.clone().or(one.scene.clone()), unclear: None, was: Some(one.question.clone()), ..one.clone() };
+        // Asking a second time takes the time of the leader twice. What the team can choose, it chooses now.
+        if asked.is_meanwhile() && one.is_open_to_team() {
+            asked.list.remove(at);
+            next.holds = None;
+            asked.answered = asked.list.is_empty();
+            asked.meanwhile = Some(!asked.list.is_empty());
+            asked.chosen.get_or_insert_default().push(next);
+            self.set_questions(goal.id, &goal.status, &asked)?;
+            self.log(&actor.name, "goal.chose", &json!({ "id": name, "note": format!("{} {}", again.question, again.choice) }))?;
+            return self.show_task(goal.id, false);
+        }
+        asked.list[at] = next;
+        self.set_questions(goal.id, &goal.status, &asked)?;
+        self.log(&actor.name, "goal.reworded", &json!({ "id": name, "note": format!("{} Before: {}", again.question, one.question) }))?;
+        self.tell(actor, goal.id, &format!("In other words: {} I chose: {}", again.whole(), again.choice), vec![Some("leader".into())], vec![])?;
+        self.show_task(goal.id, false)
+    }
+    fn question_lines(&self, value: &Value) -> Res<Vec<Question>> {
+        let mut found = Vec::new();
+        for line in self.lines(value, "question")? {
+            let mut parts = line.split('|').map(trim);
+            let first = parts.next().unwrap_or("");
+            // What stands before the last sentence says where it comes up.
+            let (scene, question) = match re!(r"(?s)^(.*[.!:;])\s+([^.!]*\?)$").captures(first) {
+                Some(cut) => (Some(cut[1].to_string()), cut[2].to_string()),
+                None => (None, first.to_string()),
+            };
+            // The board says "I would choose" itself.
+            let rest = parts.collect::<Vec<_>>().join(" | ");
+            let said = re!(r"(?i)^I(?: would|'d) choose:?\s+").replace(&rest, "");
+            let mut letters = said.chars();
+            let choice = letters.next().map_or(String::new(), |first| first.to_uppercase().collect::<String>() + letters.as_str());
+            if question.is_empty() || choice.is_empty() {
+                refuse!("Give what you would choose with each question: \"How long is a race? | three laps, about two minutes\".");
+            }
+            if re!(r"(?i)\bor\b|[|?]").is_match(&choice) {
+                refuse!("\"{}\" leaves it open again. The leader can take over your choice as it stands, and then it is what gets made. Put the possibilities in the question, and choose one of them after the only |.", cut(&choice, 80));
+            }
+            found.push(Question { question, choice, scene, ..Default::default() });
+        }
+        Ok(found)
+    }
+    /// Questions from before they had to say where they come up go back to whoever asked.
+    pub fn clear_up_questions(&self) -> Res<()> {
+        for s in self.seats()? {
+            self.wrote_while_asked(&s.name)?;
+        }
+        for goal in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' AND questions IS NOT NULL", [])? {
+            let vague = keep(self.still_open(goal.id)?, |q| Ok(q.scene.as_deref().unwrap_or("").is_empty() && !q.is_unclear() && self.is_seat(q.by.as_deref().unwrap_or(""))? && !q.question.starts_with("May I")))?;
+            if !vague.is_empty() {
+                let back: Vec<(String, String)> = vague.into_iter().map(|q| (q.question, String::new())).collect();
+                self.change(|| self.send_back(&BOARD, goal.id, &back))?;
+            }
+        }
+        Ok(())
+    }
+    /// What the coordinator does with new answers: ask what they leave open, or say how it understood them.
+    fn how_to_decide(&self, id: i64, asked: &Questions) -> String {
+        let id = task_ref(id);
+        let clear = format!("say in one line how you understood the leader, who can then correct it: ask {id} --none \"...\"");
+        if asked.rounds >= ASK.rounds {
+            return format!("You have asked {} times, so choose the rest yourself, and {clear}. Then plan it.", ASK.rounds);
+        }
+        format!("Is an answer unclear, does it contradict another one, bring up something new, or need what only the leader has, such as a key or an account? Then ask that: ask {id} --question \"What? | what you would choose\". If all is clear, {clear}. Then plan it.")
+    }
+    /// The coordinator asks what a brief leaves open, before anybody starts, each question with what it would choose itself. After each round it asks what the answers leave open, or says how it understood them.
+    pub fn ask(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.lead(actor)?;
+        let id = reference(&input.string("id"), 'T')?;
+        let name = task_ref(id);
+        self.change(|| {
+            let goal = self.task(id)?;
+            let asked = questions_of(&goal)?;
+            if goal.kind != "goal" || goal.status != "open" {
+                refuse!("Questions are about an open goal.");
+            }
+            let leaves = self.lines(input.at("leaves"), "leaves-out")?;
+            if !leaves.is_empty() && asked.as_ref().is_none_or(Questions::is_meanwhile) {
+                return self.leave_out(actor, id, asked, leaves);
+            }
+            let Some(asked) = asked else { refuse!("The leader wants no questions about {name}. Choose what a good maker would.") };
+            if asked.rounds > 0 && !asked.answered {
+                refuse!("The leader has not answered yet. End your turn: the board wakes you with the answers.");
+            }
+            if let Some(none) = optional(input.at("none"), "none")? {
+                brief(actor, Some(&none), BRIEF.reason)?;
+                if asked.rounds == 0 && len(trim(&goal.body)) < ASK.clear {
+                    refuse!("This brief is too short to be clear. Think of what the leader could mean by it in different ways, and ask that.");
+                }
+                if asked.rounds > 0 && len(&none) < 25 {
+                    refuse!("Not only that it is clear: say how you understood the answers, so that the leader can correct it. Such as --none \"A calm game for one child on a phone, without a score.\"");
+                }
+                self.set_questions(id, &goal.status, &Questions { answered: true, decided: Some(true), understood: Some(none.clone()), ..asked.clone() })?;
+                self.log(&actor.name, "goal.clear", &json!({ "id": name, "note": none }))?;
+                if leaves.is_empty() {
+                    return self.show_task(id, false);
+                }
+            }
+            if !leaves.is_empty() {
+                let now = questions_of(&self.task(id)?)?.unwrap_or_default();
+                if !now.answered {
+                    self.must_be_answered(id)?;
+                }
+                if now.decided == Some(false) {
+                    refuse!("{}", self.how_to_decide(id, &now));
+                }
+                return self.leave_out(actor, id, Some(now), leaves);
+            }
+            // A task that the leader added is no plan yet.
+            if asked.rounds >= ASK.rounds || self.planned(id)? {
+                refuse!("The time for questions is over. Choose the rest yourself, as a good maker would.{}", if asked.decided == Some(false) { format!(" {}", self.how_to_decide(id, &asked)) } else { String::new() });
+            }
+            let mut before = asked.before();
+            before.extend(asked.list.clone());
+            let questions = self.question_lines(input.at("questions"))?;
+            for q in &questions {
+                if let Some(known) = before.iter().find(|old| plain_words(&old.question) == plain_words(&q.question)) {
+                    refuse!("The leader has answered \"{}\" already: \"{}\". Leave it out, or ask only what that answer leaves open.", known.question, known.answer);
+                }
+            }
+            if questions.is_empty() || questions.len() > ASK.most {
+                refuse!("Ask 1 to {} questions: those whose answer changes most what you make.", ASK.most);
+            }
+            self.set_questions(id, &goal.status, &Questions { leaves: asked.leaves, rounds: asked.rounds + 1, answered: false, list: questions.clone(), before: Some(before), ..Default::default() })?;
+            self.log(&actor.name, "goal.asked", &json!({ "id": name }))?;
+            let opening = match (asked.rounds, questions.len()) {
+                (0, _) => format!("Before I plan {name}:"),
+                (_, 1) => format!("One more question about {name}. Your answers left this open:"),
+                (_, count) => format!("{count} more questions about {name}. Your answers left this open:"),
+            };
+            let words = joined(questions.iter().enumerate(), "\n", |(n, q)| format!("{}. {} I would choose: {}", n + 1, q.whole(), q.choice));
+            self.tell(actor, id, &format!("{opening}\n\n{words}\n\nAnswer them in the goal. Nobody starts before that."), vec![Some("leader".into())], vec![])?;
+            self.show_task(id, false)
+        })
+    }
+    /// The answers of the leader become a part of the brief, so everybody who reads the goal has them.
+    pub fn answer(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        self.change(|| {
+            let id = reference(&input.string("id"), 'T')?;
+            let name = task_ref(id);
+            let Some(asked) = questions_of(&self.task(id)?)?.filter(|asked| asked.rounds > 0 && !asked.answered) else { refuse!("There is nothing to answer.") };
+            let answers: Vec<String> = input.at("answers").as_array().into_iter().flatten().map(|one| if one.is_null() { String::new() } else { cut(trim(&string(one)), 1000).to_string() }).collect();
+            // More questions can come while the leader writes, so each answer names its question.
+            let named = input.at("questions").as_array();
+            let to: Vec<String> = named.map_or_else(|| asked.list.iter().map(|q| q.question.clone()).collect(), |all| all.iter().map(string).collect());
+            let given = |question: &String| to.iter().position(|q| q == question).and_then(|at| answers.get(at)).cloned().unwrap_or_default();
+            let mut back: Vec<(String, String)> = Vec::new();
+            for (n, q) in to.iter().enumerate() {
+                let words = answers.get(n).map_or("", String::as_str);
+                if is_lost(words) && len(words) < 200 && asked.list.iter().any(|one| one.question == *q) {
+                    back.push((q.clone(), given(q)));
+                }
+            }
+            let said: Vec<Question> = asked.list.iter().map(|q| {
+                let new = if back.iter().any(|(lost, _)| *lost == q.question) { String::new() } else { given(&q.question) };
+                Question { answer: or(&new, &q.answer).into(), ..q.clone() }
+            }).collect();
+            if asked.is_meanwhile() {
+                if !back.is_empty() {
+                    self.send_back(actor, id, &back)?;
+                    if said.iter().all(|q| q.answer.is_empty()) {
+                        return self.show_task(id, false);
+                    }
+                }
+                let now = questions_of(&self.task(id)?)?.unwrap_or_default();
+                return self.answer_some(actor, id, now, said.into_iter().map(|q| q.answer).collect());
+            }
+            if !back.is_empty() {
+                // The other answers are kept until this one can be given.
+                self.set_questions(id, "open", &Questions { list: said, ..asked })?;
+                self.send_back(actor, id, &back)?;
+                return self.show_task(id, false);
+            }
+            let open: Vec<&Question> = said.iter().filter(|q| q.answer.is_empty()).collect();
+            // One at a time: the coordinator hears it when all are there.
+            if !open.is_empty() && named.is_some() && said.iter().zip(&asked.list).any(|(q, old)| q.answer != old.answer) {
+                self.set_questions(id, "open", &Questions { list: said, ..asked })?;
+                return self.show_task(id, false);
+            }
+            if !open.is_empty() {
+                refuse!("Answer every question first. Still empty: {}", joined(open, " ", |q| q.question.clone()));
+            }
+            let words = joined(&said, "\n", Question::in_words);
+            let goal = self.task(id)?;
+            // The coordinator's own suggestions leave nothing open.
+            let decided = said.iter().all(Question::as_chosen);
+            let rounds = asked.rounds;
+            let mut fields = change! { body: format!("{}\n\nWhat the leader answered{}:\n{words}", goal.body, if rounds > 1 { " to the follow-up questions" } else { "" }) };
+            fields.push(("questions", Questions { answered: true, list: said, decided: Some(decided), ..asked }.sql()));
+            self.set(id, &goal.status, fields)?;
+            self.log(&actor.name, "goal.answered", &json!({ "id": name }))?;
+            let next = if decided {
+                "I took over all that you suggested, so plan it.".into()
+            } else {
+                let ask = if rounds < ASK.rounds { format!("ask what they leave open or newly bring up (ask {name} --question \"What? | what you would choose\"), or if all is clear, ") } else { String::new() };
+                format!("Before you plan it, {ask}say in one line how you understood me: ask {name} --none \"...\".")
+            };
+            self.tell(actor, id, &format!("My answers about {name}:\n{words}\n\nThey stand in the goal now. {next}"), all_of(self.top()?), vec![])?;
+            self.show_task(id, false)
+        })
+    }
+    /// Open questions are answered one by one.
+    fn answer_some(&self, actor: &Actor, id: i64, mut asked: Questions, answers: Vec<String>) -> Res<Value> {
+        for (q, answer) in asked.list.iter_mut().zip(answers) {
+            q.answer = answer;
+        }
+        let (said, open): (Vec<Question>, Vec<Question>) = asked.list.iter().cloned().partition(|q| !q.answer.is_empty());
+        if said.is_empty() {
+            refuse!("Answer at least one of them.");
+        }
+        let (goal, name) = (self.task(id)?, task_ref(id));
+        let words = joined(&said, "\n", Question::in_words);
+        let mut before = asked.before();
+        if !open.is_empty() {
+            before.extend(said.clone());
+        }
+        let mut fields = change! { body: format!("{}\n\nWhat the leader answered to open questions:\n{words}", goal.body) };
+        fields.push(("questions", Questions { answered: open.is_empty(), meanwhile: Some(!open.is_empty()), list: if open.is_empty() { said.clone() } else { open }, before: Some(before), ..asked }.sql()));
+        self.set(id, &goal.status, fields)?;
+        self.log(&actor.name, "goal.answered", &json!({ "id": name }))?;
+        let other: Vec<&Question> = said.iter().filter(|q| !q.as_chosen()).collect();
+        let mut hear = all_of(self.top()?);
+        if !other.is_empty() {
+            hear.extend(said.iter().map(|q| q.by.clone()));
+        }
+        for held in said.iter().flat_map(|q| q.holds.iter().flatten()) {
+            let task = self.task(*held)?;
+            hear.push(task.owner.or(task.assignee));
+        }
+        let hear = keep(unique(hear), |name| self.is_seat(name.as_deref().unwrap_or("")))?;
+        let next = if other.is_empty() {
+            "That is what was chosen, so go on.".into()
+        } else {
+            let at = |q: &Question| q.at.as_ref().filter(|at| !at.is_empty()).map_or(String::new(), |at| format!(" ({at})"));
+            format!("What was made so far chose otherwise here:\n{}\nCoordinator: change the plan and the tasks that are written, and make one for what is missing. Whoever works on it now: do it the new way.", joined(other, "\n", |q| format!("- {} It was: {}{}", q.question, q.choice, at(q))))
+        };
+        self.tell(actor, id, &format!("My answers about {name}:\n{words}\n\nThey stand in the goal now. {next}"), hear, vec![])?;
+        self.show_task(id, false)
+    }
+    /// Whether every open goal still waits for answers, so there is nothing to plan.
+    fn only_asking(&self) -> Res<bool> {
+        let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'", [])?;
+        for goal in &goals {
+            let waits = match questions_of(goal)? {
+                Some(asked) => asked.rounds > 0 && !asked.answered && !asked.list.iter().any(Question::is_unclear) && (!asked.is_meanwhile() || self.only_answers_missing(goal.id)?),
+                None => false,
+            };
+            if !waits {
+                return Ok(false);
+            }
+        }
+        Ok(!goals.is_empty())
+    }
+    /// Whether all is made, and only answers of the leader are missing.
+    fn only_answers_missing(&self, id: i64) -> Res<bool> {
+        Ok(!self.still_open(id)?.is_empty() && self.planned(id)? && !self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", [id])?)
+    }
+
+    /// The work of a goal goes somewhere else from now on, so everybody who is at it hears that, and what to do with what they have.
+    fn tell_moved(&self, id: i64) -> Res<()> {
+        let Some(code) = self.target(&self.task(id)?)? else { return Ok(()) };
+        let mut to = all_of(self.top()?);
+        for t in self.all::<TaskRow>("SELECT * FROM tasks WHERE goal_id = ? AND status IN ('claimed', 'blocked', 'submitted', 'approved')", [id])? {
+            to.push(t.owner);
+            if t.status != "claimed" {
+                to.push(t.reviewer);
+            }
+        }
+        let to = keep(unique(to), |name| self.is_seat(name.as_deref().unwrap_or("")))?;
+        let main = code.branch.as_deref().unwrap_or("main");
+        let words = format!(
+            "The work of {} now goes into {}, {}. That holds for every task of it, also those in work and handed in.\n\nWho has a branch: git fetch origin && git merge origin/{main}, before you go on. Files can have another place there, such as a folder for each project: its README says so. Put new files there too, look that yours came along, test it, and push. Coordinator: correct the plan and the paths in the tasks.",
+            task_ref(id), code.repo, code.branch.as_ref().map_or("its main branch".into(), |branch| format!("branch {branch}"))
+        );
+        self.tell(&BOARD, id, &words, to, vec![])
+    }
+    /// Changes what a task says. Moving it on is `update`.
+    pub fn edit_task(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.lead(actor)?;
+        let id = reference(&input.string("id"), 'T')?;
+        let name = task_ref(id);
+        self.change(|| {
+            let task = self.task(id)?;
+            if task.kind == "goal" {
+                self.leader(actor)?;
+            } else {
+                self.must_lead_task(actor, &task)?;
+            }
+            if is_over(&task.status) {
+                refuse!("{name} is {}.", task.status);
+            }
+            let mut next: Change = vec![];
+            if input.has("title") {
+                next.extend(change! { title: text(input.at("title"), "title", 200)? });
+            }
+            if input.has("summary") {
+                next.extend(change! { summary: summary(actor, input.at("summary"))? });
+            }
+            if input.has("body") {
+                next.extend(change! { body: text(input.at("body"), "body", LONG)? });
+            }
+            if input.has("checks") {
+                next.extend(change! { checks: optional(input.at("checks"), "checks")?.unwrap_or_default() });
+            }
+            for field in ["target", "upstream"] {
+                if input.has(field) {
+                    next.extend(self.link_fields(input.at(field), field)?);
+                }
+            }
+            if input.has("project") {
+                next.extend(change! { project_id: self.project_for(input.at("project"))? });
+            }
+            if input.has("scale") && task.kind == "goal" {
+                next.extend(change! { scale: scale(input.at("scale"))? });
+            }
+            if task.kind == "task" {
+                let mut goal = task.goal_id;
+                if input.has("goal") {
+                    goal = self.goal_for(input.at("goal"))?;
+                    next.extend(change! { goal_id: goal });
+                }
+                if input.has("shared") {
+                    next.extend(self.shared_branch(goal, input)?);
+                }
+                if input.has("paths") {
+                    let paths = json!(list(input.at("paths"), "paths")?).to_string();
+                    if task.status != "open" && task.allow_overlap == 0 {
+                        let clash = self.overlapping(&TaskRow { paths: paths.clone(), ..task.clone() })?;
+                        if !clash.is_empty() {
+                            refuse!("{}.", clash.join("; "));
+                        }
+                    }
+                    next.extend(change! { paths: paths });
+                }
+                if input.has("depends_on") {
+                    let depends = self.tasks_in(input.at("depends_on"), "depends_on")?;
+                    for d in &depends {
+                        if self.leads_to(*d, id, &mut HashSet::new())? {
+                            refuse!("These tasks would wait for each other.");
+                        }
+                    }
+                    // Finished work that is made to wait for ever more tasks never goes in, and clashes more each hour.
+                    let known = numbers(&task.depends_on);
+                    let more = keep(depends.clone(), |d| Ok(!known.contains(d) && !is_over(&self.task(*d)?.status)))?;
+                    if !more.is_empty() && !is_empty(&task.branch) && !is_empty(&task.evidence) && !input.truthy("anyway") {
+                        refuse!("{name} was handed in once already, so it goes in first: do not make it wait for {}. Let the new task come after it: edit {} --after {name}. New wishes are a task of their own too. Only if it cannot work without them: --anyway.", joined(&more, ", ", |d| task_ref(*d)), task_ref(more[0]));
+                    }
+                    next.extend(change! { depends_on: json!(depends).to_string() });
+                }
+            }
+            let mut changes = Vec::new();
+            let mut moved = false;
+            for (field, value) in &next {
+                let old = task.field(field);
+                if *value == old {
+                    continue;
+                }
+                moved = moved || ["target_repo", "target_branch"].contains(field);
+                let what = match *field {
+                    "title" => "The title",
+                    "scale" => "Its size",
+                    "summary" => "In short",
+                    "body" => "The details",
+                    "checks" => "Done when",
+                    "paths" => "The files it changes",
+                    "depends_on" => "The tasks before it",
+                    "goal_id" => "Its goal",
+                    "project_id" => "Its project",
+                    "target_repo" => "The repository",
+                    "target_branch" => "The branch",
+                    "upstream_repo" => "Where pull requests go",
+                    _ => "The branch for pull requests",
+                };
+                changes.push(if ["body", "checks", "summary"].contains(field) { format!("{what}:{}", difference(&sql_words(&old), &sql_words(value))) } else { format!("{what}: {} (was {}).", in_field(field, value), in_field(field, &old)) });
+            }
+            if changes.is_empty() {
+                return self.show_task(id, false);
+            }
+            self.set(id, &task.status, next)?;
+            self.log(&actor.name, "task.edited", &json!({ "id": name, "changes": changes.join("\n") }))?;
+            self.tell(actor, id, &format!("{name} was changed. {}", changes.join("\n")), vec![task.who()], vec![])?;
+            if task.kind == "goal" && moved {
+                self.tell_moved(id)?;
+            }
+            self.show_task(id, false)
+        })
+    }
+    /// Whether a task is, or waits for, another one.
+    fn leads_to(&self, from: i64, target: i64, seen: &mut HashSet<i64>) -> Res<bool> {
+        if from == target {
+            return Ok(true);
+        }
+        if !seen.insert(from) {
+            return Ok(false);
+        }
+        for next in numbers(&self.task(from)?.depends_on) {
+            if self.leads_to(next, target, seen)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    // ---- steps ----
+
+    fn add_step_to(&self, actor: &Actor, id: i64, title: &str) -> Res<String> {
+        Ok(format!("S-{}", self.insert("INSERT INTO steps (task_id, title, created_by, created_at) VALUES (?, ?, ?, ?) RETURNING id", params![id, title, actor.name, self.now()])?))
+    }
+    fn steps_of(&self, actor: &Actor, id: i64) -> Res<TaskRow> {
+        let task = self.task(id)?;
+        if task.kind == "goal" {
+            refuse!("A goal has tasks, not steps.");
+        }
+        if task.owner.as_ref() != Some(&actor.name) {
+            self.must_lead_task(actor, &task)?;
+        }
+        if ["submitted", "approved", "done", "cancelled"].contains(&task.status.as_str()) {
+            refuse!("{} is {}.", task_ref(id), task.status);
+        }
+        Ok(task)
+    }
+    /// An agent splits its own task into steps and ticks them off itself.
+    pub fn add_step(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let title = text(input.at("title"), "title", 300)?;
+        self.change(|| {
+            let id = reference(&input.string("id"), 'T')?;
+            self.steps_of(actor, id)?;
+            let step = self.add_step_to(actor, id, &title)?;
+            self.log(&actor.name, "task.step_added", &json!({ "id": task_ref(id), "step": step, "title": title }))?;
+            Ok(json!({ "step": step, "title": title }))
+        })
+    }
+    pub fn tick(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.change(|| {
+            let Some(step) = self.get::<StepRow>("SELECT * FROM steps WHERE id = ?", [reference(&input.string("id"), 'S')?])? else { refuse!("There is no step {}.", input.string("id")) };
+            self.steps_of(actor, step.task_id)?;
+            let (done, id) = (*input.at("done") != false, format!("S-{}", step.id));
+            self.run("UPDATE steps SET done_by = ?, done_at = ? WHERE id = ?", params![done.then_some(&actor.name), done.then(|| self.now()), step.id])?;
+            self.log(&actor.name, if done { "task.step_done" } else { "task.step_reopened" }, &json!({ "id": task_ref(step.task_id), "step": id, "title": step.title }))?;
+            Ok(json!({ "step": id, "done": done }))
+        })
+    }
+
+    // ---- needs ----
+
+    fn needs_of(&self, id: i64) -> Res<Vec<NeedRow>> {
+        self.all("SELECT * FROM needs WHERE task_id = ? ORDER BY id", [id])
+    }
+    /// What a task still waits for. Nobody did anything wrong, and nobody has to decide anything.
+    pub fn waits_for(&self, task: &TaskRow) -> Res<Vec<String>> {
+        let mut found = Vec::new();
+        for id in numbers(&task.depends_on) {
+            let t = self.task(id)?;
+            if t.status != "done" {
+                found.push(format!("{} must be done first (it is {})", task_ref(t.id), t.status));
+            }
+        }
+        found.extend(self.needs_of(task.id)?.iter().filter(|n| n.met_at.is_none()).map(|n| format!("{} (N-{}) must be there first", n.title, n.id)));
+        found.extend(self.still_open(task.goal_id)?.iter().filter(|q| q.holds.as_ref().is_some_and(|holds| holds.contains(&task.id))).map(|q| format!("the leader must answer first: \"{}\"", q.question)));
+        Ok(found)
+    }
+    fn can_prepare(&self, actor: &Actor, id: i64) -> Res<TaskRow> {
+        let task = self.task(id)?;
+        if task.kind == "goal" {
+            refuse!("Only a task can need something first.");
+        }
+        if task.who().as_ref() != Some(&actor.name) {
+            self.must_lead_task(actor, &task)?;
+        }
+        if is_over(&task.status) {
+            refuse!("{} is {}.", task_ref(id), task.status);
+        }
+        Ok(task)
+    }
+    /// The coordinators to tell about something that this member did with a task.
+    fn hear_of(&self, actor: &Actor, task: &TaskRow) -> Res<Vec<String>> {
+        self.leaders_of(task, if actor.is("leader") { None } else { Some(&actor.name) })
+    }
+    /// Adds what must be there before a task can start. With `met` it is there already, and that says where.
+    pub fn add_need(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let link = web_link(input.at("link"))?.unwrap_or_default();
+        let linked = !link.is_empty();
+        let until = match (linked, input.truthy("until")) {
+            (false, _) => String::new(),
+            (_, true) => input.string("until"),
+            _ => "merged".into(),
+        };
+        let at = place(&link);
+        if linked && at.is_none() {
+            refuse!("The board can watch a pull request or an issue on GitHub: --link https://github.com/OWNER/NAME/pull/12");
+        }
+        let becomes = until_of(&until);
+        if linked && becomes.is_none() {
+            refuse!("Say what it must become: --until merged, rejected (closed, or marked as invalid), failed (its checks fail, or it is rejected) or decided (merged or rejected).");
+        }
+        if !linked && input.truthy("until") {
+            refuse!("Give the link of the pull request too: --link URL.");
+        }
+        let title = match (at, becomes) {
+            (Some(at), Some(becomes)) if !input.truthy("title") => format!("PR {} {}", at.number, becomes.words),
+            _ => text(input.at("title"), "title", BRIEF.reason)?,
+        };
+        let how = optional(input.at("met"), "met")?;
+        brief(actor, how.as_deref(), BRIEF.reason)?;
+        self.change(|| {
+            let id = reference(&input.string("id"), 'T')?;
+            let task = self.can_prepare(actor, id)?;
+            // The board knows by itself when a task is done, and nobody has to mark it.
+            if !linked && let Some(known) = numbers(&task.depends_on).into_iter().map(task_ref).find(|t| crate::js::pattern(&format!(r"\b{t}\b")).is_match(&title)) {
+                refuse!("{} waits for {known} already, and starts by itself when that is done.", task_ref(id));
+            }
+            let news = if linked || how.is_some() || task.owner.as_ref() != Some(&actor.name) { 0 } else { self.waiting(&actor.name)? };
+            if news > 0 {
+                refuse!("You have {news} new board item{}, and what you wait for may be there. Run inbox first.", if news > 1 { "s" } else { "" });
+            }
+            let met = how.is_some();
+            let need = self.insert(
+                "INSERT INTO needs (task_id, title, created_by, created_at, met_by, met_at, met_how, link, until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                params![id, title, actor.name, self.now(), met.then_some(&actor.name), met.then(|| self.now()), how.as_deref().unwrap_or(""), link, until],
+            )?;
+            let mut detail = json!({ "id": task_ref(id), "title": title });
+            if let Some(how) = &how {
+                detail["note"] = json!(how);
+            }
+            self.log(&actor.name, "task.need_added", &detail)?;
+            if !met {
+                let mut to = vec![task.who()];
+                to.extend(all_of(self.hear_of(actor, &task)?));
+                let watch = if linked { format!(". The board watches {link} and tells you.") } else { String::new() };
+                self.tell(actor, id, &format!("{} waits until this is there: {title}{watch}", task_ref(id)), to, vec![])?;
+            }
+            Ok(json!({ "need": format!("N-{need}"), "title": title, "met": met }))
+        })
+    }
+    /// The links to look at on GitHub, and the member whose key can see them.
+    pub fn watched(&self) -> Res<Vec<Watched>> {
+        let mut found: Vec<Watched> = Vec::new();
+        let mut add = |link: &str, checks: bool, member: Option<String>| match found.iter_mut().find(|one| one.link == link) {
+            Some(old) => {
+                old.checks |= checks;
+                old.member = old.member.take().or(member);
+            }
+            None => found.push(Watched { link: link.into(), checks, member }),
+        };
+        let first = self.names("coordinator")?.into_iter().next();
+        let keeper = |task: TaskRow, by: &str| -> Res<Option<String>> {
+            Ok(match task.who() {
+                Some(who) => Some(who),
+                None if self.is_seat(by)? => Some(by.into()),
+                None => first.clone(),
+            })
+        };
+        for need in self.all::<NeedRow>("SELECT n.* FROM needs n JOIN tasks t ON t.id = n.task_id WHERE n.link <> '' AND n.met_at IS NULL AND t.status NOT IN ('done', 'cancelled') ORDER BY n.id", [])? {
+            add(&need.link, need.until == "failed", keeper(self.task(need.task_id)?, &need.created_by)?);
+        }
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' AND link IS NOT NULL AND link_standing NOT IN ('merged') ORDER BY id", [])? {
+            let (link, by) = (task.link.clone().unwrap_or_default(), task.created_by.clone());
+            if place(&link).is_some() {
+                add(&link, false, keeper(task, &by)?);
+            }
+        }
+        Ok(found)
+    }
+    /// What GitHub says about a link now. The agents hear it when it changes something for them.
+    pub fn saw_link(&self, link: &str, standing: Standing) -> Res<()> {
+        let (word, says) = (standing.name(), format!("{link} {}", stands(standing)));
+        // Whether its checks fail is looked at for some only.
+        let needs = keep(self.all::<NeedRow>("SELECT * FROM needs WHERE link = ? AND met_at IS NULL", [link])?, |n| Ok(n.standing != word && !is_over(&self.task(n.task_id)?.status)))?;
+        let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE status = 'approved' AND link = ? AND link_standing <> ?", [link, word])?;
+        if needs.is_empty() && tasks.is_empty() {
+            return Ok(());
+        }
+        self.change(|| {
+            for need in &needs {
+                let task = self.task(need.task_id)?;
+                let name = task_ref(task.id);
+                let Some(until) = until_of(&need.until) else { return Err(Error::Other(format!("need N-{} waits for {}", need.id, need.until))) };
+                let good = until.good.contains(&standing);
+                let how = if good { format!("GitHub: it {}", stands(standing)) } else { String::new() };
+                self.run("UPDATE needs SET standing = ?1, met_by = CASE WHEN ?2 THEN 'board' END, met_at = CASE WHEN ?2 THEN ?3 END, met_how = CASE WHEN ?2 THEN ?4 ELSE '' END WHERE id = ?5", params![word, good, self.now(), how, need.id])?;
+                let mut to = vec![task.who()];
+                to.extend(all_of(self.leaders_of(&task, None)?));
+                let words = if good {
+                    self.log("board", "task.need_met", &json!({ "id": name, "title": need.title }))?;
+                    let left = self.waits_for(&task)?;
+                    format!("{says}. {name} waited for that. {}", if left.is_empty() { "It waits for nothing more.".into() } else { format!("It still waits: {}.", left.join("; ")) })
+                } else if until.never.contains(&standing) {
+                    let next = if standing == Standing::Merged { format!("If the work is there already, close {name} --as already-done.") } else { format!("Change the plan, or ask the leader: block {name} --as decision.") };
+                    format!("{says}. {name} waits until it {}, and that will not happen now. {next}", until.words)
+                } else if standing == Standing::Unseen {
+                    format!("{says}. So the board cannot tell when {name} can go on. Check the link and the key.")
+                } else {
+                    continue;
+                };
+                self.tell(&BOARD, task.id, &words, to, vec![])?;
+            }
+            for task in &tasks {
+                self.run("UPDATE tasks SET link_standing = ? WHERE id = ?", params![word, task.id])?;
+                let name = task_ref(task.id);
+                let mut to = vec![task.owner.clone()];
+                to.extend(all_of(self.leaders_of(task, None)?));
+                to.extend(all_of(self.pr_for(task.owner.as_deref())?));
+                if standing == Standing::Merged {
+                    if self.held(task)? {
+                        self.tell(&BOARD, task.id, &format!("{name} was merged before you said yes, so it is probably online already: {link}."), vec![Some("leader".into())], vec![])?;
+                    }
+                    self.tell(&BOARD, task.id, &format!("The pull request of {name} is merged: {link}. Reviewer or coordinator: finish it with done {name}."), to, vec![])?;
+                } else if [Standing::Closed, Standing::Invalid].contains(&standing) {
+                    self.tell(&BOARD, task.id, &format!("The pull request of {name} {}: {link}. Find out why, then send it back with reject {name} --note \"...\", or close {name}.", stands(standing)), to, vec![])?;
+                }
+            }
+            Ok(())
+        })
+    }
+    pub fn meet_need(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let how = optional(input.at("note"), "note")?;
+        brief(actor, how.as_deref(), BRIEF.reason)?;
+        self.change(|| {
+            let Some(need) = self.get::<NeedRow>("SELECT * FROM needs WHERE id = ?", [reference(&input.string("id"), 'N')?])? else { refuse!("There is no {}.", input.string("id")) };
+            let task = self.can_prepare(actor, need.task_id)?;
+            let name = task_ref(task.id);
+            let met = *input.at("done") != false;
+            if met && how.is_none() && !actor.is("leader") {
+                refuse!("Say in the note where you saw that it is there: --note \"...\".");
+            }
+            self.run("UPDATE needs SET met_by = ?, met_at = ?, met_how = ?, standing = '' WHERE id = ?", params![met.then_some(&actor.name), met.then(|| self.now()), how.as_deref().filter(|_| met).unwrap_or(""), need.id])?;
+            let mut detail = json!({ "id": name, "title": need.title });
+            if let Some(how) = &how {
+                detail["note"] = json!(how);
+            }
+            self.log(&actor.name, if met { "task.need_met" } else { "task.need_unmet" }, &detail)?;
+            let left = self.waits_for(&task)?;
+            let rest = if left.is_empty() { format!("{name} waits for nothing more.") } else { format!("{name} still waits: {}.", left.join("; ")) };
+            self.tell(actor, task.id, &format!("{}: {}. {rest}", if met { "There now" } else { "Not there after all" }, need.title), vec![task.who()], vec![])?;
+            Ok(json!({ "need": format!("N-{}", need.id), "met": met, "waits_for": left }))
+        })
+    }
+
+    /// The real history of one task, oldest first.
+    pub fn task_log(&self, input: &Value) -> Res<Vec<Value>> {
+        let id = task_ref(reference(&input.string("id"), 'T')?);
+        self.map("SELECT at, actor, kind, detail FROM events WHERE (kind LIKE 'task.%' OR kind LIKE 'goal.%') AND json_extract(detail, '$.id') = ? ORDER BY seq LIMIT 500", [id], |row| {
+            Ok(json!({ "at": row.get::<_, i64>(0)?, "actor": row.get::<_, String>(1)?, "kind": row.get::<_, String>(2)?, "detail": object(&row.get::<_, String>(3)?) }))
+        })
+    }
+
+    /// Where a task is named in other conversations, or in an answer to that, the oldest first. For the leader only: it also looks in the chats with the agents.
+    pub fn mentions(&self, input: &Value) -> Res<Vec<Value>> {
+        let id = reference(&input.string("id"), 'T')?;
+        self.task(id)?;
+        let like = format!("%T-{id}%");
+        // T-3 is not T-30.
+        let test = Regex::new(&format!("(?i)T-{id}")).expect("a plain pattern");
+        let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let named = |words: &str| test.find_iter(words).any(|found| !words[..found.start()].ends_with(|c| part(c) || c == '-') && !words[found.end()..].starts_with(part));
+        let posts = self.map(
+            "SELECT m.*, p.text parent FROM messages m LEFT JOIN messages p ON p.id = m.reply_to
+         WHERE m.place != ?2 AND m.sender != 'board' AND (m.text LIKE ?1 OR p.text LIKE ?1) ORDER BY m.id DESC LIMIT 200",
+            [&like, &format!("task:{id}")],
+            |row| Ok((MessageRow::from_row(row)?, row.get::<_, Option<String>>("parent")?)),
+        )?;
+        let mut found: Vec<(i64, Value)> = posts
+            .into_iter()
+            .filter(|(m, parent)| named(&m.text) || parent.as_deref().is_some_and(named))
+            .map(|(m, _)| (m.created_at, json!({ "id": message_ref(m.id), "row": null, "place": m.place, "from": m.sender, "text": m.text, "at": iso(m.created_at) })))
+            .collect();
+        // Of what an agent writes only its answers count: the last words before it is spoken to again.
+        let said: Vec<SaidRow> = self.all(
+            // The + makes it walk on from this row, and it stops at the first one that counts.
+            "SELECT * FROM output o WHERE text LIKE ?1 AND (kind = 'you' OR (kind = 'agent' AND coalesce((
+         SELECT kind FROM output n WHERE +n.seat = o.seat AND n.id > o.id AND n.kind IN ('agent', 'thought', 'tool', 'you', 'board') ORDER BY n.id LIMIT 1), 'you') IN ('you', 'board'))) ORDER BY id DESC LIMIT 200",
+            [&like],
+        )?;
+        found.extend(said.into_iter().filter(|o| named(&o.text)).map(|o| (o.at, json!({ "id": null, "row": o.id, "place": dm(&o.seat, "leader"), "from": if o.kind == "you" { "leader" } else { &o.seat }, "text": o.text, "at": iso(o.at) }))));
+        found.sort_by_key(|(at, _)| *at);
+        let first = found.len().saturating_sub(100);
+        Ok(found.into_iter().skip(first).map(|(_, one)| one).collect())
+    }
+
+    fn set(&self, id: i64, status: &str, more: Change) -> Res<()> {
+        let mut fields = change! { status: status, updated_at: self.now() };
+        for (column, value) in more {
+            match fields.iter_mut().find(|(known, _)| *known == column) {
+                Some(old) => old.1 = value,
+                None => fields.push((column, value)),
+            }
+        }
+        let columns = joined(&fields, ", ", |(column, _)| format!("{column} = ?"));
+        self.run(&format!("UPDATE tasks SET {columns} WHERE id = ?"), params_from_iter(fields.into_iter().map(|(_, value)| value).chain([Sql::Integer(id)])))?;
+        Ok(())
+    }
+    /// `quiet` names those for whom it is only news, so it does not wake them.
+    fn tell(&self, actor: &Actor, id: i64, words: &str, to: Names, quiet: Vec<String>) -> Res<()> {
+        self.store(actor, &format!("task:{id}"), words, to.into_iter().flatten().collect(), Extra { quiet, ..Default::default() }).map(drop)
+    }
+
+    fn may_give(&self, actor: &Actor, who: &str) -> Res<Seat> {
+        let seat = self.seat(who.strip_prefix('@').unwrap_or(who))?;
+        if seat.name != actor.name {
+            self.must_direct(actor, &seat.name)?;
+        }
+        Ok(seat)
+    }
+    /// Under a message between agents: whose the open tasks in it are, when they are not the reader's. A message gives nobody a task.
+    fn whose(&self, words: &str, reader: &str) -> Res<String> {
+        let mut others = Vec::new();
+        for id in unique(re!(r"\bT-(\d{1,12})\b").captures_iter(words).map(|found| found[1].parse::<i64>().expect("at most 12 digits"))) {
+            let task: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status IN ('open', 'claimed', 'blocked')", [id])?;
+            if let Some(task) = task.filter(|task| task.who().as_deref() != Some(reader)) {
+                others.push(format!("{} is assigned to {}", task_ref(id), task.who().as_deref().unwrap_or("nobody")));
+            }
+        }
+        Ok(if others.is_empty() { String::new() } else { format!("\n\n(Board: {}. Work only on what the board assigns to you.)", others.join(", ")) })
+    }
+
+    fn give_to(&self, actor: &Actor, id: i64, who: &str) -> Res<()> {
+        let seat = self.may_give(actor, who)?;
+        let title = self.task(id)?.title;
+        if seat.role == "pr" {
+            for found in re!(r"\bT-(\d+)").captures_iter(&title) {
+                let other: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE id = ?", [found[1].parse::<i64>().unwrap_or(0)])?;
+                if let Some(reviewed) = other.filter(|t| ["submitted", "approved"].contains(&t.status.as_str())) {
+                    refuse!("{} has {} already: handed-in work goes to the reviewer by itself, to check and to merge. No task is needed for it.", seat.name, task_ref(reviewed.id));
+                }
+            }
+        }
+        self.run("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", params![seat.name, self.now(), id])?;
+        self.log(&actor.name, "task.assigned", &json!({ "id": task_ref(id), "to": seat.name }))?;
+        self.tell(actor, id, &format!("{} is assigned to @{}: {title}", task_ref(id), seat.name), vec![Some(seat.name.clone())], vec![])
+    }
+
+    fn obstacles(&self, task: &TaskRow) -> Res<Vec<String>> {
+        let mut found = Vec::new();
+        if let Some(by) = &task.blocked_by {
+            found.push(format!("{by} blocked it: {}", task.blocked_why));
+        }
+        found.extend(self.waits_for(task)?);
+        if task.allow_overlap == 0 {
+            found.extend(self.overlapping(task)?);
+        }
+        Ok(found)
+    }
+    fn overlapping(&self, task: &TaskRow) -> Res<Vec<String>> {
+        let mine = words_of(&task.paths);
+        let mut found = Vec::new();
+        if mine.is_empty() {
+            return Ok(found);
+        }
+        let repo = self.target(task)?.map(|code| code.repo);
+        for other in self.all::<TaskRow>("SELECT * FROM tasks WHERE status IN ('claimed', 'blocked', 'submitted', 'approved') AND id <> ?", [task.id])? {
+            let paths = words_of(&other.paths);
+            let shared: Vec<&String> = mine.iter().filter(|a| paths.iter().any(|b| overlaps(a, b))).collect();
+            if shared.is_empty() {
+                continue;
+            }
+            // The same path in another repository is another file.
+            let theirs = self.target(&other)?.map(|code| code.repo);
+            if repo.is_some() && theirs.is_some() && repo != theirs {
+                continue;
+            }
+            found.push(format!("{} ({}) is already changing {}", task_ref(other.id), other.owner.as_deref().unwrap_or("null"), joined(shared, ", ", String::clone)));
+        }
+        Ok(found)
+    }
+
+    fn mine(&self, actor: &Actor, id: i64, statuses: &[&str]) -> Res<TaskRow> {
+        let task = self.task(id)?;
+        if task.owner.as_ref() != Some(&actor.name) {
+            refuse!("{} is not yours: it is {}{}. Stop work on it.", task_ref(id), task.status, task.owner.map_or(String::new(), |owner| format!(", held by {owner}")));
+        }
+        if !statuses.contains(&task.status.as_str()) {
+            refuse!("{} is {}, so this is not possible now.", task_ref(id), task.status);
+        }
+        Ok(task)
+    }
+    fn saved_since_claim(&self, task: &TaskRow) -> Res<()> {
+        let saved = task.saved_at.unwrap_or(0);
+        if saved == 0 || saved < task.claimed_at.unwrap_or(0) {
+            refuse!("Save your progress first: save {} --done \"...\" --next \"...\"", task_ref(task.id));
+        }
+        Ok(())
+    }
+
+    /// Whether this is a reviewer who takes handed-in work on, which says that it is good.
+    fn passes(&self, actor: &Actor, task: &TaskRow) -> Res<bool> {
+        if !actor.is("pr") || task.owner.as_ref() == Some(&actor.name) || !(task.status == "submitted" || self.sent_back_by(actor, task)?) {
+            return Ok(false);
+        }
+        self.must_not_wait(task)?;
+        Ok(true)
+    }
+    fn must_not_wait(&self, task: &TaskRow) -> Res<()> {
+        let waits = self.waits_for(task)?;
+        if !waits.is_empty() {
+            refuse!("{} still waits: {}. Mark that with met first, or send the task back.", task_ref(task.id), waits.join(". "));
+        }
+        Ok(())
+    }
+
+    /// The reviewer finds it good. Who made it merges it, unless the leader decides first when it goes online.
+    fn sign_off(&self, actor: &Actor, task: &TaskRow, input: &Value, link: Option<String>, note: Option<&str>, passed: bool) -> Res<()> {
+        let (id, name, note) = (task.id, task_ref(task.id), note.unwrap_or(""));
+        let bosses: Vec<String> = self.leaders_of(task, None)?.into_iter().filter(|n| *n != actor.name).collect();
+        let compared = optional(input.at("compared"), "compared")?.unwrap_or_default();
+        if let Some(whole) = if passed { self.last_of(task)? } else { None } {
+            if len(&compared) < 40 {
+                refuse!("This is the last task of {0}. Take pictures of the whole and put them beside what the leader asked for, then add: --compared \"for each thing that was asked, what you saw\". Read it with: read {0}. If something is missing or poor, reject {name} instead.", task_ref(whole.id));
+            }
+            self.tell(actor, whole.id, &format!("I put the result beside what you asked for:\n\n{compared}"), all_of(bosses.clone()), bosses.clone())?;
+        }
+        let preview = web_link(input.at("preview"))?.or(task.preview.clone()).filter(|preview| !preview.is_empty());
+        let changes = optional(input.at("changes"), "changes")?.unwrap_or_else(|| task.changes.clone());
+        if !actor.is("leader") && self.held(&TaskRow { link: link.clone(), ..task.clone() })? {
+            if changes.is_empty() {
+                refuse!("The leader decides whether this goes online. Say what is new for the people who use it, and what to try: --changes \"...\".");
+            }
+            let how = self.project_of(task)?.map_or(String::new(), |project| project.preview);
+            if preview.is_none() && !how.is_empty() {
+                refuse!("The leader wants to try it first. Add where: --preview URL. How to put it there:\n{how}");
+            }
+        }
+        let mut fields = change! { link: link, link_standing: "", preview: preview, changes: changes };
+        if passed {
+            fields.extend(change! { reviewer: actor.name });
+        }
+        self.set(id, "approved", fields)?;
+        let now = self.task(id)?;
+        let upstream = self.has_upstream(task)?;
+        let hear: Vec<String> = task.owner.iter().cloned().chain(bosses).collect();
+        // The merge is the news for the others.
+        let shown = link.filter(|link| !link.is_empty()).map_or(String::new(), |link| format!(" {link}"));
+        self.tell(actor, id, &format!("{name} is approved.{shown} {note}"), if actor.is("pr") && !upstream { vec![] } else { all_of(hear.clone()) }, hear)?;
+        if self.held(&now)? {
+            if actor.is("leader") {
+                return Ok(());
+            }
+            let try_it = preview.map_or("Press Playtest it".into(), |preview| format!("Try it: {preview}"));
+            self.tell(&BOARD, id, &format!("{name} is checked and ready to go online: {}. {try_it}, then press Publish, or send it back.\n\nWhat is new: {changes}", task.title), vec![Some("leader".into())], vec![])?;
+            return self.tell(&BOARD, id, &format!("{}, do not merge {name}. It goes online only when the leader says yes. The board tells who merges it, so go on with other work or end your turn.", actor.name), vec![Some(actor.name.clone())], vec![]);
+        }
+        if let Some(merger) = self.merger_of(&now)?.filter(|merger| *merger != actor.name && !upstream) {
+            self.tell(&BOARD, id, &format!("{merger}, {} approved {name}. {note}\n\nMerge it now, before you go on with other work: merge {name}. That also finishes it.", actor.name), vec![Some(merger.clone())], vec![])?;
+        }
+        Ok(())
+    }
+    /// Who merges an approved task: who made it, or its reviewer when that member is gone or off duty.
+    fn merger_of(&self, task: &TaskRow) -> Res<Option<String>> {
+        let here = self.seats()?.into_iter().find(|s| Some(&s.name) == task.owner.as_ref());
+        Ok(here.filter(|s| s.duty == "on" && s.alert.is_none() && s.role != "coordinator").map(|s| s.name).or(task.reviewer.clone()))
+    }
+    /// Whether who made it is there to merge it, so that the reviewer only approves.
+    fn author_merges(&self, task: &TaskRow) -> Res<bool> {
+        Ok(!is_empty(&task.branch) && !self.has_upstream(task)? && task.owner.is_some() && self.merger_of(task)? == task.owner)
+    }
+    /// Whether this reviewer sent it back and nothing happened to it since, so that they can still change their mind.
+    fn sent_back_by(&self, actor: &Actor, task: &TaskRow) -> Res<bool> {
+        if task.status != "claimed" {
+            return Ok(false);
+        }
+        let last = self.map("SELECT actor, kind FROM events WHERE kind LIKE 'task.%' AND json_extract(detail, '$.id') = ? ORDER BY seq DESC LIMIT 1", [task_ref(task.id)], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        Ok(last.first().is_some_and(|(by, kind)| kind == "task.reject" && *by == actor.name))
+    }
+
+    /// Every way a task can move on. The board decides; nobody edits a status by hand.
+    pub fn update(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let id = reference(&input.string("id"), 'T')?;
+        let note = optional(input.at("note"), "note")?;
+        let note = note.as_deref();
+        let action = input.string("action");
+        let action = action.as_str();
+        self.change(|| {
+            let task = self.task(id)?;
+            let name = task_ref(id);
+            let status = task.status.as_str();
+            let owner = task.owner.as_deref();
+            let is_author = owner == Some(actor.name.as_str());
+            if ["approve", "reject", "pr", "done"].contains(&action) && status == "submitted" && actor.is("pr") && let Some(reviewer) = task.reviewer.as_ref().filter(|reviewer| **reviewer != actor.name) {
+                refuse!("{reviewer} reviews {name}. Take another one.");
+            }
+            brief(actor, note, match action {
+                "submit" => BRIEF.evidence,
+                "block" => BRIEF.reason,
+                _ => BRIEF.comment,
+            })?;
+            let said = note.unwrap_or("");
+            let coordinators = || self.hear_of(actor, &task);
+            // Who is at it, and the coordinators.
+            let everyone = || -> Res<Names> { Ok([task.who()].into_iter().chain(all_of(coordinators()?)).collect()) };
+            // For a reviewer this is progress, as a save is for a developer.
+            if actor.is("pr") {
+                self.run("UPDATE seats SET work_wakes = 0 WHERE name = ?", [&actor.name])?;
+            }
+            if task.kind == "goal" {
+                self.move_goal(actor, &task, action, note, optional(input.at("short"), "short")?.as_deref())?;
+                let mut detail = json!({ "id": name });
+                if note.is_some() {
+                    detail["note"] = json!(note);
+                }
+                self.log(&actor.name, &format!("task.{action}"), &detail)?;
+                return self.show_task(id, false);
+            }
+            // What stopped one agent need not stop the next. A block by someone else stays.
+            let freed = || {
+                let mut fields = change! { owner: NOBODY, assignee: NOBODY };
+                if task.blocked_by == task.owner {
+                    fields.extend(free());
+                }
+                fields
+            };
+            match action {
+                "assign" => {
+                    self.must_lead_task(actor, &task)?;
+                    let to = member(input, "to");
+                    let nobody = *input.at("to") == "nobody";
+                    if !["open", "claimed", "blocked"].contains(&status) {
+                        refuse!("{name} is {status}, so it stays with {}.", owner.unwrap_or("nobody"));
+                    }
+                    if owner == Some(to.as_str()) {
+                        refuse!("{name} is with {to} already.");
+                    }
+                    if !nobody {
+                        self.may_give(actor, &to)?;
+                    }
+                    if let Some(owner) = owner {
+                        if status == "claimed" && task.blocked_by.is_none() && !actor.is("leader") && !nobody && self.now() - self.last_output(owner)? < AT_IT_MS {
+                            refuse!("{owner} works on {name} right now. Leave it there, and give {to} something else. When it goes wrong, write to {owner}.");
+                        }
+                        // The last save stays, so the next one goes on from there.
+                        self.set(id, "open", freed())?;
+                        self.tell(actor, id, &format!("{name} was taken back from @{owner}. Stop work on it."), vec![task.owner.clone()], vec![])?;
+                    }
+                    if nobody {
+                        self.set(id, "open", change! { assignee: NOBODY })?;
+                    } else {
+                        self.give_to(actor, id, &to)?;
+                    }
+                }
+                "claim" => {
+                    if actor.is("leader") {
+                        refuse!("Only agents claim tasks.");
+                    }
+                    if status != "open" {
+                        refuse!("{name} is {status}{}. Pick another task.", owner.map_or(String::new(), |owner| format!(" ({owner})")));
+                    }
+                    if let Some(other) = task.assignee.as_ref().filter(|other| **other != actor.name) {
+                        refuse!("{name} is assigned to {other}.");
+                    }
+                    if self.seat(&actor.name)?.duty == "off" {
+                        refuse!("You are off duty, so you cannot claim work.");
+                    }
+                    if let Some(held) = self.current(&actor.name)? {
+                        refuse!("Finish or release {} first: one task at a time.", task_ref(held.id));
+                    }
+                    let obstacles = self.obstacles(&task)?;
+                    if !obstacles.is_empty() {
+                        refuse!("{name} cannot start yet: {}.", obstacles.join("; "));
+                    }
+                    self.set(id, "claimed", change! { owner: actor.name, claimed_at: self.now(), saved_at: None::<i64>, quiet_alert: 0 })?;
+                    match note {
+                        Some(note) => self.tell(actor, id, note, all_of(coordinators()?), vec![])?,
+                        None => self.tell(actor, id, &format!("{} claimed {name}.", actor.name), vec![], vec![])?,
+                    }
+                }
+                "release" => {
+                    self.saved_since_claim(&self.mine(actor, id, &["claimed", "blocked"])?)?;
+                    self.set(id, "open", change! { owner: NOBODY, assignee: NOBODY })?;
+                    self.tell(actor, id, &format!("{} released {name}. {said}", actor.name), all_of(coordinators()?), vec![])?;
+                }
+                "block" => {
+                    let mine = task.who().as_ref() == Some(&actor.name) || (actor.is("pr") && status == "approved");
+                    if !mine {
+                        self.must_lead_task(actor, &task)?;
+                    }
+                    if is_over(status) {
+                        refuse!("{name} is {status}.");
+                    }
+                    let Some(note) = note else { refuse!("Write in the note why it is blocked.") };
+                    let as_ = if input.at("as").is_null() { if actor.is("leader") { "stopped" } else { "" }.into() } else { input.string("as") };
+                    let Some(how) = blocks(&as_).filter(|_| !(as_ == "stopped" && actor.is("dev"))) else {
+                        refuse!("Say what kind of block it is. --as decision: someone must decide, and the note is the question. --as problem: something does not work.{} It is no block when it only waits for something: need {name} \"what\" (or edit {name} --after T-2 for a task). When the result is already there: close {name} --as already-done.", if actor.is("dev") { "" } else { " --as stopped: work on it must stop." });
+                    };
+                    if let Some(by) = task.blocked_by.as_ref().filter(|by| **by != actor.name && mine) {
+                        refuse!("{by} already blocked {name}: {}", task.blocked_why);
+                    }
+                    self.set(id, if status == "claimed" { "blocked" } else { status }, change! { blocked_by: actor.name, blocked_why: note, blocked_as: as_ })?;
+                    let stop = owner.filter(|_| !is_author && ["claimed", "blocked"].contains(&status)).map_or(String::new(), |owner| format!(" @{owner}: save your progress and stop work on it."));
+                    // The coordinator hears it from an agent, and the leader from the coordinator.
+                    let mut to = everyone()?;
+                    if actor.is("coordinator") {
+                        to.push(Some("leader".into()));
+                    }
+                    self.tell(actor, id, &format!("{name} {how}: {note}{stop}"), to, vec![])?;
+                }
+                "unblock" => {
+                    match &task.blocked_by {
+                        None => refuse!("{name} is not blocked."),
+                        Some(by) if *by != actor.name => self.must_lead_task(actor, &task)?,
+                        _ => {}
+                    }
+                    let mut fields = free();
+                    fields.extend(change! { claimed_at: self.now(), quiet_alert: 0 });
+                    self.set(id, if status == "blocked" { "claimed" } else { status }, fields)?;
+                    self.tell(actor, id, &format!("{name} can go on. {said}"), everyone()?, if task.who().is_some() { coordinators()? } else { vec![] })?;
+                }
+                "submit" => {
+                    if let Some(by) = task.blocked_by.as_ref().filter(|by| **by != actor.name) {
+                        refuse!("{by} blocked {name}: {}. Ask them to unblock it first.", task.blocked_why);
+                    }
+                    let own = self.mine(actor, id, &["claimed", "blocked"])?;
+                    let first = keep(numbers(&task.depends_on), |t| Ok(!is_over(&self.task(*t)?.status)))?;
+                    if !first.is_empty() {
+                        refuse!("{name} waits for {}, so nobody can check it yet. Save what you have with: save {name} - and end your turn. The board wakes you when it can go on.", joined(first, ", ", task_ref));
+                    }
+                    self.saved_since_claim(&own)?;
+                    let Some(note) = note else { refuse!("Say how you checked it: --note \"tests run and their result\".") };
+                    let branch = if input.truthy("branch") { Some(branch_name(&input.string("branch"))?) } else { task.branch.clone() };
+                    if input.truthy("commit") && branch.is_none() {
+                        refuse!("Say which branch holds the commit: --branch NAME.");
+                    }
+                    let no_code = input.truthy("no_code");
+                    // Work that is only in the VM of its author cannot be checked, and nobody can open a pull request from it.
+                    let repo = self.target(&task)?.map(|code| code.repo).filter(|_| actor.is("dev") && !no_code);
+                    if let Some(repo) = repo.as_ref().filter(|_| !(branch.is_some() && *input.at("pushed") == true)) {
+                        refuse!("The work must be on GitHub first. Run in your clone: push {name}. That sends your branch to {repo}, which you may always do. Then hand in with --branch NAME. If this task changes no code, add --no-code.");
+                    }
+                    // An author explains away what looks wrong. So somebody else gets to hear of it.
+                    let odd = optional(input.at("odd"), "odd")?;
+                    brief(actor, odd.as_deref(), BRIEF.comment)?;
+                    if repo.is_some() && odd.is_none() {
+                        refuse!("Say what looked odd to you, what you left as it is and why, and what you did not try, also when you think it is fine: --odd \"...\". The reviewer decides about it. Only if there was really nothing: --odd nothing.");
+                    }
+                    let decided = list(input.at("decided"), "decided")?;
+                    if repo.is_some() && task.goal_id.is_some() && decided.is_empty() {
+                        refuse!("What did you decide yourself, left out or made simpler, that the person who uses it would notice, and that nobody asked for? It is listed in the goal for the leader, and your work goes on: --decided \"Does the gun run out of ammo? | No, it shoots without end\". Not how you built it. If there is nothing: --decided nothing.");
+                    }
+                    if task.goal_id.is_some() && !decided.is_empty() && !is_nothing(&decided[0]) {
+                        self.add_questions(actor, &json!({ "id": name, "questions": decided }))?;
+                    }
+                    let open: Vec<StepRow> = self.all("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", [id])?;
+                    if !open.is_empty() {
+                        refuse!("Tick off these steps first: {}.", joined(open, "; ", |s| format!("S-{} {}", s.id, s.title)));
+                    }
+                    // One member checks it and merges it. The coordinator only does that when there is nobody for it.
+                    let reviewer = self.reviewer_for(&actor.name, task.reviewer.as_deref())?;
+                    let commit = optional(input.at("commit"), "commit")?;
+                    let odd = odd.map_or(String::new(), |odd| format!("{ODD}{odd}"));
+                    let mut fields = change! { commit_id: commit, branch: branch, link: web_link(input.at("link"))?.or(task.link.clone()), evidence: format!("{note}{odd}"), reviewer: reviewer, go_live: 0, preview: NOBODY, changes: "" };
+                    fields.extend(free());
+                    self.set(id, "submitted", fields)?;
+                    let next = if reviewer.is_some() { self.how_to_review(&TaskRow { branch: branch.clone().filter(|_| !no_code), ..self.task(id)? })? } else { String::new() };
+                    let to = match reviewer {
+                        Some(reviewer) => vec![Some(reviewer)],
+                        None => all_of(coordinators()?),
+                    };
+                    self.tell(actor, id, &format!("{name} is ready for review.{} {note}{odd}{next}", where_(branch.as_deref(), commit.as_deref())), to, vec![])?;
+                }
+                "approve" if actor.is("pr") && !is_empty(&task.branch) && !self.has_upstream(&task)? && self.passes(actor, &task)? => {
+                    if note.is_none() {
+                        refuse!("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
+                    }
+                    self.sign_off(actor, &task, input, web_link(input.at("link"))?.or(task.link.clone()), note, true)?;
+                }
+                "approve" | "reject" => {
+                    let good = action == "approve";
+                    // Work can still go back when the pull request shows a problem.
+                    let late = !good && status == "approved" && !actor.is("dev");
+                    if status != "submitted" && !late {
+                        refuse!("{name} is {status}, not submitted.");
+                    }
+                    if is_author {
+                        refuse!("Someone other than the author must review it.");
+                    }
+                    let Some(note) = note else { refuse!("Say what you checked or what must change: --note \"...\".") };
+                    // Without a branch there is nothing to open a pull request from, so the approval is the end of it.
+                    let code = good && has_code(&task);
+                    // An approval tells the reviewer to go on, so nothing may hold the task any more.
+                    if good {
+                        self.must_not_wait(&task)?;
+                    }
+                    let moved_on = match owner {
+                        Some(owner) => self.current(owner)?.is_some(),
+                        None => true,
+                    };
+                    // An author that left the team cannot change it any more, so it is free for another one.
+                    if good {
+                        self.set(id, if code { "approved" } else { "done" }, change! { reviewer: actor.name })?;
+                    } else if moved_on {
+                        // The author has moved on, so the work waits for them instead of doubling their load.
+                        self.set(id, "open", change! { assignee: task.owner, owner: NOBODY })?;
+                    } else {
+                        self.set(id, "claimed", change! { claimed_at: self.now(), saved_at: None::<i64>, quiet_alert: 0 })?;
+                    }
+                    let mut authors = if code { self.pr_for(owner)? } else { vec![] };
+                    if authors.contains(&actor.name) {
+                        authors = vec![actor.name.clone()];
+                    }
+                    let mut to = vec![task.owner.clone()];
+                    if !(actor.is("pr") && !good && owner.is_some()) {
+                        to.extend(all_of(coordinators()?));
+                    }
+                    let how = if code { "is approved" } else if good { "is approved and done, with no code to merge" } else { "needs changes" };
+                    let quiet = task.owner.iter().filter(|owner| good && !authors.contains(owner)).cloned().collect();
+                    self.tell(actor, id, &format!("{name} {how}: {note}"), to, quiet)?;
+                    // Only for those who do it. Others would look into it as well.
+                    if !authors.is_empty() {
+                        let held = self.held(&task)?;
+                        let over = if held { format!(" {}", self.hand_over(&task)?) } else { ".".into() };
+                        let merge = if held || self.has_upstream(&task)? { String::new() } else { format!(" When its tests pass, merge it, unless the project says otherwise, and run: done {name}.") };
+                        let words = format!("{name} is approved. Open its pull request, then run: pr {name} --link URL{over}{merge}{}{}", where_(task.branch.as_deref(), task.commit_id.as_deref()), goes_into(self.target(&task)?.as_ref()));
+                        self.tell(&BOARD, id, &words, all_of(authors), vec![])?;
+                    }
+                }
+                "pr" => {
+                    if actor.is("dev") {
+                        refuse!("The reviewer, the coordinator or the leader adds the pull request.");
+                    }
+                    if actor.is("pr") && self.author_merges(&task)? {
+                        refuse!("{} opens the pull request of {name} and merges it. If it is good: approve {name} --note \"what you did with it, and the worst you found\".", owner.unwrap_or("null"));
+                    }
+                    let passed = self.passes(actor, &task)?;
+                    if status != "approved" && !passed {
+                        refuse!("{name} is {status}. It must be approved first.");
+                    }
+                    if passed && note.is_none() {
+                        refuse!("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
+                    }
+                    let link = web_link(&json!(text(input.at("link"), "link", LONG)?))?;
+                    self.sign_off(actor, &task, input, link, note, passed)?;
+                }
+                "publish" => {
+                    self.leader(actor)?;
+                    if status != "approved" || !self.held(&task)? {
+                        refuse!("{name} does not wait to go online.");
+                    }
+                    if !self.still_open(task.goal_id)?.is_empty() {
+                        refuse!("Answer the open questions of {} first. An answer can still change this.", task_ref(task.goal_id.unwrap_or(0)));
+                    }
+                    self.set(id, "approved", change! { go_live: 1 })?;
+                    self.tell(actor, id, &format!("{name} may go online.{}", note.map_or(String::new(), |note| format!(" {note}"))), vec![], vec![])?;
+                    let publish = self.project_of(&task)?.map_or(String::new(), |project| project.publish);
+                    let how = if publish.is_empty() { format!("Merge it: merge {name} --note \"where it is online\". Then look") } else { format!("The leader wrote how:\n{publish}\n\nIts pull request: {}\nThen look", task.link.as_deref().unwrap_or("null")) };
+                    let to = match self.merger_of(&task)? {
+                        Some(merger) => Some(merger),
+                        None => self.leaders_of(&task, None)?.into_iter().next(),
+                    };
+                    self.tell(&BOARD, id, &format!("The leader says yes to {name}: put it online now. {how} at it online yourself, and run: done {name} --note \"where it is online, and what you saw there\"."), vec![to], vec![])?;
+                }
+                "done" => {
+                    let merges = is_author && status == "approved" && self.merger_of(&task)?.as_ref() == Some(&actor.name);
+                    if actor.is("dev") && !merges {
+                        refuse!("A task of yours is done when a reviewer approved it and you merged it: merge T-3. Tick off your own steps with: tick S-3");
+                    }
+                    if is_over(status) {
+                        refuse!("{name} is {status}.");
+                    }
+                    if actor.is("pr") && !merges && self.author_merges(&task)? {
+                        refuse!("{} merges {name}, not you. {}", owner.unwrap_or("null"), if status == "approved" { "The board told them.".into() } else { format!("If it is good: approve {name} --note \"what you did with it, and the worst you found\".") });
+                    }
+                    if actor.is("coordinator") {
+                        self.must_lead_task(actor, &task)?;
+                    }
+                    let link = web_link(input.at("link"))?.or(task.link.clone());
+                    if !actor.is("leader") && self.held(&TaskRow { link: link.clone(), ..task.clone() })? {
+                        refuse!("What is merged in this project goes online, and the leader has not said yes to {name}. Do not merge it. Add its pull request with: pr {name} --link URL. The board then asks the leader.");
+                    }
+                    if !actor.is("leader") && task.go_live != 0 && note.is_none() {
+                        refuse!("Say where it is online and what you saw there: --note \"...\".");
+                    }
+                    let passed = self.passes(actor, &task)?;
+                    if passed {
+                        if (!is_empty(&task.branch) || !is_empty(&task.commit_id)) && is_empty(&link) {
+                            refuse!("Open its pull request and merge it first: pr {name} --link URL.");
+                        }
+                        if note.is_none() {
+                            refuse!("Say what you checked: --note \"...\".");
+                        }
+                    } else if status != "approved" && !actor.is("leader") {
+                        if actor.is("pr") || task.created_by != actor.name || is_author {
+                            refuse!("{name} is {status}. It must be approved first.");
+                        }
+                        if status == "claimed" || status == "blocked" {
+                            refuse!("{} still works on {name}. Reclaim it first.", owner.unwrap_or("null"));
+                        }
+                        if note.is_none() {
+                            refuse!("Say why it is done without a review: --note \"...\".");
+                        }
+                    }
+                    let mut fields = change! { link: link };
+                    if passed {
+                        fields.extend(change! { reviewer: actor.name });
+                    }
+                    fields.extend(free());
+                    self.set(id, "done", fields)?;
+                    self.first_to_try(&task)?;
+                    let last = match task.goal_id.filter(|_| actor.is("pr")) {
+                        Some(goal) if !self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", [goal])? => Some(task_ref(goal)),
+                        _ => None,
+                    };
+                    let over = last.as_ref().map_or(String::new(), |goal| format!("\n\nThat was the last task of {goal}. {} tried it, so do not try it again. If nothing that the leader asked for is missing, submit {goal} now.", actor.name));
+                    // The coordinator need not wake for each one while others go on. It hears of the last.
+                    let mut to = vec![task.owner.clone()];
+                    if !(actor.is("pr") && last.is_none() && !self.moving()?.is_empty()) {
+                        to.extend(all_of(coordinators()?));
+                    }
+                    let shown = if input.truthy("link") { format!(" {}", input.string("link")) } else { String::new() };
+                    self.tell(actor, id, &format!("{name} is done.{shown} {said}{over}"), to, task.owner.iter().cloned().collect())?;
+                }
+                "reclaim" => {
+                    self.must_lead_task(actor, &task)?;
+                    let Some(owner) = owner.filter(|_| !is_over(status)) else { refuse!("{name} is {status}.") };
+                    self.set(id, "open", freed())?;
+                    self.tell(actor, id, &format!("{name} was taken back from @{owner}. Stop work on it. {said}"), vec![task.owner.clone()], vec![])?;
+                }
+                "cancel" | "close" => {
+                    self.must_lead_task(actor, &task)?;
+                    if is_over(status) {
+                        refuse!("{name} is {status}.");
+                    }
+                    let as_ = if action == "cancel" { "not_needed".into() } else { input.words("as").replace('-', "_") };
+                    let Some(end) = ends(&as_) else { refuse!("Say how it ends: --as already-done, --as not-possible or --as not-needed.") };
+                    if note.is_none() && action == "close" && !actor.is("leader") {
+                        refuse!("Say in the note why, and where you saw it: --note \"...\".");
+                    }
+                    let mut fields = free();
+                    fields.extend(change! { closed_as: as_, closed_by: actor.name, closed_why: said });
+                    self.set(id, if as_ == "already_done" { "done" } else { "cancelled" }, fields)?;
+                    let mut waiting: Vec<TaskRow> = if as_ == "already_done" { vec![] } else { self.all("SELECT * FROM tasks WHERE status NOT IN ('done', 'cancelled') ORDER BY id DESC", [])? };
+                    waiting.retain(|t| numbers(&t.depends_on).contains(&id));
+                    let still = if waiting.is_empty() { String::new() } else { format!(" {} still waits for it. Change that with edit --after, or close it too.", refs(&waiting)) };
+                    self.tell(actor, id, &format!("{name} is closed: {end}. {said}{still}"), everyone()?, vec![])?;
+                }
+                "reopen" => {
+                    self.must_lead_task(actor, &task)?;
+                    if task.closed_as.is_empty() && status != "cancelled" {
+                        refuse!("{name} is {status}. Only a task that was closed without work can be opened again.");
+                    }
+                    if let Some(goal) = task.goal_id
+                        && is_over(&self.task(goal)?.status)
+                    {
+                        refuse!("Its goal {} is closed.", task_ref(goal));
+                    }
+                    self.set(id, "open", change! { owner: NOBODY, assignee: NOBODY, closed_as: "", closed_by: NOBODY, closed_why: "" })?;
+                    self.tell(actor, id, &format!("{name} is open again. {said}"), all_of(coordinators()?), vec![])?;
+                }
+                _ => refuse!("`action` is assign, claim, release, block, unblock, submit, approve, reject, pr, done, close, reopen, reclaim or cancel."),
+            }
+            let mut detail = json!({ "id": name });
+            if note.is_some() {
+                detail["note"] = json!(note);
+            }
+            for key in ["branch", "commit", "link", "to", "as"] {
+                if input.truthy(key) {
+                    detail[key] = input[key].clone();
+                }
+            }
+            self.log(&actor.name, &format!("task.{action}"), &detail)?;
+            self.show_task(id, false)
+        })
+    }
+
+    /// The coordinator says when a goal is reached. Only the leader closes it.
+    fn move_goal(&self, actor: &Actor, goal: &TaskRow, action: &str, note: Option<&str>, short: Option<&str>) -> Res<()> {
+        let name = task_ref(goal.id);
+        if is_over(&goal.status) {
+            refuse!("{name} is {}.", goal.status);
+        }
+        let leader = || vec![Some("leader".to_string())];
+        let finished = || {
+            let open: Vec<i64> = self.column("SELECT id FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", [goal.id])?;
+            if !open.is_empty() {
+                refuse!("These tasks of {name} are not finished: {}. Finish or cancel them first.", joined(open, ", ", task_ref));
+            }
+            Ok(())
+        };
+        match action {
+            "submit" => {
+                self.lead(actor)?;
+                if actor.is("coordinator")
+                    && let Some(boss) = self.seat(&actor.name)?.reports_to
+                {
+                    refuse!("Tell {boss}: they report on goals to the leader.");
+                }
+                finished()?;
+                let open = self.still_open(goal.id)?;
+                if !open.is_empty() {
+                    refuse!("The leader has not answered these yet, so {name} is not finished:\n{}\nThe leader knows. End your turn: the board wakes you with the answers.", joined(open, "\n", |q| format!("- {}", q.question)));
+                }
+                let Some(note) = note else { refuse!("Say what was reached and how you checked it: --note \"...\".") };
+                if actor.is("coordinator") && short.is_none() {
+                    let mut odd = Vec::new();
+                    for t in self.all::<TaskRow>("SELECT * FROM tasks WHERE goal_id = ? AND status = 'done' ORDER BY id", [goal.id])? {
+                        let said = trim(t.evidence.as_deref().unwrap_or("").split(ODD).nth(1).unwrap_or(""));
+                        if !said.is_empty() && !is_nearly_nothing(said) {
+                            odd.push(format!("{}: {said}", task_ref(t.id)));
+                        }
+                    }
+                    let chose = questions_of(goal)?.map_or(vec![], |asked| asked.chosen());
+                    let odd = if odd.is_empty() { String::new() } else { format!("\n\nThe team said that this is odd, or was not tried:\n{}", odd.join("\n")) };
+                    let at = |q: &Question| q.at.as_ref().map_or(String::new(), |at| format!(" ({at})"));
+                    let chose = if chose.is_empty() { String::new() } else { format!("\n\nThe team chose this itself. Hold each against what the leader wrote. What does not fit, or was only easier to build, is changed first:\n{}", joined(&chose, "\n", |q| format!("- {} {}{}", q.whole(), q.choice, at(q)))) };
+                    refuse!("Measure it first by what the leader wrote here and answered to your questions (read {name}), not by your plan:\n\n{}{odd}{chose}\n\nWhat would bother the person who uses it gets a task now. \"It is not in the plan\" is no reason to leave it. Then hand it in with --short \"what is missing or different from what the leader asked, and what stays odd\", or --short nothing.", goal.body);
+                }
+                brief(actor, short, BRIEF.evidence)?;
+                let falls = short.filter(|short| !is_nearly_nothing(short)).map_or(String::new(), |short| format!("\n\nMissing, different or odd: {short}"));
+                self.set(goal.id, "submitted", change! { evidence: format!("{note}{falls}") })?;
+                self.tell(actor, goal.id, &format!("The goal {name} looks reached. Please check and close it. {note}{falls}"), leader(), vec![])
+            }
+            "done" | "cancel" => {
+                if !actor.is("leader") {
+                    refuse!("Only the leader closes a goal. Tell them it is ready: submit {name} --note \"...\"");
+                }
+                finished()?;
+                let status = if action == "done" { "done" } else { "cancelled" };
+                self.set(goal.id, status, vec![])?;
+                self.tell(actor, goal.id, &format!("The goal {name} is {status}. {}", note.unwrap_or("")), vec![], if action == "done" && note.is_none() { self.top()? } else { vec![] })
+            }
+            "reject" => {
+                self.leader(actor)?;
+                if goal.status != "submitted" {
+                    refuse!("{name} is {}, not submitted.", goal.status);
+                }
+                let Some(note) = note else { refuse!("Say what is still missing.") };
+                self.set(goal.id, "open", vec![])?;
+                self.tell(actor, goal.id, &format!("The goal {name} is not reached yet: {note}"), vec![], vec![])
+            }
+            _ => {
+                if !actor.is("leader") && !actor.is("coordinator") {
+                    refuse!("{name} is a goal, and the coordinator splits it into tasks. End your turn: the board wakes you when you get one.");
+                }
+                refuse!("{name} is a goal. Split it into tasks: task \"title\" --goal {name} --body \"...\"");
+            }
+        }
+    }
+
+    /// Saves progress. The answer carries new messages, so an agent that saves cannot miss them.
+    pub fn save(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let id = reference(&input.string("id"), 'T')?;
+        let done = text(input.at("done"), "done", LONG)?;
+        let next = text(input.at("next"), "next", LONG)?;
+        let blocker = optional(input.at("blocker"), "blocker")?;
+        brief(actor, blocker.as_deref(), BRIEF.reason)?;
+        self.change(|| {
+            let task = self.mine(actor, id, &["claimed", "blocked"])?;
+            self.run("INSERT INTO checkpoints (task_id, seat, done, next, blocker, commit_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", params![id, actor.name, done, next, blocker, optional(input.at("commit"), "commit")?, self.now()])?;
+            // Its own block ends when it saves without one. One by somebody else stays.
+            let others = task.blocked_by.as_ref().is_some_and(|by| *by != actor.name);
+            let mut fields = change! { saved_at: self.now(), quiet_alert: 0 };
+            if let (false, Some(blocker)) = (others, &blocker) {
+                fields.extend(change! { blocked_by: actor.name, blocked_why: blocker, blocked_as: "problem" });
+            } else if !others {
+                fields.extend(free());
+            }
+            if input.truthy("branch") {
+                fields.extend(change! { branch: branch_name(&input.string("branch"))? });
+            }
+            self.set(id, if blocker.is_some() || others { "blocked" } else { "claimed" }, fields)?;
+            self.run("UPDATE seats SET work_wakes = 0 WHERE name = ?", [&actor.name])?;
+            let mut detail = json!({ "id": task_ref(id), "done": done, "next": next });
+            if let Some(blocker) = &blocker {
+                if task.status != "blocked" {
+                    self.tell(actor, id, &format!("{} is stuck: {blocker}", task_ref(id)), all_of(self.leaders_of(&task, None)?), vec![])?;
+                }
+                detail["blocker"] = json!(blocker);
+            }
+            self.log(&actor.name, "task.saved", &detail)?;
+            Ok(json!({ "saved": task_ref(id), "messages": self.take(&actor.name)? }))
+        })
+    }
+
+    // ---- shared files ----
+
+    pub fn files(&self) -> Res<Vec<Value>> {
+        Ok(self.file_rows()?.into_iter().map(|f| json!({ "path": f.path, "version": f.version, "size": f.size, "by": f.saved_by, "at": f.saved_at })).collect())
+    }
+    fn file_rows(&self) -> Res<Vec<FileRow>> {
+        self.all(
+            "SELECT f.id, f.path, f.version, v.saved_by, v.saved_at, length(v.content) size
+         FROM files f JOIN file_versions v ON v.file_id = f.id AND v.version = f.version
+         WHERE f.deleted_at IS NULL ORDER BY f.path",
+            [],
+        )
+    }
+    fn content(&self, id: i64, version: i64) -> Res<Vec<u8>> {
+        let found = self.map("SELECT content FROM file_versions WHERE file_id = ? AND version = ?", [id, version], |row| Ok(row.get_ref(0)?.as_bytes()?.to_vec()))?.pop();
+        match found {
+            Some(content) => Ok(content),
+            None => refuse!("There is no version {version}."),
+        }
+    }
+    fn file_text(&self, path: &str) -> Res<String> {
+        match self.file_rows()?.into_iter().find(|f| f.path == path) {
+            Some(file) => Ok(String::from_utf8_lossy(&self.content(file.id, file.version)?).into_owned()),
+            None => Ok(String::new()),
+        }
+    }
+    pub fn read_file(&self, input: &Value) -> Res<Value> {
+        let path = clean_path(&input.words("path"))?;
+        let Some(file) = self.file_rows()?.into_iter().find(|f| f.path.to_lowercase() == path.to_lowercase()) else { refuse!("There is no file {path}.") };
+        let version = if input.has("version") {
+            let wanted = input.number("version");
+            match json_number(wanted).as_i64() {
+                Some(version) => version,
+                None => refuse!("There is no version {}.", crate::js::number_words(wanted)),
+            }
+        } else {
+            file.version
+        };
+        let versions = self.map("SELECT version, saved_by \"by\", saved_at \"at\" FROM file_versions WHERE file_id = ? ORDER BY version DESC LIMIT 50", [file.id], |row| {
+            Ok(json!({ "version": row.get::<_, i64>(0)?, "by": row.get::<_, String>(1)?, "at": row.get::<_, i64>(2)? }))
+        })?;
+        Ok(json!({ "path": file.path, "version": version, "latest": file.version, "base64": BASE64_STANDARD.encode(self.content(file.id, version)?), "versions": versions }))
+    }
+    /// The leader and the coordinator write anywhere. An agent writes in its own folder and in that of a task it holds. In the folder of its project it adds and changes files, but does not move or delete those of others.
+    fn may_write(&self, actor: &Actor, path: &str, saving: bool) -> Res<()> {
+        if actor.is("leader") || actor.is("coordinator") || within(path, &format!("agents/{}", actor.name)) {
+            return Ok(());
+        }
+        if let Some(task) = re!(r"(?i)^tasks/T-(\d{1,12})/").captures(path)
+            && self.exists("SELECT 1 FROM tasks WHERE id = ? AND owner = ?", params![task[1].parse::<i64>().expect("at most 12 digits"), actor.name])?
+        {
+            return Ok(());
+        }
+        let mut shared = false;
+        for t in self.all::<TaskRow>("SELECT * FROM tasks WHERE owner = ?", [&actor.name])? {
+            shared = shared || self.project_of(&t)?.is_some_and(|p| within(path, &format!("projects/{}", p.folder)));
+        }
+        if shared && saving {
+            return Ok(());
+        }
+        if shared {
+            refuse!("Only the coordinator and the leader move or delete files of a project. You can add and change them.");
+        }
+        refuse!("You can write in agents/{}/, in tasks/T-3/ of your own task and in the folder of its project. Ask the coordinator for other places.", actor.name)
+    }
+    fn free_path(&self, path: &str, files: &[FileRow]) -> Res<()> {
+        if let Some(clash) = files.iter().find(|f| within(&f.path, path) || within(path, &f.path)) {
+            refuse!("{} is in the way.", clash.path);
+        }
+        Ok(())
+    }
+    /// `base` is the version that was edited, so nobody overwrites a change they have not seen.
+    pub fn save_file(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let path = input.words("path");
+        let path = clean_path(&path.strip_prefix("~/").map_or(path.clone(), |rest| format!("agents/{}/{rest}", actor.name)))?;
+        let Some(base64) = input.at("base64").as_str().filter(|words| re!(r"^[A-Za-z0-9+/]*={0,2}$").is_match(words)) else { refuse!("`base64` must hold the file's bytes.") };
+        let content = from_base64(base64);
+        if content.len() > MAX_FILE {
+            refuse!("The file is over 5 MB. Share it through Git or a link.");
+        }
+        self.may_write(actor, &path, true)?;
+        self.change(|| {
+            let files = self.file_rows()?;
+            let old = files.iter().find(|f| f.path.to_lowercase() == path.to_lowercase());
+            let (id, version, path) = match old {
+                Some(old) => {
+                    if input.at("base").as_f64() != Some(old.version as f64) {
+                        refuse!("{} already exists, at version {} by {}. Pull it, add your change to that version, and save again.", old.path, old.version, old.saved_by);
+                    }
+                    if self.content(old.id, old.version)? == content {
+                        return Ok(json!({ "path": old.path, "version": old.version }));
+                    }
+                    (old.id, old.version + 1, &old.path)
+                }
+                None => {
+                    self.free_path(&path, &files)?;
+                    (self.insert("INSERT INTO files (path, version) VALUES (?, 1) RETURNING id", [&path])?, 1, &path)
+                }
+            };
+            self.run("INSERT INTO file_versions VALUES (?, ?, ?, ?, ?)", params![id, version, content, actor.name, self.now()])?;
+            self.run("UPDATE files SET version = ? WHERE id = ?", [version, id])?;
+            let saved = json!({ "path": path, "version": version });
+            self.log(&actor.name, "file.saved", &saved)?;
+            if old.is_some() && (path == RULES_FILE || path == PACKAGES_FILE) {
+                let news = if path == RULES_FILE { "The rules for everyone changed" } else { "The list of packages changed" };
+                let hear = ["leader".to_string()].into_iter().chain(self.seats()?.into_iter().map(|s| s.name)).filter(|name| *name != actor.name).collect();
+                self.store(&BOARD, NEWS, &format!("{news}. Run: pull - and read {path}."), hear, Extra::default())?;
+            }
+            Ok(saved)
+        })
+    }
+    fn attachments(&self) -> Res<Vec<Attachment>> {
+        self.all("SELECT * FROM attachments", [])
+    }
+    /// Renames a file or a whole folder. Tasks that use it keep it.
+    pub fn move_file(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let (path, to) = (clean_path(&input.words("path"))?, clean_path(&input.words("to"))?);
+        self.change(|| {
+            let (moving, others): (Vec<FileRow>, Vec<FileRow>) = self.file_rows()?.into_iter().partition(|f| within(&f.path, &path));
+            if moving.is_empty() {
+                refuse!("There is no file or folder {path}.");
+            }
+            if within(&to, &path) && to.to_lowercase() != path.to_lowercase() {
+                refuse!("A folder cannot move into itself.");
+            }
+            self.free_path(&to, &others)?;
+            let moved = |old: &str| format!("{to}{}", slice(old, len(&path), usize::MAX));
+            for file in &moving {
+                let next = clean_path(&moved(&file.path))?;
+                self.may_write(actor, &file.path, false)?;
+                self.may_write(actor, &next, false)?;
+                self.run("UPDATE files SET path = ? WHERE id = ?", params![next, file.id])?;
+            }
+            for a in self.attachments()?.into_iter().filter(|a| within(&a.path, &path)) {
+                self.run("UPDATE OR REPLACE attachments SET path = ? WHERE task_id = ? AND path = ?", params![moved(&a.path), a.task_id, a.path])?;
+            }
+            self.log(&actor.name, "file.moved", &json!({ "path": path, "to": to }))?;
+            Ok(json!({ "path": to, "files": moving.len() }))
+        })
+    }
+    pub fn delete_file(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let path = clean_path(&input.words("path"))?;
+        self.change(|| {
+            let gone: Vec<FileRow> = self.file_rows()?.into_iter().filter(|f| within(&f.path, &path)).collect();
+            if gone.is_empty() {
+                refuse!("There is no file or folder {path}.");
+            }
+            for file in &gone {
+                self.may_write(actor, &file.path, false)?;
+                self.run("UPDATE files SET deleted_at = ? WHERE id = ?", [self.now(), file.id])?;
+            }
+            for a in self.attachments()?.into_iter().filter(|a| within(&a.path, &path)) {
+                self.run("DELETE FROM attachments WHERE task_id = ? AND path = ?", params![a.task_id, a.path])?;
+            }
+            self.log(&actor.name, "file.deleted", &json!({ "path": path, "files": gone.len() }))?;
+            Ok(json!({ "deleted": gone.len() }))
+        })
+    }
+
+    fn attached(&self, id: i64) -> Res<Vec<String>> {
+        self.column("SELECT path FROM attachments WHERE task_id = ? ORDER BY path", [id])
+    }
+    fn attach_to(&self, id: i64, value: &str) -> Res<String> {
+        let path = clean_path(value)?;
+        if !self.file_rows()?.iter().any(|f| within(&f.path, &path)) {
+            refuse!("There is no file or folder {path}.");
+        }
+        self.run("INSERT OR IGNORE INTO attachments VALUES (?, ?)", params![id, path])?;
+        Ok(path)
+    }
+    /// Gives a file or folder to a task. One set of files can serve many tasks.
+    pub fn attach(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let id = reference(&input.string("id"), 'T')?;
+        let remove = *input.at("remove") == true;
+        self.change(|| {
+            let task = self.task(id)?;
+            if task.owner.as_ref() != Some(&actor.name) {
+                self.must_lead_task(actor, &task)?;
+            }
+            let path = if remove { clean_path(&input.words("path"))? } else { self.attach_to(id, &input.words("path"))? };
+            if remove {
+                self.run("DELETE FROM attachments WHERE task_id = ? AND path = ?", params![id, path])?;
+            }
+            self.log(&actor.name, if remove { "task.detached" } else { "task.attached" }, &json!({ "id": task_ref(id), "path": path }))?;
+            Ok(json!({ "task": task_ref(id), "attached": self.attached(id)? }))
+        })
+    }
+    /// The files an agent needs: everyone's, and those of the task and its goal. Or one file or folder by path.
+    /// `have` is what the caller already holds, path to version. Asked for nothing special, it also gets the newer versions of those: without a task of its own it would keep an old plan and take it for the new one.
+    pub fn pull(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let what = input.words("what");
+        let what = trim(&what);
+        let mut paths = Vec::new();
+        if !what.is_empty() && !re!(r"(?i)^T-\d+$").is_match(what) {
+            paths.push(clean_path(what)?);
+        } else {
+            let task = if what.is_empty() { self.current(&actor.name)? } else { Some(self.task(reference(what, 'T')?)?) };
+            paths.extend([EVERYONE.to_string(), memory_file(&actor.name)]);
+            if let Some(task) = task {
+                paths.push(format!("tasks/{}", task_ref(task.id)));
+                paths.extend(self.attached(task.id)?);
+                if let Some(goal) = task.goal_id {
+                    paths.extend(self.attached(goal)?);
+                }
+                paths.extend(self.project_of(&task)?.map(|project| format!("projects/{}", project.folder)));
+            }
+        }
+        let have = input.at("have").as_object().filter(|_| what.is_empty());
+        let mut files = Vec::new();
+        for f in self.file_rows()? {
+            let old = have.and_then(|have| have.get(&f.path));
+            if paths.iter().any(|path| within(&f.path, path)) || old.is_some_and(|old| old.as_f64() != Some(f.version as f64)) {
+                files.push(json!({ "path": f.path, "version": f.version, "base64": BASE64_STANDARD.encode(self.content(f.id, f.version)?) }));
+            }
+        }
+        if files.is_empty() && !what.is_empty() {
+            refuse!("There are no files for {what}.");
+        }
+        Ok(json!({ "files": files }))
+    }
+
+    // ---- alerts and waking ----
+
+    /// Marks a seat for attention, once, and tells the coordinator and the leader.
+    pub fn raise(&self, name: &str, alert: &str, advice: &str) -> Res<()> {
+        if self.seat(name)?.alert.as_deref() == Some(alert) {
+            return Ok(());
+        }
+        self.change(|| {
+            self.run("UPDATE seats SET alert = ? WHERE name = ?", [alert, name])?;
+            self.log("board", "alert", &json!({ "seat": name, "alert": alert }))?;
+            let hear = ["leader".to_string()].into_iter().chain(self.bosses(name)?).collect();
+            self.store(&BOARD, "#alerts", &format!("{name}: {alert}. {advice}"), hear, Extra::default()).map(drop)
+        })
+    }
+    /// When this agent last wrote, thought or ran something.
+    pub fn last_output(&self, name: &str) -> Res<i64> {
+        self.count("SELECT at FROM output WHERE seat = ? ORDER BY rev DESC LIMIT 1", [name])
+    }
+    /// Tells the coordinator about claimed work with no saved progress for a long time.
+    pub fn raise_quiet_tasks(&self) -> Res<()> {
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'claimed' AND quiet_alert = 0 AND max(claimed_at, coalesce(saved_at, 0)) < ?", [self.now() - QUIET_MS])? {
+            let owner = task.owner.as_deref().unwrap_or("null");
+            // Whoever goes on step by step is not stuck. Only much too long is still a reason to look.
+            let working = task.owner.is_some() && self.now() - self.last_output(owner)? < WORKING_MS;
+            let waited = minutes(self.now() - task.claimed_at.unwrap_or(0).max(task.saved_at.unwrap_or(0)));
+            if working && waited < 2 * QUIET_MS / 60_000 {
+                continue;
+            }
+            self.change(|| {
+                self.run("UPDATE tasks SET quiet_alert = 1 WHERE id = ?", [task.id])?;
+                let hear = ["leader".to_string()].into_iter().chain(self.leaders_of(&task, None)?).collect();
+                self.store(&BOARD, "#alerts", &format!("{} ({owner}) has no saved progress for {waited} minutes.", task_ref(task.id)), hear, Extra::default())
+            })?;
+        }
+        Ok(())
+    }
+    /// The board starts again. A wake-up that its stop cut off says nothing about the agent, and whoever has work goes on at once.
+    pub fn forget_wakes(&self) -> Res<()> {
+        self.run("UPDATE seats SET alert = NULL WHERE alert = ?", [SILENT])?;
+        self.run("UPDATE seats SET silent_wakes = 0, work_wakes = 0, next_check = 0", [])?;
+        Ok(())
+    }
+    /// Whether the board may restart a silent agent by itself now: once in half an hour. More often would not help.
+    pub fn revive(&self, name: &str) -> Res<bool> {
+        if self.now() - self.count("SELECT max(at) at FROM events WHERE kind = 'agent.revived' AND json_extract(detail, '$.seat') = ?", [name])? < 30 * 60_000 {
+            return Ok(false);
+        }
+        self.change(|| {
+            self.run("UPDATE seats SET silent_wakes = 0, next_check = 0 WHERE name = ?", [name])?;
+            self.log("board", "agent.revived", &json!({ "seat": name }))
+        })?;
+        Ok(true)
+    }
+    pub fn note_wake(&self, name: &str, for_work: bool) -> Res<()> {
+        self.change(|| {
+            self.run("UPDATE seats SET last_wake = ?, alert = NULL, silent_wakes = silent_wakes + 1, work_wakes = work_wakes + ? WHERE name = ?", params![self.now(), for_work, name])?;
+            self.log("board", "wake", &json!({ "seat": name, "forWork": for_work }))
+        })
+    }
+    pub fn check_again(&self, name: &str, at: i64) -> Res<()> {
+        self.run("UPDATE seats SET next_check = ? WHERE name = ?", params![at, name])?;
+        Ok(())
+    }
+    /// Messages in open channels, by others, since a time.
+    /// Only #help: whoever wants a certain member in #general names it, and that wakes it.
+    pub fn open_chat_since(&self, name: &str, since: i64) -> Res<i64> {
+        self.count("SELECT count(*) n FROM messages WHERE place = '#help' AND sender <> ? AND created_at > ?", params![name, since])
+    }
+    pub fn events(&self, limit: i64) -> Res<Vec<Event>> {
+        self.all("SELECT * FROM events ORDER BY seq DESC LIMIT ?", [limit])
+    }
+    /// What one member did and what was done to it, newest first. Reading its inbox says nothing.
+    pub fn events_of(&self, input: &Value, limit: i64) -> Res<Vec<Event>> {
+        let name = self.seat(&input.string("seat"))?.name;
+        self.all(
+            "SELECT * FROM events WHERE (actor = ?1 OR json_extract(detail, '$.seat') = ?1 OR (kind = 'task.assigned' AND json_extract(detail, '$.to') = ?1))
+         AND kind != 'inbox' ORDER BY seq DESC LIMIT ?2",
+            params![name, limit],
+        )
+    }
+}

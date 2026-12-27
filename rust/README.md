@@ -16,9 +16,18 @@ It matches `../src` at commit `dd84a25`. To see what is new since: `git diff dd8
 
 | TypeScript | Rust | Ported |
 | --- | --- | --- |
+| `board.ts`, `test/board.test.ts` | `board.rs`, `tests/board.rs` | yes |
+| `brief.ts` | `brief.rs` | yes |
 | `db.ts` | `db.rs` | yes |
 | `error.ts` | `error.rs` | yes |
+| `files.ts`, `paths.ts` | `files.rs`, `paths.rs` | yes |
+| `github.ts`, `picture.ts` | `github.rs`, `picture.rs` | yes |
+| `leaks.ts` | `leaks.rs` | yes |
+| `repo.ts` | `repo.rs` | yes |
 | `roles.ts` | `roles.rs` | yes |
+| `vm-design.ts`, `vm-keys.ts` | `vm_design.rs`, `vm_keys.rs` | yes |
+| `waker.ts` | `waker.rs` | yes |
+| `fetch`, `execFile` of Node | `http.rs`, `exec.rs` | |
 | everything else | | no |
 
 ## Work on it

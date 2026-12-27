@@ -16,6 +16,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 tiny_http = "0.12"
 unicode-normalization = "0.1"
 ureq = "3"
