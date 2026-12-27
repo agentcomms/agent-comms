@@ -2046,12 +2046,16 @@ function outputRow(row, seat = null, atIt = false) {
     // What it does shows while it works, unless the reader folded it. When it is done, it is drawn only for who opens it.
     if (!atIt) {
       const fill = () => { if (!inside.firstChild) inside.append(...row.steps.map((step) => stepRow(step, `o-${row.id}-${step.id}`))); };
+      // Somebody still reads a step in it, so it stays open when the agent is done.
+      const reads = Boolean($(`o-${row.id}-live`)?.open && $(`o-${row.id}-live`).querySelector("details.step[open]"));
       // One that is open already must not be empty for a moment.
-      if ($(`o-${row.id}`)?.open) fill();
-      return el("details", { id: `o-${row.id}`, className: "thinking", ontoggle: fill }, summary, inside);
+      if (reads || $(`o-${row.id}`)?.open) fill();
+      return el("details", { id: `o-${row.id}`, className: "thinking", open: reads, ontoggle: fill }, summary, inside);
     }
-    const early = row.steps.slice(0, -STEPS);
-    inside.append(...[early.length ? el("details", { id: `o-${row.id}-early` }, el("summary", {}, `${early.length} earlier step${early.length === 1 ? "" : "s"}`), el("div", { className: "steps-in" }, ...steps(early))) : null, ...steps(row.steps.slice(-STEPS))].filter(Boolean));
+    // While somebody reads an open step, nothing more folds away.
+    const reads = document.querySelector(`[id="o-${row.id}-live"] > .steps-in > details.step[open]`);
+    const early = row.steps.slice(0, reads ? $(`o-${row.id}-early`)?.querySelector(".steps-in").children.length ?? 0 : -STEPS);
+    inside.append(...[early.length ? el("details", { id: `o-${row.id}-early` }, el("summary", {}, `${early.length} earlier step${early.length === 1 ? "" : "s"}`), el("div", { className: "steps-in" }, ...steps(early))) : null, ...steps(row.steps.slice(early.length))].filter(Boolean));
     // Its own id, so that the page does not keep it open when the agent is done.
     return el("details", { id: `o-${row.id}-live`, className: "thinking", open: !live.folded }, summary, inside);
   }
