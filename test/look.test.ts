@@ -3,8 +3,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { serve } from "../src/look.ts";
+import { pathToFileURL } from "node:url";
+import { localFile, serve } from "../src/look.ts";
 
+test("a file:// address is read from this machine, also for the 3D machine", () => {
+  const path = join(tmpdir(), "my game", "index.html");
+  assert.equal(localFile(`${pathToFileURL(path).href}?day=1#top`), path);
+  assert.equal(localFile("http://localhost:8761/"), "http://localhost:8761/");
+});
 test("a page for the 3D machine comes with the files of its repository, and no others", async () => {
   const folder = mkdtempSync(join(tmpdir(), "look-test-"));
   try {

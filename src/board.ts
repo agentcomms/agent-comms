@@ -2182,9 +2182,10 @@ export class Board {
   private howToReview(task: TaskRow): string {
     const name = taskRef(task.id);
     const last = this.lastOf(task);
+    const again = this.get("SELECT 1 FROM events WHERE kind = 'task.reject' AND actor = ? AND json_extract(detail, '$.id') = ?", task.reviewer, name) ? `\n\nYou sent this back before. Check what you asked for and what that change can have broken, not everything once more. Only what is wrong for the person who uses it sends it back again: the rest is a new task, so tell the coordinator.` : "";
     const beside = last ? `\n\nThis is the last task of ${taskRef(last.id)}, so you also judge the whole. Take pictures of it and put them beside the words of the leader:\n\n${last.body.slice(0, 4000)}\n\nGo through them one by one. Is it there, and would a stranger who sees the picture call it that? "It runs without errors" does not answer that. What is missing or poor goes back. Add to your pr: --compared "for each thing that was asked, what you saw".` : "";
     return task.branch
-      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: ${this.target(task)?.upstream ? `open its pull request and run: pr ${name} --link URL` : `approve ${name}`} --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) || this.target(task)?.upstream ? "" : ` ${task.owner} then merges it, so do not merge it yourself.`}${goesInto(this.target(task))}${beside}`
+      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: ${this.target(task)?.upstream ? `open its pull request and run: pr ${name} --link URL` : `approve ${name}`} --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) || this.target(task)?.upstream ? "" : ` ${task.owner} then merges it, so do not merge it yourself.`}${goesInto(this.target(task))}${again}${beside}`
       : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
   /** A reviewer with nothing to do, when enough others can review: one with nothing to do either, or else two for more than three developers. Who became a reviewer last goes back first. */
@@ -2867,7 +2868,7 @@ export class Board {
   /** Changes what a task says. Moving it on is `update`. */
   editTask(
     actor: Actor,
-    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown; scale?: unknown; shared?: unknown },
+    input: { id?: unknown; title?: unknown; summary?: unknown; body?: unknown; checks?: unknown; goal?: unknown; project?: unknown; paths?: unknown; depends_on?: unknown; target?: unknown; upstream?: unknown; scale?: unknown; shared?: unknown; anyway?: unknown },
   ) {
     this.lead(actor);
     const id = ref(input.id, "T");
@@ -2896,6 +2897,9 @@ export class Board {
         if (input.depends_on !== undefined) {
           const depends = [...new Set(list(input.depends_on, "depends_on").map((d) => this.task(ref(d, "T")).id))];
           if (depends.some((d) => this.leadsTo(d, id))) throw new BoardError("These tasks would wait for each other.");
+          // Finished work that is made to wait for ever more tasks never goes in, and clashes more each hour.
+          const more = depends.filter((d) => !(JSON.parse(task.depends_on) as number[]).includes(d) && !["done", "cancelled"].includes(this.task(d).status));
+          if (more.length && task.branch && task.evidence && !input.anyway) throw new BoardError(`${taskRef(id)} was handed in once already, so it goes in first: do not make it wait for ${more.map(taskRef).join(", ")}. Let the new task come after it: edit ${taskRef(more[0]!)} --after ${taskRef(id)}. New wishes are a task of their own too. Only if it cannot work without them: --anyway.`);
           next.depends_on = JSON.stringify(depends);
         }
       }

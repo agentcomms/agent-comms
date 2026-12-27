@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
 import { findLeaks, leakList } from "./leaks.ts";
-import { boardWords, clone, deadLinks, mergePull, openPull, push, pushed, sayOnPull } from "./repo.ts";
+import { boardWords, clone, deadLinks, fitsMain, mergePull, openPull, push, pushed, sayOnPull } from "./repo.ts";
 import { holding, noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -306,6 +306,7 @@ async function run(): Promise<unknown> {
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
       if (commit && !flags.anyway) standsAlone(task.target.branch);
       const link = commit ? await openPull(task.target, branch, task.title, words(flags.note) ?? "").catch((error: Error) => { console.error(`The pull request could not be opened, and is made when you merge: ${error.message.slice(0, 300)}`); return null; }) : null;
+      if (link) await fitsMain(link, first!);
       return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
     }
     case "ask":
@@ -373,7 +374,7 @@ async function run(): Promise<unknown> {
         target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
         paths: flags.path,
-        depends_on: flags.after,
+        depends_on: flags.after, anyway: flags.anyway,
       });
     case "clone": {
       const { result, notice } = await act("read", { id: first });

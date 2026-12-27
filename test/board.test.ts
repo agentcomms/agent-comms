@@ -381,6 +381,24 @@ test("work that waits for another task is not handed in", () => {
   assert.equal(board.update(a, { id, action: "submit", note: "ran it" }).status, "submitted");
 });
 
+test("work that was handed in once goes in before new wishes, and its second review is short", () => {
+  const { board, lead, a, enter } = housed();
+  const rev = enter("rev", "pr");
+  const { id } = board.createTask(lead, { summary: "s", title: "Missions", body: "x", assignee: "dev-a" });
+  board.update(a, { id, action: "claim" });
+  board.save(a, { id, done: "all", next: "hand in" });
+  board.update(a, { id, action: "submit", note: "ran it", branch: "missions" });
+  const said = () => board.read(rev, { id }).messages!.map((m) => m.text).join("\n");
+  assert.doesNotMatch(said(), /sent this back before/);
+  board.update(rev, { id, action: "reject", note: "no text" });
+  const more = board.createTask(lead, { summary: "s", title: "Markers", body: "x" });
+  assert.throws(() => board.editTask(lead, { id, depends_on: [more.id] }), /goes in first: do not make it wait for T-2/);
+  board.editTask(lead, { id: more.id, depends_on: [id] });
+  board.save(a, { id, done: "all", next: "hand in" });
+  board.update(a, { id, action: "submit", note: "text is there", branch: "missions" });
+  assert.match(said(), /You sent this back before/);
+});
+
 test("an agent that goes on step by step raises no alarm, unless it takes much too long", () => {
   const { board, lead, a, pass } = housed();
   const { id } = board.createTask(lead, { summary: "s", title: "Camera", body: "x", assignee: "dev-a" });

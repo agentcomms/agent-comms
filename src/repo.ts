@@ -152,6 +152,16 @@ export async function sayOnPull(link: string, good: boolean, words: string): Pro
   const body = `${good ? "Approved" : "Needs changes"}. ${forGitHub(words)}`;
   await gh("pr", "review", link, good ? "--approve" : "--request-changes", "--body", body).catch(() => gh("pr", "comment", link, "--body", body)).catch(() => {});
 }
+const newestMain = (main: string, task: string) => `Bring the newest main branch into yours: git fetch origin && git merge origin/${main}. Solve what clashes, test it, push ${task}`;
+/** Refuses work that does not fit the main branch any more, before a reviewer spends time on it. GitHub needs some seconds to find out. */
+export async function fitsMain(link: string, task: string, wait = 3000): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    const pull = JSON.parse(await gh("pr", "view", link, "--json", "mergeable,baseRefName").catch(() => "{}")) as { mergeable?: string; baseRefName?: string };
+    if (pull.mergeable === "CONFLICTING") throw new Error(`Not handed in: it clashes with what others merged meanwhile, so a reviewer would test something that cannot go in. ${newestMain(pull.baseRefName!, task)}, then hand in again.`);
+    if (pull.mergeable !== "UNKNOWN") return;
+    await new Promise((done) => setTimeout(done, wait));
+  }
+}
 /** The files that this branch and the main branch both changed since they parted. */
 export function bothChanged(mine: string[], theirs: string[]): string[] {
   const other = new Set(theirs);
@@ -164,7 +174,7 @@ export async function mergePull(link: string, task: string): Promise<void> {
   if (pull.state !== "OPEN") throw new Error(`${link} was closed without a merge. Find out why.`);
   const name = pull.url.split("/").slice(3, 5).join("/");
   const files = async (from: string, to: string) => (await gh("api", `repos/${name}/compare/${encodeURIComponent(from)}...${encodeURIComponent(to)}`, "-q", ".files[].filename")).split("\n").filter(Boolean);
-  const again = `Bring the newest main branch into yours: git fetch origin && git merge origin/${pull.baseRefName}. Solve what clashes, test it, push ${task}, then again: merge ${task}.`;
+  const again = `${newestMain(pull.baseRefName, task)}, then again: merge ${task}.`;
   const both = bothChanged(await files(pull.baseRefName, pull.headRefOid), await files(pull.headRefOid, pull.baseRefName));
   if (both.length) throw new Error(`Not merged. Others changed the same files meanwhile: ${both.slice(0, 8).join(", ")}. ${again}`);
   await gh("pr", "merge", link, "--merge", "--match-head-commit", pull.headRefOid).catch((error: Error) => { throw new Error(`GitHub did not merge it: ${error.message.split("\n").slice(1).join(" ").trim().slice(0, 300) || error.message.slice(0, 300)}. ${again}`); });

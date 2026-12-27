@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 /** Runs inside a VM as `look`: opens a page as a person would, uses it, and says what went wrong. */
@@ -192,9 +192,14 @@ async function fresh(folder: string, about: string, words: string, parts: string
   }
 }
 
+/** The path in a file:// address. Anything else stays as it is. */
+export const localFile = (place: string): string => (place.startsWith("file://") ? fileURLToPath(place.replace(/[?#].*$/, "")) : place);
+
 async function look(): Promise<void> {
-  const { values: wanted, positionals: [place, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
-  if (!place || wanted.help) return console.log(HELP);
+  const { values: wanted, positionals: [given, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
+  if (!given || wanted.help) return console.log(HELP);
+  // The 3D machine would look for a file:// address on its own disk.
+  const place = localFile(given);
   steps(wanted.do);
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
