@@ -1842,8 +1842,24 @@ test("a coordinator hears who is free before it may wait", () => {
   pass(1);
   const wait = () => board.report(lead, { as: "waiting", note: "For T-1.", looked: "All of it." });
   assert.throws(wait, /dev-b has nothing to do.*T-2 cannot start yet, so cut off from them/);
+  // Something always changes in a team at work. It was asked, it looked, and that is enough.
+  pass(1);
+  board.createTask(LEADER, { title: "Police", body: "x", depends_on: ["T-2"] });
   wait();
   assert.equal(board.resting("lead"), "For T-1.");
+});
+
+test("a task stays with who is at work on it", () => {
+  const { board, pass } = housed();
+  const lead = { name: "lead", role: "coordinator" as const };
+  board.createTask(lead, { title: "Intro", body: "x", summary: "s", assignee: "dev-a" });
+  board.update({ name: "dev-a", role: "dev" }, { id: "T-1", action: "claim" });
+  board.addOutput("dev-a", { kind: "tool", key: "k", title: "bash: ls", text: "" });
+  const move = (to: string) => board.update(lead, { id: "T-1", action: "assign", to });
+  assert.throws(() => move("dev-b"), /dev-a works on T-1 right now/);
+  pass(6);
+  move("dev-b");
+  assert.equal(board.showTask(1).assignee, "dev-b", "who went quiet can lose it");
 });
 
 test("the leader sees why a member does nothing", () => {
