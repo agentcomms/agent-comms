@@ -21,7 +21,7 @@ type Input = Record<string, unknown>;
 import type { ViewerWatch } from "./viewer.ts";
 
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ results?: { open(id: string, repo: string, branch: string | null): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -311,12 +311,20 @@ export async function startServer(board: Board, options: ServerOptions) {
       return { working };
     },
     history: (_, input) => board.history(String(input.place)),
+    /** The address where the leader can try what a goal or a task made. */
+    async result_open(_, input) {
+      const task = board.showTask(Number(String(input.id).replace(/^T-/i, "")) || 0);
+      if (!options.results || !task.target) throw new BoardError("This has no repository, so there is nothing to open.");
+      // What is not merged yet stands on a branch of its own.
+      return { url: await options.results.open(task.id, task.target.repo, task.kind === "task" && task.branch && task.status !== "done" ? task.branch : task.target.branch) };
+    },
     glimpses: (_, input) => board.glimpses(input),
     find: (_, input) => board.find(input),
     seen: (_, input) => board.markRead(input.all === true ? null : String(input.place)),
     state: () => ({
       page: pageVersion(),
       watches: true,
+      opens: Boolean(options.results),
       seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),

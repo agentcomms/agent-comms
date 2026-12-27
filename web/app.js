@@ -988,7 +988,7 @@ function tasksMain() {
   whose.setAttribute("aria-label", "Whose tasks");
   whose.onchange = () => { whose.dataset.original = board.who = whose.value; render(); };
   return [
-    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, el("button", { className: goal.status === "submitted" || asks(goal) ? "main" : "", textContent: asks(goal) ? "Answer the questions" : goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
+    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, opener(goal), el("button", { className: goal.status === "submitted" || asks(goal) ? "main" : "", textContent: asks(goal) ? "Answer the questions" : goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
       : project ? heading(project.name, project.repo ? project.repo.replace(/^https:\/\//, "") : "No repository yet", whose, el("button", { className: "with-icon", onclick: show(project.id, true) }, icon("sliders"), "Settings"))
       : heading("All tasks", "", state.seats.length ? whose : null),
     all.length
@@ -1035,6 +1035,16 @@ function card(t) {
 const github = (target) => /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(target?.repo ?? "")?.[1];
 const url = (branch) => branch.split("/").map(encodeURIComponent).join("/");
 /** Before that, the branch may not be on GitHub yet. */
+/** Shows what a goal or a task made, in a tab of its own. */
+const opener = (t, className = "") => (!state.opens || !t.target?.repo.startsWith("https://github.com/") || (t.kind === "task" && !(t.branch && ["submitted", "approved"].includes(t.status))) ? null
+  : el("button", { className: `with-icon ${className}`, title: t.kind === "goal" && t.status === "open" ? "Try what is there so far" : "Try what was built", onclick: act(async () => {
+    // A tab that opens later than the click is held back by the browser.
+    const tab = open("about:blank", "_blank");
+    if (!tab) throw new Error("Your browser held back the new tab. Allow pop-ups for the board.");
+    tab.opener = null;
+    tab.document.body.textContent = "Getting it from GitHub...";
+    try { tab.location.replace((await call("result_open", { id: t.id })).url); } catch (error) { tab.close(); throw error; }
+  }) }, icon("out"), "Open it"));
 const handedIn = (t) => t.branch && t.evidence;
 function branchLink(t) {
   const repo = github(t.target);
@@ -1317,6 +1327,7 @@ function taskParts(t) {
           t.project ? `, project ${t.project.name}` : "",
           t.goal ? [", part of ", el("button", { className: "link", textContent: taskOf(t.goal)?.title ?? t.goal, onclick: () => showTask(t.goal) })] : null)),
       el("div", { className: "row" },
+        opener(t, t.status === "submitted" ? "main" : ""),
         isClosed ? null : el("button", { textContent: "Edit", onclick: () => editTask(t.kind, t) }),
         el("button", { className: "tool", "aria-label": "Close", onclick: () => openTask.node.close() }, icon("close")))),
     goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>

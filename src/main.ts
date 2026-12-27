@@ -8,6 +8,7 @@ import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { McpUpdates, wire } from "./mcp.ts";
 import { machines, vmHost } from "./machines.ts";
+import { Results } from "./results.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
 import { viewer } from "./viewer.ts";
@@ -37,6 +38,7 @@ const threeD = viewer({ start: (vm) => vmHost.start(vm), driver: vmHost.viewer.d
 const helper = machines(board, vmHost, threeD);
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });
 
+const results = new Results(join(HOME, "results"));
 const usage = new UsageWatch();
 const updates = new McpUpdates(() => board.mcp());
 const stopUpdates = updates.start();
@@ -60,6 +62,7 @@ const server = await startServer(board, {
   usage,
   updates,
   viewer: threeD,
+  results: { open: (id, repo, branch) => results.open(id, repo, branch, async () => (await Promise.allSettled(board.usedKeys("github").map(({ sealed }) => unseal(sealed)))).flatMap((one) => (one.status === "fulfilled" ? [one.value] : []))) },
   leave: { now: () => void stop(ON_PURPOSE), whenQuiet, stay: () => { leaving = false; }, get leaving() { return leaving; } },
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
@@ -98,6 +101,7 @@ async function stop(code = 0): Promise<void> {
   stopUpdates();
   stopWatcher();
   stopUsage();
+  results.close();
   vms.stop();
   threeD.stop();
   agents.closeAll();
