@@ -8,6 +8,7 @@ use crate::js::{Fields, number, slice, string, trim, truthy};
 use crate::leaks::LeakCheck;
 use crate::mcp::{Followed, McpUpdates, commands, from_repository, get, read, repository};
 use crate::picture::{github_picture, gravatar_picture};
+use crate::release::{self, Release};
 use crate::results::header;
 use crate::secret::{seal, unseal};
 use crate::timer::{Timer, every, later};
@@ -125,6 +126,13 @@ pub trait Leave: Send + Sync {
     fn when_quiet(&self);
     /// Ends the board, and whoever started it starts it again at once. The agents go on meanwhile.
     fn restart(&self);
+    /// Gets a newer version, and gives what restarts the board as that one. None when this board cannot do it.
+    fn update(&self, _: &Release) -> Option<Res<Box<dyn FnOnce() + Send>>> {
+        None
+    }
+    fn updates(&self) -> bool {
+        false
+    }
     fn stay(&self);
     fn leaving(&self) -> bool;
 }
@@ -277,6 +285,8 @@ struct Hub {
     doors: Mutex<HashMap<String, (Arc<Server>, u16)>>,
     /// The changes of agents that are being made now, by the names that the `board` command gave them.
     doing: Mutex<HashSet<String>>,
+    /// Held while a newer version is on its way here.
+    updating: Mutex<()>,
 }
 /// A change that is being made. Its name is free again afterwards, also when it broke off.
 struct Change<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -777,6 +787,31 @@ impl Hub {
                 later(Duration::from_millis(100), move || if now { leave.now() } else { leave.when_quiet() });
                 json(json!({ "working": working }))
             }
+            "changes" => json(json!({ "text": release::changelog() })),
+            "release_look" => {
+                let found = release::released(&crate::http::load)?;
+                json(self.board().keep_releases(&found)?)
+            }
+            "release_check" => json(self.board().set_release_check(actor, input)?),
+            "release_seen" => json(self.board().seen_update(actor)?),
+            // Goes to the version that the page shows, or to the newest one. The agents go on meanwhile.
+            "update" => {
+                let Some(leave) = self.options.leave.as_ref().filter(|leave| leave.updates()) else { refuse!("This board cannot update itself.") };
+                // Two presses at once would download it twice into the same place.
+                let Some(_one) = self.updating.try_lock() else { refuse!("An update is on its way already.") };
+                if !input.truthy("version") {
+                    self.leader("release_look", input)?;
+                }
+                let wanted = input.string("version");
+                let newer = self.board().newer_than(release::version())?;
+                let Some(to) = newer.into_iter().find(|one| !input.truthy("version") || one.version == wanted) else { refuse!("There is no newer version than {}.", release::version()) };
+                let Some(go) = leave.update(&to) else { refuse!("This board cannot update itself.") };
+                let go = go?;
+                self.board().seen_update(actor)?;
+                // After this answer is out.
+                later(Duration::from_millis(100), go);
+                json(json!({ "from": release::version(), "to": to.version, "working": [] }))
+            }
             "history" => json(self.board().history(&input.string("place"), None, 30)?),
             // The address where the leader can try what a goal or a task made.
             "result_open" => {
@@ -912,6 +947,7 @@ impl Hub {
                 "notifications": board.notifications()?,
                 "theme": board.setting("theme")?,
                 "paused": if board.paused()? { json!({ "leaving": leave.as_ref().is_some_and(|leave| leave.leaving()) }) } else { Value::Null },
+                "release": board.release_state(leave.as_ref().is_some_and(|leave| leave.updates()))?,
                 "pictures": board.pictures()?,
                 "roles": board.roles()?,
                 // What each agent program offered last, and the ways to sign in to it.
@@ -1210,7 +1246,7 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
         viewer.on_change(Box::new(changed()));
     }
     let port = options.port;
-    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default() });
+    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default() });
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
         agents.on_output(Box::new(move |seat| {

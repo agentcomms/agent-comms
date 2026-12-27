@@ -7,6 +7,7 @@ use crate::js::{Fields, cut, iso, json_number, keep, len, month_start, string, s
 use crate::leaks::{LeakCheck, leak_list};
 use crate::paths::overlaps;
 use crate::picture::{check_picture, hex};
+use crate::release::{Outcome, Release};
 use crate::repo::{Code, Target, branch_name, parse_target};
 use crate::roles::defaults;
 use crate::vm_design::{Design, standard};
@@ -1117,6 +1118,43 @@ impl Board {
         self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [format!("once:{once}"), json!({ "at": now, "body": body }).to_string()])?;
         Ok(())
     }
+
+    // ---- versions: what is read of them is in release.rs ----
+
+    fn keep_setting(&self, key: &str, value: &Value) -> Res<()> {
+        self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [key, &value.to_string()]).map(drop)
+    }
+    pub fn set_release_check(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let on = *input.at("on") == true;
+        self.change(|| {
+            self.keep_setting("release-check", &json!(if on { "on" } else { "off" }))?;
+            // What it found before must not go on asking for attention.
+            if !on {
+                self.run("DELETE FROM settings WHERE key IN ('releases', 'release-at')", [])?;
+            }
+            Ok(())
+        })
+    }
+    pub fn keep_releases(&self, found: &[Release]) -> Res<()> {
+        self.change(|| {
+            self.keep_setting("releases", &json!(found))?;
+            self.keep_setting("release-at", &json!(self.now()))
+        })
+    }
+    pub fn note_update(&self, outcome: &Outcome) -> Res<()> {
+        self.change(|| {
+            let mut kept = json!(outcome);
+            self.log("board", if outcome.failed.is_some() { "board.kept" } else { "board.updated" }, &kept)?;
+            kept["at"] = json!(self.now());
+            self.keep_setting("update", &kept)
+        })
+    }
+    pub fn seen_update(&self, actor: &Actor) -> Res<()> {
+        self.leader(actor)?;
+        self.change(|| self.run("DELETE FROM settings WHERE key = 'update'", []).map(drop))
+    }
+
     /// Writes several things as one, without telling anybody.
     pub fn together<T>(&self, work: impl FnOnce() -> Res<T>) -> Res<T> {
         self.db.execute_batch("BEGIN IMMEDIATE")?;

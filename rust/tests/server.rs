@@ -47,7 +47,7 @@ impl Program {
     }
     fn command(&self) -> std::process::Command {
         let mut command = exec::command(env!("CARGO_BIN_EXE_agent-comms"));
-        command.env("AGENT_COMMS_HOME", &*self.home).env("AGENT_COMMS_PORT", "0").env_remove("AGENT_COMMS_THREAD").env("HOME", &*self.home).env("USERPROFILE", &*self.home).stdin(Stdio::null());
+        command.env("AGENT_COMMS_HOME", &*self.home).env("AGENT_COMMS_PORT", "0").env("AGENT_COMMS_NO_VMS", "1").env_remove("AGENT_COMMS_THREAD").env("HOME", &*self.home).env("USERPROFILE", &*self.home).stdin(Stdio::null());
         command
     }
     fn start(&mut self) {
@@ -57,6 +57,10 @@ impl Program {
         // Whatever else it says must not fill its pipe.
         std::thread::spawn(move || lines.for_each(drop));
         self.running = Some(child);
+        self.known();
+    }
+    /// Where it is now.
+    fn known(&mut self) {
         let file: Value = serde_json::from_slice(&fs::read(self.home.join("server.json")).unwrap()).unwrap();
         self.url = format!("http://127.0.0.1:{}", file["port"]);
         self.key = s(&file["leaderKey"]).into();
@@ -65,6 +69,9 @@ impl Program {
         if let Some(mut child) = self.running.take() {
             let _ = child.kill();
             let _ = child.wait();
+            // The board itself is a child of that one, and ends a moment later.
+            let port = self.url.rsplit(':').next().unwrap().parse::<u16>().unwrap();
+            until(|| TcpStream::connect(("127.0.0.1", port)).is_err());
         }
     }
     fn cli(&self, thread: &str, args: &[&str]) -> (i32, String, String) {
@@ -663,8 +670,10 @@ fn an_agent_waits_through_a_restart_and_hears_calmly_when_the_board_is_away() {
 #[test]
 fn a_restart_asks_nobody_to_stop_and_says_that_it_comes_back() {
     let mut program = Program::new();
-    matches(&program.ok("", &["stop", "--restart"]), "has stopped");
-    assert_eq!(program.running.take().unwrap().wait().unwrap().code(), Some(4), "the tray app starts it again at once");
-    program.start();
+    let file = program.home.join("server.json");
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    matches(&program.ok("", &["stop", "--restart"]), "starts again");
+    until(|| fs::metadata(&file).is_ok_and(|file| file.modified().unwrap() > before));
+    program.known();
     eq!(told(&program.leader("state", json!({})))["paused"], Value::Null);
 }

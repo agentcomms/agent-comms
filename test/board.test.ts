@@ -2532,4 +2532,19 @@ test("the Mistral key goes only to agents on Mistral Vibe, and a printed Claude 
   assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is sk-ant-[hidden].");
   board.addOutput("dev-a", { kind: "agent", key: null, text: `it is eyJ${"aB3_".repeat(8)}.eyJ${"cD4-".repeat(8)}.${"eF5_".repeat(8)} here` });
   assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is [hidden] here", "a sign-in of Codex");
+
+test("the leader decides whether the board looks for new versions, and sees how an update went", () => {
+  const { board, lead } = setup();
+  const release = (version: string) => ({ version, tag: `v${version}`, notes: "" });
+  assert.equal(board.releaseCheck().on, true);
+  board.keepReleases([release("0.3.0"), release("0.2.0")]);
+  assert.deepEqual(board.newerThan("0.2.0").map((one) => one.version), ["0.3.0"]);
+  assert.throws(() => board.setReleaseCheck(lead, { on: false }), /Only the leader/);
+  board.setReleaseCheck(LEADER, { on: false });
+  assert.deepEqual([board.releaseCheck(), board.newerThan("0.2.0")], [{ on: false, at: 0 }, []]);
+  board.noteUpdate({ from: "0.2.0", to: "0.3.0", failed: "It stopped." });
+  assert.equal(board.lastUpdate()?.failed, "It stopped.");
+  assert.throws(() => board.seenUpdate(lead), /Only the leader/);
+  board.seenUpdate(LEADER);
+  assert.equal(board.lastUpdate(), null);
 });

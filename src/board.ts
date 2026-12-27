@@ -3,6 +3,8 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { place } from "./github.ts";
 import type { Standing } from "./github.ts";
 import { BoardError } from "./error.ts";
+import { above } from "./release.ts";
+import type { Outcome, Release } from "./release.ts";
 import { cleanPath, EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, within } from "./files.ts";
 import { leakList } from "./leaks.ts";
 import type { LeakCheck } from "./leaks.ts";
@@ -497,6 +499,48 @@ export class Board {
     const kept = JSON.parse(this.setting("unread") || "{}") as Record<string, T[]>;
     this.run("DELETE FROM settings WHERE key = 'unread'");
     return kept;
+  }
+
+  // ---- versions ----
+
+  private keep(key: string, value: unknown): void {
+    this.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, JSON.stringify(value));
+  }
+  /** Whether the board may look for new versions by itself, and when it last did. */
+  releaseCheck(): { on: boolean; at: number } {
+    return { on: this.setting("release-check") !== '"off"', at: Number(this.setting("release-at") || 0) };
+  }
+  setReleaseCheck(actor: Actor, input: { on?: unknown }): void {
+    this.leader(actor);
+    this.change(() => {
+      this.keep("release-check", input.on === true ? "on" : "off");
+      // What it found before must not go on asking for attention.
+      if (input.on !== true) this.run("DELETE FROM settings WHERE key IN ('releases', 'release-at')");
+    });
+  }
+  keepReleases(found: Release[]): void {
+    this.change(() => {
+      this.keep("releases", found);
+      this.keep("release-at", this.now());
+    });
+  }
+  /** The versions that are out and newer than this one, newest first. */
+  newerThan(version: string): Release[] {
+    return (JSON.parse(this.setting("releases") || "[]") as Release[]).filter((one) => above(one.version, version));
+  }
+  /** How the last update went, until the leader has seen it. */
+  noteUpdate(outcome: Outcome): void {
+    this.change(() => {
+      this.keep("update", { ...outcome, at: this.now() });
+      this.log("board", outcome.failed ? "board.kept" : "board.updated", { ...outcome });
+    });
+  }
+  lastUpdate(): (Outcome & { at: number }) | null {
+    return JSON.parse(this.setting("update") || "null");
+  }
+  seenUpdate(actor: Actor): void {
+    this.leader(actor);
+    this.change(() => this.run("DELETE FROM settings WHERE key = 'update'"));
   }
 
   /** What agents offered last, so that a role can have a default while none runs: the models, and the thinking levels of each. */

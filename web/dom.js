@@ -80,7 +80,7 @@ export async function call(action, input = {}) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
-  }).catch(() => { throw new Error("The board is not running. Double-click \"Start board\" to start it."); });
+  }).catch(() => { throw new Error(`The board is not running. ${/Win/.test(navigator.userAgent) ? "Double-click \"Start board\" to start it." : "Start it again."}`); });
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   return answer;

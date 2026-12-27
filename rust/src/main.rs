@@ -8,10 +8,12 @@ use agent_comms::error::{Error, Res};
 use agent_comms::exec;
 use agent_comms::home::{DEFAULT_PORT, home, server_file};
 use agent_comms::js::Fields;
+use agent_comms::launch::{self, AGAIN};
 use agent_comms::leaks::check_branch;
 use agent_comms::machines::{Machines, VmHost, vm_host};
 use agent_comms::mcp::{self, Followed, McpUpdates};
 use agent_comms::refuse;
+use agent_comms::release::{self, Release, Step, watch_releases};
 use agent_comms::results::Results;
 use agent_comms::secret::unseal;
 use agent_comms::server::{Leave, Machines as _, NoPort, ServerOptions, start_server};
@@ -34,8 +36,6 @@ use std::time::Duration;
 
 /// The tray app starts the board again after any other end than this one.
 const ON_PURPOSE: i32 = 3;
-/// And at once after this one.
-const AGAIN: i32 = 4;
 /// Set by compare/compare.ts: with it, the board runs no agents and touches no VMs of this PC.
 fn alone() -> bool {
     std::env::var_os("AGENT_COMMS_NO_VMS").is_some_and(|set| !set.is_empty())
@@ -122,6 +122,7 @@ struct End {
     three_d: Arc<ViewerWatch>,
     leaving: AtomicBool,
     closing: AtomicBool,
+    me: OnceLock<std::sync::Weak<End>>,
 }
 impl End {
     /// With `AGAIN`, the agents go on while the board is away.
@@ -135,7 +136,9 @@ impl End {
             agents.close_all(code != AGAIN);
         }
         // The last words to the holders go through these connections.
-        thread::sleep(Duration::from_secs(1));
+        if !alone() {
+            thread::sleep(Duration::from_secs(1));
+        }
         if let Some(vms) = self.parts.vms.get() {
             vms.stop();
         }
@@ -167,6 +170,25 @@ impl Leave for End {
     fn restart(&self) {
         self.stop(AGAIN)
     }
+    fn updates(&self) -> bool {
+        launch::is_child()
+    }
+    fn update(&self, to: &Release) -> Option<Res<Box<dyn FnOnce() + Send>>> {
+        let ready = || -> Res<Box<dyn FnOnce() + Send>> {
+            let program = std::env::current_exe()?;
+            release::prepare(to, program.parent().unwrap_or(std::path::Path::new(".")), &agent_comms::http::load)?;
+            let step = json!(Step { from: release::version().into(), to: to.version.clone() }).to_string();
+            let end = self.me.get().and_then(std::sync::Weak::upgrade);
+            Ok(Box::new(move || {
+                if fs::write(launch::wish(&home()), step).is_ok()
+                    && let Some(end) = end
+                {
+                    end.stop(AGAIN);
+                }
+            }))
+        };
+        self.updates().then(ready)
+    }
     fn when_quiet(&self) {
         self.leaving.store(true, Ordering::SeqCst);
         self.stop_if_quiet();
@@ -196,6 +218,9 @@ fn start() -> Res<()> {
     board.tell_new_roles()?;
     board.clear_up_questions()?;
     board.forget_wakes()?;
+    if let Some(last) = launch::outcome() {
+        board.note_update(&last)?;
+    }
     let board = Arc::new(ReentrantMutex::new(board));
 
     let opened = {
@@ -344,6 +369,13 @@ fn start() -> Res<()> {
         three_d: three_d.clone(),
         leaving: AtomicBool::new(false),
         closing: AtomicBool::new(false),
+        me: OnceLock::new(),
+    });
+    let _ = end.me.set(Arc::downgrade(&end));
+    // Whoever started this one is gone. The agents go on until there is a board again.
+    launch::when_alone({
+        let end = end.clone();
+        move || end.stop(AGAIN)
     });
     agents.on_output({
         let (end, helper) = (end.clone(), helper.clone());
@@ -420,6 +452,7 @@ fn start() -> Res<()> {
         &json!({ "port": server.port, "leaderKey": leader_key }).to_string(),
     )?;
     let server = Arc::new(server);
+    let _releases = watch_releases(board.clone(), Arc::new(agent_comms::http::load));
     let _watching = with_vms
         .then(|| -> Res<_> {
             let browse_minutes = std::env::var("AGENT_COMMS_BROWSE_MINUTES")
@@ -480,8 +513,9 @@ fn start() -> Res<()> {
         ),
     );
     show_page(server.port, &leader_key);
-    println!("agent-comms is running on http://127.0.0.1:{}", server.port);
+    println!("agent-comms {} is running on http://127.0.0.1:{}", release::version(), server.port);
     println!("Your link: agent-comms open");
+    launch::up();
     loop {
         thread::park();
     }
@@ -502,7 +536,9 @@ fn main() {
         .is_some_and(|command| command == "start")
         && !line.values.contains_key("help")
     {
-        if let Err(error) = start() {
+        // The board is a child of the program that was started, which can so start it again, also as a newer version.
+        let done = if launch::is_child() { start() } else { launch::keep_running(&home()).map(|_| ()) };
+        if let Err(error) = done {
             eprintln!("{error}");
             exit(1);
         }

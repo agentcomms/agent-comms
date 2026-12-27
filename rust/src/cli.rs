@@ -9,6 +9,7 @@ use crate::leaks::{find_leaks, leak_list};
 use crate::look::{count_looks, end_looks, looks};
 use crate::picture::hex;
 use crate::re;
+use crate::release;
 use crate::repo::{self, Code, Source, Target};
 use crate::secret::random;
 use crate::sync::{holding, note_saved, prepare, store};
@@ -24,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HELP: &str = include_str!("help.txt");
 pub fn help() -> String {
@@ -131,7 +132,7 @@ fn call(path: &str, input: &Value, header: Option<(&'static str, String)>) -> Re
     // A board that starts again can have another port.
     let ask = || {
         let (port, _) = server().map_err(|error| error.to_string())?;
-        crate::http::post(&format!("http://127.0.0.1:{port}/{path}"), &headers, input.to_string().as_bytes(), Duration::from_secs(60))
+        crate::http::post(&format!("http://127.0.0.1:{port}/{path}"), &headers, input.to_string().as_bytes(), Duration::from_secs(if path == "leader/update" { 15 * 60 } else { 60 }))
     };
     let place = Place::mine();
     let mut tries = 0;
@@ -296,6 +297,25 @@ impl Cli {
         Ok((task, said))
     }
 
+    /// Lets everyone save, then ends the board. With `within`, it waits no longer than that: what an agent did not save by then is still in its VM.
+    fn stop(&self, within: Option<Duration>) -> Res<Value> {
+        let said = as_leader("leader/shut_down", &object([("now", self.on("now"))]))?;
+        let working = names(&said["working"]);
+        if !working.is_empty() && !self.is("now") {
+            println!("Waiting until {working} can stop. At once: stop --now");
+        }
+        let since = Instant::now();
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            let Ok(state) = as_leader("leader/state", &json!({})) else { return Ok("The board has stopped.".into()) };
+            if within.is_some_and(|within| since.elapsed() > within) {
+                let _ = as_leader("leader/shut_down", &json!({ "now": true }));
+            } else if !self.is("now") && !state.truthy("paused") && !working.is_empty() {
+                return Ok("Somebody pressed Continue, so the board stays on.".into());
+            }
+        }
+    }
+
     fn run(&self) -> Res<Value> {
         let command = self.place(0).unwrap_or("help");
         let (first, second) = (self.place(1), self.place(2));
@@ -326,20 +346,27 @@ impl Cli {
                 let working = names(&said["working"]);
                 Ok(if working.is_empty() { "Paused.".into() } else { format!("Paused. These still finish what they are on: {working}.").into() })
             }
-            "stop" => {
-                let said = as_leader("leader/shut_down", &object([("now", self.on("now")), ("restart", self.on("restart"))]))?;
-                let working = names(&said["working"]);
-                if !working.is_empty() && !self.is("now") && !self.is("restart") {
-                    println!("Waiting until {working} can stop. At once: stop --now");
-                }
-                loop {
-                    thread::sleep(Duration::from_secs(1));
-                    let Ok(state) = as_leader("leader/state", &json!({})) else { return Ok("The board has stopped.".into()) };
-                    if !self.is("now") && !self.is("restart") && !state.truthy("paused") && !working.is_empty() {
-                        return Ok("Somebody pressed Continue, so the board stays on.".into());
+            "stop" if self.is("restart") => {
+                as_leader("leader/shut_down", &json!({ "restart": true }))?;
+                Ok("The board starts again. The agents go on meanwhile.".into())
+            }
+            "stop" => self.stop(None),
+            "version" => {
+                let version = release::version();
+                let mut said = vec![format!("agent-comms {version}")];
+                if let Ok(state) = as_leader("leader/state", &json!({})) {
+                    let runs = state["release"].words("version");
+                    if !runs.is_empty() && runs != version {
+                        said.push(format!("Version {runs} still runs. To use this one: agent-comms stop --restart"));
+                    }
+                    if let Some(newest) = state["release"]["newer"][0]["version"].as_str() {
+                        said.push(format!("Version {newest} is out. To take it: agent-comms update"));
                     }
                 }
+                Ok(said.join("\n").into())
             }
+            "update" => update(),
+            "service" => crate::service::service(first, &|within| self.stop(Some(within))),
             "start-team" => Ok(as_leader("leader/seat", &json!({ "name": first.unwrap_or("coordinator"), "role": "coordinator" }))?["brief"].take()),
             "join" => {
                 let thread = std::env::var("AGENT_COMMS_THREAD").ok().map(Value::from);
@@ -545,6 +572,34 @@ impl Cli {
         end_looks(&looks())?;
         Ok(handed)
     }
+}
+/// Takes the newest version, and waits until it runs.
+fn update() -> Res<Value> {
+    let state = || as_leader("leader/state", &json!({})).ok();
+    if state().is_none() {
+        return fail("The board does not run. Start it first, then update.");
+    }
+    println!("Getting the new version.");
+    let step = as_leader("leader/update", &json!({}))?;
+    let (from, to) = (step.words("from"), step.words("to"));
+    println!("{to} takes the place of {from} now. The agents go on meanwhile.");
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(600) {
+        thread::sleep(Duration::from_secs(1));
+        let Some(now) = state() else { continue };
+        let release = &now["release"];
+        if release["last"]["to"] == *to && release["last"].truthy("failed") {
+            return fail(format!("Version {from} is back, with its data, because {to} did not work. {}", release["last"].words("failed")));
+        }
+        if release["version"] == *to {
+            // One that stops at once is taken back.
+            thread::sleep(Duration::from_secs(7));
+            if state().is_some_and(|now| now["release"]["version"] == *to) {
+                return Ok(format!("Version {to} runs.").into());
+            }
+        }
+    }
+    fail("The board did not come back. Look in its log.")
 }
 fn names(all: &Value) -> String {
     all.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")

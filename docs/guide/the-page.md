@@ -8,7 +8,7 @@ title: The page
 - **Kanban**: goals, tasks and projects. A project keeps its repository, what agents need to know, and shared files, and every task in it gets them.
 - **Files**: what the team shares. Every version is kept.
 - **VMs**: every VM and what it is doing.
-- **Settings**: your profile, what the team works on, rules, packages, roles, [tools](tools.md), [agent programs](agent-programs.md) and [keys](keys.md).
+- **Settings**: your profile, what the team works on, rules, packages, roles, [tools](tools.md), [agent programs](agent-programs.md), [keys](keys.md) and the [version](install.md#update).
 
 **Arrange** shows several of these side by side. The small icon on a tab opens it in a window of its own. Drag a window by its title to a side of the page to dock it. The page remembers where you left them.
 

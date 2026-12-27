@@ -84,4 +84,7 @@ Leader:
   pause                     let everyone save and stop; nothing new starts until: continue
   stop [--now]              the same, then stop the board. The next start goes on where they were
   start-team [NAME]         create the coordinator seat and print its brief
+  version                   which version this is, and whether a newer one is out
+  update                    take the newest version and start again. The agents go on meanwhile. If it does not start, the old one comes back
+  service on|off            Linux: start the board with the PC, or no longer
 Any text can be - to read it from stdin.

@@ -14,6 +14,8 @@ import { githubPicture, gravatarPicture } from "./picture.ts";
 import { changes } from "./changes.ts";
 import { commands, fromRepository, read, repository } from "./mcp.ts";
 import type { McpUpdates } from "./mcp.ts";
+import { above, changelog, prepare, released, version } from "./release.ts";
+import type { Release, Step } from "./release.ts";
 import { seal, unseal } from "./secret.ts";
 import { design, limits, packs, PYTHONS } from "./vm-design.ts";
 import type { VmKeeper } from "./vm-keeper.ts";
@@ -27,7 +29,7 @@ import type { ProgramId } from "./program.ts";
 import type { ViewerWatch } from "./viewer.ts";
 
 export type Machines = { installed(): boolean; outdated(): boolean; act(input: Input): Promise<unknown>; jobs(): Job[]; /** How many more VMs fit on this PC. */ room(): number; /** What a failed job was asked to do. */ again(id: number): Input; /** Makes the changes that waited for an agent to end its turn. */ due(): void; onChange(listener: () => void): void };
-export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; signIns?: SignIns; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ /** Looks for keys and passwords in a branch. */ leaks?(repo: string, base: string | null, branch: string): Promise<LeakCheck>; results?: { open(id: string, repo: string, branch: string | null, /** Its folder in a repository that holds several things. */ product?: string): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean } };
+export type ServerOptions = { port: number; leaderKey: string; cli: string; machines?: Machines; agents?: Agents; keeper?: VmKeeper; usage?: UsageWatch; signIns?: SignIns; /** Newer versions of the MCP servers. */ updates?: McpUpdates; viewer?: Pick<ViewerWatch, "state" | "onChange">; /** Shows what the agents built. */ /** Looks for keys and passwords in a branch. */ leaks?(repo: string, base: string | null, branch: string): Promise<LeakCheck>; results?: { open(id: string, repo: string, branch: string | null, /** Its folder in a repository that holds several things. */ product?: string): Promise<string> }; /** Ends the board, once everyone has stopped or at once. */ leave?: { now(): void; whenQuiet(): void; stay(): void; readonly leaving: boolean; /** Puts another version in the place of this one, once everyone has stopped or at once. */ update?(step: Step, now: boolean): void; readonly updating?: string | null } };
 
 /** Changes when a file of the web page does, so that an open page can say that it is an old one. */
 const pageVersion = () => Math.max(...Object.values(PAGES).map(([file]) => statSync(new URL(`../web/${file}`, import.meta.url), { throwIfNoEntry: false })?.mtimeMs ?? 0));
@@ -200,6 +202,11 @@ export async function startServer(board: Board, options: ServerOptions) {
     }
     return { seat, vm };
   };
+  // Read once: after an update by hand, the files are newer than what runs.
+  const current = version();
+  const look = async () => board.keepReleases(await released());
+  /** Two presses at once would stop the board in the middle of the first. */
+  let preparing = false;
   const agent: typeof common = {
     ...common,
     me: (actor) => board.briefing(actor.name),
@@ -383,6 +390,33 @@ export async function startServer(board: Board, options: ServerOptions) {
       setTimeout(input.now === true ? options.leave.now : options.leave.whenQuiet, 100);
       return { working };
     },
+    changes: () => ({ text: changelog() }),
+    release_look: look,
+    release_check: (actor, input) => board.setReleaseCheck(actor, input),
+    release_seen: (actor) => board.seenUpdate(actor),
+    /** Goes to the version that the page shows, or to the newest one. */
+    async update(actor, input) {
+      if (!agents || !options.leave?.update) throw new BoardError("This board cannot update itself.");
+      if (preparing || options.leave.updating) throw new BoardError("An update is on its way already.");
+      preparing = true;
+      try {
+        if (!input.version) await look();
+        const to: Release | undefined = board.newerThan(current).find((one) => !input.version || one.version === input.version);
+        if (!to) throw new BoardError(`There is no newer version than ${current}.`);
+        const onDisk = version();
+        if (onDisk !== current) throw new BoardError(above(onDisk, current) ? `Version ${onDisk} is here already. Restart the board to use it.` : `The files are version ${onDisk}, but ${current} runs. Restart the board first.`);
+        await prepare(to);
+        board.seenUpdate(actor);
+        if (input.now !== true) agents.pause(actor);
+        const working = agents.working();
+        const step = { from: current, to: to.version, tag: to.tag };
+        // After this answer is out.
+        setTimeout(() => options.leave!.update!(step, input.now === true), 100);
+        return { ...step, working };
+      } finally {
+        preparing = false;
+      }
+    },
     history: (_, input) => board.history(String(input.place)),
     /** The address where the leader can try what a goal or a task made. */
     async result_open(_, input) {
@@ -405,7 +439,8 @@ export async function startServer(board: Board, options: ServerOptions) {
       files: board.files(),
       notifications: board.notifications(),
       theme: board.setting("theme"),
-      paused: board.paused ? { leaving: options.leave?.leaving ?? false } : null,
+      paused: board.paused ? { leaving: options.leave?.leaving ?? false, updating: options.leave?.updating ?? null } : null,
+      release: { version: current, check: board.releaseCheck(), newer: board.newerThan(current), last: board.lastUpdate(), updates: Boolean(options.leave?.update) },
       pictures: board.pictures(),
       roles: board.roles(),
       /** What each agent program offered last, and the ways to sign in to it. */
