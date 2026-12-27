@@ -4,7 +4,7 @@
 //! One JSON object on each line. From the holder:
 //! - { hello }: the first line of a connection. It says where the agent is: see `Held::hello`.
 //! - { n, update }: something that the agent did, as program.rs describes it.
-//! - { n, turn, stopReason | error, signed_out?, away? }: the turn of this prompt has ended.
+//! - { n, turn, stopReason | error, signed_out?, away?, died? }: the turn of this prompt has ended.
 //! - { n, gone }: the program has ended, and why.
 //! - { re, result | error, signed_out? }: the answer to a call.
 //!
@@ -109,6 +109,7 @@ struct Held {
     away: bool,
     out: i64,
     kept: VecDeque<(i64, Value)>,
+    died: bool,
     gone: bool,
     over: bool,
     board: Option<(u64, Out)>,
@@ -324,6 +325,7 @@ impl Holder {
         thread::sleep(Duration::from_millis(50));
         let words = String::from_utf8_lossy(&error.lock()).into_owned();
         let why = trim(&words).lines().last().filter(|line| !line.is_empty()).unwrap_or("The agent's program ended.").to_string();
+        self.held.lock().died = true;
         talk.fail(&why);
         let mut held = self.held.lock();
         // First the end of its turn, then its own.
@@ -397,6 +399,8 @@ impl Holder {
                 Err(wrong) => json!({ "turn": id, "error": wrong.message, "signed_out": wrong.signed_out }),
             };
             end["away"] = held.away.into();
+            // Its program ended, and took the turn with it.
+            end["died"] = held.died.into();
             held.push(end);
             me.changed.notify_all();
         });

@@ -988,6 +988,27 @@ impl Board {
         self.run("DELETE FROM settings WHERE key = 'unread'", [])?;
         Ok(serde_json::from_str(or(&kept, "{}"))?)
     }
+    /// Where the board is with the holder of an agent's program (hold.rs): which one it is, the last thing that was handled, and the turn that is open. A board that starts goes on from there.
+    pub fn hold_of(&self, name: &str) -> Res<Value> {
+        Ok(serde_json::from_str(or(&self.setting(&format!("hold:{name}"))?, "null"))?)
+    }
+    pub fn keep_hold(&self, name: &str, hold: Option<&Value>) -> Res<()> {
+        let key = format!("hold:{name}");
+        match hold {
+            Some(hold) => self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [key, hold.to_string()])?,
+            None => self.run("DELETE FROM settings WHERE key = ?", [key])?,
+        };
+        Ok(())
+    }
+    /// Writes several things as one, without telling anybody.
+    pub fn together<T>(&self, work: impl FnOnce() -> Res<T>) -> Res<T> {
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let mut whole = Whole(Some(&self.db));
+        let result = work()?;
+        self.db.execute_batch("COMMIT")?;
+        whole.0 = None;
+        Ok(result)
+    }
 
     /// What agents offered last, so that a role can have a default while none runs: the models, and the thinking levels of each.
     pub fn agent_menu(&self) -> Res<Value> {

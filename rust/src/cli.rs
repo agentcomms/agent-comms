@@ -169,7 +169,7 @@ fn code(target: &Value) -> Code {
 fn hostname() -> String {
     ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|name| std::env::var(name).ok()).or_else(|| fs::read_to_string("/etc/hostname").ok()).map(|name| trim(&name).to_string()).unwrap_or_else(|| "localhost".into())
 }
-fn uuid() -> Res<String> {
+pub fn uuid() -> Res<String> {
     let mut bytes = random::<16>()?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
