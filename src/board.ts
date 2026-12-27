@@ -2641,6 +2641,8 @@ export class Board {
       this.tell(actor, task.id, `I chose this myself:\n\n${more.map((q) => `- ${whole(q)} ${q.choice}`).join("\n")}\n\nIt stands in ${taskRef(goal.id)}, where the leader can change it. Coordinator: check it against the brief and what the leader answered already. If it does not fit, have it built as they say.`, bosses, bosses);
       return this.showTask(goal.id);
     }
+    // The leader sees on the page who is not signed in or not started, and has reasons for it.
+    if (needs === "account" && more.some((q) => this.seats().some((s) => !s.thread_id && new RegExp(`\\b${s.name}\\b`, "i").test(`${q.scene ?? ""} ${q.question}`)))) throw new BoardError("The leader sees on the page which members are not signed in or not started yet, and decides when. Do not ask. Plan with those who work.");
     if (!optional(input.looked, "looked")) throw new BoardError(`First read ${taskRef(goal.id)} again: the brief, and what the leader answered already. Does it follow from that? Then build it so, and ask nothing. If not, ask again with --looked "what they say about it, and why that is not enough".`);
     const open = this.stillOpen(goal.id).length;
     if (open + more.length > OPEN) throw new BoardError(`${open} questions wait for the leader already, and more than ${OPEN} are too many. Go on with what does not need this.`);

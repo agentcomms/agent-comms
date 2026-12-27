@@ -95,6 +95,8 @@ export class Agents {
   private readonly listeners = new Set<(seat: string) => void>();
   /** The first messages of agents that wait until their VM is up. */
   private readonly briefs = new Map<string, string>();
+  /** Agents that are signed in to a plan of the leader, and run nothing before the leader chose a model for them. */
+  private readonly choosing = new Set<string>();
   private readonly resumed = new Map<string, number>();
   /** Tasks that a member took in the middle of a turn elsewhere. It finishes them in that conversation, which knows them. */
   private readonly stays = new Map<string, number>();
@@ -267,7 +269,7 @@ export class Agents {
     this.mustHaveKey(seat);
     const access = this.accessOf(seat);
     const name = PROGRAMS[this.board.seat(seat).program];
-    if (access !== "ready") throw new BoardError(access === "out" ? `${seat} is not signed in to ${name}. The leader can press Sign in on its page.` : access === "failed" ? `${name} could not be installed in the VM of ${seat}. Its page says why.` : `${name} is still being installed for ${seat}. Try again in a minute.`);
+    if (access !== "ready") throw new BoardError(access === "out" ? `${seat} is not signed in to ${name}. The leader sees that on the page and decides when, so ask nobody about it. Plan without ${seat} until it starts.` : access === "failed" ? `${name} could not be installed in the VM of ${seat}. Its page says why.` : `${name} is still being installed for ${seat}. Try again in a minute.`);
     return vm;
   }
   private accessOf(seat: string): AccessState {
@@ -487,7 +489,8 @@ export class Agents {
   }
 
   /** Opens a new conversation for a member. What it knows comes from the board: its task and last save. */
-  start(seat: string, brief: string): void {
+  /** `go` says that the leader pressed Start with the model that it has. */
+  start(seat: string, brief: string, go = false): void {
     this.drop(seat);
     if (!this.vmReady(this.board.seat(seat).vm)) {
       this.briefs.set(seat, brief);
@@ -497,6 +500,14 @@ export class Agents {
     if (this.accessOf(seat) !== "ready") {
       this.briefs.set(seat, brief);
       this.write(seat, "note", null, `It starts as soon as ${PROGRAMS[this.board.seat(seat).program]} is there and signed in.`);
+      return;
+    }
+    if (!go && this.undecided(seat)) {
+      this.briefs.set(seat, brief);
+      this.choosing.add(seat);
+      this.write(seat, "note", null, "Choose its model, then press Start. It uses nothing of your plan before that.");
+      // Opening the conversation runs no model, and tells which ones there are.
+      this.connect(seat).catch((error: Error) => this.write(seat, "note", null, `Its models could not be read: ${error.message}`));
       return;
     }
     this.write(seat, "note", null, "A new agent starts.");
@@ -509,7 +520,9 @@ export class Agents {
   resume(seat: string): void {
     if (!this.reachable(seat) && this.vmReady(this.board.seat(seat).vm)) return;
     const brief = this.briefs.get(seat);
+    if (this.choosing.has(seat) && (this.live.has(seat) || Date.now() - (this.resumed.get(seat) ?? 0) < 5 * 60_000)) return;
     if (brief) {
+      if (this.choosing.has(seat)) this.resumed.set(seat, Date.now());
       this.briefs.delete(seat);
       return this.start(seat, brief);
     }
@@ -560,6 +573,15 @@ export class Agents {
     this.close(seat);
     this.queue.delete(seat);
     this.briefs.delete(seat);
+    this.choosing.delete(seat);
+  }
+  /** Whether it runs on a plan of the leader, who has not said yet with which model. */
+  private undecided(seat: string): boolean {
+    return !!programs[this.board.seat(seat).program].signIn && !this.board.agentOf(seat).choices.model;
+  }
+  /** The models are there, and the leader has to choose one before it starts. */
+  chooses(seat: string): boolean {
+    return this.choosing.has(seat);
   }
   /** Forgets the agent and what its old program offered, before it runs on another one. */
   leave(seat: string): void {

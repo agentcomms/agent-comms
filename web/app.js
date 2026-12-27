@@ -1502,6 +1502,7 @@ function condition(seat) {
     // Anything else is the name of what it runs. The chat with the agent shows that.
     return say(AT_WORK.includes(doing) ? doing : "Working", on.trim());
   }
+  if (seat.chooses) return say("Not started", "Choose its model and press Start.");
   if (!seat.started) return say("Not started", "Open it and press Start.");
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
@@ -1827,7 +1828,7 @@ function vmCard(vm) {
     vm.programs_note && !vm.fresh ? el("p", { className: "row" }, missing ? null : el("span", { className: "spinner" }), vm.programs_note) : null,
     failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
     vm.problem || (word === "Starting" && installing) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
-    seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentPanel(seat.name, "") }), el("span", { className: "muted", textContent: condition(seat).word }))
+    seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: crewPage(`seat ${seat.name}`) }), el("span", { className: "muted", textContent: condition(seat).word }))
       : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
     state.vm_helper && !job ? el("div", { className: "row" },
       movers.length ? el("button", { className: "main", textContent: "Add existing agent", onclick: () => addExisting(movers, vm) }) : null,
@@ -2114,7 +2115,12 @@ function accessNotice(seat) {
   if (state.vms.find((vm) => vm.name === seat.vm)?.state !== "ready") return null;
   const name = programName(seat);
   if (seat.access.state === "out") return el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} is not signed in to ${name}, so it cannot work.` }),
-    el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in", onclick: () => signIn(seat.name) })));
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in", onclick: () => signIn(seat.name) }), el("button", { textContent: "All sign-ins", onclick: crewPage("programs") })));
+  if (seat.chooses) return el("div", { className: "notice ask" }, el("p", { textContent: seat.agent?.options.length ? `${seat.name} is signed in to ${name}. Choose its model. It uses nothing of your plan before you press Start.` : `${seat.name} is signed in to ${name}. Its models are being read.` }),
+    el("div", { className: "row" }, ...modelChoices(seat, "first"), seat.agent?.options.length ? el("button", { className: "main", textContent: "Start", onclick: act(async () => {
+      await call("agent_start", { seat: seat.name, choices: Object.fromEntries(seat.agent.options.map((o) => [o.id, $(`first-${o.id}`).value])) });
+      await refresh();
+    }) }) : null));
   if (seat.access.state === "failed") return el("div", { className: "notice" }, el("p", { textContent: `${name} could not be installed: ${seat.access.note}` }),
     el("div", { className: "row" }, el("button", { textContent: "Try again", onclick: act(async () => { await call("access_look", { seat: seat.name }); await refresh(); }) })));
   return null;
@@ -2336,7 +2342,7 @@ function agentPage(seat) {
         seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
         talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
           : empty(started ? "Nothing yet" : "Not started yet", started ? "" : "Once it runs, it joins the board by itself, and you see here what it does.",
-            started || !seat.vm ? null : startButton(seat)),
+            started || !seat.vm || seat.chooses || seat.access.state === "out" ? null : startButton(seat)),
         now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
         composer(hint, deliver, modelPicks(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
@@ -2384,7 +2390,7 @@ function agentSettings(seat) {
         el("p", { className: "muted", textContent: `${now.more ? `${now.more} ` : ""}${seat.last_seen ? `Last seen ${time(seat.last_seen)}.` : ""}` })),
       el("div", { className: "row" },
         el("button", { className: "with-icon", onclick: agentPanel(seat.name, "") }, icon("chat"), "Open chat"),
-        !seat.vm ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
+        !seat.vm || seat.chooses || seat.access.state === "out" ? null : !started ? startButton(seat) : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Off duty: the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
         seat.vm && started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
         seat.vm && started ? el("button", { textContent: "Start over", title: "Ends this conversation. A new one goes on from the last save", onclick: agentRun(seat, "agent_start") }) : null)),
     el("div", { className: "body stack agent", "data-scroll": "agent" },

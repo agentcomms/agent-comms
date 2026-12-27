@@ -148,13 +148,16 @@ const lookAll = () => { for (const seat of board.seats()) if (seat.vm) void sign
 lookAll();
 setInterval(lookAll, 1000);
 const doing: Record<Name, string> = { atlas: "", nova: "node look.js --zone Australia/Sydney", comet: "Thinking", luna: "Writing", orion: "" };
+/** Who has a model and was started. */
+const picked = new Set<Name>();
 const agents = {
   of: (name: Name) => ({ state: doing[name] ? "busy" : "idle", since: started - 90_000, waiting: 0, doing: doing[name] ?? "", options: board.seat(name).program === "vibe" ? vibe : inside.has(board.seat(name).vm) ? claude : [], used: 61_000, size: 200_000 }),
   unread: () => [],
   onOutput: () => () => {},
   leave: () => {},
   close: () => {},
-  start: () => {},
+  start: (name: Name) => void picked.add(name),
+  chooses: (name: Name) => name === "orion" && !picked.has(name) && inside.has(board.seat(name).vm),
   mustHaveKey: () => {},
   working: () => Object.keys(doing).filter((name) => doing[name as Name]),
   pause: () => board.pause(LEADER, true),

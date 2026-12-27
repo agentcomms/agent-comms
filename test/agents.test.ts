@@ -363,6 +363,15 @@ test("an agent on Claude Code waits for the sign-in, and loses no message when i
     assert.deepEqual(starts, [], "nothing runs before the sign-in");
     state = "ready";
     agents.resume("dev-a");
+    await until(() => agents.of("dev-a").options.length > 0 && agents.of("dev-a").state === "idle");
+    agents.resume("dev-a");
+    assert.deepEqual([agents.chooses("dev-a"), rows("agent"), starts], [true, [], ["claude false"]], "the models are there, and nothing runs before one is chosen");
+    await agents.configure("dev-a", "model", "opus");
+    agents.resume("dev-a");
+    assert.deepEqual(rows("agent"), [], "choosing one does not start it");
+    board.setChoice("dev-a", "model", "default");
+    agents.start("dev-a", "brief", true);
+    assert.equal(agents.chooses("dev-a"), false);
     await until(() => rows("agent").length === 1);
     assert.deepEqual(rows("agent"), ["heard brief"], "it needs no Mistral key");
     await until(() => agents.of("dev-a").state === "idle");
@@ -386,7 +395,7 @@ test("an agent on Claude Code waits for the sign-in, and loses no message when i
     await until(() => rows("agent").length === 2);
     assert.equal(rows("agent").at(-1), "heard later");
     assert.deepEqual(rows("you"), ["later"], "it stands in the chat once");
-    assert.deepEqual(starts, ["claude false", "claude true", "claude true"]);
+    assert.deepEqual(starts, ["claude false", "claude true", "claude true", "claude true"]);
     await until(() => agents.of("dev-a").state === "idle");
     agents.leave("dev-a");
     assert.equal(agents.of("dev-a").options.length, 0);

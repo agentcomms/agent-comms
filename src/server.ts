@@ -246,8 +246,10 @@ export async function startServer(board: Board, options: ServerOptions) {
       running().mustHaveKey(seat);
       // On duty, the board also gets its VM to run.
       if (duty === "off") board.setDuty(actor, { seat, duty: "on" });
+      const choices = (input.choices ?? {}) as Record<string, unknown>;
+      for (const id of ["model", "thinking"]) if (typeof choices[id] === "string") board.setChoice(seat, id, choices[id]);
       const { code } = board.openSeat(actor, { name: seat });
-      running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm));
+      running().start(seat, brief(options.cli, seat, code, board.seat(seat).vm), typeof choices.model === "string");
     },
     async agent_say(_, input) {
       const words = String(input.text ?? "").trim();
@@ -382,7 +384,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
-      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
+      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session, own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }),
       channels: board.channels(),
       places: board.places(),
