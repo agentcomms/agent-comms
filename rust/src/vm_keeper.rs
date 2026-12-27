@@ -103,13 +103,14 @@ impl Inner {
         // Nobody works, so whoever turned it off keeps it off. It starts when work goes on.
         if self.board.lock().paused()? {
             self.outages.lock().remove(name);
-            return Ok(());
+            return self.board.lock().vm_rests(name);
         }
         // A new VM is watched until it was ready once, also without a member.
         let lived_in = self.lived_in(vm)?;
         if !lived_in && !self.board.lock().is_fresh(name, &vm.state)? {
             self.outages.lock().remove(name);
-            return Ok(());
+            // The problem of one that nobody has any more says why it was left.
+            return if vm.seat.is_some() { self.board.lock().vm_rests(name) } else { Ok(()) };
         }
         let now = self.now();
         let (step, at) = *self.outages.lock().entry(name.clone()).or_insert((Step::New, now));

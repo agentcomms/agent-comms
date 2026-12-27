@@ -1,7 +1,8 @@
 //! test/viewer.test.ts
 mod common;
+use agent_comms::error::{Error, Res};
 use agent_comms::server::Viewer as _;
-use agent_comms::viewer::{PLAYWRIGHT, ThreeD, Viewer, ViewerWatch};
+use agent_comms::viewer::{Driver, PLAYWRIGHT, ThreeD, Viewer, ViewerHost, ViewerWatch};
 use common::*;
 use serde_json::{Value, json};
 use std::fs;
@@ -45,6 +46,36 @@ fn a_machine_that_was_made_is_kept_in_its_file_until_it_goes() {
     assert!(!file.exists());
     watch.set(None).unwrap();
     assert_eq!(told.load(Ordering::SeqCst), 3);
+}
+
+struct PausedPc(Arc<AtomicUsize>);
+impl ViewerHost for PausedPc {
+    fn start(&self, _: &str) -> Res<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(Error::Other("Only 11 GB of memory is free.".into()))
+    }
+    fn driver(&self) -> Option<&dyn Driver> {
+        None
+    }
+    fn paused(&self) -> bool {
+        true
+    }
+}
+#[test]
+fn while_work_is_paused_only_the_leader_starts_the_3d_machine() {
+    let folder = Folder::new("viewer");
+    let file = folder.join("viewer.json");
+    fs::write(&file, json!({ "address": "10.87.0.90", "command": "serve", "vm": "agent-3d" }).to_string()).unwrap();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let watch = ViewerWatch::new(Some(Box::new(PausedPc(starts.clone()))), Some(&file)).unwrap();
+    watch.start().unwrap();
+    until(|| watch.state()["off"] == true);
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    watch.set(watch.machine()).unwrap();
+    until(|| watch.state()["note"] == "Only 11 GB of memory is free.");
+    eq!([&watch.state()["made"], &watch.state()["off"]], [true, false]);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    watch.stop();
 }
 
 #[test]

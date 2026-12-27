@@ -1523,6 +1523,7 @@ function condition(seat) {
   if (!vm) return movesSoon(seat) ? say("Starting", "Its new VM is being made.") : say("No VM", "It needs a VM to run in.");
   if (vm.problem) return say("VM problem", vm.problem);
   if (seat.alert) return say("Needs you", seat.alert);
+  if (vm.state !== "ready" && seat.duty === "on" && state.paused) return say("Paused", `Its VM is off. It starts when work goes on.`);
   if (vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vmTitle(vm.name)} is starting.`);
   if (seat.access?.state === "failed") return say("Needs you", `${programName(seat)} could not be installed.`);
   if (seat.access?.state === "installing") return say("Starting", `${programName(seat)} is being installed.`);
@@ -1836,8 +1837,10 @@ function vmCard(vm) {
   const missing = vm.programs_note.startsWith("Not installed:");
   const seat = state.seats.find((s) => s.name === vm.seat);
   const installing = vm.note.startsWith("Installing");
+  // While work is paused, the board leaves it off.
+  const wanted = seat?.duty === "on" && !state.paused;
   const [word, look] = vm.problem ? ["Problem", "bad"] : job?.action === "stop" ? ["Shutting down", "wait"] : job?.action === "change" ? ["Changing", "wait"] : job?.action === "delete" ? ["Deleting", "wait"] : vm.fresh ? ["Setting up", "wait"]
-    : vm.state === "ready" ? ["Running", "good"] : job || installing || seat?.duty === "on" ? ["Starting", "wait"] : ["Off", ""];
+    : vm.state === "ready" ? ["Running", "good"] : job || installing || wanted ? ["Starting", "wait"] : ["Off", ""];
   // Offered first: whoever is on the team already and has no place to run.
   const free = !seat && !vm.problem && !vm.fresh;
   const movers = free ? homeless() : [];
@@ -1861,10 +1864,11 @@ function vmCard(vm) {
       el("button", { textContent: "Settings", onclick: openDesign(vm.name) }),
       missing && !vm.problem ? el("button", { textContent: "Install again", onclick: run("change") }) : null,
       failed ? el("button", { className: "plain", textContent: "Dismiss", onclick: act(async () => { await call("vm", { action: "dismiss", id: failed.id }); await refresh(); }) }) : null,
-      vm.problem ? el("button", { textContent: "Try again", onclick: run("retry") }) : null,
+      vm.problem && wanted ? el("button", { textContent: "Try again", onclick: run("retry") }) : null,
       seat && !vm.fresh ? moveButton(seat, vm) : null,
-      vm.state === "ready" ? el("button", { textContent: "Shut down", onclick: act(async () => { if ((await sure(`Shut down ${vmTitle(vm.name)}?${here.length ? ` ${here.join(" and ")} ${here.length === 1 ? "goes" : "go"} off duty.` : ""}`))) await run("stop")(); }) })
-        : word === "Off" ? el("button", { textContent: "Start", onclick: run("start") }) : null,
+      // One that does not come up can be shut down too, and then stays off.
+      vm.state === "ready" || (wanted && !vm.fresh) ? el("button", { textContent: "Shut down", onclick: act(async () => { if ((await sure(`Shut down ${vmTitle(vm.name)}?${here.length ? ` ${here.join(" and ")} ${here.length === 1 ? "goes" : "go"} off duty.` : ""}`))) await run("stop")(); }) })
+        : !vm.fresh ? el("button", { textContent: "Start", onclick: run("start") }) : null,
       el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: act(async () => {
         if (!(await sure(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team. Afterwards you can move it into another VM.` : ""}`))) return;
         call("vm", { action: "delete", name: vm.name }).catch((error) => say(error.message)).finally(update);

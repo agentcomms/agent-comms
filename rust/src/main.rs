@@ -60,13 +60,16 @@ struct Parts {
     vms: OnceLock<Vms>,
 }
 /// What this PC does for the 3D machine.
-struct Host(Arc<dyn VmHost>);
+struct Host(Arc<dyn VmHost>, Arc<Shared>);
 impl ViewerHost for Host {
     fn start(&self, vm: &str) -> Res<()> {
         self.0.start(vm)
     }
     fn driver(&self) -> Option<&dyn Driver> {
         self.0.driver()
+    }
+    fn paused(&self) -> bool {
+        self.1.lock().paused().unwrap_or(false)
     }
 }
 /// The members whose program tells how much of its plan is used.
@@ -305,7 +308,7 @@ fn start() -> Res<()> {
     )?;
     let _ = parts.agents.set(agents.clone());
     let host = vm_host();
-    let three_d = Arc::new(ViewerWatch::new(Some(Box::new(Host(host.clone()))), None)?);
+    let three_d = Arc::new(ViewerWatch::new(Some(Box::new(Host(host.clone(), board.clone()))), None)?);
     let helper = Arc::new(Machines::new(
         board.clone(),
         host,

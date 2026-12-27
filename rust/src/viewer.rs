@@ -30,7 +30,7 @@ fn no(on: &bool) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Viewer {
     pub address: String,
-    /// One that somebody made by hand: the command that starts its server.
+    /// One that somebody made by hand: the command that starts its server. With `vm`, the board starts and stops it too, but installs nothing in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// What the VMs page calls it, and says about it.
@@ -61,6 +61,10 @@ pub trait Driver: Send + Sync {
 pub trait ViewerHost: Send + Sync {
     fn start(&self, vm: &str) -> Res<()>;
     fn driver(&self) -> Option<&dyn Driver>;
+    /// Whether nobody works now. Then only the leader starts it.
+    fn paused(&self) -> bool {
+        false
+    }
 }
 /// What the making of VMs needs of it.
 pub trait ThreeD: Send + Sync {
@@ -112,6 +116,8 @@ struct State {
     tunnel: u16,
     running: Option<Arc<Stop>>,
     started: bool,
+    /// It is left off until work goes on.
+    rests: bool,
     door: Option<u16>,
 }
 struct Inner {
@@ -248,13 +254,15 @@ impl Inner {
     fn round(&self, it: &mut Viewer, woken: &mut bool, signal: &Stop) -> Res<bool> {
         let mut command = it.command.clone();
         if let (Some(vm), Some(host)) = (it.vm.clone(), &self.host) {
-            self.say(signal, if it.done { "Starting" } else if it.system.as_deref() == Some("windows") { "Windows starts for the first time" } else { "Ubuntu starts for the first time" });
+            self.say(signal, if it.done || command.is_some() { "Starting" } else if it.system.as_deref() == Some("windows") { "Windows starts for the first time" } else { "Ubuntu starts for the first time" });
             if !*woken {
                 *woken = true;
                 host.start(&vm)?;
             }
             in_vm(NAME, &it.address, "exit 0", "".into(), 30, &mut |_| {})?;
-            command = prepare(it, &**host, &|words| self.say(signal, words))?;
+            if command.is_none() {
+                command = prepare(it, &**host, &|words| self.say(signal, words))?;
+            }
             if command.is_none() {
                 self.say(signal, "Starting again with the driver");
                 signal.wait(Duration::from_secs(20));
@@ -267,11 +275,21 @@ impl Inner {
         *woken = false;
         Ok(true)
     }
-    fn keep(&self, mut it: Viewer, signal: &Stop) {
+    fn rest(&self, signal: &Stop, on: bool) {
+        self.change(signal, |state| std::mem::replace(&mut state.rests, on) != on);
+    }
+    /// `asked` when the leader wants it now, also while work is paused.
+    fn keep(&self, mut it: Viewer, mut asked: bool, signal: &Stop) {
         let mut woken = false;
         while !signal.aborted() {
+            if !asked && it.vm.is_some() && self.host.as_ref().is_some_and(|host| host.paused()) {
+                self.rest(signal, true);
+                signal.wait(Duration::from_secs(2));
+                continue;
+            }
+            self.rest(signal, false);
             match self.round(&mut it, &mut woken, signal) {
-                Ok(true) => {}
+                Ok(true) => asked = false,
                 Ok(false) => continue,
                 Err(error) => {
                     let words = error.to_string();
@@ -286,17 +304,18 @@ impl Inner {
         }
     }
     /// Starts anew with the machine of now. The caller holds the state.
-    fn begin(self: &Arc<Self>, state: &mut State) {
+    fn begin(self: &Arc<Self>, state: &mut State, asked: bool) {
         if let Some(running) = state.running.take() {
             running.abort();
         }
         state.ready = false;
+        state.rests = false;
         state.note.clear();
         let Some(machine) = state.machine.clone().filter(|machine| !machine.off && state.started) else { return };
         let signal = Arc::new(Stop::default());
         state.running = Some(signal.clone());
         let this = self.clone();
-        thread::spawn(move || this.keep(machine, &signal));
+        thread::spawn(move || this.keep(machine, asked, &signal));
     }
 }
 impl ViewerWatch {
@@ -304,7 +323,7 @@ impl ViewerWatch {
     pub fn new(host: Option<Box<dyn ViewerHost>>, file: Option<&Path>) -> Res<Self> {
         let file = file.map_or_else(|| keys().join("viewer.json"), PathBuf::from);
         let machine = if file.exists() { serde_json::from_str(&fs::read_to_string(&file)?)? } else { None };
-        let state = State { machine, ready: false, note: String::new(), tunnel: 0, running: None, started: false, door: None };
+        let state = State { machine, ready: false, note: String::new(), tunnel: 0, running: None, started: false, rests: false, door: None };
         Ok(ViewerWatch(Arc::new(Inner { host, file, state: Mutex::new(state), listeners: Mutex::default(), closed: AtomicBool::new(false) })))
     }
     /// Keeps its browser running. Gives the port on this PC that leads to it, also when a machine comes only later.
@@ -325,7 +344,7 @@ impl ViewerWatch {
         let mut state = self.0.state.lock();
         state.door = Some(port);
         state.started = true;
-        self.0.begin(&mut state);
+        self.0.begin(&mut state, false);
         Ok(port)
     }
     pub fn stop(&self) {
@@ -354,7 +373,7 @@ impl ThreeD for ViewerWatch {
             let mut state = self.0.state.lock();
             state.machine = machine;
             let saved = self.0.save(state.machine.as_ref());
-            self.0.begin(&mut state);
+            self.0.begin(&mut state, true);
             saved
         };
         self.0.tell();
@@ -368,7 +387,7 @@ impl server::Viewer for ViewerWatch {
         state.machine.as_ref().map_or(Value::Null, |machine| {
             json!({
                 "name": machine.name.as_deref().unwrap_or("3D machine"), "about": machine.about.as_deref().unwrap_or(""), "address": machine.address,
-                "ready": state.ready, "note": state.note, "made": machine.vm.as_ref().is_some_and(|vm| !vm.is_empty()), "off": machine.off
+                "ready": state.ready, "note": state.note, "made": machine.vm.as_ref().is_some_and(|vm| !vm.is_empty()), "off": machine.off || state.rests
             })
         })
     }

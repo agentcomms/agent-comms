@@ -111,8 +111,10 @@ fn a_vm_stays_off_when_its_member_is_off_duty_or_it_has_none() {
         kept.note(vm, "ready", "");
         kept.note(vm, "offline", "Shut down.");
     }
+    kept.board().vm_problem("agent-1", "Only 11 GB of memory is free.").unwrap();
     kept.pass(1800);
     assert!(kept.did().is_empty());
+    assert_eq!(kept.problem(), "");
     v(kept.board().set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "on" })));
     kept.pass(60);
     assert_eq!(kept.did(), ["start agent-1"]);
@@ -124,9 +126,10 @@ fn no_vm_is_started_while_work_is_paused() {
     kept.board().pause(&LEADER, true).unwrap();
     kept.note("agent-1", "ready", "");
     kept.note("agent-1", "offline", "Shut down.");
+    kept.board().vm_problem("agent-1", "Only 11 GB of memory is free.").unwrap();
     kept.pass(1800);
     assert!(kept.did().is_empty());
-    assert_eq!(kept.problem(), "");
+    assert_eq!(kept.problem(), "", "off is no problem now");
     kept.board().pause(&LEADER, false).unwrap();
     kept.pass(60);
     assert_eq!(kept.did(), ["start agent-1"]);

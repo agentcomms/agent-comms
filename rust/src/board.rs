@@ -2053,6 +2053,13 @@ impl Board {
             self.store(&BOARD, "#alerts", &words, hear, Extra::default()).map(drop)
         })
     }
+    /// It is off because nobody works now, so what was wrong before says nothing any more.
+    pub fn vm_rests(&self, name: &str) -> Res<()> {
+        if self.vm(name)?.is_none_or(|vm| vm.problem.is_none()) {
+            return Ok(());
+        }
+        self.change(|| self.run("UPDATE vms SET problem = NULL WHERE name = ?", [name]).map(drop))
+    }
     /// A new VM costs disk and memory, and leaves behind what was not saved. So an agent needs a good reason, and gets one only once a day per member.
     pub fn may_replace_vm(&self, actor: &Actor, input: &Value) -> Res<Value> {
         let why = optional(input.at("note"), "note")?;
