@@ -452,6 +452,8 @@ fn stop(pid: u32) {
     let _ = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// When a connection ends and nothing else is known about it. A holder that is just ending leaves one like this.
+pub const CLOSED: &str = "The connection to the agent closed.";
 /// The connection of the board to one agent, over whatever `read` and `write` are.
 pub struct Way {
     pub read: Reads,
@@ -469,7 +471,7 @@ pub struct Link {
     close: Box<dyn Fn() + Send + Sync>,
 }
 impl Link {
-    /// Connects, and gives where the agent is. What it says after that goes to `heard`, once `go` is sent. The last thing there is { lost }.
+    /// Connects, and gives where the agent is. What it says after that goes to `heard`, once `go` is sent. When it is dropped instead, nothing does. The last thing there is { lost }.
     pub fn open(way: Way, heard: impl Fn(Value) + Send + 'static) -> Result<(Arc<Link>, Value, Sender<()>), Wrong> {
         let Way { read, write, close, why } = way;
         let link = Arc::new_cyclic(|me| Link { me: me.clone(), out: Mutex::new(Some(Out::new(write))), asked: Asked::default(), next: 1.into(), close });
@@ -478,6 +480,8 @@ impl Link {
         let me = link.clone();
         thread::spawn(move || {
             let mut wait = Some(wait);
+            // Whoever connects can turn a holder down, and then its words count for nobody.
+            let mut taken = false;
             let mut build = Value::Null;
             each_line(read, |message| {
                 if message.has("build") {
@@ -494,19 +498,23 @@ impl Link {
                     });
                 } else {
                     if let Some(wait) = wait.take() {
-                        let _ = wait.recv();
+                        taken = wait.recv().is_ok();
                     }
-                    heard(message);
+                    if taken {
+                        heard(message);
+                    }
                 }
             });
             let words = why();
-            let words = if words.is_empty() { "The connection to the agent closed.".to_string() } else { words };
+            let words = if words.is_empty() { CLOSED.to_string() } else { words };
             let _ = tell.send(Err(words.clone()));
             me.asked.fail(&words);
             if let Some(wait) = wait.take() {
-                let _ = wait.recv();
+                taken = wait.recv().is_ok();
             }
-            heard(json!({ "lost": words }));
+            if taken {
+                heard(json!({ "lost": words }));
+            }
         });
         match hello.recv_timeout(Duration::from_secs(60)) {
             Ok(Ok(hello)) => Ok((link, hello, go)),

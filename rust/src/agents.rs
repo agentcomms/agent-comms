@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::board::{Actor, Board, CHOICES, Piece};
 use crate::error::{Error, Res};
-use crate::hold::{Link, Way};
+use crate::hold::{CLOSED, Link, Way};
 use crate::js::{Fields, len, slice, string, trim, truthy};
 use crate::program::{ProgramId, Wrong};
 use crate::programs::program;
@@ -728,6 +728,7 @@ impl Agents {
     fn launch(&self, seat: &str, number: u64, vm: &str) -> Result<(), Wrong> {
         (self.needs.keys)(vm).map_err(wrong)?;
         let stopped = || Wrong::new("Stopped.");
+        let mut closed = 0;
         for _ in 0..25 {
             let (id, known) = {
                 let board = self.board();
@@ -745,11 +746,21 @@ impl Agents {
                 return Err(stopped());
             };
             let (me, name) = (self.me.clone(), seat.to_string());
-            let (link, hello, go) = Link::open(way, move |item| {
+            let opened = Link::open(way, move |item| {
                 if let Some(me) = me.upgrade() {
                     me.heard(&name, number, connection, &item);
                 }
-            })?;
+            });
+            let (link, hello, go) = match opened {
+                Ok(opened) => opened,
+                // The holder before it was just ending.
+                Err(error) if error.message == CLOSED && closed < 5 => {
+                    closed += 1;
+                    thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let board = self.board();
             if !self.is_live(seat, number) {
                 link.close();
