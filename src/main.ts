@@ -32,6 +32,7 @@ const leaderKey = known.leaderKey ?? randomBytes(24).toString("base64url");
 const db = openDatabase(join(HOME, "board.sqlite"));
 const board = new Board(db);
 board.tellNewRoles();
+board.clearUpQuestions();
 board.forgetWakes();
 const agents = new Agents(board, (name, folder) => openVibe(board.vms().find((vm) => vm.name === name)!, folder), (name) => vms.deliver(name), undefined,
   async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))));
