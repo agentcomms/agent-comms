@@ -5,8 +5,10 @@ use crate::exec;
 use crate::home::{home, server_file, user_home};
 use crate::js::{Fields, slice, trim};
 use crate::leaks::{find_leaks, leak_list};
+use crate::look::{count_looks, end_looks, looks};
 use crate::picture::hex;
-use crate::repo::{self, Code, Target};
+use crate::re;
+use crate::repo::{self, Code, Source, Target};
 use crate::secret::random;
 use crate::sync::{holding, note_saved, prepare, store};
 use base64::{Engine, prelude::BASE64_STANDARD_NO_PAD};
@@ -34,13 +36,13 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 52] = {
+const OPTIONS: [(&str, Kind); 54] = {
     use Kind::{List, Switch, Text};
     [
         ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
         ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
-        ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("upstream", Text), ("check", Text),
+        ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
         ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List),
     ]
 };
@@ -149,6 +151,28 @@ fn stands_alone(base: Option<&str>) -> Res<()> {
         return Ok(());
     }
     fail(format!("What you made must stand on its own, but it names this board or its tasks:\n{}\nSay what the code does and why, without them. Commit, push, and hand in again. If these words belong there, add --anyway.", found[..found.len().min(8)].join("\n")))
+}
+/// A part that no page loads is finished for nobody.
+fn is_loaded(base: Option<&str>) -> Res<()> {
+    let run = |args: &[&str]| git(args, LONG).map(|out| trim(&out).to_string());
+    let look = || {
+        let added = run(&["diff", "--name-only", "--diff-filter=A", &run(&["merge-base", "HEAD", &format!("origin/{}", base.unwrap_or("HEAD"))])?, "HEAD"])?;
+        let home = run(&["rev-parse", "--show-toplevel"])?;
+        let mut files = Vec::new();
+        for path in run(&["ls-files", "--full-name", &home])?.split('\n').filter(|path| re!(r"\.(html|[mc]?[jt]sx?|css|vue|svelte|json)$").is_match(path)) {
+            let file = PathBuf::from(&home).join(path);
+            if fs::metadata(&file).is_ok_and(|about| about.len() < 2_000_000) {
+                files.push(Source { path: path.into(), text: String::from_utf8_lossy(&fs::read(file).ok()?).into_owned() });
+            }
+        }
+        Some(repo::unloaded(&added.split('\n').collect::<Vec<_>>(), &files))
+    };
+    // None when it is not in the clone. The reviewer looks too.
+    let missing: Vec<String> = look().unwrap_or_default();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    fail(format!("Nothing loads {}, so nobody would see it in the real page. Loading it belongs to your task, also when the page is a file that others change or the task names only other files. Add it, try the real page, commit, push, and hand in again. If you know that something else loads it, add --anyway.", missing[..missing.len().min(8)].join(", ")))
 }
 /// A key that was pushed once must be replaced, so this looks before it leaves the VM.
 fn holds_no_keys(base: Option<&str>) -> Res<()> {
@@ -294,13 +318,23 @@ impl Cli {
             "read" => act("read", object([("id", id())])),
             "search" => act("search", object([("text", id())])),
             "post" => act("post", object([("to", id()), ("text", words(second)), ("urgent", self.on("urgent")), ("key", Some(uuid()?.into()))])),
-            "save" => act("save", object([("id", id()), ("done", self.words("done")), ("next", self.words("next")), ("blocker", self.words("blocker")), ("branch", self.text("branch")), ("commit", self.text("commit"))])),
+            "save" => {
+                if let Some(task) = first.filter(|task| !task.is_empty()) {
+                    count_looks(task, false, &looks())?;
+                }
+                act("save", object([("id", id()), ("done", self.words("done")), ("next", self.words("next")), ("blocker", self.words("blocker")), ("branch", self.text("branch")), ("commit", self.text("commit"))]))
+            }
             "report" => act("report", object([("as", id()), ("note", words(second)), ("looked", self.words("looked"))])),
             "setup" => act("setup", object([("id", id()), ("done", self.words("done")), ("failed", self.words("failed"))])),
             "note" => act("note", object([("text", words(first))])),
             "submit" => self.submit(&id(), first_words),
             "ask" => act("ask", object([("id", id()), ("questions", self.list("question")), ("none", self.words("none")), ("leaves", self.list("leaves-out"))])),
-            "claim" | "release" | "block" | "unblock" | "done" | "assign" | "reclaim" | "cancel" | "close" | "reopen" => change(command),
+            "claim" => {
+                let claimed = change(command)?;
+                count_looks(first_words, true, &looks())?;
+                Ok(claimed)
+            }
+            "release" | "block" | "unblock" | "done" | "assign" | "reclaim" | "cancel" | "close" | "reopen" => change(command),
             "reject" => {
                 let answer = change(command)?;
                 let (task, _) = self.task(&id())?;
@@ -343,7 +377,7 @@ impl Cli {
                 "task_create",
                 object([
                     ("title", id()), ("summary", self.words("summary")), ("body", self.words("body")), ("goal", self.text("goal")), ("project", self.text("project")), ("target", self.text("repo")), ("shared", self.words("shared")),
-                    ("upstream", self.text("upstream")), ("checks", self.words("check")), ("steps", self.list("step")), ("attach", self.list("attach")), ("paths", self.list("path")), ("depends_on", self.list("after")),
+                    ("upstream", self.text("upstream")), ("work", self.text("for")), ("work_why", self.words("why")), ("checks", self.words("check")), ("steps", self.list("step")), ("attach", self.list("attach")), ("paths", self.list("path")), ("depends_on", self.list("after")),
                     ("assignee", self.text("to")), ("allow_overlap", self.on("allow-overlap")), ("anyway", self.on("anyway")),
                 ]),
             ),
@@ -351,7 +385,7 @@ impl Cli {
                 "task_edit",
                 object([
                     ("id", id()), ("title", self.text("title")), ("summary", self.words("summary")), ("body", self.words("body")), ("checks", self.words("check")), ("goal", self.text("goal")), ("project", self.text("project")),
-                    ("target", self.text("repo")), ("shared", self.words("shared")), ("upstream", self.text("upstream")), ("paths", self.list("path")), ("depends_on", self.list("after")), ("anyway", self.on("anyway")),
+                    ("target", self.text("repo")), ("shared", self.words("shared")), ("upstream", self.text("upstream")), ("work", self.text("for")), ("work_why", self.words("why")), ("paths", self.list("path")), ("depends_on", self.list("after")), ("anyway", self.on("anyway")),
                 ]),
             ),
             "clone" => {
@@ -448,6 +482,7 @@ impl Cli {
         if let Some((branch, _)) = &pushed {
             if !self.is("anyway") {
                 stands_alone(target.branch.as_deref())?;
+                is_loaded(target.branch.as_deref())?;
             }
             link = repo::open_pull(&target, branch, &task.words("title"), note.unwrap_or("")).unwrap_or_else(|error| {
                 eprintln!("The pull request could not be opened, and is made when you merge: {}", slice(&error.to_string(), 0, 300));
@@ -457,14 +492,16 @@ impl Cli {
         if let Some(link) = &link {
             repo::fits_main(link, name, Duration::from_secs(3))?;
         }
-        act(
+        let handed = act(
             "task_update",
             object([
                 ("id", id.clone()), ("action", Some("submit".into())), ("short", self.words("short")), ("note", note.map(Value::from)), ("commit", pushed.as_ref().map(|(_, commit)| commit.clone().into()).or_else(|| self.text("commit"))),
                 ("branch", pushed.as_ref().map(|(branch, _)| Value::from(*branch)).or_else(|| self.text("branch"))), ("link", link.map(Value::from)), ("pushed", Some(pushed.is_some().into())), ("no_code", self.on("no-code")),
                 ("odd", self.words("odd")), ("decided", self.list("decided")), ("not_secret", self.words("not-secret")),
             ]),
-        )
+        )?;
+        end_looks(&looks())?;
+        Ok(handed)
     }
 }
 fn names(all: &Value) -> String {

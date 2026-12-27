@@ -5,17 +5,19 @@ use agent_comms::db::open_database;
 use agent_comms::error::{Error, Res};
 use agent_comms::http::{Answer, Headers, load, post};
 use agent_comms::leaks::{Leak, LeakCheck};
-use agent_comms::server::{Agents, Machines, Running, ServerOptions, start_server};
+use agent_comms::server::{Agents, Machines, Programs, Running, ServerOptions, SignIns, Terminal, start_server};
 use agent_comms::{exec, refuse};
 use common::*;
 use parking_lot::{Mutex, ReentrantMutex};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
 
 const LONG: Duration = Duration::from_secs(60);
 fn send(url: &str, body: &Value, headers: Headers) -> Answer {
@@ -44,7 +46,7 @@ impl Program {
     }
     fn command(&self) -> std::process::Command {
         let mut command = exec::command(env!("CARGO_BIN_EXE_agent-comms"));
-        command.env("AGENT_COMMS_HOME", &*self.home).env("AGENT_COMMS_PORT", "0").env_remove("AGENT_COMMS_THREAD").stdin(Stdio::null());
+        command.env("AGENT_COMMS_HOME", &*self.home).env("AGENT_COMMS_PORT", "0").env_remove("AGENT_COMMS_THREAD").env("HOME", &*self.home).env("USERPROFILE", &*self.home).stdin(Stdio::null());
         command
     }
     fn start(&mut self) {
@@ -185,7 +187,7 @@ fn the_web_page_is_served_and_its_link_logs_in() {
     // A second board on this PC leaves its cookie in the same browser.
     let own = cookie.split(';').next().unwrap();
     assert_eq!(program.leader_with("state", json!({}), vec![("cookie", format!("board=other; board-1=other; {own}"))]).status, 200);
-    for path in ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/style.css"] {
+    for path in ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/screen.js", "/terminal.js", "/device.js", "/codex.svg", "/claude.svg", "/style.css"] {
         assert_eq!(load(&format!("{}{path}", program.url), &vec![], LONG).unwrap().status, 200, "{path}");
     }
 }
@@ -219,6 +221,7 @@ fn serve(board: &Shared, options: ServerOptions) -> Running {
 #[derive(Default)]
 struct Starts {
     started: Mutex<Vec<String>>,
+    left: Mutex<Vec<String>>,
     without_key: Option<&'static str>,
 }
 impl Agents for Starts {
@@ -234,7 +237,7 @@ impl Agents for Starts {
     fn must_have_key(&self, seat: &str) -> Res<()> {
         if self.without_key == Some(seat) { Err(Error::Other("no key".into())) } else { Ok(()) }
     }
-    fn start(&self, seat: &str, words: &str) -> Res<()> {
+    fn start(&self, seat: &str, words: &str, _: bool) -> Res<()> {
         self.started.lock().push(format!("{seat} {}", is(words, "join [0-9A-F]{10}")));
         Ok(())
     }
@@ -247,6 +250,18 @@ impl Agents for Starts {
         on_board()
     }
     fn keys_changed(&self, _: &str) {}
+    fn chooses(&self, _: &str) -> bool {
+        false
+    }
+    fn chosen(&self, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn stop(&self, _: &str) {}
+    fn go_on(&self, _: &str) {}
+    fn leave(&self, seat: &str) {
+        self.left.lock().push(seat.into());
+    }
+    fn close(&self, _: &str) {}
     fn send(&self, _: &str, _: &str, _: &str) -> Res<()> {
         Ok(())
     }
@@ -310,6 +325,7 @@ impl Machines for Pc {
     fn again(&self, _: f64) -> Res<Value> {
         Ok(json!({ "action": "add" }))
     }
+    fn due(&self) {}
     fn on_change(&self, _: Box<dyn Fn() + Send + Sync>) {}
 }
 
@@ -413,6 +429,157 @@ fn work_with_a_key_in_it_is_not_handed_on() {
     eq!(v(board.lock().show_task(1, false))["status"], "claimed");
     assert_eq!(submit().status, 200);
     eq!(v(board.lock().show_task(1, false))["leaks"], "None found in its commits.");
+    running.close();
+}
+
+/// Sign-ins whose terminal repeats what is typed, until somebody presses Enter.
+#[derive(Default)]
+struct Echo {
+    open: Mutex<Option<Sender<Vec<u8>>>>,
+    closed: AtomicBool,
+}
+impl SignIns for Echo {
+    fn of(&self, _: &str, _: &str) -> String {
+        "out".into()
+    }
+    fn note(&self, _: &str) -> String {
+        String::new()
+    }
+    fn look(&self, _: &str, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn again(&self, _: &str) {}
+    fn sign_out(&self, _: &str, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn open(&self, _: &str, _: &str, way: &str) -> Res<Terminal> {
+        if way != "plan" {
+            refuse!("This program has no such way to sign in.");
+        }
+        let (to, output) = channel();
+        to.send(b"visit SECRET-LINK".to_vec()).unwrap();
+        *self.open.lock() = Some(to);
+        Ok(Terminal { id: "terminal-1".into(), output })
+    }
+    fn type_keys(&self, _: &str, keys: &str) -> Res<()> {
+        let mut open = self.open.lock();
+        let Some(to) = &*open else { refuse!("This terminal is closed.") };
+        let _ = to.send(format!("typed {keys}").into_bytes());
+        if keys.contains('\r') {
+            *open = None;
+        }
+        Ok(())
+    }
+    fn close(&self, _: &str) {
+        *self.open.lock() = None;
+        self.closed.store(true, Ordering::SeqCst);
+    }
+    fn on_change(&self, _: Box<dyn Fn() + Send + Sync>) {}
+}
+impl Programs for Echo {
+    fn ways(&self, program: &str) -> Vec<Value> {
+        if program == "claude" { vec![json!({ "id": "plan", "name": "Claude plan", "about": "" })] } else { vec![] }
+    }
+}
+
+#[test]
+fn only_the_leader_opens_the_terminal_of_a_sign_in_and_nothing_of_it_is_kept() {
+    let board = board();
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "dev-a", "program": "claude" })));
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "dev-b" })));
+    let code = v(board.lock().set_vm(&LEADER, &json!({ "seat": "dev-a", "vm": "agent-1" })))["code"].clone();
+    let sign_ins = Arc::new(Echo::default());
+    let running = serve(&board, ServerOptions { sign_ins: Some(sign_ins.clone()), programs: Some(sign_ins.clone()), ..ServerOptions::default() });
+    let front = format!("http://127.0.0.1:{}", running.port);
+    let door = format!("http://127.0.0.1:{}", running.open_port("agent-1").unwrap());
+    let post = |base: &str, path: &str, body: &Value, headers: Headers| send(&format!("{base}{path}"), body, headers);
+    let cookie = || -> Headers { vec![("cookie", "board=k".into())] };
+    let token = told(&post(&door, "/agent/join", &json!({ "code": code }), vec![]))["token"].clone();
+    let wanted = json!({ "seat": "dev-a", "way": "plan" });
+    assert_eq!(post(&front, "/leader/terminal", &wanted, vec![]).status, 401);
+    assert_eq!(post(&front, "/leader/terminal", &wanted, bearer(&token)).status, 401);
+    assert_eq!(post(&door, "/leader/terminal", &wanted, cookie()).status, 404);
+    assert_eq!(post(&front, "/leader/terminal", &wanted, [cookie(), vec![("origin", "http://evil.test".into())]].concat()).status, 403);
+    assert_eq!(post(&door, "/agent/terminal", &wanted, bearer(&token)).status, 404);
+    assert_eq!(post(&front, "/leader/terminal", &json!({ "seat": "dev-b", "way": "plan" }), cookie()).status, 400);
+    assert_eq!(post(&front, "/leader/terminal", &json!({ "seat": "dev-a", "way": "bash" }), cookie()).status, 400);
+
+    let keys = |keys: &str, headers: Headers| post(&front, "/leader/terminal_keys", &json!({ "id": "terminal-1", "keys": keys }), headers).status;
+    let shown = std::thread::scope(|scope| {
+        let shown = scope.spawn(|| post(&front, "/leader/terminal", &wanted, cookie()));
+        until(|| sign_ins.open.lock().is_some());
+        assert_eq!(keys("SECRET-CODE", bearer(&token)), 401);
+        // Long enough for the zeros that show whether the page is still there.
+        std::thread::sleep(Duration::from_secs(7));
+        assert_eq!(keys("SECRET-CODE\r", cookie()), 200);
+        shown.join().unwrap()
+    });
+    assert_eq!((shown.header("cache-control"), shown.header("x-terminal")), (Some("no-store"), Some("terminal-1")));
+    assert_eq!(shown.text(), "visit SECRET-LINKtyped SECRET-CODE\r");
+    assert_eq!(keys("x", cookie()), 400);
+
+    let state = told(&post(&front, "/leader/state", &json!({}), cookie()));
+    eq!(state["seats"][0]["access"], json!({ "state": "out", "note": "" }));
+    eq!(state["programs"]["claude"]["ways"][0]["id"], "plan");
+    let board = board.lock();
+    let mut kept = state.to_string();
+    let tables: Vec<String> = board.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+    for table in tables {
+        let mut query = board.db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let columns = query.column_count();
+        let mut rows = query.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            (0..columns).for_each(|at| kept += &format!("{:?}", row.get::<_, rusqlite::types::Value>(at).unwrap()));
+        }
+    }
+    lacks(&kept, "SECRET");
+    running.close();
+}
+
+#[test]
+fn a_terminal_ends_when_its_page_goes_away() {
+    let board = board();
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "dev-a", "program": "claude" })));
+    v(board.lock().set_vm(&LEADER, &json!({ "seat": "dev-a", "vm": "agent-1" })));
+    let sign_ins = Arc::new(Echo::default());
+    let running = serve(&board, ServerOptions { sign_ins: Some(sign_ins.clone()), ..ServerOptions::default() });
+    let mut page = TcpStream::connect(("127.0.0.1", running.port)).unwrap();
+    let body = r#"{"seat":"dev-a","way":"plan"}"#;
+    write!(page, "POST /leader/terminal HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: board=k\r\nContent-Length: {}\r\n\r\n{body}", running.port, body.len()).unwrap();
+    let mut first = [0; 12];
+    page.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"HTTP/1.1 200");
+    assert!(!sign_ins.closed.load(Ordering::SeqCst));
+    drop(page);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !sign_ins.closed.load(Ordering::SeqCst) {
+        assert!(Instant::now() < end, "The terminal goes on without a page.");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    running.close();
+}
+
+#[test]
+fn a_member_goes_to_another_program_and_begins_anew_there() {
+    let board = board();
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "dev-a" })));
+    v(board.lock().set_vm(&LEADER, &json!({ "seat": "dev-a", "vm": "agent-1" })));
+    let agents = Arc::new(Starts::default());
+    let running = serve(&board, ServerOptions { agents: Some(agents.clone()), ..ServerOptions::default() });
+    let change = |program: &str| send(&format!("http://127.0.0.1:{}/leader/agent_program", running.port), &json!({ "seat": "dev-a", "program": program }), vec![("cookie", "board=k".into())]).status;
+    let did = || (agents.left.lock().len(), agents.started.lock().len());
+    assert_eq!(change("claude"), 200);
+    assert_eq!(did(), (1, 0), "it never began, so nothing starts");
+    board.lock().set_session("dev-a", "s-1", "").unwrap();
+    assert_eq!(change("claude"), 200);
+    assert_eq!(did(), (1, 0));
+    assert_eq!(change("vibe"), 200);
+    assert_eq!(did(), (2, 1));
+    assert_eq!(change("other"), 400);
+    eq!(v(board.lock().seat("dev-a"))["program"], "vibe");
     running.close();
 }
 

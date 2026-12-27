@@ -1,9 +1,10 @@
 //! The HTTP calls of agents and of the leader's page: src/server.ts.
 
-use crate::board::{Actor, Board, Doing, LEADER, key_value};
+use crate::board::{Actor, Board, Doing, LEADER, PROGRAMS, key_value};
 use crate::brief::brief;
+use crate::changes::changes;
 use crate::error::{Error, Res};
-use crate::js::{Fields, number, slice, string, trim};
+use crate::js::{Fields, number, slice, string, trim, truthy};
 use crate::leaks::LeakCheck;
 use crate::mcp::{Followed, McpUpdates, commands, from_repository, get, read, repository};
 use crate::picture::{github_picture, gravatar_picture};
@@ -35,7 +36,19 @@ pub trait Agents: Send + Sync {
     fn unread(&self, seat: &str) -> Value;
     fn must_reach(&self, seat: &str) -> Res<()>;
     fn must_have_key(&self, seat: &str) -> Res<()>;
-    fn start(&self, seat: &str, words: &str) -> Res<()>;
+    /// With `go`, it begins without waiting for the leader to choose a model.
+    fn start(&self, seat: &str, words: &str, go: bool) -> Res<()>;
+    /// Whether it waits until the leader chose a model and pressed Start.
+    fn chooses(&self, seat: &str) -> bool;
+    /// It has its model now, so it goes on where it stopped.
+    fn chosen(&self, seat: &str) -> Res<()>;
+    /// The leader took it off duty, or put it back on.
+    fn stop(&self, seat: &str);
+    fn go_on(&self, seat: &str);
+    /// It goes to another program, so what the old one runs and holds is over.
+    fn leave(&self, seat: &str);
+    /// Ends its process.
+    fn close(&self, seat: &str);
     fn restart(&self, seat: &str) -> Res<()>;
     /// Its VM answers again, so it goes on with its conversation.
     fn resume(&self, seat: &str);
@@ -65,6 +78,8 @@ pub trait Machines: Send + Sync {
     fn room(&self) -> i64;
     /// What a failed job was asked to do.
     fn again(&self, id: f64) -> Res<Value>;
+    /// Makes the changes that waited for an agent to end its turn.
+    fn due(&self);
     fn on_change(&self, listener: Listener);
 }
 /// Gives members new VMs: src/vm-keeper.ts.
@@ -77,6 +92,33 @@ pub trait Viewer: Send + Sync {
     fn state(&self) -> Value;
     fn on_change(&self, listener: Listener);
 }
+/// The terminal of a sign-in. Its output ends when the program in it does.
+pub struct Terminal {
+    pub id: String,
+    pub output: Receiver<Vec<u8>>,
+}
+/// Installs the program of an agent in its VM, and knows whether somebody is signed in there: src/sign-in.ts. It is called without holding the board.
+pub trait SignIns: Send + Sync {
+    /// checking, installing, failed, out or ready.
+    fn of(&self, vm: &str, program: &str) -> String;
+    /// Why it failed.
+    fn note(&self, vm: &str) -> String;
+    /// Looks at once, when it is time to.
+    fn look(&self, vm: &str, program: &str) -> Res<()>;
+    fn again(&self, vm: &str);
+    fn sign_out(&self, vm: &str, program: &str) -> Res<()>;
+    /// Runs the program's own sign-in in a terminal. `way` is one of those that the program has.
+    fn open(&self, vm: &str, program: &str, way: &str) -> Res<Terminal>;
+    /// `type` in the TypeScript.
+    fn type_keys(&self, id: &str, keys: &str) -> Res<()>;
+    fn close(&self, id: &str);
+    fn on_change(&self, listener: Listener);
+}
+/// What the page has to know of each agent program: src/programs.ts.
+pub trait Programs: Send + Sync {
+    /// The ways to sign in to it, each with its id, name, about and code, and without its command.
+    fn ways(&self, program: &str) -> Vec<Value>;
+}
 /// Ends the board, once everyone has stopped or at once.
 pub trait Leave: Send + Sync {
     fn now(&self);
@@ -86,8 +128,8 @@ pub trait Leave: Send + Sync {
 }
 /// Looks for keys and passwords in a branch of a repository. In between stands what it is compared with.
 pub type LooksForLeaks = dyn Fn(&str, Option<&str>, &str) -> Res<LeakCheck> + Send + Sync;
-/// Shows what the agents built: a task, its repository and a branch. Gives the address.
-pub type OpensResults = dyn Fn(&str, &str, Option<&str>) -> Res<String> + Send + Sync;
+/// Shows what the agents built: a task, its repository, a branch, and its folder in a repository that holds several things. Gives the address.
+pub type OpensResults = dyn Fn(&str, &str, Option<&str>, &str) -> Res<String> + Send + Sync;
 #[derive(Default)]
 pub struct ServerOptions {
     pub port: u16,
@@ -97,6 +139,8 @@ pub struct ServerOptions {
     pub agents: Option<Arc<dyn Agents>>,
     pub keeper: Option<Arc<dyn Keeper>>,
     pub usage: Option<Arc<UsageWatch>>,
+    pub sign_ins: Option<Arc<dyn SignIns>>,
+    pub programs: Option<Arc<dyn Programs>>,
     /// Newer versions of the MCP servers.
     pub updates: Option<Arc<McpUpdates>>,
     pub viewer: Option<Arc<dyn Viewer>>,
@@ -109,7 +153,7 @@ macro_rules! pages {
     ($($path:literal => $file:literal, $kind:literal;)*) => { [$(($path, include_bytes!(concat!("../../web/", $file)) as &[u8], $kind)),*] };
 }
 /// The page is a part of this program.
-const PAGES: [(&str, &[u8], &str); 11] = pages! {
+const PAGES: [(&str, &[u8], &str); 16] = pages! {
     "/" => "index.html", "text/html";
     "/app.js" => "app.js", "text/javascript";
     "/commands.js" => "commands.js", "text/javascript";
@@ -119,6 +163,11 @@ const PAGES: [(&str, &[u8], &str); 11] = pages! {
     "/layout.js" => "layout.js", "text/javascript";
     "/markdown.js" => "markdown.js", "text/javascript";
     "/icon.svg" => "icon.svg", "image/svg+xml";
+    "/screen.js" => "screen.js", "text/javascript";
+    "/device.js" => "device.js", "text/javascript";
+    "/codex.svg" => "codex.svg", "image/svg+xml";
+    "/terminal.js" => "terminal.js", "text/javascript";
+    "/claude.svg" => "claude.svg", "image/svg+xml";
     "/mistral.svg" => "mistral.svg", "image/svg+xml";
     "/style.css" => "style.css", "text/css";
 };
@@ -182,6 +231,39 @@ fn stream(request: Request, words: Receiver<Arc<str>>) {
             return;
         }
     }
+}
+
+/// The page gets every task each time something changes. The long texts of a finished one come when somebody opens it.
+fn light(mut task: Value) -> Value {
+    if task["kind"] == "task" && ["done", "cancelled"].iter().any(|over| task["status"] == *over) {
+        for key in ["body", "checks"] {
+            task[key] = "".into();
+        }
+        task["last_checkpoint"] = Value::Null;
+        task["evidence"] = if task.truthy("evidence") { "...".into() } else { Value::Null };
+        task["light"] = true.into();
+    }
+    task
+}
+/// What the terminal of a sign-in shows, straight from the VM to the leader's page. Nothing of it is looked at, logged or kept here. When the page goes away, the terminal ends.
+fn terminal(request: Request, Terminal { id, output }: Terminal, sign_ins: &dyn SignIns) {
+    let mut to = request.into_writer();
+    let mut write = |words: &[&[u8]]| to.write_all(&words.concat()).and_then(|()| to.flush()).is_ok();
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nx-terminal: {id}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n");
+    let mut there = write(&[head.as_bytes()]);
+    while there {
+        there = match output.recv_timeout(Duration::from_secs(3)) {
+            Ok(words) if words.is_empty() => true,
+            Ok(words) => write(&[format!("{:x}\r\n", words.len()).as_bytes(), &words, b"\r\n"]),
+            // Only a write shows that the page is gone. Zeros in front of the length of the next piece change nothing.
+            Err(RecvTimeoutError::Timeout) => write(&[b"0"]),
+            Err(RecvTimeoutError::Disconnected) => {
+                write(&[b"0\r\n\r\n"]);
+                false
+            }
+        };
+    }
+    sign_ins.close(&id);
 }
 
 struct Hub {
@@ -344,7 +426,7 @@ impl Hub {
                 let words = brief(cli, &seat, &opened.words("code"), vm.as_deref());
                 // In a VM the board starts the agent itself, so there is nothing to pass on.
                 if let (Some(vm), Some(agents)) = (vm, agents) {
-                    agents.start(&seat, &words)?;
+                    agents.start(&seat, &words, false)?;
                     return json(json!({ "seat": seat, "replaced": opened["replaced"], "started": true, "brief": format!("The board starts {seat} itself, in its VM {vm}. You do not need to do anything.") }));
                 }
                 if actor.role != "leader" && self.board().seat(&actor.name)?.vm.is_some() {
@@ -387,7 +469,7 @@ impl Hub {
                 if let Some(agents) = agents {
                     agents.must_have_key(&seat)?;
                     duty("off", "on")?;
-                    agents.start(&seat, &brief(&self.options.cli, &seat, &moved.words("code"), Some(vm)))?;
+                    agents.start(&seat, &brief(&self.options.cli, &seat, &moved.words("code"), Some(vm)), false)?;
                 }
             }
         }
@@ -421,7 +503,7 @@ impl Hub {
     }
     fn leader(self: &Arc<Self>, action: &str, input: &Value) -> Res<Option<Value>> {
         let actor = &*LEADER;
-        let ServerOptions { cli, agents, machines, .. } = &self.options;
+        let ServerOptions { cli, agents, machines, sign_ins, .. } = &self.options;
         let seat = || -> Res<String> { Ok(self.board().seat(&input.string("seat"))?.name) };
         match action {
             "instructions" => json(self.board().set_instructions(actor, input)?),
@@ -432,6 +514,7 @@ impl Hub {
             "unclear" => json(self.board().unclear(actor, input)?),
             "overrule" => json(self.board().overrule(actor, input)?),
             "dismiss_all" => json(self.board().dismiss_all(actor, input)?),
+            "seat_use" => json(self.board().use_for(actor, input)?),
             "seat_place" => json(self.board().place_seat(actor, input)?),
             "seat_rename" => {
                 let (name, to) = self.board().new_name(actor, input)?;
@@ -465,17 +548,38 @@ impl Hub {
                 json(gone)
             }
             "seat_vm" => json(self.settle(actor, input)?),
+            "duty" => {
+                let set = self.board().set_duty(actor, input)?;
+                if let Some(agents) = agents {
+                    let seat = set.words("seat");
+                    if set["duty"] == "off" { agents.stop(&seat) } else { agents.go_on(&seat) }
+                }
+                json(set)
+            }
             "agent_start" => {
                 let seat = self.board().seat(&input.string("seat"))?;
                 let agents = self.running()?;
-                agents.must_have_key(&seat.name)?;
+                let name = seat.name.as_str();
+                agents.must_have_key(name)?;
+                let choices = input.at("choices");
+                let session = self.board().agent_of(name)?.session;
+                let goes_on = truthy(choices) && !is_empty(&seat.thread_id) && !is_empty(&session) && agents.chooses(name);
                 // On duty, the board also gets its VM to run.
                 if seat.duty == "off" {
-                    self.board().set_duty(actor, &json!({ "seat": seat.name, "duty": "on" }))?;
+                    self.board().set_duty(actor, &json!({ "seat": name, "duty": "on" }))?;
                 }
-                let code = self.board().open_seat(actor, &json!({ "name": seat.name }))?.words("code");
-                agents.start(&seat.name, &brief(cli, &seat.name, &code, seat.vm.as_deref()))?;
-                json(())
+                for id in ["model", "thinking"] {
+                    if let Some(value) = choices.at(id).as_str() {
+                        self.board().set_choice(name, id, value)?;
+                    }
+                }
+                let model = self.board().agent_of(name)?.choices.get("model").is_some_and(truthy);
+                // It worked before and only had no model: nothing is lost, so it goes on where it stopped.
+                if goes_on && model {
+                    return json(agents.chosen(name)?);
+                }
+                let code = self.board().open_seat(actor, &json!({ "name": name }))?.words("code");
+                json(agents.start(name, &brief(cli, name, &code, seat.vm.as_deref()), model)?)
             }
             "agent_say" => {
                 let words = input.words("text");
@@ -491,7 +595,11 @@ impl Hub {
                     }
                     seat.name
                 };
-                self.running()?.send(&seat, "you", words)?;
+                let agents = self.running()?;
+                if agents.chooses(&seat) {
+                    refuse!("Choose a model for {seat} and press Start first.");
+                }
+                agents.send(&seat, "you", words)?;
                 json(self.board().wrote_while_asked(&seat)?)
             }
             "agent_send_now" => json(self.running()?.send_now(&seat()?, input.number("id") as i64)?),
@@ -502,6 +610,52 @@ impl Hub {
                 let seat = self.board().restarted(actor, input)?;
                 json(agents.restart(&seat)?)
             }
+            // Another program knows nothing of the conversation, so a new agent goes on from the last save on the board.
+            "agent_program" => {
+                let (seat, session) = {
+                    let board = self.board();
+                    let seat = board.seat(&input.string("seat"))?;
+                    let session = board.agent_of(&seat.name)?.session;
+                    (seat, session)
+                };
+                let begun = !is_empty(&seat.thread_id) || !is_empty(&session);
+                if let Some(agents) = agents.as_ref().filter(|_| *input.at("program") != seat.program) {
+                    agents.leave(&seat.name);
+                }
+                if !self.board().set_program(actor, &json!({ "seat": seat.name, "program": input.at("program") }))? {
+                    return json(());
+                }
+                if let (Some(vm), Some(sign_ins)) = (&seat.vm, sign_ins) {
+                    sign_ins.again(vm);
+                }
+                if begun && seat.vm.is_some() && seat.duty == "on" && agents.is_some() {
+                    return self.leader("agent_start", &json!({ "seat": seat.name }));
+                }
+                json(())
+            }
+            // Looks at once whether the program is there and signed in, for Try again.
+            "access_look" => {
+                let seat = self.board().seat(&input.string("seat"))?;
+                let (Some(vm), Some(sign_ins)) = (&seat.vm, sign_ins) else { return json(()) };
+                sign_ins.again(vm);
+                json(sign_ins.look(vm, &seat.program)?)
+            }
+            "access_end" => {
+                let seat = self.board().seat(&input.string("seat"))?;
+                let (Some(vm), Some(sign_ins)) = (&seat.vm, sign_ins) else { refuse!("{} has no VM.", seat.name) };
+                if let Some(agents) = agents {
+                    if ["busy", "starting"].iter().any(|state| agents.of(&seat.name)["state"] == *state) {
+                        refuse!("{} is working right now. Sign it out when it is done.", seat.name);
+                    }
+                    // Its process still has the login in its memory.
+                    agents.close(&seat.name);
+                }
+                json(sign_ins.sign_out(vm, &seat.program)?)
+            }
+            "terminal_keys" => match sign_ins {
+                Some(sign_ins) => json(sign_ins.type_keys(&input.string("id"), &input.words("keys"))?),
+                None => json(()),
+            },
             "agent_configure" => json(self.running()?.configure(&seat()?, &input.string("id"), &input.string("value"))?),
             "agent_output" => {
                 let rows = self.board().output(input)?;
@@ -611,11 +765,12 @@ impl Hub {
             "history" => json(self.board().history(&input.string("place"), None, 30)?),
             // The address where the leader can try what a goal or a task made.
             "result_open" => {
-                let task = self.board().show_task(task_number(input)?, false)?;
+                let task = self.board().show_task(task_number(input)?, true)?;
                 let (Some(results), Some(repo)) = (&self.options.results, task["target"]["repo"].as_str()) else { refuse!("This has no repository, so there is nothing to open.") };
                 // What is not merged yet stands on a branch of its own.
                 let own = task["branch"].as_str().filter(|branch| task["kind"] == "task" && !branch.is_empty() && task["status"] != "done");
-                json(json!({ "url": results(&task.words("id"), repo, own.or_else(|| task["target"]["branch"].as_str()))? }))
+                let product = task["project"]["files"].as_str().and_then(|files| files.split('/').nth(1)).unwrap_or("");
+                json(json!({ "url": results(&task.words("id"), repo, own.or_else(|| task["target"]["branch"].as_str()), product)? }))
             }
             "glimpses" => json(self.board().glimpses(input)?),
             "find" => json(self.board().find(input)?),
@@ -623,7 +778,10 @@ impl Hub {
                 let place = input.string("place");
                 json(self.board().mark_read(if *input.at("all") == true { None } else { Some(&place) })?)
             }
-            "state" => json(self.state()?),
+            "state" => {
+                let now = self.state()?;
+                json(if input.truthy("have") { changes(now, input.at("have")) } else { now })
+            }
             _ => self.shared(action, actor, input),
         }
     }
@@ -671,75 +829,103 @@ impl Hub {
         json(done)
     }
     fn state(&self) -> Res<Value> {
-        let ServerOptions { agents, usage, updates, viewer, machines, leave, results, .. } = &self.options;
+        let ServerOptions { agents, usage, updates, viewer, machines, leave, results, sign_ins, programs, .. } = &self.options;
         // The agents are asked first, because nobody may ask them while holding the board.
-        let mut glances: HashMap<String, Value> = HashMap::new();
-        if let Some(agents) = agents {
-            let seats = self.board().seats()?;
-            for seat in seats.into_iter().filter(|seat| seat.vm.is_some()) {
+        let mut glances: HashMap<String, Glance> = HashMap::new();
+        let asked = self.board().seats()?;
+        for seat in asked {
+            let mut glance = Glance { chooses: agents.as_ref().is_some_and(|agents| agents.chooses(&seat.name)), ..Glance::default() };
+            if let (Some(agents), Some(_)) = (agents, &seat.vm) {
                 let of = agents.of(&seat.name);
-                glances.insert(seat.name, json!({ "state": of["state"], "since": of["since"], "doing": of["doing"], "options": of["options"] }));
+                glance.agent = json!({ "state": of["state"], "since": of["since"], "doing": of["doing"], "options": of["options"] });
             }
+            // Whether its program is there and signed in.
+            glance.access = json!({ "state": "ready", "note": "" });
+            if let (Some(sign_ins), Some(vm)) = (sign_ins, &seat.vm) {
+                let state = sign_ins.of(vm, &seat.program);
+                glance.access = json!({ "note": if state == "failed" { sign_ins.note(vm) } else { String::new() }, "state": state });
+            }
+            glances.insert(seat.name, glance);
         }
         let (jobs, installed, outdated) = machines.as_ref().map_or((vec![], false, false), |machines| (machines.jobs(), machines.installed(), machines.outdated()));
         let viewer = viewer.as_ref().map(|viewer| viewer.state());
+        let known = PROGRAMS.map(|(id, name)| (id, name, programs.as_ref().map(|programs| programs.ways(id)).unwrap_or_default()));
         let board = self.board();
-        let mut seats = Vec::new();
-        for seat in board.seats()? {
-            let own = board.agent_of(&seat.name)?;
-            let mut one = serde_json::to_value(&seat)?;
-            one["resting"] = json!(if seat.role == "coordinator" { board.resting(&seat.name)? } else { None });
-            one["idle"] = json!(board.idle(&seat.name)?);
-            one["reviews"] = json!(board.reviewing(&seat.name)?);
-            one["role_text"] = json!(board.role_text(&seat.name)?);
-            one["unread"] = json!(board.unread(&seat.name)?);
-            one["agent"] = glances.remove(&seat.name).unwrap_or_default();
-            one["started"] = json!(own.session.is_some_and(|session| !session.is_empty()));
-            one["own_choices"] = json!(own.own);
-            one["task"] = json!(board.current(&seat.name)?.map(|task| task.id));
-            seats.push(one);
+        board.reading(|| {
+            let mut seats = Vec::new();
+            for seat in board.seats()? {
+                let glance = glances.remove(&seat.name).unwrap_or_default();
+                let own = board.agent_of(&seat.name)?;
+                let mut one = serde_json::to_value(&seat)?;
+                one["resting"] = json!(if seat.role == "coordinator" { board.resting(&seat.name)? } else { None });
+                one["idle"] = json!(board.idle(&seat.name)?);
+                one["chooses"] = json!(glance.chooses);
+                one["reviews"] = json!(board.reviewing(&seat.name)?);
+                one["role_text"] = json!(board.role_text(&seat.name)?);
+                one["unread"] = json!(board.unread(&seat.name)?);
+                one["access"] = glance.access;
+                one["agent"] = glance.agent;
+                one["started"] = json!(!is_empty(&own.session) && !glance.chooses);
+                one["own_choices"] = json!(own.own);
+                one["task"] = json!(board.current(&seat.name)?.map(|task| task.id));
+                seats.push(one);
+            }
+            let mut vms = Vec::new();
+            for vm in board.vms()? {
+                let mut one = serde_json::to_value(&vm)?;
+                // Until it was ready for the first time.
+                one["fresh"] = json!(board.is_fresh(&vm.name, &vm.state)?);
+                vms.push(one);
+            }
+            let mut mcp = board.mcp()?;
+            for server in &mut mcp {
+                server["newer"] = json!(updates.as_ref().and_then(|updates| updates.of(&Followed::of(server))).map(|update| update.version));
+            }
+            let mut menus = Map::new();
+            for (id, name, ways) in known {
+                menus.insert(id.into(), json!({ "name": name, "menu": board.agent_menu(id)?, "ways": ways }));
+            }
+            Ok(json!({
+                "page": self.page,
+                "watches": true,
+                "opens": results.is_some(),
+                "seats": seats,
+                "tasks": board.tasks(true)?.into_iter().map(light).collect::<Vec<_>>(),
+                "channels": board.channels()?,
+                "places": board.places()?,
+                "files": board.files()?,
+                "notifications": board.notifications()?,
+                "theme": board.setting("theme")?,
+                "paused": if board.paused()? { json!({ "leaving": leave.as_ref().is_some_and(|leave| leave.leaving()) }) } else { Value::Null },
+                "pictures": board.pictures()?,
+                "roles": board.roles()?,
+                // What each agent program offered last, and the ways to sign in to it.
+                "programs": menus,
+                "projects": board.projects()?,
+                "project_versions": board.project_versions()?,
+                "keys": board.keys()?,
+                "usage": usage.as_ref().map(|usage| usage.list()).unwrap_or_default(),
+                "vms": vms,
+                "setups": board.setups()?,
+                "mcp": mcp,
+                "viewer": viewer,
+                "vm_jobs": jobs,
+                "vm_later": board.vm_later()?,
+                "vm_helper": installed,
+                "vm_helper_old": outdated,
+                "vm_rule": board.vm_rule()?,
+                "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },
+                "events": board.events(100)?,
+            }))
+        })
+    }
+    /// Opens the terminal of a sign-in for the page.
+    fn open_terminal(&self, input: &Value) -> Res<Terminal> {
+        let seat = self.board().seat(&input.string("seat"))?;
+        match (&self.options.sign_ins, &seat.vm) {
+            (Some(sign_ins), Some(vm)) => sign_ins.open(vm, &seat.program, &input.string("way")),
+            _ => refuse!("{} has no VM to sign in in.", seat.name),
         }
-        let mut vms = Vec::new();
-        for vm in board.vms()? {
-            let mut one = serde_json::to_value(&vm)?;
-            // Until it was ready for the first time.
-            one["fresh"] = json!(board.is_fresh(&vm.name, &vm.state)?);
-            vms.push(one);
-        }
-        let mut mcp = board.mcp()?;
-        for server in &mut mcp {
-            server["newer"] = json!(updates.as_ref().and_then(|updates| updates.of(&Followed::of(server))).map(|update| update.version));
-        }
-        Ok(json!({
-            "page": self.page,
-            "watches": true,
-            "opens": results.is_some(),
-            "seats": seats,
-            "tasks": board.tasks(true)?,
-            "channels": board.channels()?,
-            "places": board.places()?,
-            "files": board.files()?,
-            "notifications": board.notifications()?,
-            "theme": board.setting("theme")?,
-            "paused": if board.paused()? { json!({ "leaving": leave.as_ref().is_some_and(|leave| leave.leaving()) }) } else { Value::Null },
-            "pictures": board.pictures()?,
-            "roles": board.roles()?,
-            "agent_menu": board.agent_menu()?,
-            "projects": board.projects()?,
-            "project_versions": board.project_versions()?,
-            "keys": board.keys()?,
-            "usage": usage.as_ref().map(|usage| usage.list()).unwrap_or_default(),
-            "vms": vms,
-            "setups": board.setups()?,
-            "mcp": mcp,
-            "viewer": viewer,
-            "vm_jobs": jobs,
-            "vm_helper": installed,
-            "vm_helper_old": outdated,
-            "vm_rule": board.vm_rule()?,
-            "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },
-            "events": board.events(100)?,
-        }))
     }
 
     /// Answers one call. None when it was answered already.
@@ -759,6 +945,12 @@ impl Hub {
                 let (to, words) = channel();
                 self.streams.0.lock().push(to);
                 return stream(request, words);
+            }
+            Ok(Answer::Terminal(opened)) => {
+                if let Some(sign_ins) = &self.options.sign_ins {
+                    terminal(request, opened, &**sign_ins);
+                }
+                return;
             }
             Err(error) => wrong(&error),
         };
@@ -809,6 +1001,7 @@ impl Hub {
         }
         match scope {
             "leader" if !is_leader => said(no(401, "Open the board with the link that `agent-comms open` prints.")),
+            "leader" if action == "terminal" => Ok(Answer::Terminal(self.open_terminal(&input)?)),
             "leader" => said(match self.leader(action, &input)? {
                 None => no(404, "Unknown action."),
                 Some(Value::Null) => (200, json!({}), vec![]),
@@ -868,6 +1061,17 @@ enum Answer {
     Said(Said),
     Page(&'static [u8], &'static str),
     Stream,
+    Terminal(Terminal),
+}
+/// What the agents and the sign-ins say of a member, for the page.
+#[derive(Default)]
+struct Glance {
+    chooses: bool,
+    agent: Value,
+    access: Value,
+}
+fn is_empty(words: &Option<String>) -> bool {
+    words.as_deref().unwrap_or("").is_empty()
 }
 fn field(request: &Request, name: &'static str) -> Option<String> {
     request.headers().iter().find(|header| header.field.equiv(name)).map(|header| header.value.to_string())
@@ -965,6 +1169,9 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
     }
     if let Some(usage) = &options.usage {
         usage.on_change(changed());
+    }
+    if let Some(sign_ins) = &options.sign_ins {
+        sign_ins.on_change(Box::new(changed()));
     }
     if let Some(viewer) = &options.viewer {
         viewer.on_change(Box::new(changed()));

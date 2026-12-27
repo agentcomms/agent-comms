@@ -30,8 +30,8 @@ fn what_the_agents_built_opens_from_its_branch_and_nothing_else_does() {
         }),
     );
     let repo = "https://github.com/me/game";
-    throws(results.open("T-1", repo, Some("main"), &|| vec!["bad".into()]), "GitHub does not show this branch");
-    let url = results.open("T-1", repo, Some("brick/racer"), &|| vec!["bad".into(), "good".into(), "later".into()]).unwrap();
+    throws(results.open("T-1", repo, Some("main"), &|| vec!["bad".into()], ""), "GitHub does not show this branch");
+    let url = results.open("T-1", repo, Some("brick/racer"), &|| vec!["bad".into(), "good".into(), "later".into()], "").unwrap();
     matches(&url, r"^http://t-1\.localhost:\d+/index\.html$");
     let address = "https://api.github.com/repos/me/game/tarball/brick/racer";
     let asked = asked.lock().clone();
@@ -46,17 +46,27 @@ fn what_the_agents_built_opens_from_its_branch_and_nothing_else_does() {
     for host in ["localhost", "127.0.0.1", "t-2.localhost", "evil.example"] {
         assert_eq!(ask(port, "/index.html", &format!("{host}:{port}")).0, 404, "{host}");
     }
-    throws(results.open("T-1", "https://gitlab.com/me/game", None, &Vec::new), "only open what is on GitHub");
+    throws(results.open("T-1", "https://gitlab.com/me/game", None, &Vec::new, ""), "only open what is on GitHub");
     results.close();
 }
 
 #[test]
 fn a_page_that_must_be_built_first_is_not_shown_empty() {
     let folder = Folder::new("start");
-    throws(start_page(&folder), r"no index\.html");
+    throws(start_page(&folder, ""), r"no index\.html");
     fs::write(folder.join("index.html"), r#"<script type="module" src="/src/main.tsx"></script>"#).unwrap();
-    throws(start_page(&folder), "must be built");
+    throws(start_page(&folder, ""), "must be built");
     fs::create_dir(folder.join("dist")).unwrap();
     fs::write(folder.join("dist/index.html"), r#"<script src="a.js"></script>"#).unwrap();
-    assert_eq!(start_page(&folder).unwrap(), "dist/index.html");
+    assert_eq!(start_page(&folder, "").unwrap(), "dist/index.html");
+    let several = folder.join("several");
+    for name in ["golf", "race"] {
+        fs::create_dir_all(several.join(name)).unwrap();
+        fs::write(several.join(name).join("index.html"), "").unwrap();
+    }
+    assert_eq!(start_page(&several, "race").unwrap(), "race/index.html");
+    // Nobody knows which one.
+    throws(start_page(&several, ""), r"no index\.html");
+    fs::remove_dir_all(several.join("golf")).unwrap();
+    assert_eq!(start_page(&several, "other").unwrap(), "race/index.html");
 }

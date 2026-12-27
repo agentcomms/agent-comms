@@ -434,6 +434,17 @@ ALTER TABLE tasks ADD COLUMN changes TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN leaks TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN not_secret TEXT;
 "#,
+    r#"
+-- The agent program that a member runs on, and that new members with a role get. The names stand in program.ts.
+ALTER TABLE seats ADD COLUMN program TEXT NOT NULL DEFAULT 'vibe';
+ALTER TABLE roles ADD COLUMN program TEXT NOT NULL DEFAULT 'vibe';
+"#,
+    r#"
+-- The kinds of work that the leader keeps a member for, as a JSON list. Empty: everything. And the kind that a task is, with the reason in one line.
+ALTER TABLE seats ADD COLUMN use_for TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tasks ADD COLUMN work TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN work_why TEXT NOT NULL DEFAULT '';
+"#,
 ];
 
 pub fn open_database(file: &str) -> Res<Connection> {

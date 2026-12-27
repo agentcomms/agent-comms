@@ -21,19 +21,36 @@ const TYPES: [(&str, &str); 22] = [
     ("mp3", "audio/mpeg"), ("ogg", "audio/ogg"), ("wav", "audio/wav"), ("mp4", "video/mp4"), ("wasm", "application/wasm"), ("glb", "model/gltf-binary"), ("woff2", "font/woff2"), ("txt", "text/plain"), ("md", "text/plain"),
 ];
 /// Where a finished page stands in a repository, the likeliest place first.
-const PLACES: [&str; 5] = ["index.html", "dist/index.html", "build/index.html", "public/index.html", "docs/index.html"];
+const PLACES: [&str; 5] = ["", "dist", "build", "public", "docs"];
 
 pub fn header(key: &str, value: &str) -> Header {
     Header::from_bytes(key, value).unwrap_or_else(|()| Header::from_bytes("x-left-out", key).expect("a plain header"))
 }
 
-/// The page that opens, as a path in the folder. A page that must be built first would stay empty, so that is said.
-pub fn start_page(folder: &Path) -> Res<&'static str> {
-    let at: Vec<&str> = PLACES.into_iter().filter(|path| folder.join(path).exists()).collect();
+/// The page that opens, as a path in the folder. A repository that holds several things has a folder for each, so `product` is looked at first, and without a page at the top the only one in a folder.
+/// A page that must be built first would stay empty, so that is said.
+pub fn start_page(folder: &Path, product: &str) -> Res<String> {
+    let pages = |base: &str| -> Vec<String> { PLACES.iter().map(|place| [base, place, "index.html"].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/")).filter(|path| folder.join(path).exists()).collect() };
+    let mut at = if product.is_empty() { vec![] } else { pages(product) };
+    at.extend(pages(""));
+    if at.is_empty() {
+        let mut each = Vec::new();
+        for one in fs::read_dir(folder)? {
+            let one = one?;
+            let name = one.file_name().to_string_lossy().into_owned();
+            if one.file_type()?.is_dir() && !name.starts_with('.') {
+                each.push(pages(&name));
+            }
+        }
+        each.retain(|found| !found.is_empty());
+        if each.len() == 1 {
+            at = each.remove(0);
+        }
+    }
     for path in &at {
         let words = String::from_utf8_lossy(&fs::read(folder.join(path))?).into_owned();
         if !re!(r#"(?i)<script[^>]+src=["'][^"']+\.(?:tsx?|jsx)["']"#).is_match(&words) {
-            return Ok(path);
+            return Ok(path.clone());
         }
     }
     if !at.is_empty() {
@@ -58,7 +75,7 @@ impl Results {
     }
 
     /// Gives the address of the page. `keys` are tried one after another, because each may see other repositories.
-    pub fn open(&self, id: &str, repo: &str, branch: Option<&str>, keys: &dyn Fn() -> Vec<String>) -> Res<String> {
+    pub fn open(&self, id: &str, repo: &str, branch: Option<&str>, keys: &dyn Fn() -> Vec<String>, product: &str) -> Res<String> {
         let Some(name) = on_github(repo) else { refuse!("The board can only open what is on GitHub.") };
         let host = id.to_lowercase();
         if !re!(r"^t-\d+$").is_match(&host) {
@@ -67,7 +84,7 @@ impl Results {
         let folder = self.home.join(format!("{host}-{}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| at.as_millis())));
         fs::create_dir_all(&folder)?;
         let branch = branch.map(|branch| format!("/{}", branch.split('/').map(encode).collect::<Vec<_>>().join("/"))).unwrap_or_default();
-        let made = self.fetch(&format!("https://api.github.com/repos/{name}/tarball{branch}"), keys, &folder).and_then(|()| start_page(&folder)).and_then(|page| Ok((page, self.port()?)));
+        let made = self.fetch(&format!("https://api.github.com/repos/{name}/tarball{branch}"), keys, &folder).and_then(|()| start_page(&folder, product)).and_then(|page| Ok((page, self.port()?)));
         match made {
             Ok((page, port)) => {
                 if let Some(old) = self.shown.lock().insert(host.clone(), folder) {

@@ -83,6 +83,7 @@ pub struct Runs {
     pub restart: Option<Hook>,
     pub doing: Option<fn(&str) -> &'static str>,
     pub end_sleep: Option<Hook>,
+    pub reachable: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 impl Runs {
     pub fn sent(&self) -> Vec<String> {
@@ -112,6 +113,9 @@ impl Runner for Runs {
     }
     fn doing(&self, seat: &str) -> String {
         self.doing.map_or("", |doing| doing(seat)).into()
+    }
+    fn reachable(&self, _: &str) -> bool {
+        self.reachable.as_ref().is_none_or(|reachable| reachable())
     }
     fn end_sleep(&self, vm: &str) -> Res<()> {
         self.end_sleep.iter().for_each(|hook| hook(vm));

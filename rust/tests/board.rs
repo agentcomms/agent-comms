@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The number of a task, such as 3 for T-3.
 fn number(id: &Value) -> i64 {
@@ -209,6 +210,22 @@ fn only_idle_agents_with_something_to_do_are_woken() {
 }
 
 #[test]
+fn nobody_wakes_an_agent_whose_program_is_not_signed_in() {
+    let team = housed();
+    let (board, a) = (team.board(), &team.a);
+    let inside = Arc::new(AtomicBool::new(false));
+    let is_inside = inside.clone();
+    let runs = Runs { reachable: Some(Box::new(move || is_inside.load(Ordering::SeqCst))), ..runs(json!({ "lead": "busy" })) };
+    v(board.post(a, &json!({ "to": "dev-b", "text": "hi" })));
+    team.pass(5);
+    wake_round(&team.shared, &runs, &options()).unwrap();
+    eq!(json!(runs.sent()), json!([]));
+    inside.store(true, Ordering::SeqCst);
+    wake_round(&team.shared, &runs, &options()).unwrap();
+    eq!(count(&json!(runs.sent())), 1);
+}
+
+#[test]
 fn an_off_duty_agent_is_left_alone_and_wakes_when_back_on_duty() {
     let team = housed();
     let (board, a) = (team.board(), &team.a);
@@ -347,6 +364,16 @@ fn only_reviewers_review_they_share_the_queue_and_the_coordinator_hears_when_it_
     eq!(json!([v(board.to_review("rev")), v(board.to_review("dev-b"))]), json!([[second], [first]]), "the reviewer keeps the one it is at");
     matches(s(&v(board.inbox(&actor(&second2)))["messages"][0]["text"]), r"you review T-1 by dev-a[\s\S]*approve T-1 --note");
     throws(board.update(&actor(&rev), &json!({ "id": first, "action": "reject", "note": "no" })), "dev-b reviews T-1");
+    v(board.post(lead, &json!({ "to": "rev", "text": "yes, take the T-1 review" })));
+    matches(s(&last(&v(board.inbox(&actor(&rev)))["messages"], 1)["text"]), r"Board: dev-b reviews T-1\. Work only on what the board gives you");
+    board.add_output("dev-b", &Piece { kind: "tool", key: Some("k"), title: Some(&format!("bash: git checkout b-{}", js::string(&first))), text: "", ..Piece::default() }).unwrap();
+    throws(board.update(lead, &json!({ "id": first, "action": "assign", "to": "rev" })), "dev-b reviews T-1 right now");
+    throws(board.update(lead, &json!({ "id": second, "action": "assign", "to": "dev-a" })), "dev-a cannot review T-2");
+    team.pass(6);
+    v(board.update(lead, &json!({ "id": first, "action": "assign", "to": "rev" })));
+    eq!(sorted(&v(board.to_review("rev"))), json!([first, second]));
+    matches(s(&last(&v(board.inbox(&actor(&rev)))["messages"], 1)["text"]), "rev, you review T-1 by dev-a");
+    v(board.update(lead, &json!({ "id": first, "action": "assign", "to": "dev-b" })));
     v(board.update(&actor(&second2), &json!({ "id": first, "action": "reject", "note": "no" })));
     v(board.save(a, &json!({ "id": first, "done": "all", "next": "hand in" })));
     v(board.update(a, &json!({ "id": first, "action": "submit", "note": "ran it" })));
@@ -449,7 +476,8 @@ fn an_agent_that_goes_on_step_by_step_raises_no_alarm_unless_it_takes_much_too_l
     other.pass(91);
     other.board().add_output("dev-a", &Piece { kind: "tool", key: Some("k"), title: Some("bash: ls"), text: "", ..Piece::default() }).unwrap();
     other.board().raise_quiet_tasks().unwrap();
-    matches(s(&last(&v(other.board().history("#alerts", None, 30)), 1)["text"]), "for 91 minutes");
+    eq!(count(&v(other.board().history("#alerts", None, 30))), 0, "it works, so the leader hears nothing");
+    matches(s(&last(&v(other.board().history(&format!("task:{}", number(next)), None, 30)), 1)["text"]), "for 91 minutes without a save");
 }
 
 #[test]
@@ -1319,6 +1347,21 @@ fn the_text_that_a_project_had_before_versions_becomes_its_first_version() {
     let board = Board::new(open_database(&file).unwrap());
     eq!(count(&v(board.project_versions())), 1);
     eq!(v(board.project_text(&json!({ "id": "P-1", "version": 1 })))["text"], "Cars.");
+}
+
+#[test]
+fn a_free_developer_first_gets_what_other_tasks_wait_for() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let make = |title: &str, more: Value| v(board.create_task(lead, &merge(&[&json!({ "summary": "s", "title": title, "body": "b" }), &more])))["id"].clone();
+    let busy = make("Busy", json!({ "assignee": "dev-a" }));
+    v(board.update(a, &json!({ "id": busy, "action": "claim" })));
+    let small = make("Small", json!({}));
+    let key = make("Key", json!({}));
+    make("Later", json!({ "depends_on": [key] }));
+    team.pass(6);
+    board.offer_tasks().unwrap();
+    eq!([small, key].map(|id| v(board.show_task(number(&id), false))["assignee"].clone()), json!([null, "dev-b"]));
 }
 
 #[test]
@@ -2377,6 +2420,93 @@ fn a_coordinator_hears_who_is_free_before_it_may_wait() {
 }
 
 #[test]
+fn the_task_of_a_developer_who_is_off_duty_goes_to_somebody_who_works() {
+    let team = housed();
+    let board = team.board();
+    let a = Actor::new("dev-a", "dev");
+    v(board.create_task(&LEADER, &json!({ "title": "Road", "body": "x", "assignee": "dev-a" })));
+    v(board.create_task(&LEADER, &json!({ "title": "Sky", "body": "x", "assignee": "dev-a" })));
+    v(board.update(&a, &json!({ "id": "T-1", "action": "claim" })));
+    let duty = |seat: &str, duty: &str| v(board.set_duty(&LEADER, &json!({ "seat": seat, "duty": duty })));
+    duty("dev-a", "off");
+    team.pass(9);
+    board.pass_on_work().unwrap();
+    eq!(v(board.current("dev-a"))["id"], 1, "a short break changes nothing");
+    duty("dev-b", "off");
+    team.pass(2);
+    board.pass_on_work().unwrap();
+    eq!(v(board.current("dev-a"))["id"], 1, "nor does a stop of everybody");
+    duty("dev-b", "on");
+    board.pass_on_work().unwrap();
+    eq!(v(board.current("dev-a")), Value::Null);
+    team.pass(1);
+    board.offer_tasks().unwrap();
+    eq!(sorted(&map(&v(board.tasks(false)), |t| json!([t["id"], t["status"], t["assignee"]]))), json!([["T-1", "open", "dev-b"], ["T-2", "open", null]]));
+    matches(&join(&texts(&v(board.history("task:1", None, 30))), " "), r"dev-a is off duty, so T-1 is free[^\n]*pushed is on the branch");
+}
+
+#[test]
+fn an_agent_that_the_leader_keeps_for_hard_tasks_gets_only_those_and_they_wait_for_it() {
+    let team = housed();
+    let board = team.board();
+    let (lead, a, b) = (&Actor::new("lead", "coordinator"), &Actor::new("dev-a", "dev"), &Actor::new("dev-b", "dev"));
+    let car = |more: Value| board.create_task(lead, &merge(&[&json!({ "title": "Car", "summary": "A car that looks real.", "body": "x" }), &more]));
+    let keep = |actor: &Actor, usage: Value| board.use_for(actor, &json!({ "seat": "dev-a", "use": usage }));
+    throws(car(json!({ "work": "hard", "work_why": "x" })), "keeps nobody");
+    throws(keep(lead, json!(["hard"])), "leader");
+    v(board.create_task(&LEADER, &json!({ "title": "Menu", "body": "x", "assignee": "dev-a" })));
+    v(keep(&LEADER, json!(["hard"])));
+    eq!(v(board.tasks(false))[0]["assignee"], Value::Null, "what it did not begin goes to somebody else");
+    matches(&join(&texts(&v(board.history("#announcements", None, 30))), " "), "--for hard --why");
+    throws(car(json!({ "work": "hard" })), "why");
+    throws(car(json!({ "work": "music", "work_why": "x" })), "There is: hard tasks");
+    v(car(json!({ "work": "hard", "work_why": "Shapes" })));
+    throws(board.update(a, &json!({ "id": "T-1", "action": "claim" })), "keeps dev-a for hard tasks");
+    throws(board.update(b, &json!({ "id": "T-2", "action": "claim" })), "waits for dev-a");
+    throws(board.update(lead, &json!({ "id": "T-2", "action": "assign", "to": "dev-b" })), "waits for dev-a");
+    throws(board.place_seat(lead, &json!({ "name": "dev-a", "role": "pr" })), "role stays");
+    team.pass(1);
+    board.offer_tasks().unwrap();
+    let given = |id: &str| find(&v(board.tasks(false)), |t| t["id"] == id)["assignee"].clone();
+    eq!([given("T-1"), given("T-2")], ["dev-b", "dev-a"]);
+    v(board.update(lead, &json!({ "id": "T-2", "action": "assign", "to": "dev-a" })));
+    v(board.edit_task(&LEADER, &json!({ "id": "T-2", "work": "" })));
+    eq!(given("T-2"), Value::Null, "without the mark it is for the others");
+    v(board.set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
+    v(board.edit_task(&LEADER, &json!({ "id": "T-2", "work": "hard" })));
+    v(board.update(b, &json!({ "id": "T-2", "action": "claim" })));
+    eq!(v(board.current("dev-b"))["id"], 2, "with nobody there for it, it does not wait");
+    v(keep(&LEADER, json!(["reviews"])));
+    eq!(v(board.seat("dev-a"))["role"], "pr");
+    throws(keep(&LEADER, json!(["reviews", "hard"])), "only reviews");
+    v(keep(&LEADER, json!([])));
+    eq!(v(board.seat("dev-a"))["use_for"], "[]");
+}
+
+#[test]
+fn a_large_answer_asks_the_database_each_thing_once_and_says_the_same() {
+    let team = housed();
+    let (board, a) = (team.board(), &team.a);
+    for title in ["Road", "Sky", "Sea"] {
+        v(board.create_task(&LEADER, &json!({ "title": title, "body": "x" })));
+    }
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    let look = || json!([v(board.tasks(false)), map(&v(board.seats()), |s| { let name = s["name"].as_str().unwrap(); json!([v(board.idle(name)), v(board.resting(name)), v(board.reviewing(name))]) })]);
+    eq!(board.reading(look), look());
+    board.reading(|| {
+        eq!(count(&v(board.tasks(false))), 3);
+        // Something else changes it behind its back, so this shows that nothing is asked twice.
+        board.db.execute("UPDATE tasks SET title = 'Hill' WHERE id = 2", []).unwrap();
+        eq!(v(board.show_task(2, false))["title"], "Sky");
+        v(board.create_task(&LEADER, &json!({ "title": "Moon", "body": "x" })));
+        eq!(count(&v(board.tasks(false))), 4, "a change is seen at once");
+        eq!(v(board.show_task(2, false))["title"], "Hill");
+    });
+    board.db.execute("UPDATE tasks SET title = 'Lake' WHERE id = 2", []).unwrap();
+    eq!(v(board.show_task(2, false))["title"], "Lake", "nothing is kept afterwards");
+}
+
+#[test]
 fn a_task_stays_with_who_is_at_work_on_it() {
     let team = housed();
     let board = team.board();
@@ -2706,4 +2836,72 @@ fn the_many_ways_to_say_that_a_question_is_not_clear_are_no_answers() {
     let answers = json!(["I have no idea, you choose", "Yes", "I don't get cars that are slow, so yes", "No idea is too silly, add them all", "What you have now is fine", "I have what I need"]);
     eq!(list(&unclear).iter().enumerate().filter(|(n, words)| !said(words, &json!(n))).collect::<Vec<_>>(), json!([]));
     eq!(list(&answers).iter().enumerate().filter(|(n, words)| said(words, &json!(n + 50))).collect::<Vec<_>>(), json!([]));
+}
+
+#[test]
+fn each_member_has_its_program_first_from_its_role_and_choices_count_only_for_the_program_they_were_made_for() {
+    let team = setup();
+    let (board, lead) = (team.board(), &team.lead);
+    eq!(v(board.seat("dev-a"))["program"], "vibe");
+    let dev = find(&v(board.roles()), |r| r["kind"] == "dev" && truthy(&r["builtin"]))["id"].clone();
+    let role = || v(board.role(&js::string(&dev)));
+    let edit = |more: Value| v(board.edit_role(&LEADER, &merge(&[&json!({ "id": dev }), &more])));
+    let runs_with = |name: &str| { let of = v(board.agent_of(name)); json!([of["program"], of["choices"]]) };
+    edit(json!({ "choices": { "model": "medium" } }));
+    edit(json!({ "program": "claude" }));
+    eq!(json!([role()["program"], role()["choices"]]), json!(["claude", {}]), "a model of Vibe means nothing to Claude");
+    edit(json!({ "choices": { "model": "opus" } }));
+    eq!(role()["program"], "claude");
+    eq!(v(board.seat("dev-a"))["program"], "vibe", "who is on the team stays on its program");
+    eq!(v(board.agent_of("dev-a"))["choices"], json!({}));
+    v(board.open_seat(&LEADER, &json!({ "name": "dev-x" })));
+    eq!(runs_with("dev-x"), json!(["claude", { "model": "opus" }]));
+    v(board.open_seat(&LEADER, &json!({ "name": "dev-y", "program": "vibe", "choices": { "model": "small" } })));
+    eq!(runs_with("dev-y"), json!(["vibe", { "model": "small" }]));
+    v(board.open_seat(lead, &json!({ "name": "dev-z", "program": "vibe" })));
+    eq!(v(board.seat("dev-z"))["program"], "claude", "a coordinator takes the default of the role");
+    throws(board.open_seat(&LEADER, &json!({ "name": "dev-q", "program": "bash" })), "does not know this program");
+
+    board.set_session("dev-y", "s-1", "").unwrap();
+    let to = |actor: &Actor, program: &str| board.set_program(actor, &json!({ "seat": "dev-y", "program": program }));
+    eq!(v(to(&LEADER, "vibe")), false);
+    eq!(v(board.agent_of("dev-y"))["session"], "s-1");
+    eq!(v(to(&LEADER, "claude")), true);
+    eq!(v(board.agent_of("dev-y")), json!({ "session": null, "program": "claude", "choices": { "model": "opus" }, "own": {} }));
+    eq!(v(board.session_in("dev-y", "")), Value::Null);
+    throws(to(lead, "vibe"), "leader");
+}
+
+#[test]
+fn the_mistral_key_goes_only_to_agents_on_mistral_vibe_and_a_printed_claude_key_is_hidden() {
+    let team = setup();
+    let board = team.board();
+    let id = v(board.save_key(&LEADER, &json!({ "name": "m", "kind": "mistral", "sealed": "x" })))["id"].clone();
+    v(board.use_key(&LEADER, &json!({ "scope": "everyone", "kind": "mistral", "key": id })));
+    assert!(truthy(&sealed(&board, "dev-a")["mistral"]));
+    v(board.set_program(&LEADER, &json!({ "seat": "dev-a", "program": "claude" })));
+    eq!(sealed(&board, "dev-a")["mistral"], Value::Null);
+    let shown = |text: String| {
+        board.add_output("dev-a", &Piece { kind: "agent", key: None, text: &text, ..Piece::default() }).unwrap();
+        last(&v(board.output(&json!({ "seat": "dev-a" }))), 1)["text"].clone()
+    };
+    eq!(shown(format!("it is sk-ant-oat01-{}.", "aB3_".repeat(8))), "it is sk-ant-[hidden].");
+    eq!(shown(format!("it is eyJ{}.eyJ{}.{} here", "aB3_".repeat(8), "cD4-".repeat(8), "eF5_".repeat(8))), "it is [hidden] here", "a sign-in of Codex");
+}
+
+/// The page asks for these again after a restart of the board.
+#[test]
+fn what_waits_for_an_agent_is_kept_for_each_vm_and_each_program_has_its_own_menu() {
+    let team = setup();
+    let board = team.board();
+    eq!(json!([v(board.vm_later()), v(board.awaiting_start())]), json!([{}, []]));
+    board.keep_vm_later("agent-1", Some(&json!({ "memory": 4 }))).unwrap();
+    board.keep_vm_later("agent-2", Some(&json!({ "memory": 8 }))).unwrap();
+    board.keep_vm_later("agent-1", None).unwrap();
+    board.keep_awaiting_start(&["dev-a".into()]).unwrap();
+    eq!(json!([v(board.vm_later()), v(board.awaiting_start())]), json!([{ "agent-2": { "memory": 8 } }, ["dev-a"]]));
+    let models = json!([{ "value": "opus", "name": "Opus" }]);
+    board.note_menu(Some(("opus", &models)), Some(&models), "claude").unwrap();
+    eq!(v(board.agent_menu("claude")), json!({ "models": models, "levels": { "opus": models } }));
+    eq!(v(board.agent_menu("vibe")), json!({ "models": [], "levels": {} }));
 }
