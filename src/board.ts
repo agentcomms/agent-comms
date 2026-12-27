@@ -3334,7 +3334,8 @@ export class Board {
         if (actor.role === "coordinator" && !short) {
           const odd = this.all<TaskRow>("SELECT * FROM tasks WHERE goal_id = ? AND status = 'done' ORDER BY id", goal.id)
             .flatMap((t) => { const said = t.evidence?.split(ODD)[1]?.trim(); return said && !/^(nothing|none)\b.{0,3}$/i.test(said) ? [`${taskRef(t.id)}: ${said}`] : []; });
-          throw new BoardError(`Measure it first by what the leader wrote here and answered to your questions (read ${name}), not by your plan:\n\n${goal.body}${odd.length ? `\n\nThe team said that this is odd, or was not tried:\n${odd.join("\n")}` : ""}\n\nWhat would bother the person who uses it gets a task now. "It is not in the plan" is no reason to leave it. Then hand it in with --short "what is missing or different from what the leader asked, and what stays odd", or --short nothing.`);
+          const chose = questionsOf(goal)?.chosen ?? [];
+          throw new BoardError(`Measure it first by what the leader wrote here and answered to your questions (read ${name}), not by your plan:\n\n${goal.body}${odd.length ? `\n\nThe team said that this is odd, or was not tried:\n${odd.join("\n")}` : ""}${chose.length ? `\n\nThe team chose this itself. Hold each against what the leader wrote. What does not fit, or was only easier to build, is changed first:\n${chose.map((q) => `- ${whole(q)} ${q.choice}${q.at ? ` (${q.at})` : ""}`).join("\n")}` : ""}\n\nWhat would bother the person who uses it gets a task now. "It is not in the plan" is no reason to leave it. Then hand it in with --short "what is missing or different from what the leader asked, and what stays odd", or --short nothing.`);
         }
         brief(actor, short, BRIEF.evidence);
         const falls = short && !/^(nothing|none)\b.{0,3}$/i.test(short) ? `\n\nMissing, different or odd: ${short}` : "";

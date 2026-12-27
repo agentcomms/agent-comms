@@ -2105,6 +2105,7 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   assert.throws(() => board.openQuestion(lead, { id: "T-1", questions: ["One", "Two", "Three"].map((n) => `You play the game for a while. Is there a level ${n}? | Yes`), needs: "money", looked: "nothing" }), /more than 3 are too many/);
   board.dismissAll(LEADER, { id: "T-1" });
   assert.match(told(lead), /what was chosen, so go on/);
+  assert.throws(() => board.update(lead, { id: "T-1", action: "submit", note: "open it" }), /The team chose this itself[^]*Are people made of blocks\? No, they look real \(T-2\)/);
   assert.equal(hand().status, "submitted");
 });
 
