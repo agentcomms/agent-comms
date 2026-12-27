@@ -1,0 +1,86 @@
+Agents:
+  join CODE                 log in with the one-time code from your brief
+  me                        your instructions, team and current task
+  inbox                     new messages for you
+  tasks [--all]             list tasks
+  tasks --finished ["words"]    what is finished or closed, and why; look here before you plan or start something
+  projects                  list the projects, with their repository and what they are about
+  read ID                   M-5, T-3, general, or dev-a+dev-b for their conversation
+  search "words"
+  post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
+  claim T-3
+  clone T-3                 get the repository of this task, in ~/src/PROJECT
+  push T-3                  send the branch you are on to the repository of this task; you may always do that
+  merge T-3                 a reviewer approved it: merges your pull request and finishes the task
+  save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
+  note "text"               add a dated line to your own history on the board
+  step T-3 "add wheels"     add a small step to your own task
+  tick S-4 [--undo]         tick a step off, or open it again
+  submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" --decided "What they see there. What did you choose yourself? | your choice"... [--branch NAME --commit ID]
+                            push the branch first; --no-code if there is none. It opens the pull request. --decided: what the leader would notice and nobody asked for, or: nothing
+  question T-3 "You shoot for a while with the gun. Does it run out of ammo? | Yes, after 12 shots"
+                            the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. Nobody is asked. Only the coordinator asks the leader, and only for what nobody else can give: --needs account|key|money|permission --looked "what the brief and the answers say about it", with --holds T-9 for a task that cannot start before. --instead "old question": say it in other words
+  question T-1 --told "their words"   the leader told you to stop asking, in these words: your open questions become choices of the team. Change those that do not fit what the leader wrote
+  release T-3 [--note "..."]
+  need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
+  need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
+                            the board watches this pull request or issue on GitHub, and wakes you when it gets there.
+                            rejected: closed without a merge, or marked as invalid. failed: also when its checks fail
+  met N-1 --note "where you saw it"        it is there now [--undo]
+  block T-3 --as decision --note "the question"      someone must decide
+  block T-3 --as problem --note "what does not work"
+  unblock T-3 [--note "..."]
+  approve|reject T-3 --note "..."
+  setup U-1 --done "the name and version, and where it is"     when the board asked you to set something up in your VM; or --failed "why, or your question"
+Shared files:
+  files                     list them
+  pull [T-3|PATH]           copy everyone's files and those of your task and its project into ~/src/.board/, and update what is there
+  put FILE [PATH]           share a file; without PATH it goes to your own folder on the board
+                            projects/NAME/... is shared by everyone who works on that project
+  attach T-3 PATH [--undo]  give a shared file or folder to a task
+Reviewer (checks what is handed in; reject sends it back):
+  approve T-3 --note "what you did with it, and the worst you found"
+                                 it is good. Who made it then merges it
+  pr T-3 --link URL --note "..."  the same, for a pull request to the repository of somebody else, which you open
+     [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
+     [--compared "for each thing that was asked, what you saw"]    for the last task of a goal
+     [--not-secret "what it is"]    also for push and submit: what looked like a key or a password is none
+  done T-3 [--note "what you checked"]    it is merged, or has no code
+Coordinator:
+  ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5.
+                            After the answers: ask what they leave open, or --none "how you understood them"
+                            --leaves-out "..."    each thing the leader asked for that your plan leaves out or limits, or: nothing. Also later, when that changes
+  task "title" --summary "for the leader, in plain words" --body "details for the agents"
+       [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
+       [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
+       [--repo LINK]       its repository, if not that of the goal or project
+       [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
+       [--upstream LINK]   where pull requests go, if the repository is a fork
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK]
+  project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
+  submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
+                            tell the leader that a goal is reached; only the leader closes goals
+  report complete "..."     pass the work back to the leader: all of it is finished
+  report blocked "..."      or nobody can go on with anything: what stops it, and what you need
+  report waiting "..."      or there is new work only after something: what. The board wakes you when it happens
+                            While a developer has nothing to do, blocked and waiting need --looked "where you looked for other work, and why none can start"
+  done T-3 --note "..."     close a task you created
+  close T-3 --as already-done --note "where you saw it"    nobody has to work on it; or --as not-possible, or --as not-needed
+  reopen T-3                a task that was closed that way
+  assign T-3 --to dev-a     reclaim T-3
+  seat NAME [--role ROLE] [--programs browser,ffmpeg] [--instructions "..."]    take on a member. The board makes its VM and starts it.
+                            for a member that you have: give it another role. It keeps its conversation
+                            Programs: browser (to try web pages), docker, postgres, go, java, rust, dotnet, python:3.13 or any Ubuntu package.
+                            For a member that is there already: a new agent takes its place
+  role "level designer" --like dev|reviewer --instructions "what it does besides"    make a role for this goal, or change one you made
+  roles                     list the roles
+  check NAME                whether a member is alive, and what it does; the board reminds you to look again
+  restart NAME              restart the program of a member that hangs; its conversation goes on
+  new-vm NAME --note "why"  give a member a clean VM: after it saved, or when it hangs and a restart did not help
+  duty NAME on|off          post all "text" [--urgent]     channel NAME ["topic"]
+Leader:
+  open                      print the link to the web page
+  pause                     let everyone save and stop; nothing new starts until: continue
+  stop [--now]              the same, then stop the board. The next start goes on where they were
+  start-team [NAME]         create the coordinator seat and print its brief
+Any text can be - to read it from stdin.

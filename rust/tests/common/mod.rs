@@ -4,6 +4,7 @@
 use agent_comms::board::{Actor, Board, LEADER};
 use agent_comms::db::open_database;
 use agent_comms::error::Res;
+use agent_comms::http::{Answer, Headers};
 use agent_comms::js::{self, truthy};
 use agent_comms::vm_design::Design;
 use agent_comms::waker::{Runner, Shared, State, WakerOptions};
@@ -11,6 +12,8 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use parking_lot::{Mutex, ReentrantMutex, ReentrantMutexGuard};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
@@ -272,4 +275,35 @@ pub fn git(args: &[&str]) -> String {
     let mut command = agent_comms::exec::command("git");
     command.args(&all);
     String::from_utf8(agent_comms::exec::run(command, None, std::time::Duration::from_secs(60)).unwrap()).unwrap().trim().to_string()
+}
+
+/// An answer to give in place of another server.
+pub fn answer(status: u16, body: impl Into<Vec<u8>>) -> Answer {
+    Answer { status, headers: vec![], body: body.into() }
+}
+/// The key that a call came with.
+pub fn key_of(headers: &Headers, name: &str) -> Option<String> {
+    headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone())
+}
+/// Waits until this is so, for what happens beside the test.
+#[track_caller]
+pub fn until(test: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if test() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("It did not happen within 5 seconds.");
+}
+/// Asks a server on this PC under another name, or for a path that no client would send.
+pub fn ask(port: u16, path: &str, host: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut all = Vec::new();
+    stream.read_to_end(&mut all).unwrap();
+    let all = String::from_utf8_lossy(&all).into_owned();
+    let (head, body) = all.split_once("\r\n\r\n").unwrap();
+    let kind = head.lines().find_map(|line| line.split_once(": ").filter(|(key, _)| key.eq_ignore_ascii_case("content-type"))).map_or("", |(_, kind)| kind);
+    (head[9..12].parse().unwrap(), kind.to_string(), body.to_string())
 }

@@ -2,7 +2,12 @@
 
 /// The board's command, as the agent types it. Each VM has a short one.
 pub fn command(cli: &str, vm: Option<&str>) -> String {
-    if vm.is_some() { "board".into() } else { format!("node \"{cli}\"") }
+    match vm {
+        Some(_) => "board".into(),
+        None if cli.ends_with(".ts") => format!("node \"{cli}\""),
+        // This program is its own command.
+        None => format!("\"{cli}\""),
+    }
 }
 
 pub fn brief(cli: &str, seat: &str, code: &str, vm: Option<&str>) -> String {

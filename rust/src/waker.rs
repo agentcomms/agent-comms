@@ -4,11 +4,10 @@ use crate::board::{Board, SILENT, Seat};
 use crate::brief::command;
 use crate::error::Res;
 use crate::re;
+use crate::timer::{Timer, every};
 use parking_lot::ReentrantMutex;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::thread;
 use std::time::Duration;
 
 /// The board, for several threads. Whoever holds it may take it again.
@@ -198,28 +197,10 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
     Ok(())
 }
 
-/// Ends the rounds when it is dropped.
-pub struct Waker(Option<Sender<()>>, Option<thread::JoinHandle<()>>);
-impl Drop for Waker {
-    fn drop(&mut self) {
-        drop(self.0.take());
-        if let Some(rounds) = self.1.take()
-            && rounds.thread().id() != thread::current().id()
-        {
-            let _ = rounds.join();
+pub fn start_waker(board: Arc<Shared>, runner: Arc<dyn Runner>, options: WakerOptions) -> Timer {
+    every(Duration::from_secs(1), Duration::from_secs(10), move || {
+        if let Err(error) = wake_round(&board, &*runner, &options) {
+            eprintln!("Wake round failed: {error}");
         }
-    }
-}
-pub fn start_waker(board: Arc<Shared>, runner: Arc<dyn Runner>, options: WakerOptions) -> Waker {
-    let (stop, stopped) = channel::<()>();
-    let rounds = thread::spawn(move || {
-        let mut pause = 1;
-        while stopped.recv_timeout(Duration::from_secs(pause)) == Err(RecvTimeoutError::Timeout) {
-            if let Err(error) = wake_round(&board, &*runner, &options) {
-                eprintln!("Wake round failed: {error}");
-            }
-            pause = 10;
-        }
-    });
-    Waker(Some(stop), Some(rounds))
+    })
 }

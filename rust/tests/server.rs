@@ -1,0 +1,416 @@
+//! test/server.test.ts
+mod common;
+use agent_comms::board::{Actor, Board, LEADER};
+use agent_comms::db::open_database;
+use agent_comms::error::{Error, Res};
+use agent_comms::http::{Answer, Headers, load, post};
+use agent_comms::leaks::{Leak, LeakCheck};
+use agent_comms::server::{Agents, Machines, Running, ServerOptions, start_server};
+use agent_comms::{exec, refuse};
+use common::*;
+use parking_lot::{Mutex, ReentrantMutex};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::time::Duration;
+
+const LONG: Duration = Duration::from_secs(60);
+fn send(url: &str, body: &Value, headers: Headers) -> Answer {
+    post(url, &headers, body.to_string().as_bytes(), LONG).unwrap()
+}
+fn told(answer: &Answer) -> Value {
+    serde_json::from_slice(&answer.body).unwrap_or_else(|_| panic!("{}: {}", answer.status, answer.text()))
+}
+fn bearer(token: &Value) -> Headers {
+    vec![("authorization", format!("Bearer {}", s(token)))]
+}
+
+/// The program itself, with a home of its own.
+struct Program {
+    home: Folder,
+    work: Folder,
+    running: Option<Child>,
+    url: String,
+    key: String,
+}
+impl Program {
+    fn new() -> Self {
+        let mut made = Program { home: Folder::new("home"), work: Folder::new("work"), running: None, url: String::new(), key: String::new() };
+        made.start();
+        made
+    }
+    fn command(&self) -> std::process::Command {
+        let mut command = exec::command(env!("CARGO_BIN_EXE_agent-comms"));
+        command.env("AGENT_COMMS_HOME", &*self.home).env("AGENT_COMMS_PORT", "0").env_remove("AGENT_COMMS_THREAD").stdin(Stdio::null());
+        command
+    }
+    fn start(&mut self) {
+        let mut child = self.command().arg("start").stdout(Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap().contains("running")), "The board did not start.");
+        // Whatever else it says must not fill its pipe.
+        std::thread::spawn(move || lines.for_each(drop));
+        self.running = Some(child);
+        let file: Value = serde_json::from_slice(&fs::read(self.home.join("server.json")).unwrap()).unwrap();
+        self.url = format!("http://127.0.0.1:{}", file["port"]);
+        self.key = s(&file["leaderKey"]).into();
+    }
+    fn stop(&mut self) {
+        if let Some(mut child) = self.running.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    fn cli(&self, thread: &str, args: &[&str]) -> (i32, String, String) {
+        let out = self.command().args(args).current_dir(&*self.work).env("AGENT_COMMS_THREAD", thread).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    }
+    #[track_caller]
+    fn ok(&self, thread: &str, args: &[&str]) -> String {
+        let (code, out, err) = self.cli(thread, args);
+        assert_eq!(code, 0, "{err}");
+        out
+    }
+    fn leader(&self, action: &str, input: Value) -> Answer {
+        self.leader_with(action, input, vec![])
+    }
+    fn leader_with(&self, action: &str, input: Value, more: Headers) -> Answer {
+        let mut headers = vec![("cookie", format!("board={}", self.key))];
+        headers.retain(|(key, _)| !more.iter().any(|(other, _)| key == other));
+        headers.extend(more);
+        send(&format!("{}/leader/{action}", self.url), &input, headers)
+    }
+    fn seat(&self, name: &str) -> String {
+        s(&told(&self.leader("seat", json!({ "name": name })))["code"]).into()
+    }
+}
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+fn code_in(brief: &str) -> String {
+    agent_comms::js::pattern("join ([0-9A-F]{10})").captures(brief).unwrap()[1].to_string()
+}
+
+#[test]
+fn a_coordinator_builds_a_team_and_a_dev_finishes_a_task_across_a_restart() {
+    let mut program = Program::new();
+    let (lead, dev) = ("thread:lead%3A1", "thread:dev%3A1");
+    let joined = program.ok(lead, &["join", &code_in(&program.ok("", &["start-team"]))]);
+    assert!(!joined.contains("token"));
+    program.ok(dev, &["join", &code_in(&program.ok(lead, &["seat", "dev-a"]))]);
+    program.ok(lead, &["task", "Export", "--summary", "People can save their work.", "--body", "Add it", "--path", "src/export", "--to", "dev-a"]);
+    matches(&program.ok(dev, &["claim", "T-1"]), r#""status": "claimed""#);
+    program.stop();
+    matches(&program.cli(dev, &["inbox"]).2, "does not answer");
+    program.start();
+    assert_eq!(program.leader("post", json!({ "to": "dev-a", "text": "use semicolons" })).status, 200);
+    matches(&program.ok(dev, &["tasks"]), "new board item");
+    matches(&program.ok(dev, &["save", "T-1", "--done", "one", "--next", "two"]), "use semicolons");
+    program.ok(dev, &["submit", "T-1", "--note", "tests pass"]);
+    matches(&program.cli(dev, &["approve", "T-1", "--note", "x"]).2, "other than the author");
+    program.ok(lead, &["approve", "T-1", "--note", "read it"]);
+    let wrong = program.cli("thread:stranger", &["inbox"]);
+    assert_eq!(wrong.0, 1);
+    matches(&wrong.2, "not joined");
+    matches(&program.cli(dev, &["save", "--nope"]).2, "^board: ");
+}
+
+#[test]
+fn shared_files_reach_an_agents_folder_and_come_back_without_losing_an_edit() {
+    let program = Program::new();
+    program.ok("t:x", &["join", &program.seat("dev-x")]);
+    program.ok("t:y", &["join", &program.seat("dev-y")]);
+    let save = |value: &str, base: Value| program.leader("file_save", merge(&[&json!({ "path": "everyone/bin/tool", "base64": bytes(value) }), &base])).status;
+    assert_eq!(save("one", json!({})), 200);
+    matches(&program.ok("t:x", &["pull"]), "to PATH");
+    let tool = program.work.join(".board/everyone/bin/tool");
+    let read = || fs::read_to_string(&tool).unwrap();
+    assert_eq!(read(), "one");
+    assert_eq!(save("two", json!({ "base": 1 })), 200);
+    program.ok("t:x", &["pull"]);
+    assert_eq!(read(), "two");
+    fs::write(&tool, "mine").unwrap();
+    assert_eq!(save("three", json!({ "base": 2 })), 200);
+    matches(&program.ok("t:x", &["pull"]), "not_replaced");
+    assert_eq!(read(), "mine");
+    matches(&program.cli("t:x", &["put", &tool.to_string_lossy()]).2, "You can write in");
+    let notes = program.work.join("notes.md");
+    for value in ["a", "b"] {
+        fs::write(&notes, value).unwrap();
+        program.ok("t:x", &["put", &notes.to_string_lossy()]);
+    }
+    program.ok("t:y", &["pull", "agents/dev-x"]);
+    assert_eq!(fs::read_to_string(program.work.join(".board/agents/dev-x/notes.md")).unwrap(), "b");
+    let big = program.leader("file_save", json!({ "path": "big.bin", "base64": bytes(&"\0".repeat(4_900_000)) }));
+    assert_eq!(big.status, 200);
+}
+
+#[test]
+fn twenty_agents_that_claim_at_once_give_one_owner() {
+    let program = Program::new();
+    let tokens: Vec<Value> = (0..20).map(|i| told(&send(&format!("{}/agent/join", program.url), &json!({ "code": program.seat(&format!("w-{i}")) }), vec![]))["token"].clone()).collect();
+    let id = told(&program.leader("task_create", json!({ "title": "One", "body": "x" })))["id"].clone();
+    let claimed = std::thread::scope(|scope| {
+        let claims: Vec<_> = tokens.iter().map(|token| scope.spawn(|| send(&format!("{}/agent/task_update", program.url), &json!({ "id": id, "action": "claim" }), bearer(token)).ok())).collect();
+        claims.into_iter().map(|claim| claim.join().unwrap()).filter(|ok| *ok).count()
+    });
+    assert_eq!(claimed, 1);
+}
+
+#[test]
+fn other_websites_other_hosts_and_agents_cannot_act_as_the_leader() {
+    let program = Program::new();
+    assert_eq!(program.leader_with("state", json!({}), vec![("origin", "http://evil.test".into())]).status, 403);
+    assert_eq!(program.leader_with("state", json!({}), vec![("cookie", "board=wrong".into())]).status, 401);
+    assert_eq!(load(&format!("{}/leader/events", program.url), &vec![], LONG).unwrap().status, 401);
+    assert_eq!(program.leader("constructor", json!({})).status, 404);
+    assert_eq!(program.leader("post", json!({ "to": "general", "text": "x".repeat(250_000) })).status, 413);
+    let port = program.url.rsplit(':').next().unwrap().parse().unwrap();
+    assert_eq!(ask(port, "/", "evil.test").0, 403);
+    lacks(&program.leader("state", json!({})).text(), r#"_hash|"token"#);
+}
+
+#[test]
+fn the_web_page_is_served_and_its_link_logs_in() {
+    let program = Program::new();
+    let link = program.ok("", &["open"]);
+    let login = send(&format!("{}/leader/login", program.url), &json!({ "key": link.trim().split('#').nth(1).unwrap() }), vec![]);
+    let cookie = login.header("set-cookie").unwrap();
+    matches(cookie, "HttpOnly; SameSite=Strict");
+    // A second board on this PC leaves its cookie in the same browser.
+    let own = cookie.split(';').next().unwrap();
+    assert_eq!(program.leader_with("state", json!({}), vec![("cookie", format!("board=other; board-1=other; {own}"))]).status, 200);
+    for path in ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/style.css"] {
+        assert_eq!(load(&format!("{}{path}", program.url), &vec![], LONG).unwrap().status, 200, "{path}");
+    }
+}
+
+#[test]
+fn a_pasted_key_is_stored_encrypted_and_never_comes_back() {
+    let program = Program::new();
+    let value = format!("github_pat_{}", "Zz9".repeat(20));
+    assert_eq!(program.leader("key_save", json!({ "name": "Fork", "kind": "github", "value": value })).status, 200);
+    let state = program.leader("state", json!({})).text();
+    assert!(state.contains("Fork") && !state.contains(&value) && !state.contains("sealed"));
+    let db = rusqlite::Connection::open(program.home.join("board.sqlite")).unwrap();
+    let sealed: String = db.query_row("SELECT sealed FROM keys", [], |row| row.get(0)).unwrap();
+    assert!(!sealed.contains(&value) && !sealed.contains(&bytes(&value)));
+    // Elsewhere the key for it lies in the home of that board.
+    #[cfg(windows)]
+    assert_eq!(agent_comms::secret::unseal(&sealed).unwrap(), value);
+    let wrong = program.leader("key_save", json!({ "name": "Bad", "kind": "github", "value": "secret-thing-that-is-no-key" }));
+    assert_eq!(wrong.status, 400);
+    assert!(!wrong.text().contains("secret-thing"));
+}
+
+type Shared = Arc<ReentrantMutex<Board>>;
+fn board() -> Shared {
+    Arc::new(ReentrantMutex::new(Board::new(open_database(":memory:").unwrap())))
+}
+fn serve(board: &Shared, options: ServerOptions) -> Running {
+    start_server(board.clone(), ServerOptions { leader_key: "k".into(), cli: "cli.ts".into(), ..options }).unwrap()
+}
+/// Agents of which only the starts are noted.
+#[derive(Default)]
+struct Starts {
+    started: Mutex<Vec<String>>,
+    without_key: Option<&'static str>,
+}
+impl Agents for Starts {
+    fn of(&self, _: &str) -> Value {
+        json!({ "state": "off", "since": 0, "doing": "" })
+    }
+    fn unread(&self, _: &str) -> Value {
+        json!([])
+    }
+    fn must_reach(&self, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn must_have_key(&self, seat: &str) -> Res<()> {
+        if self.without_key == Some(seat) { Err(Error::Other("no key".into())) } else { Ok(()) }
+    }
+    fn start(&self, seat: &str, words: &str) -> Res<()> {
+        self.started.lock().push(format!("{seat} {}", is(words, "join [0-9A-F]{10}")));
+        Ok(())
+    }
+    fn restart(&self, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn drop_seat(&self, _: &str) {}
+    fn rename(&self, _: &str, _: &str, on_board: &dyn Fn() -> Res<()>) -> Res<()> {
+        on_board()
+    }
+    fn keys_changed(&self, _: &str) {}
+    fn send(&self, _: &str, _: &str, _: &str) -> Res<()> {
+        Ok(())
+    }
+    fn send_now(&self, _: &str, _: i64) -> Res<Value> {
+        refuse!("not here")
+    }
+    fn unsend(&self, _: &str, _: i64) -> Res<Value> {
+        refuse!("not here")
+    }
+    fn interrupt(&self, _: &str) -> Res<Value> {
+        refuse!("not here")
+    }
+    fn configure(&self, _: &str, _: &str, _: &str) -> Res<Value> {
+        refuse!("not here")
+    }
+    fn pause(&self, _: &Actor) -> Res<()> {
+        Ok(())
+    }
+    fn carry_on(&self, _: &Actor) -> Res<()> {
+        Ok(())
+    }
+    fn working(&self) -> Vec<String> {
+        vec![]
+    }
+    fn pause_note(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn on_output(&self, _: Box<dyn Fn(&str) + Send + Sync>) {}
+}
+/// A PC that makes a VM at once, by writing it on the board.
+struct Pc {
+    board: Shared,
+    asked: Mutex<Vec<Value>>,
+    room: AtomicI64,
+    /// The number of the VM before the first one that it makes.
+    before: usize,
+}
+impl Machines for Pc {
+    fn installed(&self) -> bool {
+        true
+    }
+    fn outdated(&self) -> bool {
+        false
+    }
+    fn act(&self, input: &Value) -> Res<Value> {
+        let made = {
+            let mut asked = self.asked.lock();
+            asked.push(input.clone());
+            self.before + asked.len()
+        };
+        let name = format!("agent-{made}");
+        self.board.lock().add_vm(&LEADER, &json!({ "name": name, "address": format!("10.87.0.{}", 10 + made) }))?;
+        Ok(json!({ "vm": name }))
+    }
+    fn jobs(&self) -> Vec<Value> {
+        vec![]
+    }
+    fn room(&self) -> i64 {
+        self.room.load(Ordering::SeqCst)
+    }
+    fn again(&self, _: f64) -> Res<Value> {
+        Ok(json!({ "action": "add" }))
+    }
+    fn on_change(&self, _: Box<dyn Fn() + Send + Sync>) {}
+}
+
+#[test]
+fn the_door_for_a_vm_leads_only_to_the_agents_part_as_that_vm() {
+    let board = board();
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "dev-a" })));
+    let code = v(board.lock().set_vm(&LEADER, &json!({ "seat": "dev-a", "vm": "agent-1" })))["code"].clone();
+    let running = serve(&board, ServerOptions::default());
+    let door = format!("http://127.0.0.1:{}", running.open_port("agent-1").unwrap());
+    let front = format!("http://127.0.0.1:{}", running.port);
+    let post = |base: &str, path: &str, body: Value, headers: Headers| send(&format!("{base}{path}"), &body, headers);
+    assert_eq!(load(&format!("{door}/"), &vec![], LONG).unwrap().status, 404);
+    assert_eq!(post(&door, "/leader/state", json!({}), vec![("cookie", "board=k".into())]).status, 404);
+    assert_eq!(post(&door, "/leader/login", json!({ "key": "k" }), vec![]).status, 404);
+    assert_eq!(post(&front, "/agent/join", json!({ "code": code }), vec![]).status, 400);
+    let token = told(&post(&door, "/agent/join", json!({ "code": code }), vec![]))["token"].clone();
+    assert_eq!(post(&door, "/agent/me", json!({}), bearer(&token)).status, 200);
+    assert_eq!(post(&front, "/agent/me", json!({}), bearer(&token)).status, 400);
+    running.close();
+}
+
+#[test]
+fn a_member_moves_into_a_new_vm_or_a_free_one_and_starts_there() {
+    let board = board();
+    for name in ["dev-a", "dev-b", "dev-c"] {
+        v(board.lock().open_seat(&LEADER, &json!({ "name": name })));
+    }
+    v(board.lock().set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
+    let agents = Arc::new(Starts { without_key: Some("dev-c"), ..Starts::default() });
+    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), room: 1.into(), before: 0 });
+    let running = serve(&board, ServerOptions { agents: Some(agents.clone()), machines: Some(machines.clone()), ..ServerOptions::default() });
+    let post = |action: &str, body: Value| send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &body, vec![("cookie", "board=k".into())]);
+    let seat = |name: &str| v(board.lock().seat(name));
+    assert_eq!(post("vm", json!({ "action": "add", "seat": "dev-a" })).status, 200);
+    eq!(seat("dev-a")["vm"], "agent-1");
+    eq!(seat("dev-a")["duty"], "on");
+    assert_eq!(post("vm", json!({ "action": "add", "seat": "dev-a" })).status, 400);
+    assert!(!post("vm", json!({ "action": "add", "seat": "dev-c" })).ok());
+    assert_eq!(machines.asked.lock().len(), 1, "no VM is made for someone who cannot move in");
+    post("vm", json!({ "action": "add" }));
+    assert!(v(board.lock().member_in("agent-2")).is_null());
+    assert_eq!(post("seat_vm", json!({ "seat": "dev-b", "vm": "agent-2" })).status, 200);
+    assert_eq!(*agents.started.lock(), ["dev-a true", "dev-b true"]);
+    post("seat_vm", json!({ "seat": "dev-b", "vm": "" }));
+    assert!(seat("dev-b")["vm"].is_null());
+    eq!(seat("dev-b")["duty"], "off");
+    running.close();
+}
+
+#[test]
+fn a_coordinator_in_a_vm_takes_on_a_member_and_the_board_makes_its_vm_and_starts_it() {
+    let board = board();
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "lead", "role": "coordinator" })));
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    let code = v(board.lock().set_vm(&LEADER, &json!({ "seat": "lead", "vm": "agent-1" })))["code"].clone();
+    v(board.lock().create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "x" })));
+    let agents = Arc::new(Starts::default());
+    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), room: 0.into(), before: 1 });
+    let running = serve(&board, ServerOptions { agents: Some(agents.clone()), machines: Some(machines.clone()), ..ServerOptions::default() });
+    let door = format!("http://127.0.0.1:{}/agent", running.open_port("agent-1").unwrap());
+    let token = told(&send(&format!("{door}/join"), &json!({ "code": code }), vec![]))["token"].clone();
+    let seat = |body: Value| send(&format!("{door}/seat"), &body, bearer(&token));
+    assert_eq!(seat(json!({ "name": "dev-a", "programs": ["no such; thing"] })).status, 400);
+    matches(&seat(json!({ "name": "dev-a", "role": "dev" })).text(), "No more VMs fit");
+    assert!(!v(board.lock().seats()).as_array().unwrap().iter().any(|s| s["name"] == "dev-a"), "nobody without a place to run");
+    machines.room.store(1, Ordering::SeqCst);
+    matches(&seat(json!({ "name": "dev-a", "role": "dev", "programs": ["browser"] })).text(), "dev-a is on the team");
+    until(|| !agents.started.lock().is_empty());
+    eq!(*machines.asked.lock(), [json!({ "action": "add", "seat": "dev-a", "programs": ["browser"] })]);
+    eq!(v(board.lock().seat("dev-a"))["vm"], "agent-2");
+    assert_eq!(*agents.started.lock(), ["dev-a true"]);
+    running.close();
+}
+
+#[test]
+fn work_with_a_key_in_it_is_not_handed_on() {
+    let board = board();
+    let first = AtomicBool::new(true);
+    let looks = move |_: &str, _: Option<&str>, _: &str| {
+        let leaks = if first.swap(false, Ordering::SeqCst) { vec![Leak { what: "a GitHub key".into(), file: "x.js".into(), commit: "abc1234".into(), ours: false }] } else { vec![] };
+        Ok(LeakCheck { leaks, missed: None })
+    };
+    let running = serve(&board, ServerOptions { leaks: Some(Box::new(looks)), ..ServerOptions::default() });
+    let enter = |name: &str, role: &str| {
+        let board = board.lock();
+        let code = v(board.open_seat(&LEADER, &json!({ "name": name, "role": role })))["code"].clone();
+        let token = v(board.join(&json!({ "code": code, "thread": name }), None))["token"].clone();
+        (board.login(s(&token), None).unwrap(), token)
+    };
+    let (lead, _) = enter("lead", "coordinator");
+    let (dev, token) = enter("dev", "dev");
+    v(board.lock().create_task(&lead, &json!({ "summary": "s", "title": "Page", "body": "x", "target": "https://github.com/me/site" })));
+    v(board.lock().update(&dev, &json!({ "id": "T-1", "action": "claim" })));
+    v(board.lock().save(&dev, &json!({ "id": "T-1", "done": "x", "next": "y", "branch": "page" })));
+    let submit = || send(&format!("http://127.0.0.1:{}/agent/task_update", running.port), &json!({ "id": "T-1", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true }), bearer(&token));
+    let refused = submit();
+    assert_eq!(refused.status, 400);
+    matches(&refused.text(), "Not handed on");
+    eq!(v(board.lock().show_task(1, false))["status"], "claimed");
+    assert_eq!(submit().status, 200);
+    eq!(v(board.lock().show_task(1, false))["leaks"], "None found in its commits.");
+    running.close();
+}
