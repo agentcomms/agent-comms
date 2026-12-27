@@ -890,7 +890,7 @@ const ENDS = { already_done: "Already done", not_possible: "Not possible", not_n
 const column = (t) => (t.closed ? "done" : t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
 /** The team waits for the leader's answers, and nobody has started. */
 const asks = (t) => t.status === "open" && !!t.questions && !t.questions.answered;
-const statusName = (t) => (asks(t) ? "Waits for your answers" : t.kind === "goal"
+const statusName = (t) => (asks(t) && !t.questions.meanwhile ? "Waits for your answers" : t.kind === "goal"
   ? { open: "Being worked on", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
   : t.closed ? ENDS[t.closed.as] : t.to_publish ? "Ready for you to try" : t.blocked ? blockName(t) : waitsFor(t).length ? "Waiting" : COLUMNS[column(t)] ?? "Cancelled");
 const closed = (t) => ["done", "cancelled"].includes(t.status);
@@ -1702,8 +1702,8 @@ function questionsPart(goal, where) {
     await refresh();
     if (openTask) drawTask();
   }) },
-    el("strong", { textContent: leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts` }),
-    again ? el("p", { className: "muted", textContent: leavesOut ? "Say for each whether that is all right. Nobody starts before that." : "Your answers left this open. Nobody starts before it is clear." }) : null,
+    el("strong", { textContent: leavesOut ? `The plan for ${goal.title} ${questions.meanwhile ? "leaves" : "would leave"} something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts` }),
+    again ? el("p", { className: "muted", textContent: leavesOut ? `Say for each whether that is all right. ${questions.meanwhile ? "The work goes on meanwhile." : "Nobody starts before that."}` : "Your answers left this open. Nobody starts before it is clear." }) : null,
     ...questions.list.map((q, i) => label(q.question, fields[i])),
     el("div", { className: "row" }, el("button", { className: "main", textContent: "Send answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => questions.list.forEach((q, i) => {
