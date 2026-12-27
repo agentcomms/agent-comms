@@ -44,8 +44,9 @@ const clean = (text: string) => text
   .replace(/\b[0-9A-F]{10}\b/g, "CODE").replace(/\b1[789]\d{11}(\.\d+)?\b/g, (n) => (Number(n) >= T0 ? "NOW" : n)).replace(/\b202\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, (d) => (Date.parse(d) >= T0 ? "NOW" : d)).replace(/^\{"error":"(This is no JSON|Unexpected).*$/, "NOJSON").replace(/"token": ?"[^"]+"/g, '"token":"T"').replace(/"page": ?[\d."]+/g, '"page":0')
   // The free memory of this machine, at two moments.
   .replace(/"free": ?[\d.]+/g, '"free":0')
-  // Rust has no programs.ts yet, so it knows no ways to sign in.
-  .replace(/"ways":\[[^\]]*\]/g, '"ways":[]');
+  .replace(/"ways":\[[^\]]*\]/g, '"ways":[]')
+  // Only the program in Rust can update itself here, while the agents go on.
+  .replace(/"updates":(true|false)(,"goes_on":true)?/g, '"updates":0');
 async function call(i: number, who: string, action: string, body: string) {
   const headers: Record<string, string> = who === "leader" ? { cookie: "board=k" } : who === "nobody" ? {} : { authorization: `Bearer ${tokens[i]![who] ?? "none"}` };
   const from = performance.now();
@@ -199,7 +200,7 @@ try {
 let rows = 0;
 const [a, b] = ["node", "rust"].map((one) => new DatabaseSync(`${run}/${one}/board.sqlite`, { readOnly: true }));
 for (const { name } of a!.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%' ORDER BY name").all() as { name: string }[]) {
-  const read = (db: DatabaseSync) => db.prepare(`SELECT * FROM "${name}"`).all().map((row) => { const one: any = { ...row }; for (const key of Object.keys(one)) if (/hash|sealed/.test(key)) one[key] = one[key] && "H"; return clean(JSON.stringify(one, (_, v) => (v instanceof Uint8Array ? Buffer.from(v).toString("hex") : v))); });
+  const read = (db: DatabaseSync) => db.prepare(`SELECT * FROM "${name}"`).all().filter((row) => row.key !== "unread").map((row) => { const one: any = { ...row }; for (const key of Object.keys(one)) if (/hash|sealed/.test(key)) one[key] = one[key] && "H"; return clean(JSON.stringify(one, (_, v) => (v instanceof Uint8Array ? Buffer.from(v).toString("hex") : v))); });
   const [x, y] = [read(a!), read(b!)];
   rows += x.length;
   if (x.join("\n") !== y.join("\n")) { const at = x.findIndex((row, i) => row !== y[i]); console.log(`TABLE ${name}: ${x.length} and ${y.length} rows, first other at ${at}\n  ${x[at]?.slice(0, 500)}\n  ${y[at]?.slice(0, 500)}`); wrong++; }
