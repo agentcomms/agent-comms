@@ -5,6 +5,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
+import { findLeaks, leakList } from "./leaks.ts";
 import { boardWords, clone, deadLinks, push, pushed } from "./repo.ts";
 import { holding, noteSaved, prepare, store } from "./sync.ts";
 
@@ -46,6 +47,8 @@ Shared files:
 Reviewer (checks what is handed in; reject sends it back):
   pr T-3 --link URL --note "what you did with it, and the worst you found"
                                  it is good, and this is its pull request
+     [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
+     [--not-secret "what it is"]    also for push and submit: what looked like a key or a password is none
   done T-3 [--note "what you checked"]    it is merged
 Coordinator:
   ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5.
@@ -121,6 +124,9 @@ const options = {
   upstream: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
+  preview: { type: "string" },
+  changes: { type: "string" },
+  "not-secret": { type: "string" },
   undo: { type: "boolean" },
   step: { type: "string", multiple: true },
   attach: { type: "string", multiple: true },
@@ -199,8 +205,19 @@ function standsAlone(base: string | null): void {
   const found = boardWords(added);
   if (found.length) throw new Error(`What you made must stand on its own, but it names this board or its tasks:\n${found.slice(0, 8).join("\n")}\nSay what the code does and why, without them. Commit, push, and hand in again. If these words belong there, add --anyway.`);
 }
+/** A key that was pushed once must be replaced, so this looks before it leaves the VM. */
+function holdsNoKeys(base: string | null): void {
+  let added: string;
+  try {
+    added = execFileSync("git", ["log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H%n%B", `origin/${base ?? "HEAD"}..HEAD`], { encoding: "utf8", stdio: "pipe", maxBuffer: 200_000_000 });
+  } catch {
+    return; // Such as a new repository without a main branch. The board looks again when it is handed in.
+  }
+  const found = findLeaks(added);
+  if (found.length) throw new Error(`Not pushed. Your commits hold ${leakList(found)}. Take it out of every commit that holds it, not only the last one, and push again. If you looked and it is no secret, add --not-secret "what it is".`);
+}
 const move = (action: string) =>
-  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as });
+  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as, preview: flags.preview, changes: words(flags.changes), not_secret: words(flags["not-secret"]) });
 
 async function run(): Promise<unknown> {
   switch (command) {
@@ -271,7 +288,7 @@ async function run(): Promise<unknown> {
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
       if (commit && !flags.anyway) standsAlone(task.target.branch);
-      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd) });
+      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), not_secret: words(flags["not-secret"]) });
     }
     case "ask":
       return act("ask", { id: first, questions: flags.question, none: words(flags.none) });
@@ -281,7 +298,6 @@ async function run(): Promise<unknown> {
     case "unblock":
     case "approve":
     case "reject":
-    case "pr":
     case "done":
     case "assign":
     case "reclaim":
@@ -289,6 +305,11 @@ async function run(): Promise<unknown> {
     case "close":
     case "reopen":
       return move(command);
+    case "pr": {
+      const dead = flags.preview ? await deadLinks(flags.preview) : [];
+      if (dead.length && !flags.anyway) throw new Error(`The leader cannot open this preview yet:\n${dead.join("\n")}\nIt can need a few minutes. Open it yourself, then run this again. If it opens only for the leader, add --anyway.`);
+      return move(command);
+    }
     case "task":
       return act("task_create", {
         title: first,
@@ -333,6 +354,7 @@ async function run(): Promise<unknown> {
     case "push": {
       const { task } = (await act("read", { id: first })).result;
       if (!task?.target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
+      if (!flags["not-secret"]) holdsNoKeys(task.target.branch);
       return push(task.target, process.cwd(), flags.branch);
     }
     case "step":

@@ -260,3 +260,28 @@ test("a coordinator in a VM takes on a member, and the board makes its VM and st
     await running.close();
   }
 });
+
+test("work with a key in it is not handed on", async () => {
+  const board = new Board(openDatabase(":memory:"));
+  const leaks = [{ what: "a GitHub key", file: "x.js", commit: "abc1234", ours: false }];
+  const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", leaks: async () => ({ leaks: leaks.splice(0) }) });
+  try {
+    const { port } = running;
+    const lead = board.login(board.join({ code: board.openSeat(LEADER, { name: "lead", role: "coordinator" }).code, thread: "l" }).token);
+    const { token } = board.join({ code: board.openSeat(LEADER, { name: "dev", role: "dev" }).code, thread: "d" });
+    const dev = board.login(token);
+    board.createTask(lead, { summary: "s", title: "Page", body: "x", target: "https://github.com/me/site" });
+    board.update(dev, { id: "T-1", action: "claim" });
+    board.save(dev, { id: "T-1", done: "x", next: "y", branch: "page" });
+    const submit = async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/agent/task_update`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: "T-1", action: "submit", note: "ok", odd: "nothing", pushed: true }) });
+      return `${response.status} ${await response.text()}`;
+    };
+    assert.match(await submit(), /^400 .*Not handed on/);
+    assert.equal(board.showTask(1).status, "claimed");
+    assert.match(await submit(), /^200/);
+    assert.equal(board.showTask(1).leaks, "None found in its commits.");
+  } finally {
+    running.close();
+  }
+});

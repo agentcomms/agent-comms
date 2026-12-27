@@ -420,6 +420,16 @@ UPDATE seats SET sessions = json_object('', session_id) WHERE session_id IS NOT 
 ALTER TABLE projects ADD COLUMN live INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN go_live INTEGER NOT NULL DEFAULT 0;
 `,
+  `
+-- How the leader can try it before it goes online, and what to do after the yes. Both in the leader's words.
+ALTER TABLE projects ADD COLUMN preview TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN publish TEXT NOT NULL DEFAULT '';
+-- Where to try this task, what is new in it, and whether keys or passwords were found in it.
+ALTER TABLE tasks ADD COLUMN preview TEXT;
+ALTER TABLE tasks ADD COLUMN changes TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN leaks TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN not_secret TEXT;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

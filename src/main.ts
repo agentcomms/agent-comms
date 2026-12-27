@@ -8,6 +8,7 @@ import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { McpUpdates, wire } from "./mcp.ts";
 import { machines, vmHost } from "./machines.ts";
+import { checkBranch } from "./leaks.ts";
 import { Results } from "./results.ts";
 import { startServer } from "./server.ts";
 import { VmKeeper } from "./vm-keeper.ts";
@@ -38,6 +39,7 @@ const threeD = viewer({ start: (vm) => vmHost.start(vm), driver: vmHost.viewer.d
 const helper = machines(board, vmHost, threeD);
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });
 
+const opened = async (kind: "github" | "mistral") => (await Promise.allSettled(board.usedKeys(kind).map(({ sealed }) => unseal(sealed)))).flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
 const results = new Results(join(HOME, "results"));
 const usage = new UsageWatch();
 const updates = new McpUpdates(() => board.mcp());
@@ -62,7 +64,11 @@ const server = await startServer(board, {
   usage,
   updates,
   viewer: threeD,
-  results: { open: (id, repo, branch) => results.open(id, repo, branch, async () => (await Promise.allSettled(board.usedKeys("github").map(({ sealed }) => unseal(sealed)))).flatMap((one) => (one.status === "fulfilled" ? [one.value] : []))) },
+  leaks: async (repo, base, branch) => {
+    const github = await opened("github");
+    return checkBranch(repo, base, branch, github, [...github, ...(await opened("mistral")), leaderKey]);
+  },
+  results: { open: (id, repo, branch) => results.open(id, repo, branch, () => opened("github")) },
   leave: { now: () => void stop(ON_PURPOSE), whenQuiet, stay: () => { leaving = false; }, get leaving() { return leaving; } },
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
