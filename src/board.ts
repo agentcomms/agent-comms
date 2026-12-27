@@ -2118,15 +2118,15 @@ export class Board {
       ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: open its pull request and run: pr ${name} --link URL --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) ? "" : this.target(task)?.upstream ? "" : ` Then merge it when it works together with the newest main branch, unless the project says otherwise, and run: done ${name}.`}${goesInto(this.target(task))}${beside}`
       : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
-  /** A reviewer with nothing to do, when enough others can review: one, or two for more than three developers. Who became a reviewer last goes back first. */
+  /** A reviewer with nothing to do, when enough others can review: one with nothing to do either, or else two for more than three developers. Who became a reviewer last goes back first. */
   private idleReviewer(mine: (seat: Seat) => boolean): string | null {
     const seats = this.seats().filter((s) => s.vm && s.thread_id && s.duty === "on" && !s.alert && mine(s));
     const reviewers = seats.filter((s) => s.role === "pr");
-    if (reviewers.length - 1 < (seats.filter((s) => s.role === "dev").length + 1 > 3 ? 2 : 1)) return null;
     const since = (name: string) => this.get<{ seq: number | null }>("SELECT max(seq) seq FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ?", name)!.seq ?? 0;
     // One with instructions of its own was made for something.
-    return reviewers.filter((s) => this.role(s.role_id).builtin && !this.handedIn(s.name).length && !this.toMerge(s.name).length && !this.waiting(s.name) && !this.turnOpen(s.name))
-      .map((s) => s.name).sort((x, y) => since(y) - since(x))[0] ?? null;
+    const free = reviewers.filter((s) => !this.handedIn(s.name).length && !this.toMerge(s.name).length && !this.waiting(s.name) && !this.turnOpen(s.name));
+    if (reviewers.length - 1 < (free.length < 2 && seats.filter((s) => s.role === "dev").length + 1 > 3 ? 2 : 1)) return null;
+    return free.filter((s) => this.role(s.role_id).builtin).map((s) => s.name).sort((x, y) => since(y) - since(x))[0] ?? null;
   }
   /** Whether merging this puts it online, and the leader has not said yes. Reviewing and publishing are two things. */
   private held(task: TaskRow): boolean {
