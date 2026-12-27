@@ -159,6 +159,13 @@ type Questions = {
   meanwhile?: boolean;
 };
 const mayI = (line: string): Question => ({ question: `May I leave this out or limit it? ${line}`, choice: "Yes, that is all right", answer: "" });
+/** The leader uses the result and does not know how it is made, so a question must make sense without that. */
+function plainly(q: Question): Question {
+  const inside = /\bT-\d+\b|\b[\w-]+\.(?:js|ts|css|html|json|md|py|rs)\b|\b[a-z]+[A-Z]\w*|\b\w+_\w+|\b(?:waypoints?|spawn\w*|seed(?:ed|s)?|nodes?|mesh(?:es)?|shaders?|schema|instances?|API|JSON|enum|boolean|callback|refactor\w*)\b/.exec(`${q.question} ${q.choice}`)?.[0];
+  if (inside) throw new BoardError(`"${inside}" says how it is made. Ask as you would ask somebody who only uses the result, such as "Do people walk on country roads? | On some of them". If they would not notice the difference, it is no question for the leader: decide it yourself.`);
+  if (q.question.length > 140 || q.choice.length > 100) throw new BoardError(`Too long: "${(q.question.length > 140 ? q.question : q.choice).slice(0, 60)}...". One short question, and your choice in a few words: "Do people walk on country roads? | On some of them". How it is built belongs in the task.`);
+  return q;
+}
 const questionsOf = (goal: TaskRow) => (goal.questions ? (JSON.parse(goal.questions) as Questions) : null);
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 /** How much work a goal deserves, as the leader chose it, and how many agents the coordinator may take on for it, whatever their roles. */
@@ -2442,7 +2449,7 @@ export class Board {
     });
     const plain = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const known = [...(old.before ?? []), ...old.list].map((q) => plain(q.question));
-    const more = this.questionLines(input.questions).filter((q) => !known.includes(plain(q.question)));
+    const more = this.questionLines(input.questions).map(plainly).filter((q) => !known.includes(plain(q.question)));
     if (more.length > 3) throw new BoardError("At most 3 at once: those that the leader would notice most.");
     if (!more.length) return this.showTask(goal.id);
     this.leaveOpen(goal, old, more.map((q) => ({ ...q, by: actor.name, at: taskRef(task.id), ...(holds.length ? { holds } : {}) })));

@@ -2056,6 +2056,9 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   const submit = (decided?: string[]) => board.update(a, { id: "T-2", action: "submit", note: "ok", odd: "nothing", pushed: true, decided });
   assert.throws(() => submit(), /What did you decide yourself/);
   assert.throws(() => submit(["Ammo?"]), /what you would choose/);
+  assert.throws(() => submit(["Do people walk there? | Yes, on seeded edges"]), /"seeded" says how it is made/);
+  assert.throws(() => submit(["Which file? | It stands in guns.js"]), /says how it is made/);
+  assert.throws(() => submit([`Do people walk there? | Yes${", and there".repeat(12)}`]), /Too long/);
   submit(["Does the gun run out of ammo? | No, it shoots without end"]);
   assert.equal(board.showTask(2).status, "submitted");
   board.openQuestion(pr, { id: "T-2", questions: ["Can you collect ammo? | No"], holds: ["T-3"] });
