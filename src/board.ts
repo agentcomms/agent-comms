@@ -3262,6 +3262,9 @@ export class Board {
           if (this.seat(actor.name).duty === "off") throw new BoardError("You are off duty, so you cannot claim work.");
           const held = this.current(actor.name);
           if (held) throw new BoardError(`Finish or release ${taskRef(held.id)} first: one task at a time.`);
+          // Approved work that lies around clashes with what others merge, and those who wait for it stand still.
+          const merge = this.toMerge(actor.name).find((t) => !t.blocked_by);
+          if (merge) throw new BoardError(`${taskRef(merge.id)} is approved, so merge it first: merge ${taskRef(merge.id)}. Then claim ${name}. If only the leader may merge it: block ${taskRef(merge.id)} --as decision --note "why".`);
           const obstacles = this.obstacles(task);
           if (obstacles.length) throw new BoardError(`${name} cannot start yet: ${obstacles.join("; ")}.`);
           this.set(id, "claimed", { owner: actor.name, claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
@@ -3347,8 +3350,9 @@ export class Board {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          const authors = !code ? [] : this.prFor(task.owner).includes(actor.name) ? [actor.name] : this.prFor(task.owner);
-          const pr = authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.target(task)?.upstream || this.held(task) ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
+          const own = code && this.authorMerges(task) && !this.held(task);
+          const authors = !code ? [] : own ? [task.owner!] : this.prFor(task.owner).includes(actor.name) ? [actor.name] : this.prFor(task.owner);
+          const pr = own ? `Merge ${name} now, before you go on with other work: merge ${name}. That also finishes it.` : authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.target(task)?.upstream || this.held(task) ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())], good && !authors.includes(task.owner ?? "") ? [task.owner] : []);
           // Only for those who do it. Others would look into it as well.
           if (pr) this.tell(BOARD, id, pr, authors);
