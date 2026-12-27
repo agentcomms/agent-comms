@@ -16,9 +16,14 @@ const TYPES: Record<string, string> = {
 const PLACES = ["", "dist", "build", "public", "docs"];
 const TAR = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 
-/** The page that opens, as a path in the folder. A page that must be built first would stay empty, so that is said. */
-export function startPage(folder: string): string {
-  const at = PLACES.map((place) => (place ? `${place}/index.html` : "index.html")).filter((path) => existsSync(join(folder, path)));
+/** The page that opens, as a path in the folder. A repository that holds several things has a folder for each, so `product` is looked at first, and without a page at the top the only one in a folder. A page that must be built first would stay empty, so that is said. */
+export function startPage(folder: string, product = ""): string {
+  const pages = (base: string) => PLACES.map((place) => [base, place, "index.html"].filter(Boolean).join("/")).filter((path) => existsSync(join(folder, path)));
+  const at = [...(product ? pages(product) : []), ...pages("")];
+  if (!at.length) {
+    const each = readdirSync(folder, { withFileTypes: true }).filter((one) => one.isDirectory() && !one.name.startsWith(".")).map((one) => pages(one.name)).filter((found) => found.length);
+    if (each.length === 1) at.push(...each[0]!);
+  }
   const found = at.find((path) => !/<script[^>]+src=["'][^"']+\.(?:tsx?|jsx)["']/i.test(readFileSync(join(folder, path), "utf8")));
   if (found) return found;
   if (at.length) throw new BoardError("This page must be built before it opens, so the board cannot show it. How to open it stands in its report.");
@@ -39,7 +44,7 @@ export class Results {
   }
 
   /** Gives the address of the page. `keys` are tried one after another, because each may see other repositories. */
-  async open(id: string, repo: string, branch: string | null, keys: () => Promise<string[]>): Promise<string> {
+  async open(id: string, repo: string, branch: string | null, keys: () => Promise<string[]>, product = ""): Promise<string> {
     const name = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(repo)?.[1];
     if (!name) throw new BoardError("The board can only open what is on GitHub.");
     const host = id.toLowerCase();
@@ -48,7 +53,7 @@ export class Results {
     mkdirSync(folder, { recursive: true });
     try {
       await this.fetch(`https://api.github.com/repos/${name}/tarball${branch ? `/${branch.split("/").map(encodeURIComponent).join("/")}` : ""}`, keys, folder);
-      const page = startPage(folder);
+      const page = startPage(folder, product);
       const old = this.shown.get(host);
       this.shown.set(host, folder);
       if (old) rmSync(old, { recursive: true, force: true });

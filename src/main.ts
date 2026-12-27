@@ -40,7 +40,7 @@ const signIns = new SignIns(async (vm, command, seconds) => inVm(vmOf(vm), comma
 const agents = new Agents(board, (name, program, start) => openAgent(vmOf(name), program, start), (name) => vms.deliver(name), undefined,
   async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))), undefined, signIns);
 const threeD = viewer({ start: (vm) => vmHost.start(vm), driver: vmHost.viewer.driver });
-const helper = machines(board, vmHost, threeD);
+const helper = machines(board, vmHost, threeD, (seat) => agents.idleOrBusy(seat) === "busy");
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });
 
 const opened = async (kind: "github" | "mistral") => (await Promise.allSettled(board.usedKeys(kind).map(({ sealed }) => unseal(sealed)))).flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
@@ -57,6 +57,9 @@ agents.onOutput(() => {
   // Later, so that the end of the turn is written down first.
   if (leaving) setTimeout(() => { if (leaving && !agents.working().length) void stop(ON_PURPOSE); }, 500);
 });
+agents.onOutput(() => setTimeout(() => helper.due(), 500));
+helper.onChange(() => agents.goAhead());
+setInterval(() => helper.due(), 15_000).unref();
 // The port also keeps a second copy from starting on the same database.
 const server = await startServer(board, {
   port: Number(process.env.AGENT_COMMS_PORT ?? DEFAULT_PORT),
@@ -73,7 +76,7 @@ const server = await startServer(board, {
     const github = await opened("github");
     return checkBranch(repo, base, branch, github, [...github, ...(await opened("mistral")), leaderKey]);
   },
-  results: { open: (id, repo, branch) => results.open(id, repo, branch, () => opened("github")) },
+  results: { open: (id, repo, branch, product) => results.open(id, repo, branch, () => opened("github"), product) },
   leave: { now: () => void stop(ON_PURPOSE), whenQuiet, stay: () => { leaving = false; }, get leaving() { return leaving; } },
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;

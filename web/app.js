@@ -1495,7 +1495,6 @@ const STATUSES = {
   Starting: ["\u{1F680}", "The board starts its program, and its VM if that was off."],
   Blocked: ["\u{1F6A7}", "Its task cannot go on until something else is solved."],
   Paused: ["\u23F8\uFE0F", "You paused all work. It goes on where it was."],
-  "Between turns": ["\u{1F504}", "Has a task and just ended a turn. The board starts the next one by itself."],
   Waiting: ["\u23F3", "It has work that cannot start before somebody else is done. The board wakes it then."],
   Sleeping: ["\u{1F4A4}", "Has nothing to do now. The board wakes it when something comes up."],
   "Off duty": ["\u2615", "You stopped it. The board does not wake it until you press Start or On duty."],
@@ -1527,7 +1526,7 @@ function condition(seat) {
   if (seat.duty === "off") return say("Off duty", "The board does not wake it.");
   if (task?.status === "blocked") return say("Blocked", `${task.id} cannot go on yet.`);
   if (state.paused) return say("Paused", `It goes on${on} when work goes on.`);
-  if (task?.status === "claimed") return say("Between turns", `The next one${on} starts by itself.`);
+  if (task?.status === "claimed") return say("Sleeping", `The board wakes it to go on${on}.`);
   const handed = state.tasks.find((t) => t.owner === seat.name && t.status === "submitted");
   const asking = seat.role === "coordinator" && !seat.reports_to ? goals().filter((goal) => asks(goal) && waiting(goal).length) : [];
   if (asking.length) return say("Waits for you", `Answer the ${asking.every((g) => g.questions.round > 1) ? "follow-up " : ""}questions about ${asking.map((g) => g.title).join(" and ")}.`);
@@ -1817,6 +1816,7 @@ function vmCard(vm) {
     vm.programs.length ? el("p", { className: "muted", textContent: `With ${vm.programs.map(programTitle).join(", ")}` }) : null,
     vm.programs_note && !vm.fresh ? el("p", { className: "row" }, missing ? null : el("span", { className: "spinner" }), vm.programs_note) : null,
     failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
+    state.vm_later?.[vm.name] && !job && seat ? el("p", { className: "muted", textContent: `Changes to ${sizeOf(state.vm_later[vm.name])} when ${seat.name} finishes this turn.` }) : null,
     vm.problem || (word === "Starting" && installing) ? el("p", { className: "muted", textContent: vm.problem ?? vm.note }) : null,
     seat ? el("div", { className: "row" }, dot(seat), el("button", { className: "link", textContent: seat.name, onclick: agentSet(seat.name) }), el("span", { className: "muted", textContent: condition(seat).word }))
       : vm.fresh ? null : el("p", { className: "muted", textContent: vm.problem ? "Not used any more. You can delete it when you need nothing from its disk." : `No agent yet.${movers.length ? ` On your team without a VM: ${movers.map((s) => s.name).join(", ")}.` : ""}` }),
@@ -1849,7 +1849,7 @@ const programTitle = (id) => state.vm_design.packs.find((p) => p.id === id)?.tit
 /** Opens the settings of a VM in the VMs tab. "+" is a new one. */
 const openDesign = (name, seat) => go("vms", () => {
   machine.seat = seat ?? null;
-  const now = name === "+" ? machine.last ?? state.vm_design.usual : state.vms.find((vm) => vm.name === name);
+  const now = name === "+" ? machine.last ?? state.vm_design.usual : { ...state.vms.find((vm) => vm.name === name), ...state.vm_later?.[name] };
   Object.assign(machine, { open: name, ticks: new Set(now.programs.filter((id) => state.vm_design.packs.some((p) => p.id === id))), usual: false });
 });
 const closeDesign = act(async () => { machine.open = null; await refresh(); });
@@ -1864,7 +1864,8 @@ const helperNotice = () => (state.vm_helper_old ? el("div", { className: "panel 
 function designPage() {
   const { usual, limits, packs, pythons } = state.vm_design;
   const vm = state.vms.find((v) => v.name === machine.open);
-  const now = vm ?? machine.last ?? usual;
+  // Sizes that wait for the end of a turn are the ones that it will have.
+  const now = vm ? { ...vm, ...state.vm_later?.[vm.name] } : machine.last ?? usual;
   const seat = vm?.seat && state.seats.find((s) => s.name === vm.seat);
   const sizes = (key, values, unit, low = 0) => {
     const all = [...new Set([...values.filter((v) => v <= limits[key] && v >= low), now[key]])].sort((a, b) => a - b).map(String);
@@ -1891,7 +1892,8 @@ function designPage() {
     };
     const mover = vm ? undefined : $("d-seat")?.value || undefined;
     const resized = vm && ["processors", "memory", "dynamic", "disk"].some((key) => input[key] !== vm[key]);
-    if (resized && vm.state === "ready" && seat?.agent?.state === "busy" && !(await sure(`Restart ${vmTitle(vm.name)} now? ${seat.name} is working. It carries on afterwards.`))) return;
+    // Until the board itself restarts, it is an older one that does not wait.
+    if (resized && !state.vm_later && vm.state === "ready" && seat?.agent?.state === "busy" && !(await sure(`Restart the VM? This interrupts ${seat.name}.`))) return;
     if (!vm) machine.last = input;
     if (vm && $("d-label").value.trim() !== vmTitle(vm.name)) await call("vm", { action: "rename", name: vm.name, label: $("d-label").value });
     // Not awaited: the card shows how it goes, also what goes wrong.
@@ -2457,7 +2459,7 @@ function nameForm(seat) {
   return el("form", { className: "stack", onsubmit: act(async () => {
     const wanted = name.value.trim().toLowerCase();
     if (wanted === seat.name) return;
-    if (seat.agent?.state === "busy" && !(await sure(`Rename ${seat.name} now? It is working. It stops for a moment, then carries on.`))) return;
+    if (seat.agent?.state === "busy" && !(await sure(`Rename ${seat.name}? This interrupts its work.`))) return;
     const { seat: to } = await call("seat_rename", { name: seat.name, to: wanted });
     name.dataset.original = name.value;
     if (chat.place === directPlace(seat.name)) chat.place = directPlace(to);
