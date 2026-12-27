@@ -201,6 +201,8 @@ export async function startServer(board: Board, options: ServerOptions) {
     role_delete: (actor, input) => board.deleteRole(actor, input),
     answer: (actor, input) => board.answer(actor, input),
     unclear: (actor, input) => board.unclear(actor, input),
+    overrule: (actor, input) => board.overrule(actor, input),
+    dismiss_all: (actor, input) => board.dismissAll(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
     seat_rename(actor, input) {
       const { name, to } = board.newName(actor, input);
