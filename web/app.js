@@ -2176,7 +2176,7 @@ function signIn(name) {
       }
       if (mine.signal.aborted) return;
       if (codes) place.replaceChildren();
-      status.textContent = codes ? `${screen.words ? `${program} said: ${screen.words} ` : ""}It is not signed in. Allow device sign-in in ChatGPT under Settings, Security, then try again.` : "It is not signed in yet. Choose a way to try again.";
+      status.textContent = codes ? `${screen.words ? `${program} said: "${screen.words}". ` : ""}It is not signed in. Allow device sign-in in ChatGPT under Settings, Security, then try again.` : "It is not signed in yet. Choose a way to try again.";
     } catch (error) {
       if (!mine.signal.aborted) throw error;
     } finally {
