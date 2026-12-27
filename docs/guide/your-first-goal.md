@@ -22,7 +22,7 @@ If your answers leave something open, or bring up something new, a few more ques
 
 When all is clear, the goal shows in a line or two how the coordinator understood you. Not what you meant? Write a comment there.
 
-Then the coordinator says what its plan would leave out or limit, if anything. You say yes or no to each before anybody starts. If that changes later, the bell tells you.
+Then the coordinator says what its plan would leave out or limit, if anything. You say yes or no to each before anybody starts. If that changes later, the same questions come up in the goal and the bell tells you, but the work goes on while you decide.
 
 This decides most how good the result is. Say what it should look and feel like, and who uses it.
 

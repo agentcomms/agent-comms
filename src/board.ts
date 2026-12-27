@@ -151,7 +151,10 @@ type Questions = {
   understood?: string;
   /** What the plan leaves out or limits, as the leader heard it. Empty when it is nothing, missing when nobody said. */
   leaves?: string[];
+  /** The work goes on while these wait for an answer. */
+  meanwhile?: boolean;
 };
+const mayI = (line: string): Question => ({ question: `May I leave this out or limit it? ${line}`, choice: "Yes, that is all right", answer: "" });
 const questionsOf = (goal: TaskRow) => (goal.questions ? (JSON.parse(goal.questions) as Questions) : null);
 const FREE = { blocked_by: null, blocked_why: "", blocked_as: "" };
 /** How much work a goal deserves, as the leader chose it, and how many agents the coordinator may take on for it, whatever their roles. */
@@ -2225,7 +2228,7 @@ export class Board {
       summary: task.summary,
       body: task.body,
       ...(task.scale ? { scale: task.scale, size: SCALES[task.scale]!.words } : {}),
-      ...(asked && (asked.list.length || asked.understood) ? { questions: { answered: asked.answered, round: asked.rounds, list: asked.list, ...(asked.understood ? { understood: asked.understood } : {}) } } : {}),
+      ...(asked && (asked.list.length || asked.understood) ? { questions: { answered: asked.answered, round: asked.rounds, list: asked.list, meanwhile: !!asked.meanwhile, ...(asked.understood ? { understood: asked.understood } : {}) } } : {}),
       checks: task.checks,
       steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
       attached: this.attached(id),
@@ -2369,7 +2372,7 @@ export class Board {
 
   private mustBeAnswered(id: number): void {
     const asked = questionsOf(this.task(id));
-    if (!asked) return;
+    if (!asked || asked.meanwhile) return;
     if (asked.answered) {
       if (asked.decided === false) throw new BoardError(`First look at what the leader answered about ${taskRef(id)}. ${this.howToDecide(id, asked)}`);
       if (!asked.leaves && !this.planned(id)) throw new BoardError(`Put your plan beside every sentence of the leader first. What does it leave out, make smaller, or do in a way that looks or sounds worse, also because of a rule that you made yourself, such as "no pictures by others"? Say each: ask ${taskRef(id)} --leaves-out "People cannot get out of the car" --leaves-out "..." - and the leader decides. If it is nothing: ask ${taskRef(id)} --leaves-out nothing. That stands in the goal, and the leader judges the result by it.`);
@@ -2395,11 +2398,14 @@ export class Board {
     this.log(actor.name, "goal.leaves", { id: taskRef(id), note: leaves.join("; ") });
     const words = leaves.map((line, n) => `${n + 1}. ${line}`).join("\n");
     if (!asked || this.planned(id) || asked.rounds >= ASK.rounds) {
-      if (asked) this.set(id, goal.status, { questions: JSON.stringify({ ...asked, leaves: [...(asked.leaves ?? []), ...leaves] } satisfies Questions) });
-      this.tell(actor, id, `My plan for ${taskRef(id)} leaves this out or limits it:\n\n${words}\n\nIf you do not want that, write it in the goal, and I change the plan. The work goes on meanwhile.`, ["leader"]);
+      const old = asked ?? { rounds: 0, answered: true, list: [] };
+      const waits = !old.answered;
+      const list = [...(waits ? old.list : []), ...leaves.map(mayI)];
+      this.set(id, goal.status, { questions: JSON.stringify({ ...old, rounds: waits ? old.rounds : old.rounds + 1, answered: false, decided: true, meanwhile: true, list, before: [...(old.before ?? []), ...(waits ? [] : old.list)], leaves: [...(old.leaves ?? []), ...leaves] } satisfies Questions) });
+      this.tell(actor, id, `My plan for ${taskRef(id)} leaves this out or limits it:\n\n${words}\n\nSay in the goal whether that is all right. The work goes on meanwhile.`, ["leader"]);
       return this.showTask(id);
     }
-    const list = leaves.map((line) => ({ question: `May I leave this out or limit it? ${line}`, choice: "Yes, that is all right", answer: "" }));
+    const list = leaves.map(mayI);
     this.set(id, goal.status, { questions: JSON.stringify({ ...asked, rounds: asked.rounds + 1, answered: false, list, before: [...(asked.before ?? []), ...asked.list], leaves } satisfies Questions) });
     this.tell(actor, id, `My plan for ${taskRef(id)} would leave this out or limit it:\n\n${words}\n\nSay in the goal whether that is all right. Nobody starts before that.`, ["leader"]);
     return this.showTask(id);
@@ -2419,7 +2425,7 @@ export class Board {
       const asked = questionsOf(goal);
       if (goal.kind !== "goal" || goal.status !== "open") throw new BoardError("Questions are about an open goal.");
       const leaves = this.lines(input.leaves, "leaves-out");
-      if (!asked && leaves.length) return this.leaveOut(actor, id, null, leaves);
+      if (leaves.length && (!asked || asked.meanwhile)) return this.leaveOut(actor, id, asked, leaves);
       if (!asked) throw new BoardError(`The leader wants no questions about ${taskRef(id)}. Choose what a good maker would.`);
       if (asked.rounds && !asked.answered) throw new BoardError("The leader has not answered yet. End your turn: the board wakes you with the answers.");
       const none = optional(input.none, "none");
@@ -2477,9 +2483,9 @@ export class Board {
       const goal = this.task(id);
       // The coordinator's own suggestions leave nothing open.
       const decided = list.every((q) => q.answer.toLowerCase() === q.choice.toLowerCase());
-      this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list, decided } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered${asked.rounds > 1 ? " to the follow-up questions" : ""}:\n${words}` });
+      this.set(id, goal.status, { questions: JSON.stringify({ ...asked, answered: true, list, decided: decided || !!asked.meanwhile, meanwhile: false } satisfies Questions), body: `${goal.body}\n\nWhat the leader answered${asked.rounds > 1 ? " to the follow-up questions" : ""}:\n${words}` });
       this.log(actor.name, "goal.answered", { id: taskRef(id) });
-      const next = decided ? "I took over all that you suggested, so plan it."
+      const next = asked.meanwhile ? (decided ? "Go on as planned." : "Change the plan now, and the tasks that are written already, also those that somebody works on.") : decided ? "I took over all that you suggested, so plan it."
         : `Before you plan it, ${asked.rounds < ASK.rounds ? `ask what they leave open or newly bring up (ask ${taskRef(id)} --question "What? | what you would choose"), or if all is clear, ` : ""}say in one line how you understood me: ask ${taskRef(id)} --none "...".`;
       this.tell(actor, id, `My answers about ${taskRef(id)}:\n${words}\n\nThey stand in the goal now. ${next}`, this.top());
       return this.showTask(id);
@@ -2488,7 +2494,7 @@ export class Board {
   /** Whether every open goal still waits for answers, so there is nothing to plan. */
   private onlyAsking(): boolean {
     const goals = this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open'").map(questionsOf);
-    return goals.length > 0 && goals.every((asked) => asked && asked.rounds > 0 && !asked.answered);
+    return goals.length > 0 && goals.every((asked) => asked && asked.rounds > 0 && !asked.answered && !asked.meanwhile);
   }
 
   /** Changes what a task says. Moving it on is `update`. */

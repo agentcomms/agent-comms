@@ -1869,6 +1869,16 @@ test("suggestions taken over as they stand need no second look, and neither do g
   board.ask(lead, { id: same, leaves: ["No phones"] });
   assert.match(texts(board.inbox(LEADER).messages).join(), /leaves this out or limits it[^]*No phones/);
   board.createTask(lead, { title: "Another", summary: "s", body: "x", goal: same });
+  board.ask(lead, { id: same, leaves: ["No tablets"] });
+  assert.deepEqual(board.showTask(Number(same.slice(2))).questions!.list.map((q) => q.answer), ["", ""], "both wait for one answer");
+  assert.match(board.answer(LEADER, { id: same, answers: ["No, it needs phones", "Yes, that is all right"] }).body, /No phones No, it needs phones/);
+  assert.match(texts(board.inbox(lead).messages).join(), /Change the plan now, and the tasks/);
+  board.createTask(lead, { title: "Third", summary: "s", body: "x", goal: same });
+  // A goal without questions gets them too.
+  const quiet = board.createTask(LEADER, { kind: "goal", title: "Quiet", body: "x" }).id;
+  board.ask(lead, { id: quiet, leaves: ["No sound"] });
+  board.createTask(lead, { title: "Fourth", summary: "s", body: "x", goal: quiet });
+  assert.match(board.answer(LEADER, { id: quiet, answers: ["Yes, that is all right"] }).body, /No sound/);
   const old = goal();
   board.answer(LEADER, { id: old, answers: ["Loud"] });
   assert.throws(() => plan(old), /First look/);
