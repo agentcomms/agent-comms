@@ -989,6 +989,7 @@ function tasksMain() {
   const goal = taskOf(filter);
   const project = projectOf(filter);
   if (board.edit) return projectPage(project);
+  const newest = project && state.tasks.filter((t) => t.kind === "goal" && t.status !== "cancelled" && t.project?.id === project.id).sort((x, y) => Number(y.id.slice(2)) - Number(x.id.slice(2)))[0];
   const person = board.who === "nobody" || state.seats.some((s) => s.name === board.who) ? board.who : "";
   if (filter === "flow") return flow();
   if (filter === "finished") return finished();
@@ -998,7 +999,7 @@ function tasksMain() {
   whose.onchange = () => { whose.dataset.original = board.who = whose.value; render(); };
   return [
     goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, opener(goal), el("button", { className: goal.status === "submitted" || asks(goal) ? "main" : "", textContent: asks(goal) ? "Answer the questions" : goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
-      : project ? heading(project.name, project.repo ? project.repo.replace(/^https:\/\//, "") : "No repository yet", whose, el("button", { className: "with-icon", onclick: show(project.id, true) }, icon("sliders"), "Settings"))
+      : project ? heading(project.name, project.repo ? project.repo.replace(/^https:\/\//, "") : "No repository yet", whose, newest ? opener(newest) : null, el("button", { className: "with-icon", onclick: show(project.id, true) }, icon("sliders"), "Settings"))
       : heading("All tasks", "", state.seats.length ? whose : null),
     all.length
       ? el("div", { className: "columns", "data-scroll": "columns" }, ...Object.entries(COLUMNS).map(([key, title]) => {
