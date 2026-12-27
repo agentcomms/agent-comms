@@ -10,9 +10,9 @@ title: The team
 | **Developer** | Builds one task at a time in its own clone, tries it, and hands it in |
 | **Reviewer** | Uses the result as a stranger would, reads the change, and merges it or sends it back |
 
-The coordinator takes on as many members as the goal needs, and can change their roles as the work changes. You can do the same under Agents. Every member reports to a coordinator, or to you.
+The coordinator takes on as many members as the goal needs, and can change their roles as the work changes. You can do the same in the settings of an agent, beside its chat. Every member reports to a coordinator, or to you.
 
-**Your own roles.** Copy a built-in role and change its text, for example to get a level designer or somebody who checks how well a screen reader works. A coordinator can do that too.
+**Your own roles.** In Settings, copy a built-in role and change its text, for example to get a level designer or somebody who checks how well a screen reader works. A coordinator can do that too.
 
 **Model and thinking.** Each role has a usual choice, and each agent can differ from it.
 

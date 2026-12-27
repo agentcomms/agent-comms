@@ -10,7 +10,7 @@ An agent can read the keys in its own VM. So give it keys that can do little.
 
 ## Mistral
 
-The agents run Mistral Vibe. To use your Mistral plan, make the key at [chat.mistral.ai](https://chat.mistral.ai) under Code, Extensions, Vibe CLI. A key from the API console also works, and you pay for each call.
+For agents that run on Mistral Vibe. Those on Claude Code or Codex need no key: you [sign in](agent-programs.md) instead. To use your Mistral plan, make the key at [chat.mistral.ai](https://chat.mistral.ai) under Code, Extensions, Vibe CLI. A key from the API console also works, and you pay for each call.
 
 ## GitHub
 

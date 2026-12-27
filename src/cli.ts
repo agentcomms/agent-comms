@@ -1,12 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
 import { findLeaks, leakList } from "./leaks.ts";
-import { boardWords, clone, deadLinks, fitsMain, mergePull, openPull, push, pushed, sayOnPull } from "./repo.ts";
+import { countLooks, endLooks } from "./look.ts";
+import { boardWords, clone, deadLinks, fitsMain, mergePull, openPull, push, pushed, sayOnPull, unloaded } from "./repo.ts";
 import { holding, noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -67,7 +68,8 @@ Coordinator:
        [--repo LINK]       its repository, if not that of the goal or project
        [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
-  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK]
+       [--for hard --why "..."]    only when the leader keeps an agent for such work
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK] [--for hard --why "..." | --for none]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals
@@ -138,6 +140,8 @@ const options = {
   about: { type: "string" },
   repo: { type: "string" },
   shared: { type: "string" },
+  for: { type: "string" },
+  why: { type: "string" },
   upstream: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
@@ -222,6 +226,20 @@ function standsAlone(base: string | null): void {
   const found = boardWords(added);
   if (found.length) throw new Error(`What you made must stand on its own, but it names this board or its tasks:\n${found.slice(0, 8).join("\n")}\nSay what the code does and why, without them. Commit, push, and hand in again. If these words belong there, add --anyway.`);
 }
+/** A part that no page loads is finished for nobody. */
+function isLoaded(base: string | null): void {
+  const run = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe", maxBuffer: 50_000_000 }).trim();
+  let missing: string[];
+  try {
+    const added = run("diff", "--name-only", "--diff-filter=A", run("merge-base", "HEAD", `origin/${base ?? "HEAD"}`), "HEAD").split("\n");
+    const home = run("rev-parse", "--show-toplevel");
+    const files = run("ls-files", "--full-name", home).split("\n").filter((path) => /\.(html|[mc]?[jt]sx?|css|vue|svelte|json)$/.test(path));
+    missing = unloaded(added, files.map((path) => join(home, path)).flatMap((file, i) => (existsSync(file) && statSync(file).size < 2_000_000 ? [{ path: files[i]!, text: readFileSync(file, "utf8") }] : [])));
+  } catch {
+    return; // Not in the clone. The reviewer looks too.
+  }
+  if (missing.length) throw new Error(`Nothing loads ${missing.slice(0, 8).join(", ")}, so nobody would see it in the real page. Loading it belongs to your task, also when the page is a file that others change or the task names only other files. Add it, try the real page, commit, push, and hand in again. If you know that something else loads it, add --anyway.`);
+}
 /** A key that was pushed once must be replaced, so this looks before it leaves the VM. */
 function holdsNoKeys(base: string | null): void {
   let added: string;
@@ -288,6 +306,7 @@ async function run(): Promise<unknown> {
     case "post":
       return act("post", { to: first, text: words(second), urgent: flags.urgent, key: randomUUID() });
     case "save":
+      if (first) countLooks(first);
       return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
     case "report":
       return act("report", { as: first, note: words(second), looked: words(flags.looked) });
@@ -304,14 +323,23 @@ async function run(): Promise<unknown> {
       const branch = flags.branch ?? task?.branch ?? (task?.target?.upstream ? null : task?.work_branch);
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
-      if (commit && !flags.anyway) standsAlone(task.target.branch);
+      if (commit && !flags.anyway) {
+        standsAlone(task.target.branch);
+        isLoaded(task.target.branch);
+      }
       const link = commit ? await openPull(task.target, branch, task.title, words(flags.note) ?? "").catch((error: Error) => { console.error(`The pull request could not be opened, and is made when you merge: ${error.message.slice(0, 300)}`); return null; }) : null;
       if (link) await fitsMain(link, first!);
-      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
+      const handed = await act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
+      endLooks();
+      return handed;
     }
     case "ask":
       return act("ask", { id: first, questions: flags.question, none: words(flags.none), leaves: flags["leaves-out"] });
-    case "claim":
+    case "claim": {
+      const claimed = await move(command);
+      countLooks(first!, true);
+      return claimed;
+    }
     case "release":
     case "block":
     case "unblock":
@@ -354,6 +382,7 @@ async function run(): Promise<unknown> {
         goal: flags.goal, project: flags.project,
         target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         checks: words(flags.check),
         steps: flags.step,
         attach: flags.attach,
@@ -373,6 +402,7 @@ async function run(): Promise<unknown> {
         goal: flags.goal, project: flags.project,
         target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         paths: flags.path,
         depends_on: flags.after, anyway: flags.anyway,
       });

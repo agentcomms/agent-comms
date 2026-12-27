@@ -1,7 +1,11 @@
 import type { ChildProcess } from "node:child_process";
-import { Acp } from "./acp.ts";
+import { randomUUID } from "node:crypto";
 import { BoardError, CHOICES } from "./board.ts";
 import type { Actor, Board, OutputKind } from "./board.ts";
+import { PROGRAMS, SignedOut } from "./program.ts";
+import type { Plan, Program, ProgramId, Start, Talk } from "./program.ts";
+import { programs } from "./programs.ts";
+import type { AccessState } from "./sign-in.ts";
 
 type Json = Record<string, unknown>;
 type Option = { id: string; name: string; value: string; values: { value: string; name: string }[] };
@@ -18,15 +22,16 @@ export type AgentStatus = {
 };
 type Live = {
   vm: string;
+  program: Program;
   /** Where in ~/src it works: the project of its task, or "" for ~/src itself. */
   folder: string;
   /** A new conversation, because its work moved to another project. It hears so once. */
   moved: boolean;
   child: ChildProcess;
-  acp: Acp;
+  talk: Talk;
   session: string;
   ready: Promise<void>;
-  /** History that Vibe repeats while a session opens is already on the board. */
+  /** History that a program repeats while a session opens is already on the board. */
   opening: boolean;
   /** Its key changed while it worked, so it starts again after this turn. */
   stale: boolean;
@@ -42,7 +47,8 @@ type Live = {
   /** The board asked it to stop early for a pause, so it has to go on afterwards. */
   held: boolean;
 };
-type Said = { kind: "you" | "board"; text: string; id?: number; /** It interrupted the turn before it. */ cutIn?: boolean };
+type Said = { kind: "you" | "board"; text: string; id?: number; /** It interrupted the turn before it. */ cutIn?: boolean; /** It stands in the chat already. */ shown?: boolean };
+const ONLY_WAITS = /^Waiting for /;
 const CUT_IN = "\n\n[agent-comms board] The leader interrupted you to say this. Act on it, then go on with what you were doing, unless this changes it.";
 
 const WORK = "/home/agent/src";
@@ -69,10 +75,14 @@ const words = (content: unknown): string => {
   return typeof c.text === "string" ? c.text : words(c.content);
 };
 
-/** Runs one Vibe agent in each VM, without any other program between it and the board. */
+type Open = (vm: string, program: ProgramId, start: Start) => ChildProcess;
+/** Whether the program of an agent is there and may be used. Vibe always is: it needs a key instead. */
+type Access = { of(vm: string, program: ProgramId): AccessState; /** The program said that nobody is signed in. */ lost(vm: string): void };
+/** Runs one agent in each VM, without anything else between its program and the board. */
 export class Agents {
   private readonly board: Board;
-  private readonly open: (vm: string, folder: string) => ChildProcess;
+  private readonly open: Open;
+  private readonly access: Access;
   private readonly keys: (vm: string) => Promise<void>;
   /** The MCP servers for the agent in a VM. */
   private readonly servers: (vm: string) => Promise<Json[]>;
@@ -86,21 +96,27 @@ export class Agents {
   private readonly listeners = new Set<(seat: string) => void>();
   /** The first messages of agents that wait until their VM is up. */
   private readonly briefs = new Map<string, string>();
+  /** Agents that are signed in to a plan of the leader, and run nothing before the leader chose a model and pressed Start. The board keeps them, also over a restart. */
+  private readonly choosing: Set<string>;
   private readonly resumed = new Map<string, number>();
   /** Tasks that a member took in the middle of a turn elsewhere. It finishes them in that conversation, which knows them. */
   private readonly stays = new Map<string, number>();
   private readonly grace: number;
   private pausing: NodeJS.Timeout | undefined;
   private overdue = false;
+  /** Work had long enough to stop, so commands are ended too. */
+  private tooLong = false;
 
-  /** `open` starts Vibe in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
-  constructor(board: Board, open: (vm: string, folder: string) => ChildProcess, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => [], grace = GRACE) {
+  /** `open` starts a program in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
+  constructor(board: Board, open: Open, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => [], grace = GRACE, access: Access = { of: () => "ready", lost() {} }) {
     this.grace = grace;
+    this.access = access;
     this.servers = servers;
     this.quiet = quiet;
     this.board = board;
     this.open = open;
     this.keys = keys;
+    this.choosing = new Set(board.awaitingStart());
     for (const [seat, said] of Object.entries(board.takeUnread<Said>())) this.queue.set(seat, said.map((one) => ({ ...one, id: ++this.count })));
   }
 
@@ -115,13 +131,21 @@ export class Agents {
     this.pausing = setTimeout(() => {
       this.overdue = true;
       for (const seat of this.working()) this.hold(seat);
+      this.pausing = setTimeout(() => {
+        this.tooLong = true;
+        for (const seat of this.working()) this.hold(seat);
+      }, 4 * this.grace);
     }, this.grace);
   }
   carryOn(actor: Actor): void {
     this.board.pause(actor, false);
     clearTimeout(this.pausing);
     this.pausing = undefined;
-    this.overdue = false;
+    this.overdue = this.tooLong = false;
+    this.goAhead();
+  }
+  /** What waited, such as for the end of a pause or for a VM with a new size, is said now. */
+  goAhead(): void {
     for (const [seat, said] of this.queue) if (said.length && this.vmReady(this.board.seat(seat).vm)) void this.flush(seat);
   }
   /** What a working agent hears from the board while work is paused. */
@@ -133,9 +157,11 @@ export class Agents {
   }
   private hold(seat: string): void {
     const live = this.live.get(seat);
-    if (!live || !this.overdue || live.opening || live.running.size || this.of(seat).state !== "busy") return;
+    if (!live || !this.overdue || live.opening || this.of(seat).state !== "busy") return;
+    // Ending a wait loses nothing. A command gets more time, but one that never ends does not hold up everybody.
+    if (live.running.size && !this.tooLong && !(live.running.size === 1 && ONLY_WAITS.test(this.of(seat).doing))) return;
     live.held = true;
-    live.acp.notify("session/cancel", { sessionId: live.session });
+    live.talk.notify("session/cancel", { sessionId: live.session });
   }
 
   onOutput(listener: (seat: string) => void): () => void {
@@ -146,7 +172,19 @@ export class Agents {
     for (const listener of this.listeners) listener(seat);
   }
   of(seat: string): AgentStatus {
-    return { ...(this.status.get(seat) ?? OFF), waiting: this.queue.get(seat)?.length ?? 0 };
+    const status = this.status.get(seat) ?? OFF;
+    return { ...status, options: status.options.length ? status.options : this.offered(seat), waiting: this.queue.get(seat)?.length ?? 0 };
+  }
+  /** Before its program runs, such as after a restart of the board: what that program offered last. */
+  private offered(seat: string): Option[] {
+    // A member that was just renamed or deleted.
+    if (!this.board.seats().some((s) => s.name === seat)) return [];
+    const { program, choices } = this.board.agentOf(seat);
+    const { models, levels } = this.board.agentMenu(program);
+    if (!models.length) return [];
+    const model = choices.model ?? models[0]!.value;
+    const efforts = levels[model] ?? Object.values(levels)[0] ?? [];
+    return [{ id: "model", name: "Model", value: model, values: models }, ...(efforts.length ? [{ id: "thinking", name: "Thinking", value: choices.thinking ?? efforts[0]!.value, values: efforts }] : [])];
   }
   private set(seat: string, change: Partial<AgentStatus>): void {
     const old = this.status.get(seat) ?? OFF;
@@ -246,7 +284,7 @@ export class Agents {
         .map((o) => ({ id: o.id, name: o.name, value: o.currentValue, values: o.options.map(({ value, name }) => ({ value, name })) })),
     });
     const of = (id: string) => this.of(seat).options.find((o) => o.id === id);
-    this.board.noteMenu(of("model"), of("thinking")?.values);
+    this.board.noteMenu(of("model"), of("thinking")?.values, this.board.seat(seat).program);
   }
 
   /** Says why an agent cannot run now, or gives its VM. */
@@ -255,9 +293,22 @@ export class Agents {
     if (!vm) throw new BoardError(`${seat} has no VM.`);
     if (!this.vmReady(vm)) throw new BoardError(`${vm} is not connected yet. Try again in a minute.`);
     this.mustHaveKey(seat);
+    const access = this.accessOf(seat);
+    const name = PROGRAMS[this.board.seat(seat).program];
+    if (access !== "ready") throw new BoardError(access === "out" ? `${seat} is not signed in to ${name}. The leader sees that on the page and decides when, so ask nobody about it. Plan without ${seat} until it starts.` : access === "failed" ? `${name} could not be installed in the VM of ${seat}. Its page says why.` : `${name} is still being installed for ${seat}. Try again in a minute.`);
     return vm;
   }
+  private accessOf(seat: string): AccessState {
+    const { vm, program } = this.board.seat(seat);
+    return vm ? this.access.of(vm, program) : "checking";
+  }
+  /** Whether it can run as soon as somebody wants something from it. */
+  reachable(seat: string): boolean {
+    return this.vmReady(this.board.seat(seat).vm) && this.accessOf(seat) === "ready";
+  }
   mustHaveKey(seat: string): void {
+    // With another program, somebody signs in inside the VM. There may be no VM yet.
+    if (this.board.seat(seat).program !== "vibe") return;
     if (!this.board.sealedKeys(seat).mistral) throw new BoardError(`${seat} has no Mistral key. Choose one on the Keys page.`);
   }
   private vmReady(vm: string | null): boolean {
@@ -274,15 +325,18 @@ export class Agents {
   private launch(seat: string, vm: string): Live {
     // A turn that broke off goes on where it was.
     const folder = this.board.turnOpen(seat) ? this.board.folderNow(seat) : this.place(seat);
-    const child = this.open(vm, folder);
+    const id = this.board.seat(seat).program;
+    const program = programs[id];
+    const start: Start = { folder, session: this.board.sessionIn(seat, folder), fresh: randomUUID() };
+    const child = this.open(vm, id, start);
     let err = "";
     child.stderr?.on("data", (data) => (err = `${err}${data}`.slice(-600)));
-    const live: Live = { vm, folder, moved: false, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, own: null, running: new Set(), held: false, ready: Promise.resolve(),
-      acp: new Acp(child.stdout!, child.stdin!, (update) => {
+    const live: Live = { vm, program, folder, moved: false, child, session: "", opening: true, stale: false, told: false, closed: false, stopped: false, own: null, running: new Set(), held: false, ready: Promise.resolve(),
+      talk: program.talk(child.stdout!, child.stdin!, start, (update) => {
         if (!live.closed && (!live.opening || update.sessionUpdate === "usage_update")) this.update(seat, update);
       }) };
     const gone = (why: string) => {
-      live.acp.fail(new Error(why));
+      live.talk.fail(new Error(why));
       if (live.closed) return;
       live.closed = true;
       clearTimeout(live.own?.timer);
@@ -302,8 +356,8 @@ export class Agents {
     return live;
   }
   private async prepare(seat: string, live: Live): Promise<void> {
-    const { acp } = live;
-    await acp.request("initialize", {
+    const { talk } = live;
+    await talk.request("initialize", {
       protocolVersion: 1, clientInfo: { name: "agent-comms", version: "0.1.0" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     }, 60);
@@ -313,19 +367,19 @@ export class Agents {
     let opened: Json | undefined;
     if (session) {
       live.session = session;
-      opened = await acp.request("session/resume", { sessionId: session, cwd, mcpServers }, 90).catch((error) => {
+      opened = await talk.request("session/resume", { sessionId: session, cwd, mcpServers }, 90).catch((error) => {
         this.write(seat, "note", null, `The earlier conversation could not be opened (${error.message}). A new one starts, from the last save on the board.`);
         return undefined;
       });
     }
     if (!opened) {
-      opened = await acp.request("session/new", { cwd, mcpServers }, 90);
+      opened = await talk.request("session/new", { cwd, mcpServers }, 90);
       live.session = String(opened.sessionId);
       live.moved = !!live.folder && !!this.board.agentOf(seat).session;
     }
     this.board.setSession(seat, live.session, live.folder);
     this.options(seat, opened.configOptions);
-    await acp.request("session/set_config_option", { sessionId: live.session, configId: "mode", value: "auto-approve" }, 30);
+    await talk.request("session/set_config_option", { sessionId: live.session, configId: "mode", value: "auto-approve" }, 30);
     await this.fit(seat, live);
     live.opening = false;
     if (!live.closed) this.set(seat, { state: "idle" });
@@ -347,7 +401,7 @@ export class Agents {
     }
   }
   private async choose(seat: string, live: Live, id: string, value: string): Promise<void> {
-    const answer = await live.acp.request("session/set_config_option", { sessionId: live.session, configId: id, value }, 30);
+    const answer = await live.talk.request("session/set_config_option", { sessionId: live.session, configId: id, value }, 30);
     this.options(seat, answer.configOptions);
   }
 
@@ -373,13 +427,19 @@ export class Agents {
   }
   private pump(seat: string, live: Live): void {
     if (live.closed || this.board.paused || this.of(seat).state !== "idle") return;
+    // Its VM restarts first, with a new size.
+    if (this.board.vmLater()[this.board.seat(seat).vm ?? ""]) return;
+    // Every turn begins here, so nothing gets past these two.
+    if (this.queue.get(seat)?.length && this.mustChoose(seat)) return;
+    if (this.queue.get(seat)?.[0]?.kind === "board" && this.board.seat(seat).duty === "off") return;
     if (this.queue.get(seat)?.length && this.place(seat) !== live.folder) {
       this.close(seat);
       return void this.flush(seat);
     }
     const said = this.queue.get(seat)?.shift();
     if (!said) return;
-    this.write(seat, said.kind, null, said.text);
+    if (!said.shown) this.write(seat, said.kind, null, said.text);
+    said.shown = true;
     live.running.clear();
     live.held = false;
     this.set(seat, { state: "busy" });
@@ -389,7 +449,7 @@ export class Agents {
     live.moved = false;
     if (!live.told) prompt.push({ type: "text", text: `\n\n[agent-comms board] For your information, no answer needed: ${this.board.githubNote(seat)}` });
     live.told = true;
-    const ask = () => live.acp.request("session/prompt", { sessionId: live.session, prompt });
+    const ask = () => live.talk.request("session/prompt", { sessionId: live.session, prompt });
     // The default of its role may have changed since its last turn.
     (this.misfit(seat) ? this.fit(seat, live).then(ask) : ask()).then(
       ({ stopReason }) => {
@@ -398,6 +458,13 @@ export class Agents {
       },
       (error: Error) => {
         if (live.stopped) return;
+        if (error instanceof SignedOut) {
+          // It reads the message again once somebody has signed in.
+          this.queue.set(seat, [said, ...(this.queue.get(seat) ?? [])]);
+          this.write(seat, "note", null, `It is not signed in to ${PROGRAMS[this.board.seat(seat).program]} any more. It goes on once you sign in.`);
+          this.close(seat);
+          return this.access.lost(live.vm);
+        }
         this.write(seat, "note", null, `The turn failed: ${error.message}`);
         // A lost connection passes by itself, and then the board wakes the agent again.
         if (!live.closed) this.board.raise(seat, `its last turn failed (${error.message.slice(0, 150)})`, "Open the member in Chat.");
@@ -421,6 +488,9 @@ export class Agents {
     if (this.queue.get(seat)?.length) {
       if (live.stale) void this.flush(seat);
       else this.pump(seat, live);
+    } else if (!live.closed && this.misfit(seat)) {
+      // The leader chose another model during the turn.
+      this.fit(seat, live).catch((error: Error) => this.write(seat, "note", null, `The new choice did not work: ${error.message}`));
     }
   }
   /** What the leader wrote that the agent has not read yet. */
@@ -434,7 +504,7 @@ export class Agents {
     this.queue.set(seat, queue.filter((said) => said.id !== id));
     this.tell(seat);
   }
-  /** Vibe cannot take a message during a turn, so the turn ends first. The conversation goes on with the message. */
+  /** An agent takes no message during a turn, so the turn ends first. The conversation goes on with the message. */
   sendNow(seat: string, id: number): void {
     const said = this.queue.get(seat)?.find((one) => one.id === id);
     if (!said) throw new BoardError(`${seat} has already read it.`);
@@ -453,11 +523,24 @@ export class Agents {
   }
 
   /** Opens a new conversation for a member. What it knows comes from the board: its task and last save. */
-  start(seat: string, brief: string): void {
+  /** `go` says that the leader pressed Start with the model that it has. */
+  start(seat: string, brief: string, go = false): void {
     this.drop(seat);
+    if (go) this.awaitStart(seat, false);
     if (!this.vmReady(this.board.seat(seat).vm)) {
       this.briefs.set(seat, brief);
       this.write(seat, "note", null, "It starts as soon as its VM is up.");
+      return;
+    }
+    if (this.accessOf(seat) !== "ready") {
+      this.briefs.set(seat, brief);
+      this.write(seat, "note", null, `It starts as soon as ${PROGRAMS[this.board.seat(seat).program]} is there and signed in.`);
+      return;
+    }
+    if (this.mustChoose(seat)) {
+      this.briefs.set(seat, brief);
+      // Opening the conversation runs no model, and tells which ones there are.
+      this.connect(seat).catch((error: Error) => this.write(seat, "note", null, `Its models could not be read: ${error.message}`));
       return;
     }
     this.write(seat, "note", null, "A new agent starts.");
@@ -468,8 +551,11 @@ export class Agents {
   }
   /** Its VM is up: start the agent that waited for that, or open the conversation it has. That runs no model. */
   resume(seat: string): void {
+    if (!this.reachable(seat) && this.vmReady(this.board.seat(seat).vm)) return;
     const brief = this.briefs.get(seat);
+    if (this.choosing.has(seat) && (this.live.has(seat) || Date.now() - (this.resumed.get(seat) ?? 0) < 5 * 60_000)) return;
     if (brief) {
+      if (this.choosing.has(seat)) this.resumed.set(seat, Date.now());
       this.briefs.delete(seat);
       return this.start(seat, brief);
     }
@@ -481,7 +567,7 @@ export class Agents {
   interrupt(seat: string): void {
     const live = this.live.get(seat);
     if (!live || this.of(seat).state !== "busy") throw new BoardError(`${seat} is not working right now.`);
-    live.acp.notify("session/cancel", { sessionId: live.session });
+    live.talk.notify("session/cancel", { sessionId: live.session });
   }
   /** Ends the process and opens the same conversation again, for an agent that hangs. */
   async restart(seat: string): Promise<void> {
@@ -498,8 +584,9 @@ export class Agents {
     }
     const option = this.of(seat).options.find((o) => o.id === id);
     if (!option?.values.some((v) => v.value === value)) throw new BoardError("The agent does not have this choice. Start it first.");
-    const live = await this.connect(seat);
-    await this.choose(seat, live, id, value);
+    // A turn keeps the model it began with. The next one starts with the new one.
+    // One that does not run gets it when it starts.
+    if (this.of(seat).state !== "busy" && this.status.get(seat)?.options.length) await this.choose(seat, await this.connect(seat), id, value);
     this.board.setChoice(seat, id, value);
   }
   /** Ends the process. The conversation stays in the VM. */
@@ -511,7 +598,7 @@ export class Agents {
     this.live.delete(seat);
     this.flushText(seat);
     live.child.kill();
-    live.acp.fail(new Error("Stopped."));
+    live.talk.fail(new Error("Stopped."));
     this.board.closeOutput(seat);
     this.set(seat, { state: "off" });
   }
@@ -520,6 +607,57 @@ export class Agents {
     this.close(seat);
     this.queue.delete(seat);
     this.briefs.delete(seat);
+  }
+  private awaitStart(seat: string, waits: boolean): void {
+    if (this.choosing.has(seat) === waits) return;
+    if (waits) this.choosing.add(seat);
+    else this.choosing.delete(seat);
+    this.board.keepAwaitingStart([...this.choosing]);
+  }
+  /** Whether it runs on a plan of the leader, who has not chosen a model and pressed Start yet. */
+  private mustChoose(seat: string): boolean {
+    if (!programs[this.board.seat(seat).program].signIn) return false;
+    if (this.choosing.has(seat)) return true;
+    if (this.board.agentOf(seat).choices.model) return false;
+    this.awaitStart(seat, true);
+    this.write(seat, "note", null, "Choose its model, then press Start. It uses nothing of your plan before that.");
+    return true;
+  }
+  /** The leader has to choose a model before it starts. */
+  chooses(seat: string): boolean {
+    return !!programs[this.board.seat(seat).program].signIn && this.of(seat).state !== "busy" && (this.choosing.has(seat) || !this.board.agentOf(seat).choices.model);
+  }
+  /** The leader chose a model for an agent that worked before. It goes on in the same conversation. */
+  chosen(seat: string): void {
+    this.awaitStart(seat, false);
+    this.goOn(seat);
+  }
+  /** The leader took it off duty: its turn ends now, not when it is done. */
+  stop(seat: string): void {
+    if (this.of(seat).state === "busy") this.interrupt(seat);
+  }
+  /** It is on duty again. What the board had for it meanwhile goes to it now. */
+  goOn(seat: string): void {
+    if (this.queue.get(seat)?.length && this.reachable(seat)) void this.flush(seat);
+  }
+  /** Forgets the agent and what its old program offered, before it runs on another one. */
+  leave(seat: string): void {
+    if (["busy", "starting"].includes(this.of(seat).state)) throw new BoardError(`${seat} is working right now. Change its program when it is done.`);
+    this.drop(seat);
+    this.awaitStart(seat, false);
+    this.status.delete(seat);
+  }
+  /** Somebody signed in, so whoever waited for that goes on in the next round. */
+  signedIn(vm: string): void {
+    const seat = this.board.memberIn(vm);
+    if (seat) this.resumed.delete(seat);
+  }
+  /** Members whose program can say how much of its plan is used, and can be asked now. */
+  planned(): string[] {
+    return [...this.live].filter(([, live]) => live.talk.plan && !live.opening && !live.closed).map(([seat]) => seat).sort();
+  }
+  async plan(seat: string): Promise<Plan | null> {
+    return await this.live.get(seat)?.talk.plan?.() ?? null;
   }
   /** `apply` changes the name on the board. The conversation opens again under the new name when the next message comes. */
   rename(seat: string, to: string, apply: () => void): void {
@@ -530,9 +668,13 @@ export class Agents {
       if (map.has(seat)) map.set(to, map.get(seat));
       map.delete(seat);
     }
+    if (this.choosing.has(seat)) {
+      this.awaitStart(to, true);
+      this.awaitStart(seat, false);
+    }
     this.tell(to);
   }
-  /** Vibe reads its key when it starts, so a new key needs a new process. */
+  /** A program reads its keys and tools when it starts, so a new key needs a new process. */
   keysChanged(vm: string): void {
     for (const [seat, live] of this.live) {
       if (live.vm !== vm) continue;

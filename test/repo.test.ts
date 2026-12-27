@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { boardWords, deadLinks, push, pushed, startOf } from "../src/repo.ts";
+import { boardWords, deadLinks, push, pushed, startOf, unloaded } from "../src/repo.ts";
 
 test("a branch that was not pushed, or not to its newest commit, is not handed in", async () => {
   const root = mkdtempSync(join(tmpdir(), "board-repo-"));
@@ -73,4 +73,15 @@ test("a light copy knows where its work started, so a push sends only what is ne
 test("finds what speaks of the board in what an agent adds", () => {
   const diff = ["--- a/app.js", "+++ b/app.js", "@@ -1 +1,3 @@", "-// T-1 old", "+// T-25 repair: show ingredients", "+const model = 'GT-40';", "+// asked on agent-comms"].join("\n");
   assert.deepEqual(boardWords(diff), ["app.js: // T-25 repair: show ingredients", "app.js: // asked on agent-comms"]);
+});
+
+test("a new part that no page loads is found before it is handed in", () => {
+  const files = [
+    { path: "game/index.html", text: '<link href="style.css?v=2"><script src="js/app.js"></script>' },
+    { path: "game/js/app.js", text: 'import "./car"; play("weather"); // (js/weather.js) comes later\nimport(`./level.mjs`);' },
+    { path: "game/js/weather.js", text: 'export const name = "weather.js";' },
+    { path: "server/main.js", text: "" },
+    { path: "other/index.html", text: '<script src="js/rain.js"></script>' },
+  ];
+  assert.deepEqual(unloaded(["game/js/weather.js", "game/js/app.js", "game/js/car.js", "game/js/level.mjs", "game/style.css", "game/js/rain.js", "game/test/x.js", "game/vite.config.js", "game/README.md", "server/main.js", ""], files), ["game/js/weather.js", "game/js/rain.js"]);
 });

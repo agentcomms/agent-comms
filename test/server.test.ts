@@ -12,6 +12,7 @@ import { Board, LEADER } from "../src/board.ts";
 import { openDatabase } from "../src/db.ts";
 import { unseal } from "../src/secret.ts";
 import { startServer } from "../src/server.ts";
+import { SignIns } from "../src/sign-in.ts";
 
 const home = mkdtempSync(join(tmpdir(), "agent-comms-"));
 const source = join(import.meta.dirname, "..", "src");
@@ -151,7 +152,7 @@ test("the web page is served and its link logs in", async () => {
   // A second board on this PC leaves its cookie in the same browser.
   const own = login.headers.get("set-cookie")!.split(";")[0]!;
   assert.equal((await leader("state", {}, { cookie: `board=other; board-1=other; ${own}` })).status, 200);
-  for (const path of ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/style.css"]) assert.equal((await fetch(url + path)).status, 200);
+  for (const path of ["/", "/app.js", "/dom.js", "/layout.js", "/icon.svg", "/screen.js", "/terminal.js", "/device.js", "/codex.svg", "/claude.svg", "/style.css"]) assert.equal((await fetch(url + path)).status, 200);
 });
 
 test("a pasted key is stored encrypted and never comes back", { skip: process.platform !== "win32" }, async () => {
@@ -198,13 +199,13 @@ test("a member moves into a new VM, or a free one, and starts there", async () =
   board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
   const started: string[] = [];
   const agents = {
-    drop() {}, onOutput() {}, onChange() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string, text: string) => void started.push(`${seat} ${/join [0-9A-F]{10}/.test(text)}`),
+    drop() {}, onOutput() {}, onChange() {}, due() {}, of: () => ({ state: "off", since: 0, doing: "" }), start: (seat: string, text: string) => void started.push(`${seat} ${/join [0-9A-F]{10}/.test(text)}`),
     mustHaveKey(seat: string) { if (seat === "dev-c") throw new Error("no key"); },
   } as unknown as Agents;
   let made = 0;
   const room = 1;
   const machines = {
-    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), onChange() {},
+    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), due() {}, onChange() {},
     async act() { made++; const name = `agent-${made}`; board.addVm(LEADER, { name, address: `10.87.0.${10 + made}` }); return { vm: name }; },
   };
   const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });
@@ -239,7 +240,7 @@ test("a coordinator in a VM takes on a member, and the board makes its VM and st
   const asked: object[] = [];
   let room = 0;
   const machines = {
-    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), onChange() {},
+    installed: () => true, outdated: () => false, jobs: () => [], room: () => room, again: () => ({ action: "add" }), due() {}, onChange() {},
     async act(input: object) { asked.push(input); board.addVm(LEADER, { name: "agent-2", address: "10.87.0.12" }); return { vm: "agent-2" }; },
   };
   const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents, machines });
@@ -297,5 +298,79 @@ test("the demo starts", async () => {
     assert.match(words, /Demo: http/);
   } finally {
     demo.kill();
+  }
+});
+
+test("only the leader opens the terminal of a sign-in, and nothing of it is kept", async () => {
+  const board = new Board(openDatabase(":memory:"));
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  board.openSeat(LEADER, { name: "dev-a", program: "claude" });
+  board.openSeat(LEADER, { name: "dev-b" });
+  const { code } = board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" }) as { code: string };
+  const ECHO = "process.stdout.write('visit SECRET-LINK'); process.stdin.on('data', (d) => { process.stdout.write('typed ' + d); if (String(d).includes('\\r')) process.exit(0); })";
+  const signIns = new SignIns(async () => '{"loggedIn": false}', () => spawn(process.execPath, ["-e", ECHO], { stdio: "pipe" }));
+  await signIns.look("agent-1", "claude");
+  const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", signIns });
+  const base = `http://127.0.0.1:${running.port}`;
+  const post = (path: string, body: object, headers: Record<string, string> = { cookie: "board=k" }, to = base) => fetch(to + path, { method: "POST", body: JSON.stringify(body), headers });
+  const printed: string[] = [];
+  const real = [console.log, console.error] as const;
+  try {
+    const door = `http://127.0.0.1:${await running.openPort("agent-1")}`;
+    const { token } = await (await post("/agent/join", { code }, {}, door)).json();
+    const agent = { authorization: `Bearer ${token}` };
+    const wanted = { seat: "dev-a", way: "plan" };
+    assert.equal((await post("/leader/terminal", wanted, {})).status, 401);
+    assert.equal((await post("/leader/terminal", wanted, agent)).status, 401);
+    assert.equal((await post("/leader/terminal", wanted, { cookie: "board=k" }, door)).status, 404);
+    assert.equal((await post("/leader/terminal", wanted, { cookie: "board=k", origin: "http://evil.test" })).status, 403);
+    assert.equal((await post("/agent/terminal", wanted, agent, door)).status, 404);
+    assert.equal((await post("/leader/terminal", { seat: "dev-b", way: "plan" })).status, 400);
+    assert.equal((await post("/leader/terminal", { seat: "dev-a", way: "bash" })).status, 400);
+
+    console.log = console.error = (...words: unknown[]) => void printed.push(words.join(" "));
+    const open = await post("/leader/terminal", wanted);
+    assert.equal(open.headers.get("cache-control"), "no-store");
+    const id = open.headers.get("x-terminal")!;
+    assert.equal((await post("/leader/terminal_keys", { id, keys: "SECRET-CODE" }, agent)).status, 401);
+    assert.equal((await post("/leader/terminal_keys", { id, keys: "SECRET-CODE\r" })).status, 200);
+    const text = await open.text();
+    assert.ok(text.includes("SECRET-LINK") && text.includes("SECRET-CODE"), text);
+    assert.equal((await post("/leader/terminal_keys", { id, keys: "x" })).status, 400);
+
+    const state = await (await post("/leader/state", {})).json();
+    assert.deepEqual(state.seats[0].access, { state: "out", note: "" });
+    assert.equal(state.programs.claude.ways.length, 3);
+    assert.equal(state.programs.claude.ways[0].command, undefined);
+    const kept = board.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => JSON.stringify(board.db.prepare(`SELECT * FROM "${t.name}"`).all()));
+    assert.doesNotMatch([JSON.stringify(state), ...kept, ...printed].join(), /SECRET/);
+  } finally {
+    [console.log, console.error] = real;
+    signIns.closeAll();
+    await running.close();
+  }
+});
+
+test("a member goes to another program and begins anew there", async () => {
+  const board = new Board(openDatabase(":memory:"));
+  board.addVm(LEADER, { name: "agent-1", address: "10.87.0.11" });
+  board.openSeat(LEADER, { name: "dev-a" });
+  board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" });
+  const done: string[] = [];
+  const agents = { drop() {}, onOutput() {}, of: () => ({ state: "off", since: 0, doing: "" }), leave: (seat: string) => void done.push(`leave ${seat}`), start: (seat: string) => void done.push(`start ${seat}`), mustHaveKey() {} } as unknown as Agents;
+  const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents });
+  const change = (program: string) => fetch(`http://127.0.0.1:${running.port}/leader/agent_program`, { method: "POST", body: JSON.stringify({ seat: "dev-a", program }), headers: { cookie: "board=k" } });
+  try {
+    assert.equal((await change("claude")).status, 200);
+    assert.deepEqual(done, ["leave dev-a"], "it never began, so nothing starts");
+    board.setSession("dev-a", "s-1");
+    assert.equal((await change("claude")).status, 200);
+    assert.equal(done.length, 1);
+    assert.equal((await change("vibe")).status, 200);
+    assert.deepEqual(done.slice(1), ["leave dev-a", "start dev-a"]);
+    assert.equal((await change("other")).status, 400);
+    assert.equal(board.seat("dev-a").program, "vibe");
+  } finally {
+    await running.close();
   }
 });

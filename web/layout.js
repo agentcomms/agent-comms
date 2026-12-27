@@ -61,7 +61,9 @@ export function resized({ x, y, w, h }, sides, dx, dy, area) {
 }
 /** What can be used of a stored arrangement, or null. A view is docked or in a window, never both. */
 export function restored(stored, known) {
-  const tree = stored?.tree && usable(stored.tree, known) ? stored.tree : null;
+  // A view that is no longer there leaves its room to the others.
+  const kept = stored?.tree ? viewsIn(stored.tree).filter((view) => !known.includes(view)).reduce((tree, view) => tree && without(tree, view), stored.tree) : null;
+  const tree = usable(kept, known) ? kept : null;
   const isBox = (box) => !!box && [box.x, box.y, box.w, box.h].every(Number.isFinite);
   const taken = new Set(tree ? viewsIn(tree) : []);
   const floats = (Array.isArray(stored?.floats) ? stored.floats : []).filter((f) => {
