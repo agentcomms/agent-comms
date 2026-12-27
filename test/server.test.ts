@@ -274,7 +274,7 @@ test("work with a key in it is not handed on", async () => {
     board.update(dev, { id: "T-1", action: "claim" });
     board.save(dev, { id: "T-1", done: "x", next: "y", branch: "page" });
     const submit = async () => {
-      const response = await fetch(`http://127.0.0.1:${port}/agent/task_update`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: "T-1", action: "submit", note: "ok", odd: "nothing", pushed: true }) });
+      const response = await fetch(`http://127.0.0.1:${port}/agent/task_update`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ id: "T-1", action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true }) });
       return `${response.status} ${await response.text()}`;
     };
     assert.match(await submit(), /^400 .*Not handed on/);
@@ -283,5 +283,19 @@ test("work with a key in it is not handed on", async () => {
     assert.equal(board.showTask(1).leaks, "None found in its commits.");
   } finally {
     running.close();
+  }
+});
+
+test("the demo starts", async () => {
+  const demo = spawn(process.execPath, [join(import.meta.dirname, "..", "example", "demo.ts")], { env: { ...process.env, AGENT_COMMS_PORT: String(20_000 + (process.pid % 20_000)) }, windowsHide: true });
+  let words = "";
+  try {
+    await new Promise<void>((resolve) => {
+      for (const from of [demo.stdout, demo.stderr]) from.on("data", (part) => { words += part; if (words.includes("Demo: http")) resolve(); });
+      demo.once("exit", () => resolve());
+    });
+    assert.match(words, /Demo: http/);
+  } finally {
+    demo.kill();
   }
 });

@@ -489,7 +489,7 @@ test("work in a fork goes to the upstream repository", () => {
   board.update(a, { id: "T-2", action: "claim" });
   board.save(a, { id: "T-2", done: "x", next: "y", branch: "car" });
   assert.throws(() => board.update(a, { id: "T-2", action: "submit", note: "ok" }), /must be on GitHub first/);
-  board.update(a, { id: "T-2", action: "submit", note: "ok", odd: "nothing", pushed: true });
+  board.update(a, { id: "T-2", action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true });
   board.update(lead, { id: "T-2", action: "approve", note: "ok" });
   assert.match(board.inbox(pr).messages.at(-1)!.text, /goes to https:\/\/github\.com\/them\/game, dev/);
 });
@@ -507,7 +507,7 @@ test("what goes online when it is merged waits for the leader", () => {
   const go = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-2", action, note: "tried it", ...more });
   const handIn = () => {
     board.save(a, { id: "T-2", done: "x", next: "y", branch: "page" });
-    go(a, "submit", { odd: "nothing", pushed: true });
+    go(a, "submit", { odd: "nothing", decided: ["nothing"], pushed: true });
   };
   go(a, "claim");
   handIn();
@@ -549,7 +549,7 @@ test("a project says how to try its work and how to publish it", () => {
   const go = (actor: Actor, action: string, more = {}) => board.update(actor, { id: "T-2", action, note: "tried it", ...more });
   go(a, "claim");
   board.save(a, { id: "T-2", done: "x", next: "y", branch: "page" });
-  go(a, "submit", { odd: "nothing", pushed: true });
+  go(a, "submit", { odd: "nothing", decided: ["nothing"], pushed: true });
   const asked = told(pr);
   assert.match(asked, /--preview URL/);
   assert.match(asked, /Push it to the branch preview\./);
@@ -1057,7 +1057,7 @@ test("after the review of the last task the coordinator is told to hand the goal
   const finish = (id: string) => {
     board.update(a, { id, action: "claim" });
     board.save(a, { id, done: "all", next: "hand in" });
-    board.update(a, { id, action: "submit", note: "ready", odd: "nothing" });
+    board.update(a, { id, action: "submit", note: "ready", odd: "nothing", decided: ["nothing"] });
     board.update(pr, { id, action: "done", note: "used it" });
     return board.read(LEADER, { id }).messages!.at(-1)!.text;
   };
@@ -1194,7 +1194,7 @@ test("a reviewer with nothing to do takes a task that waits, and what it approve
   const first = add("One", "dev-a");
   for (const [who, id] of [[a, first], [b, add("Two", "dev-b")]] as const) board.update(who, { id, action: "claim" });
   board.save(a, { id: first, done: "all", next: "hand in" });
-  board.update(a, { id: first, action: "submit", note: "ran it", branch: "b-1", pushed: true, odd: "nothing" });
+  board.update(a, { id: first, action: "submit", note: "ran it", branch: "b-1", pushed: true, odd: "nothing", decided: ["nothing"] });
   const reviewer = board.showTask(1).reviewer!;
   const rev: Actor = { name: reviewer, role: "pr" };
   board.update(rev, { id: first, action: "pr", link: "https://github.com/me/one/pull/1", note: "used it" });
@@ -1692,7 +1692,7 @@ test("the PR author merges what was approved, but not in somebody else's reposit
     const { id } = board.createTask(lead, { title: `Part ${upstream ?? "own"}`, summary: "s", body: "x", assignee: "dev-a", target: "https://github.com/me/game", upstream });
     board.update(a, { id, action: "claim" });
     board.save(a, { id, done: "it", next: "nothing" });
-    board.update(a, { id, action: "submit", note: "tests pass", odd: "nothing", branch: "part", commit: "abc1234", pushed: true });
+    board.update(a, { id, action: "submit", note: "tests pass", odd: "nothing", decided: ["nothing"], branch: "part", commit: "abc1234", pushed: true });
     board.update(lead, { id, action: "approve", note: "good" });
     return texts(board.inbox(pr).messages).find((text) => text.includes("Open its pull request"))!;
   };
@@ -1722,7 +1722,7 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   assert.equal(board.waiting("lead"), 0);
   board.save(a, { id, done: "it", next: "nothing" });
   assert.throws(() => board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "I was wrong." }), /is claimed/, "the author works on it again");
-  board.update(a, { id, action: "submit", note: "fixed", odd: "nothing", branch: "track", commit: "abc1235", pushed: true });
+  board.update(a, { id, action: "submit", note: "fixed", odd: "nothing", decided: ["nothing"], branch: "track", commit: "abc1235", pushed: true });
   assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "Drove three laps, and into each wall. The horn is quiet." }).status, "approved");
   assert.equal(board.waiting("lead"), 0);
   const done = board.update(reviewer, { id, action: "done" });
@@ -1777,7 +1777,7 @@ test("a reviewer can take a rejection back while nothing happened since", () => 
   const { id } = board.createTask(lead, { title: "Page", summary: "s", body: "x", assignee: "dev-a", target: "https://github.com/me/game" });
   board.update(a, { id, action: "claim" });
   board.save(a, { id, done: "it", next: "nothing" });
-  board.update(a, { id, action: "submit", note: "ok", odd: "nothing", branch: "page", commit: "abc1234", pushed: true });
+  board.update(a, { id, action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], branch: "page", commit: "abc1234", pushed: true });
   board.inbox(lead);
   board.post(a, { to: id, text: "Checked it against the plan, it matches." });
   assert.equal(board.waiting("lead"), 0, "that asks nothing of anybody");
@@ -1872,7 +1872,7 @@ test("suggestions taken over as they stand need no second look, and neither do g
   board.ask(lead, { id: same, leaves: ["No tablets"] });
   assert.deepEqual(board.showTask(Number(same.slice(2))).questions!.list.map((q) => q.answer), ["", ""], "both wait for one answer");
   assert.match(board.answer(LEADER, { id: same, answers: ["No, it needs phones", "Yes, that is all right"] }).body, /No phones No, it needs phones/);
-  assert.match(texts(board.inbox(lead).messages).join(), /Change the plan now, and the tasks/);
+  assert.match(texts(board.inbox(lead).messages).join(), /chose otherwise here[^]*No phones[^]*change the plan/);
   board.createTask(lead, { title: "Third", summary: "s", body: "x", goal: same });
   // A goal without questions gets them too.
   const quiet = board.createTask(LEADER, { kind: "goal", title: "Quiet", body: "x" }).id;
@@ -2028,7 +2028,7 @@ test("the leader sees the first version, and the last review stands beside what 
   const make = (id: string) => {
     board.update(a, { id, action: "claim" });
     board.save(a, { id, done: "x", next: "y", branch: `b-${id}` });
-    board.update(a, { id, action: "submit", note: "ok", odd: "nothing", pushed: true });
+    board.update(a, { id, action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true });
   };
   make("T-2");
   assert.doesNotMatch(told(pr), /real road/);
@@ -2042,4 +2042,45 @@ test("the leader sees the first version, and the last review stands beside what 
   assert.match(leader(), /a stranger calls it a road/);
   board.update(pr, { id: "T-3", action: "done", note: "ok" });
   assert.equal(leader().match(/first version/g)!.length, 1);
+});
+
+test("a decision that nobody asked for is an open question: the work goes on, the goal is not finished", () => {
+  const { board, enter, lead, a } = setup();
+  const pr = enter("pr-1", "pr");
+  const link = "https://github.com/me/game/pull/1";
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "Add guns.", target: "https://github.com/me/game" });
+  for (const title of ["Gun", "Collect ammo"]) board.createTask(lead, { summary: "s", goal: "T-1", title, body: "x" });
+  board.update(a, { id: "T-2", action: "claim" });
+  board.save(a, { id: "T-2", done: "x", next: "y", branch: "gun" });
+  const submit = (decided?: string[]) => board.update(a, { id: "T-2", action: "submit", note: "ok", odd: "nothing", pushed: true, decided });
+  assert.throws(() => submit(), /What did you decide yourself/);
+  assert.throws(() => submit(["Ammo?"]), /what you would choose/);
+  submit(["Does the gun run out of ammo? | No, it shoots without end"]);
+  assert.equal(board.showTask(2).status, "submitted");
+  board.openQuestion(pr, { id: "T-2", questions: ["Can you collect ammo? | No"], holds: ["T-3"] });
+  board.openQuestion(pr, { id: "T-2", questions: ["can you collect ammo | Yes"] });
+  assert.deepEqual(board.showTask(1).questions!.list.map((q) => [q.by, q.at]), [["dev-a", "T-2"], ["pr-1", "T-2"]], "the same one is asked once");
+  assert.match(texts(board.inbox(LEADER).messages).join("\n"), /I chose: No, it shoots without end/);
+  assert.throws(() => board.openQuestion(pr, { id: "T-2", questions: ["Sound? | Loud"], holds: ["T-2"] }), /still has to start/);
+  // The gun gets merged, and only what needs the answer waits.
+  board.update(pr, { id: "T-2", action: "pr", link, note: "shot it" });
+  board.update(pr, { id: "T-2", action: "done", note: "ok" });
+  assert.throws(() => board.update(a, { id: "T-3", action: "claim" }), /leader must answer first: "Can you collect ammo\?"/);
+  assert.throws(() => board.answer(LEADER, { id: "T-1", answers: ["", ""] }), /at least one/);
+  told(lead);
+  const one = board.answer(LEADER, { id: "T-1", questions: ["Can you collect ammo?"], answers: ["Yes, from boxes"] });
+  assert.match(one.body, /open questions:\n- Can you collect ammo\? Yes, from boxes/);
+  assert.equal(one.questions!.answered, false);
+  assert.match(told(lead), /It was: No \(T-2\)/);
+  board.update(a, { id: "T-3", action: "claim" });
+  board.update(lead, { id: "T-3", action: "cancel", note: "x" });
+  const hand = () => board.update(lead, { id: "T-1", action: "submit", note: "open it", short: "nothing" });
+  assert.throws(hand, /not answered these yet[^]*run out of ammo/);
+  board.askForWork();
+  board.askForWork();
+  assert.equal(texts(board.inbox(LEADER).messages).filter((t) => /Only your answers are missing/.test(t)).length, 1);
+  board.answer(LEADER, { id: "T-1", answers: ["No, it shoots without end"] });
+  assert.match(told(lead), /what was chosen, so go on/);
+  assert.equal(hand().status, "submitted");
 });

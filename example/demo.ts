@@ -62,7 +62,7 @@ add("Easy on the eyes at night", "Red light, so that eyes stay used to the dark"
 const finish = (name: Name, id: string, steps: string[], branch: string, commit: string, how: string, checked: string, pr: number) => {
   for (const step of steps) { pass(2); board.tick(as(name), { id: step }); }
   board.save(as(name), { id, done: how, next: "Hand it in" });
-  board.update(as(name), { id, action: "submit", branch, commit, pushed: true, note: how, odd: "Nothing." });
+  board.update(as(name), { id, action: "submit", branch, commit, pushed: true, note: how, odd: "Nothing.", decided: ["nothing"] });
   pass(3);
   const link = `https://github.com/example/star-map/pull/${pr}`;
   board.update(as("luna"), { id, action: "pr", link, note: checked });
@@ -81,14 +81,14 @@ pass(2);
 board.tick(as("nova"), { id: "S-7" });
 for (const step of ["S-4", "S-5", "S-6"]) { pass(2); board.tick(as("comet"), { id: step }); }
 board.save(as("comet"), { id: "T-3", done: "All 20 stories, read aloud with the voice of the phone", next: "Hand it in" });
-board.update(as("comet"), { id: "T-3", action: "submit", branch: "stories", commit: "a07d5e1", pushed: true, note: "Tapped all twenty and listened to each.", odd: "The voice of the phone says some star names oddly." });
+board.update(as("comet"), { id: "T-3", action: "submit", branch: "stories", commit: "a07d5e1", pushed: true, note: "Tapped all twenty and listened to each.", odd: "The voice of the phone says some star names oddly.", decided: ["nothing"] });
 pass(4);
 board.update(as("luna"), { id: "T-3", action: "reject", note: "Tap a second constellation while the first story is being read: both voices talk at once. Stop the first one." });
 pass(1);
 board.update(as("orion"), { id: "T-7", action: "claim" });
 for (const step of ["S-15", "S-16"]) board.tick(as("orion"), { id: step });
 board.save(as("orion"), { id: "T-7", done: "Red light with one switch", next: "Hand it in" });
-board.update(as("orion"), { id: "T-7", action: "submit", branch: "night", commit: "c93f0b7", pushed: true, note: "Looked at every page in red, in a dark room.", odd: "The city list keeps a white scroll bar." });
+board.update(as("orion"), { id: "T-7", action: "submit", branch: "night", commit: "c93f0b7", pushed: true, note: "Looked at every page in red, in a dark room.", odd: "The city list keeps a white scroll bar.", decided: ["nothing"] });
 board.post(as("atlas"), { to: "general", text: "The sky turns and is merged, so you can try each of your parts in it now. Please pull it first." });
 board.post(as("orion"), { to: "general", text: "Pulled. The red light works on it as it is." });
 board.markRead(null);
