@@ -512,10 +512,11 @@ test("what goes online when it is merged waits for the leader", () => {
   go(a, "claim");
   handIn();
   assert.match(told(pr), /Do not merge it/);
-  assert.throws(() => go(pr, "pr", { link }), /--changes/);
+  assert.throws(() => go(pr, "pr", { link }), /last task of T-1.*--compared/);
+  assert.throws(() => go(pr, "pr", { link, compared: "The page is there, and a stranger would call it a page." }), /--changes/);
   assert.throws(() => go(pr, "done", { link }), /has not said yes/);
   assert.throws(() => go(LEADER, "publish"), /does not wait/);
-  assert.equal(go(pr, "pr", { link, changes: "a new page" }).to_publish, true);
+  assert.equal(go(pr, "pr", { link, changes: "a new page", compared: "The page is there, and a stranger would call it a page." }).to_publish, true);
   assert.match(told(pr), /do not merge T-2/);
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /ready to go online/);
   board.remindMerges();
@@ -530,7 +531,7 @@ test("what goes online when it is merged waits for the leader", () => {
   if (board.showTask(2).status === "open") go(a, "claim");
   handIn();
   assert.throws(() => go(pr, "done", { link }), /has not said yes/);
-  go(pr, "pr", { link, changes: "a better page" });
+  go(pr, "pr", { link, changes: "a better page", compared: "The page is there, and a stranger would call it a page." });
   go(LEADER, "publish");
   assert.throws(() => go(pr, "done", { note: "" }), /where it is online/);
   assert.equal(go(pr, "done").status, "done");
@@ -553,9 +554,9 @@ test("a project says how to try its work and how to publish it", () => {
   assert.match(asked, /--preview URL/);
   assert.match(asked, /Push it to the branch preview\./);
   assert.doesNotMatch(asked, /make a release/);
-  assert.throws(() => go(pr, "pr", { link, changes: "a page" }), /--preview URL/);
-  assert.throws(() => go(pr, "pr", { link, changes: "a page", preview: "javascript:alert(1)" }), /https/);
-  assert.equal(go(pr, "pr", { link, changes: "a page", preview: "https://example.test/preview/" }).preview, "https://example.test/preview/");
+  assert.throws(() => go(pr, "pr", { link, changes: "a page", compared: "The page is there, and a stranger would call it a page." }), /--preview URL/);
+  assert.throws(() => go(pr, "pr", { link, changes: "a page", preview: "javascript:alert(1)", compared: "The page is there, and a stranger would call it a page." }), /https/);
+  assert.equal(go(pr, "pr", { link, changes: "a page", preview: "https://example.test/preview/", compared: "The page is there, and a stranger would call it a page." }).preview, "https://example.test/preview/");
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /Try it: https:\/\/example\.test\/preview\/[^]*What is new: a page/);
   go(LEADER, "publish");
   assert.match(told(pr), /Merge it, then make a release\./);
@@ -1596,6 +1597,7 @@ test("nobody is woken while the leader has something to answer, and the answer w
   assert.match(runs.sent.join(), /^lead: /);
   everybody();
   runs.sent.splice(0);
+  board.ask(lead, { id, leaves: ["nothing"] });
   const task = board.createTask(lead, { title: "Part", summary: "s", body: "x", goal: id, assignee: "dev-a" });
   board.update(a, { id: task.id, action: "claim" });
   board.update(LEADER, { id: task.id, action: "done" });
@@ -1826,10 +1828,18 @@ test("the coordinator asks what a short brief leaves open, before anybody starts
   const words = "Three opponents, seen from behind the car with a camera that never turns.";
   assert.equal(board.ask(lead, { id, none: words }).questions!.understood, words);
   assert.match(JSON.stringify(board.taskLog({ id })), /never turns/);
+  assert.throws(plan, /beside every sentence[^]*--leaves-out nothing/);
+  board.ask(lead, { id, leaves: ["No sound"] });
+  assert.match(texts(board.inbox(LEADER).messages).join(), /would leave this out[^]*No sound/);
+  assert.throws(plan, /has not answered/);
+  assert.match(board.answer(LEADER, { id, answers: ["No, it needs sound"] }).body, /No sound No, it needs sound/);
+  assert.throws(plan, /First look/);
+  board.ask(lead, { id, none: "Three opponents, and it has the sound of engines." });
   plan();
   assert.throws(() => board.ask(lead, { id, questions: ["Music? | None"] }), /over/);
   const clear = board.createTask(LEADER, { kind: "goal", title: "Clear", body: "Every detail. ".repeat(20), ask: true });
-  board.ask(lead, { id: clear.id, none: "It names all of it." });
+  assert.throws(() => board.ask(lead, { id: clear.id, leaves: ["nothing"] }), /Ask the leader first/);
+  board.ask(lead, { id: clear.id, none: "It names all of it.", leaves: ["nothing"] });
   board.createTask(lead, { title: "Part", summary: "s", body: "x", goal: clear.id });
 });
 
@@ -1844,11 +1854,17 @@ test("suggestions taken over as they stand need no second look, and neither do g
   const same = goal();
   board.answer(LEADER, { id: same, answers: ["None"] });
   assert.match(texts(board.inbox(lead).messages).join(), /so plan it/);
+  board.ask(lead, { id: same, leaves: ["nothing"] });
   plan(same);
+  // Later it is news, and nobody stops for it.
+  board.ask(lead, { id: same, leaves: ["No phones"] });
+  assert.match(texts(board.inbox(LEADER).messages).join(), /leaves this out or limits it[^]*No phones/);
+  board.createTask(lead, { title: "Another", summary: "s", body: "x", goal: same });
   const old = goal();
   board.answer(LEADER, { id: old, answers: ["Loud"] });
   assert.throws(() => plan(old), /First look/);
   db.prepare("UPDATE tasks SET questions = json_remove(questions, '$.decided', '$.before') WHERE id = ?").run(Number(old.slice(2)));
+  board.ask(lead, { id: old, leaves: ["nothing"] });
   plan(old);
 });
 
@@ -1863,7 +1879,7 @@ test("after five rounds the coordinator says how it understood the leader, and p
   }
   assert.throws(() => board.ask(lead, { id, questions: ["Level 6? | A forest"] }), /over[^]*--none/);
   assert.throws(() => board.createTask(lead, { title: "Track", summary: "s", body: "x", goal: id }), /asked 5 times/);
-  board.ask(lead, { id, none: "Five levels, and none of them is a forest." });
+  board.ask(lead, { id, none: "Five levels, and none of them is a forest.", leaves: ["nothing"] });
   board.createTask(lead, { title: "Track", summary: "s", body: "x", goal: id });
 });
 
@@ -1980,4 +1996,31 @@ test("a coordinator is asked for work only for what is still open", () => {
   board.update(LEADER, { id: goal.id, action: "done" });
   clear();
   assert.equal(asked(), "", "everything is finished");
+});
+
+test("the leader sees the first version, and the last review stands beside what was asked", () => {
+  const { board, enter, lead, a } = setup();
+  const pr = enter("pr-1", "pr");
+  const link = "https://github.com/me/game/pull/1";
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  const leader = () => texts(board.read(LEADER, { id: "task:1" }).messages!).join("\n");
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "It must look like a real road.", target: "https://github.com/me/game" });
+  for (const title of ["Plain", "Fine"]) board.createTask(lead, { summary: "s", goal: "T-1", title, body: "x" });
+  const make = (id: string) => {
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "x", next: "y", branch: `b-${id}` });
+    board.update(a, { id, action: "submit", note: "ok", odd: "nothing", pushed: true });
+  };
+  make("T-2");
+  assert.doesNotMatch(told(pr), /real road/);
+  board.update(pr, { id: "T-2", action: "pr", link, note: "drove it" });
+  board.update(pr, { id: "T-2", action: "done", note: "ok" });
+  assert.match(leader(), /first version of T-1 is there/);
+  make("T-3");
+  assert.match(told(pr), /last task of T-1[^]*It must look like a real road/);
+  assert.throws(() => board.update(pr, { id: "T-3", action: "pr", link, note: "drove it", compared: "fine" }), /--compared/);
+  board.update(pr, { id: "T-3", action: "pr", link, note: "drove it", compared: "The road has lanes and wear, a stranger calls it a road." });
+  assert.match(leader(), /a stranger calls it a road/);
+  board.update(pr, { id: "T-3", action: "done", note: "ok" });
+  assert.equal(leader().match(/first version/g)!.length, 1);
 });

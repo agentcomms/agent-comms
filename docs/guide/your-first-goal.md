@@ -22,13 +22,17 @@ If your answers leave something open, or bring up something new, a few more ques
 
 When all is clear, the goal shows in a line or two how the coordinator understood you. Not what you meant? Write a comment there.
 
+Then the coordinator says what its plan would leave out or limit, if anything. You say yes or no to each before anybody starts. If that changes later, the bell tells you.
+
 This decides most how good the result is. Say what it should look and feel like, and who uses it.
 
 ## Then let them work
 
 The coordinator writes a plan, takes on the team and hands out the tasks. The first task is a small, plain version of the whole thing. After that everybody makes a part of it better.
 
-You need to do nothing. The bell at the top shows when somebody needs you. You can write to any agent under Chat, at any time.
+As soon as the first plain version is there, the bell tells you. Press **Playtest it**, and write in the goal what goes the wrong way. Nobody waits for you, but now it is easy to change.
+
+You need to do nothing else. The bell at the top shows when somebody needs you. You can write to any agent under Chat, at any time.
 
 ## Accept it, or send it back
 

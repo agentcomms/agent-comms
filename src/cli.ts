@@ -48,11 +48,13 @@ Reviewer (checks what is handed in; reject sends it back):
   pr T-3 --link URL --note "what you did with it, and the worst you found"
                                  it is good, and this is its pull request
      [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
+     [--compared "for each thing that was asked, what you saw"]    for the last task of a goal
      [--not-secret "what it is"]    also for push and submit: what looked like a key or a password is none
   done T-3 [--note "what you checked"]    it is merged
 Coordinator:
   ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5.
                             After the answers: ask what they leave open, or --none "how you understood them"
+                            --leaves-out "..."    each thing the leader asked for that your plan leaves out or limits, or: nothing. Also later, when that changes
   task "title" --summary "for the leader, in plain words" --body "details for the agents"
        [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
@@ -104,6 +106,8 @@ const options = {
   odd: { type: "string" },
   short: { type: "string" },
   none: { type: "string" },
+  "leaves-out": { type: "string", multiple: true },
+  compared: { type: "string" },
   question: { type: "string", multiple: true },
   link: { type: "string" },
   until: { type: "string" },
@@ -217,7 +221,7 @@ function holdsNoKeys(base: string | null): void {
   if (found.length) throw new Error(`Not pushed. Your commits hold ${leakList(found)}. Take it out of every commit that holds it, not only the last one, and push again. If you looked and it is no secret, add --not-secret "what it is".`);
 }
 const move = (action: string) =>
-  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as, preview: flags.preview, changes: words(flags.changes), not_secret: words(flags["not-secret"]) });
+  act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as, preview: flags.preview, changes: words(flags.changes), compared: words(flags.compared), not_secret: words(flags["not-secret"]) });
 
 async function run(): Promise<unknown> {
   switch (command) {
@@ -291,7 +295,7 @@ async function run(): Promise<unknown> {
       return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), not_secret: words(flags["not-secret"]) });
     }
     case "ask":
-      return act("ask", { id: first, questions: flags.question, none: words(flags.none) });
+      return act("ask", { id: first, questions: flags.question, none: words(flags.none), leaves: flags["leaves-out"] });
     case "claim":
     case "release":
     case "block":
