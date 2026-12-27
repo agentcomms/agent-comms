@@ -1,7 +1,7 @@
 //! test/results.test.ts
 mod common;
 use agent_comms::exec;
-use agent_comms::results::{Results, start_page};
+use agent_comms::results::{Made, Results, start_page};
 use common::*;
 use parking_lot::Mutex;
 use std::fs;
@@ -30,8 +30,8 @@ fn what_the_agents_built_opens_from_its_branch_and_nothing_else_does() {
         }),
     );
     let repo = "https://github.com/me/game";
-    throws(results.open("T-1", repo, Some("main"), &|| vec!["bad".into()], ""), "GitHub does not show this branch");
-    let url = results.open("T-1", repo, Some("brick/racer"), &|| vec!["bad".into(), "good".into(), "later".into()], "").unwrap();
+    throws(results.open("T-1", Made::Repository(repo, Some("main")), &|| vec!["bad".into()], ""), "GitHub does not show this branch");
+    let url = results.open("T-1", Made::Repository(repo, Some("brick/racer")), &|| vec!["bad".into(), "good".into(), "later".into()], "").unwrap();
     matches(&url, r"^http://t-1\.localhost:\d+/index\.html$");
     let address = "https://api.github.com/repos/me/game/tarball/brick/racer";
     let asked = asked.lock().clone();
@@ -46,7 +46,12 @@ fn what_the_agents_built_opens_from_its_branch_and_nothing_else_does() {
     for host in ["localhost", "127.0.0.1", "t-2.localhost", "evil.example"] {
         assert_eq!(ask(port, "/index.html", &format!("{host}:{port}")).0, 404, "{host}");
     }
-    throws(results.open("T-1", "https://gitlab.com/me/game", None, &Vec::new, ""), "only open what is on GitHub");
+    throws(results.open("T-1", Made::Repository("https://gitlab.com/me/game", None), &Vec::new, ""), "only open what is on GitHub");
+    // Without GitHub, it is what they share on the board.
+    let url = results.open("T-2", Made::Files(vec![("game/index.html".into(), b"<h1>Boat</h1>".to_vec()), ("game/js/boat.js".into(), b"row()".to_vec())]), &Vec::new, "").unwrap();
+    let host = url.trim_start_matches("http://").split('/').next().unwrap().to_string();
+    matches(&url, "/game/index.html$");
+    assert_eq!(ask(port, "/game/js/boat.js", &host).2, "row()");
     results.close();
 }
 

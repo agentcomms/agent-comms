@@ -1069,14 +1069,16 @@ function card(t) {
 const github = (target) => /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(target?.repo ?? "")?.[1];
 const url = (branch) => branch.split("/").map(encodeURIComponent).join("/");
 /** Before that, the branch may not be on GitHub yet. */
+/** Without a repository, those who work on a goal share its files on the board. */
+const sharesPage = (t) => state.files.some((f) => f.path.startsWith(`${t.project?.files ?? `tasks/${t.goal ?? t.id}`}/`) && f.path.endsWith("/index.html"));
 /** Shows what a goal or a task made, in a tab of its own. */
-const opener = (t, className = "") => (!state.opens || !t.target?.repo.startsWith("https://github.com/") || (t.kind === "task" && !(t.branch && ["submitted", "approved"].includes(t.status))) ? null
+const opener = (t, className = "") => (!state.opens || !(t.target ? t.target.repo.startsWith("https://github.com/") : sharesPage(t)) || (t.kind === "task" && !((t.branch || !t.target) && ["submitted", "approved"].includes(t.status))) ? null
   : el("button", { className: `with-icon ${className}`, title: t.kind === "goal" && t.status === "open" ? "Try what is there so far" : "Try what was built", onclick: act(async () => {
     // A tab that opens later than the click is held back by the browser.
     const tab = open("about:blank", "_blank");
     if (!tab) throw new Error("Your browser held back the new tab. Allow pop-ups for the board.");
     tab.opener = null;
-    tab.document.body.textContent = "Getting it from GitHub...";
+    tab.document.body.textContent = t.target ? "Getting it from GitHub..." : "Opening it...";
     try { tab.location.replace((await call("result_open", { id: t.id })).url); } catch (error) { tab.close(); throw error; }
   }) }, icon("out"), "Playtest it"));
 const handedIn = (t) => t.branch && t.evidence;

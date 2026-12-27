@@ -2910,3 +2910,22 @@ fn what_waits_for_an_agent_is_kept_for_each_vm_and_each_program_has_its_own_menu
     eq!(v(board.agent_menu("claude")), json!({ "models": models, "levels": { "opus": models } }));
     eq!(v(board.agent_menu("vibe")), json!({ "models": [], "levels": {} }));
 }
+
+#[test]
+fn without_github_everybody_on_a_goal_shares_one_folder_on_the_board() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let goal = v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Boat", "body": "x" })));
+    let id = s(&goal["id"]);
+    assert!(some(&texts(&v(board.inbox(lead))["messages"]), |words| s(words).contains(&format!("plan for work without GitHub, and do not ask for it. Everybody on it shares one folder on the board, tasks/{id}/."))));
+    let put = |path: String| board.save_file(a, &json!({ "path": path, "base64": "aGk=" }));
+    throws(put(format!("tasks/{id}/index.html")), "You can write in agents/dev-a/");
+    let task = v(board.create_task(lead, &json!({ "title": "Sea", "summary": "It has a sea.", "body": "x", "goal": id, "assignee": "dev-a" })));
+    v(board.update(a, &json!({ "id": task["id"], "action": "claim" })));
+    v(put(format!("tasks/{id}/index.html")));
+    throws(put("projects/boat/index.html".into()), &format!("own task and in tasks/{id}/"));
+    throws(board.delete_file(a, &json!({ "path": format!("tasks/{id}/index.html") })), "move or delete shared files");
+    let pulled = v(board.pull(a, &json!({ "what": "" })));
+    assert!(some(&pulled["files"], |file| file["path"] == format!("tasks/{id}/index.html")));
+    eq!(board.shared_files(s(&task["id"])[2..].parse().unwrap()).unwrap(), vec![("index.html".to_string(), b"hi".to_vec())]);
+}
