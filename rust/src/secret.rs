@@ -11,6 +11,7 @@ use crate::js::trim;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{Engine, prelude::BASE64_STANDARD};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::time::Duration;
@@ -48,19 +49,29 @@ fn file_key() -> Res<Aes256Gcm> {
 }
 /// Twelve bytes that are never used twice, sixteen that show whether it was changed, and the secret.
 pub fn lock(value: &str) -> Res<String> {
+    lock_with(&file_key()?, value)
+}
+pub fn unlock(sealed: &str) -> Res<String> {
+    unlock_with(&file_key()?, sealed)
+}
+/// A key made of words that only the sender knows.
+pub fn key_of(words: &str) -> Aes256Gcm {
+    Aes256Gcm::new(&Sha256::digest(words))
+}
+pub fn lock_with(key: &Aes256Gcm, value: &str) -> Res<String> {
     let once = random::<12>()?;
-    let mut hidden = file_key()?.encrypt(Nonce::from_slice(&once), value.as_bytes()).map_err(|error| Error::Other(error.to_string()))?;
+    let mut hidden = key.encrypt(Nonce::from_slice(&once), value.as_bytes()).map_err(|error| Error::Other(error.to_string()))?;
     // This library puts the tag at the end, and Node gives it apart.
     let tag = hidden.split_off(hidden.len() - 16);
     Ok(BASE64_STANDARD.encode([&once[..], &tag, &hidden].concat()))
 }
-pub fn unlock(sealed: &str) -> Res<String> {
+pub fn unlock_with(key: &Aes256Gcm, sealed: &str) -> Res<String> {
     let wrong = |_| Error::Other("Unsupported state or unable to authenticate data".into());
     let all = BASE64_STANDARD.decode(sealed).map_err(|error| Error::Other(error.to_string()))?;
     if all.len() < 28 {
         return Err(wrong(()));
     }
-    let open = file_key()?.decrypt(Nonce::from_slice(&all[..12]), [&all[28..], &all[12..28]].concat().as_slice()).map_err(|_| wrong(()))?;
+    let open = key.decrypt(Nonce::from_slice(&all[..12]), [&all[28..], &all[12..28]].concat().as_slice()).map_err(|_| wrong(()))?;
     Ok(String::from_utf8_lossy(&open).into_owned())
 }
 

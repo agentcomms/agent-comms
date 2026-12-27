@@ -118,7 +118,7 @@ static BEGUN: AtomicBool = AtomicBool::new(false);
 static CHANGES: AtomicUsize = AtomicUsize::new(0);
 static NAME: LazyLock<String> = LazyLock::new(|| std::env::var(ONCE).ok().filter(|name| !name.is_empty()).or_else(|| uuid().ok()).unwrap_or_default());
 /// What only looks can run twice.
-const LOOKS: [&str; 13] = ["me", "read", "search", "tasks", "finished", "task_log", "task_mentions", "roles", "projects", "project_text", "files", "file_read", "check"];
+const LOOKS: [&str; 14] = ["me", "pull", "read", "search", "tasks", "finished", "task_log", "task_mentions", "roles", "projects", "project_text", "files", "file_read", "check"];
 /// How often a command tries again when the board counts as here and does not answer. It pauses a second each time.
 const TRIES: usize = 8;
 

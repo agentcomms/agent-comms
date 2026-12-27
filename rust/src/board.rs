@@ -10,6 +10,7 @@ use crate::picture::{check_picture, hex};
 use crate::release::{Outcome, Release};
 use crate::repo::{Code, Target, branch_name, parse_target};
 use crate::roles::defaults;
+use crate::secret::{key_of, lock_with, unlock_with};
 use crate::vm_design::{Design, standard};
 use crate::{re, refuse};
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, general_purpose::URL_SAFE_NO_PAD};
@@ -1121,14 +1122,16 @@ impl Board {
         Ok(())
     }
     /// The answer to a change that an agent sends a second time, because it heard none.
-    pub fn done_once(&self, once: &str) -> Res<Option<Value>> {
-        let kept = self.setting(&format!("once:{once}"))?;
-        Ok(serde_json::from_str::<Value>(&kept).ok().map(|mut kept| kept["body"].take()))
+    /// It can hold a login, so only who sends it again can read it.
+    pub fn done_once(&self, sent: &str) -> Res<Option<Value>> {
+        let kept = self.setting(&format!("once:{}", hash(sent)))?;
+        let Ok(kept) = serde_json::from_str::<Value>(&kept) else { return Ok(None) };
+        Ok(Some(serde_json::from_str(&unlock_with(&key_of(sent), &kept.words("body"))?)?))
     }
-    pub fn note_once(&self, once: &str, body: &Value) -> Res<()> {
+    pub fn note_once(&self, sent: &str, body: &Value) -> Res<()> {
         let now = self.now();
         self.run("DELETE FROM settings WHERE key LIKE 'once:%' AND json_extract(value, '$.at') < ?", [now - 24 * 3_600_000])?;
-        self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [format!("once:{once}"), json!({ "at": now, "body": body }).to_string()])?;
+        self.run("INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [format!("once:{}", hash(sent)), json!({ "at": now, "body": lock_with(&key_of(sent), &body.to_string())? }).to_string()])?;
         Ok(())
     }
 

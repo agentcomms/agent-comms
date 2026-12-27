@@ -319,6 +319,9 @@ impl Machines for Pc {
         let made = {
             let mut asked = self.asked.lock();
             asked.push(input.clone());
+            if input["action"] == "delete" {
+                refuse!("Other agents work in this VM.");
+            }
             self.before + asked.len()
         };
         let name = format!("agent-{made}");
@@ -380,6 +383,8 @@ fn a_member_moves_into_a_new_vm_or_a_free_one_and_starts_there() {
     assert!(v(board.lock().member_in("agent-2")).is_null());
     assert_eq!(post("seat_vm", json!({ "seat": "dev-b", "vm": "agent-2" })).status, 200);
     assert_eq!(*agents.started.lock(), ["dev-a true", "dev-b true"]);
+    matches(&post("vm", json!({ "action": "delete", "name": "agent-2" })).text(), "Other agents work");
+    eq!(seat("dev-b")["duty"], "on");
     post("seat_vm", json!({ "seat": "dev-b", "vm": "" }));
     assert!(seat("dev-b")["vm"].is_null());
     eq!(seat("dev-b")["duty"], "off");
@@ -668,6 +673,11 @@ fn an_agent_waits_through_a_restart_and_hears_calmly_when_the_board_is_away() {
     matches(&place.sent().unwrap(), "board save T-1: Done");
     let log = saved(&program);
     assert_eq!(log.matches("while away").count(), 1, "{log}");
+    // Such an answer can hold a login, and logins are not to be read in the database.
+    let stored = ["board.sqlite", "board.sqlite-wal"].map(|file| fs::read(program.home.join(file)).unwrap_or_default()).concat();
+    let stored = String::from_utf8_lossy(&stored);
+    matches(&stored, "once:");
+    lacks(&stored, r#""body":\{|"saved":"T-1""#);
     assert!(!place.holds_some());
 }
 #[test]

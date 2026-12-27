@@ -862,11 +862,13 @@ impl Hub {
         } else {
             vec![]
         };
+        let mut rests = Vec::new();
         for member in &members {
             // Otherwise the board would start it again at once.
             let board = self.board();
             if board.seat(member)?.duty == "on" {
                 board.set_duty(actor, &json!({ "seat": member, "duty": "off" }))?;
+                rests.push(member);
             }
         }
         // Who moves into the new VM. The page may be closed by the time it is ready.
@@ -879,7 +881,16 @@ impl Hub {
                 agents.must_have_key(&mover.name)?;
             }
         }
-        let done = machines.act(input)?;
+        let done = match machines.act(input) {
+            Ok(done) => done,
+            Err(error) => {
+                // Nothing happened to the VM, so everybody goes on.
+                for member in rests {
+                    self.board().set_duty(actor, &json!({ "seat": member, "duty": "on" }))?;
+                }
+                return Err(error);
+            }
+        };
         if let (Some(mover), true) = (&mover, done.truthy("vm"))
             && self.board().seat(&mover.name)?.vm.is_none()
         {
@@ -1079,7 +1090,7 @@ impl Hub {
         let once = field(request, "x-once").filter(|once| re!(r"^[\w:-]{8,90}$").is_match(once));
         let Some(once) = once else { return self.do_for_agent(action, input, request, from) };
         // Whoever sends it is part of the name, so nobody gets the answer of somebody else.
-        let once = crate::picture::hex(&Sha256::digest(format!("{once} {}", field(request, "authorization").unwrap_or_default())));
+        let once = format!("{once} {}", field(request, "authorization").unwrap_or_default());
         while !self.doing.lock().insert(once.clone()) {
             thread::sleep(Duration::from_millis(100));
         }
