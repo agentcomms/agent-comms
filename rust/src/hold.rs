@@ -558,15 +558,22 @@ fn command(id: ProgramId, start: &Start) -> Command {
     let mut command = exec::command("bash");
     command.args(["-c", &(program(id).command)(start)]);
     if let Some(home) = std::env::home_dir() {
-        command.current_dir(home.join("src"));
+        let src = home.join("src");
+        if crate::re!("^[a-z0-9-]*$").is_match(&start.folder) {
+            let _ = std::fs::create_dir_all(src.join(&start.folder));
+        }
+        command.current_dir(src);
     }
     command
 }
 #[cfg(unix)]
-fn again(kept: &Kept) -> (i32, String) {
+fn again(place: &Place, kept: &Kept) -> (i32, String) {
     let Ok(me) = std::env::current_exe() else { return (STILL_AWAY, String::new()) };
     let mut command = exec::command(&me.to_string_lossy());
-    command.args(&kept.args).env(ONCE, &kept.once);
+    command.args(&kept.args).env(ONCE, &kept.once).env(HOLD, place.path());
+    if let (None, Some(home)) = (std::env::var_os("AGENT_COMMS_HOME"), std::env::home_dir()) {
+        command.env("AGENT_COMMS_HOME", home.join(".agent-comms"));
+    }
     if std::path::Path::new(&kept.cwd).is_dir() {
         command.current_dir(&kept.cwd);
     }
@@ -598,7 +605,8 @@ pub fn hold(place: Place) -> Res<()> {
         let _ = std::fs::remove_file(&next);
         return Ok(());
     }
-    let holder = Holder::new(place, &build, Ways { command: Box::new(command), again: Box::new(again), alone: ALONE })?;
+    let there = place.clone();
+    let holder = Holder::new(place, &build, Ways { command: Box::new(command), again: Box::new(move |kept| again(&there, kept)), alone: ALONE })?;
     std::fs::rename(&next, &door)?;
     let open = holder.clone();
     thread::spawn(move || {

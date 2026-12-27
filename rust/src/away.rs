@@ -157,13 +157,15 @@ pub struct Kept {
     pub cwd: String,
     pub stdin: Option<String>,
     pub once: String,
+    /// Its work was done, and only the board does not know it yet.
+    pub begun: bool,
 }
 impl Kept {
     fn read(one: &Value) -> Kept {
-        Kept { args: one["args"].as_array().into_iter().flatten().map(crate::js::string).collect(), cwd: one.words("cwd"), stdin: one["stdin"].as_str().map(Into::into), once: one.words("once") }
+        Kept { args: one["args"].as_array().into_iter().flatten().map(crate::js::string).collect(), cwd: one.words("cwd"), stdin: one["stdin"].as_str().map(Into::into), once: one.words("once"), begun: false }
     }
     pub fn may_wait(&self) -> bool {
-        self.args.first().is_some_and(|command| KEPT.contains(&command.as_str()))
+        self.begun || self.args.iter().find(|word| !word.starts_with('-')).is_some_and(|command| KEPT.contains(&command.as_str()))
     }
     fn short(&self) -> String {
         crate::js::cut(&self.args.iter().take(2).cloned().collect::<Vec<_>>().join(" "), 60).into()

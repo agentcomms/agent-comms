@@ -1,5 +1,6 @@
 //! test/server.test.ts
 mod common;
+use agent_comms::away::{Board as Standing, Place};
 use agent_comms::board::{Actor, Board, LEADER};
 use agent_comms::db::open_database;
 use agent_comms::error::{Error, Res};
@@ -590,4 +591,80 @@ fn help_is_that_of_the_typescript() {
     let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts")).unwrap().replace('\r', "");
     let help = source.split_once("const HELP = `").unwrap().1.split_once("`;").unwrap().0.replace("\\`", "`").replace("\\\\", "\\");
     assert_eq!(include_str!("../src/help.txt").replace('\r', "").trim_end(), help.trim_end());
+}
+
+/// Runs a command as the program of an agent does, beside a holder that knows how the board stands.
+fn beside(program: &Program, args: &[&str], once: Option<&str>) -> (i32, String) {
+    let mut command = program.command();
+    command.args(args).current_dir(&*program.work).env("AGENT_COMMS_THREAD", "dev").env("AGENT_COMMS_HOLD", program.home.join("agent"));
+    if let Some(once) = once {
+        command.env("AGENT_COMMS_ONCE", once);
+    }
+    let out = command.output().unwrap();
+    (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap())
+}
+#[test]
+fn an_agent_waits_through_a_restart_and_hears_calmly_when_the_board_is_away() {
+    let mut program = Program::new();
+    let place = Place::new(program.home.join("agent"));
+    program.ok("dev", &["join", &program.seat("dev-a")]);
+    for title in ["One", "Two"] {
+        program.leader("task_create", json!({ "title": title, "summary": "s", "body": "x", "assignee": "dev-a" }));
+    }
+    place.say(Standing::Here).unwrap();
+    program.ok("dev", &["claim", "T-1"]);
+    let saved = |program: &Program| told(&program.leader("task_log", json!({ "id": "T-1" }))).to_string();
+
+    // It was told that the board comes back, so the command is only slower.
+    place.say(Standing::Restarting).unwrap();
+    program.stop();
+    let mut command = program.command();
+    command.args(["save", "T-1", "--done", "through it", "--next", "x"]).current_dir(&*program.work).env("AGENT_COMMS_THREAD", "dev").env("AGENT_COMMS_HOLD", program.home.join("agent"));
+    let mut waiting = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(waiting.try_wait().unwrap().is_none(), "it waits");
+    program.start();
+    let out = waiting.wait_with_output().unwrap();
+    let (code, said) = (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap());
+    assert_eq!(code, 0);
+    matches(&said, "T-1");
+    matches(&saved(&program), "through it");
+
+    // It went without a word. Nothing sounds like a mistake, and nothing is tried for long.
+    place.say(Standing::Away).unwrap();
+    program.stop();
+    let begun = Instant::now();
+    let kept = beside(&program, &["save", "T-1", "--done", "while away", "--next", "y"], None);
+    assert_eq!(kept.0, 0);
+    matches(&kept.1, "Nothing is wrong with your work. Your command was kept");
+    let refused = beside(&program, &["claim", "T-2"], None);
+    assert_eq!(refused.0, 0);
+    matches(&refused.1, "nothing was changed(?s:.*)then end your turn");
+    matches(&beside(&program, &["me"], None).1, "still away(?s:.*)End your turn now");
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    lacks(&(kept.1 + &refused.1), "(?i)error|fail|try again");
+
+    // Back: what was kept is done once, also when it is sent twice.
+    program.start();
+    place.say(Standing::Here).unwrap();
+    place.send(&|one| {
+        let args: Vec<&str> = one.args.iter().map(String::as_str).collect();
+        let first = beside(&program, &args, Some(&one.once));
+        let second = beside(&program, &args, Some(&one.once));
+        assert_eq!(first, second, "the same answer");
+        assert_eq!(first.0, 0, "{}", first.1);
+        first
+    });
+    matches(&place.sent().unwrap(), "board save T-1: Done");
+    let log = saved(&program);
+    assert_eq!(log.matches("while away").count(), 1, "{log}");
+    assert!(!place.holds_some());
+}
+#[test]
+fn a_restart_asks_nobody_to_stop_and_says_that_it_comes_back() {
+    let mut program = Program::new();
+    matches(&program.ok("", &["stop", "--restart"]), "has stopped");
+    assert_eq!(program.running.take().unwrap().wait().unwrap().code(), Some(4), "the tray app starts it again at once");
+    program.start();
+    eq!(told(&program.leader("state", json!({})))["paused"], Value::Null);
 }
