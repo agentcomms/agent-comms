@@ -1215,8 +1215,17 @@ test("a reviewer with nothing to do takes a task that waits, and what it approve
   const later = add("Five");
   pass(1);
   board.offerTasks();
-  assert.equal(board.showTask(5).assignee, null, `${later}: two stay reviewers for more than three developers`);
+  assert.equal(board.showTask(5).assignee, null, `${later}: two stay reviewers for more than three developers while one is busy`);
   assert.equal(roles().length, 2);
+  board.update(rev, { id: first, action: "done", note: "merged" });
+  for (const name of roles()) board.inbox({ name, role: "pr" });
+  board.offerTasks();
+  assert.notEqual(board.showTask(5).assignee, null, "with nothing to review, one is enough");
+  assert.equal(roles().length, 1);
+  add("Six");
+  pass(2);
+  board.offerTasks();
+  assert.equal(roles().length, 1, "the last one stays");
 });
 
 test("the leader sees the text of a role as the member gets it", () => {
