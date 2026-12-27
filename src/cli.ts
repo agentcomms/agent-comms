@@ -29,7 +29,7 @@ const HELP = `Agents:
   submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" --decided "What they see there. What did you choose yourself? | your choice"... [--branch NAME --commit ID]
                             push the branch first; --no-code if there is none. --decided: what the leader would notice and nobody asked for, or: nothing
   question T-3 "You shoot for a while with the gun. Does it run out of ammo? | No" [--holds T-9]
-                            the leader did not say it, and would notice it. Go on with your choice. --holds: a task that cannot start before the answer. --instead "old question": say it in other words
+                            the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. From the coordinator it is a question to the leader. --holds: a task that cannot start before the answer. --instead "old question": say it in other words
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]

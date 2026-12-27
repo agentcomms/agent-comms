@@ -1354,6 +1354,7 @@ function taskParts(t) {
     t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
       questionsPart(t),
+      chosenPart(t),
       el("div", { className: "stack" },
         t.to_publish ? part("Ready for you to try", el("div", { className: "stack" }, text(t.changes || "The reviewer did not say what is new."),
           el("div", { className: "row" }, t.preview ? web(t.preview, "Open the preview") : opener(t)),
@@ -1736,6 +1737,7 @@ function questionsPart(goal) {
     await refresh();
     if (openTask) drawTask();
   };
+  const dismissAll = el("button", { type: "button", textContent: "Dismiss all", title: "Takes all of them away. What the team chose stands.", onclick: act(() => done(call("dismiss_all", { id: goal.id }), fields)) });
   return el("form", { className: "notice ask questions", onsubmit: act(async (event) => {
     event.preventDefault();
     await done(call("answer", { id: goal.id, questions: open.map((q) => q.question), answers: fields.map((field) => $(field.id)?.value ?? "") }), fields);
@@ -1752,6 +1754,7 @@ function questionsPart(goal) {
         el("button", { type: "button", textContent: "I don't understand", title: "Sends the question back, to be asked in plain words. If you wrote in the box what is unclear, that goes along.", onclick: act(() => done(call("unclear", { id: goal.id, question: q.question, note: $(fields[i].id)?.value ?? "" }), [fields[i]])) }),
         el("button", { type: "button", textContent: "Dismiss", title: "Takes the question away. The grey text is what gets made.", onclick: act(() => done(call("answer", { id: goal.id, questions: [q.question], answers: ["You decide"] }), [fields[i]])) })))),
     ...back.map((q) => el("div", { className: "question back" }, el("p", { textContent: q.question }), el("p", { className: "muted", textContent: `Sent back${q.by ? ` to ${q.by}` : ""}. It comes again in plain words.` }))),
+    questions.meanwhile && !count && back.length ? dismissAll : null,
     count > 1 ? el("div", { className: "row" }, el("button", { textContent: "Send all answers" }),
       el("button", { type: "button", textContent: "Use all suggestions", title: "Fills in the grey text wherever you wrote nothing", onclick: () => open.forEach((q, i) => {
         const field = $(fields[i].id);
@@ -1759,7 +1762,19 @@ function questionsPart(goal) {
         field.value = q.choice;
         field.dispatchEvent(new Event("input", { bubbles: true }));
       }) }),
+      questions.meanwhile ? dismissAll : null,
       el("span", { className: "muted", textContent: "Or press Tab in an empty field to use its suggestion." })) : null);
+}
+/** What the team chose itself. Nothing waits for the leader here. */
+function chosenPart(goal) {
+  const chosen = goal.questions?.chosen ?? [];
+  if (!chosen.length) return null;
+  const change = (q) => () => {
+    const answer = el("textarea", { rows: 2, required: true });
+    form(q.question, "Send", () => call("overrule", { id: goal.id, question: q.question, answer: answer.value }).then(async () => { if (openTask) { await loadLog(); setTimeout(drawTask); } }), el("p", { className: "muted", textContent: `Now: ${q.choice}` }), label("What you want instead", answer));
+  };
+  return el("details", { id: `chosen-${goal.id}`, className: "chosen" }, el("summary", { textContent: `What the team chose itself (${chosen.length})` }),
+    ...chosen.map((q) => el("div", { className: "row spread nowrap" }, el("p", {}, el("span", { className: "muted", textContent: `${q.scene ? `${q.scene} ` : ""}${q.question} ` }), q.choice), goal.status === "open" ? el("button", { textContent: "Change", onclick: change(q) }) : null)));
 }
 /** On the page of a member without a VM: what is missing, and the ways to fix it. */
 function needsVm(seat) {

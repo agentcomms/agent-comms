@@ -158,6 +158,8 @@ const DISMISSED = "You decide";
 const whole = (q: Question) => `${q.scene ? `${q.scene} ` : ""}${q.question}`;
 const asChosen = (q: Question) => q.answer === DISMISSED || q.answer.toLowerCase() === q.choice.toLowerCase();
 const inWords = (q: Question) => `- ${whole(q)} ${q.answer === DISMISSED ? `You decide. So it is: ${q.choice}` : q.answer}`;
+/** So many questions of a goal may wait for the leader at once, while the work goes on. */
+const OPEN = 3;
 /** An answer that says that the question was not understood is no answer. */
 const LOST = /^\W*(?:(?:sorry|huh|what|i|idk|really|just|still|but|also)\W+)*(?:(?:do not|don'?t|did not|didn'?t|cannot|can'?t|idk|not)\s+(?:really\s+|fully\s+)?understand|(?:do not|don'?t|didn'?t)\s+(?:really\s+)?(?:get|know what) (?:this|that|it|the question|you)|no idea what|what (?:do|does) (?:you|this|that|it)\b.{0,40}\bmean|(?:this|that|it) makes no sense|unclear question)|^\W*(?:what|huh|eh)?\W*\?+\W*$/i;
 type Questions = {
@@ -172,6 +174,8 @@ type Questions = {
   leaves?: string[];
   /** The work goes on while these wait for an answer. */
   meanwhile?: boolean;
+  /** What the team chose itself. The leader can read and change it, and nothing waits for that. */
+  chosen?: Question[];
 };
 const mayI = (line: string): Question => ({ question: `May I leave this out or limit it? ${line}`, choice: "Yes, that is all right", answer: "" });
 /** How an open question looks: where it comes up, the question, and the choice. */
@@ -2297,7 +2301,7 @@ export class Board {
       summary: task.summary,
       body: task.body,
       ...(task.scale ? { scale: task.scale, size: SCALES[task.scale]!.words } : {}),
-      ...(asked && (asked.list.length || asked.understood) ? { questions: { answered: asked.answered, round: asked.rounds, list: asked.list, meanwhile: !!asked.meanwhile, ...(asked.understood ? { understood: asked.understood } : {}) } } : {}),
+      ...(asked && (asked.list.length || asked.understood || asked.chosen) ? { questions: { answered: asked.answered, round: asked.rounds, list: asked.list, meanwhile: !!asked.meanwhile, ...(asked.chosen ? { chosen: asked.chosen } : {}), ...(asked.understood ? { understood: asked.understood } : {}) } } : {}),
       checks: task.checks,
       steps: steps.map((s) => ({ id: `S-${s.id}`, title: s.title, by: s.created_by, done: s.done_at !== null })),
       attached: this.attached(id),
@@ -2506,14 +2510,50 @@ export class Board {
       return held.id;
     });
     const plain = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    const known = [...(old.before ?? []), ...old.list].map((q) => plain(q.question));
+    const known = [...(old.before ?? []), ...old.list, ...(old.chosen ?? [])].map((q) => plain(q.question));
     const more = this.questionLines(input.questions).map(plainly).filter((q) => !known.includes(plain(q.question)));
     if (more.length > 3) throw new BoardError("At most 3 at once: those that the leader would notice most.");
     if (!more.length) return this.showTask(goal.id);
+    // Only the coordinator knows the whole, so only they take the time of the leader.
+    if (this.seat(actor.name).role !== "coordinator") {
+      if (holds.length) throw new BoardError("Only the coordinator lets a task wait for the leader. Tell them why it must.");
+      this.set(goal.id, goal.status, { questions: JSON.stringify({ ...old, chosen: [...(old.chosen ?? []), ...more.map((q) => ({ ...q, by: actor.name, at: taskRef(task.id) }))] } satisfies Questions) });
+      this.log(actor.name, "goal.chose", { id: taskRef(goal.id), note: more.map((q) => `${q.question} ${q.choice}`).join("; ") });
+      const bosses = this.leadersOf(task, actor.name);
+      this.tell(actor, task.id, `I chose this myself:\n\n${more.map((q) => `- ${whole(q)} ${q.choice}`).join("\n")}\n\nIt stands in ${taskRef(goal.id)}, where the leader can change it. Coordinator: ask the leader only if something they asked for is now missing or different.`, bosses, bosses);
+      return this.showTask(goal.id);
+    }
+    const open = this.stillOpen(goal.id).length;
+    if (open + more.length > OPEN) throw new BoardError(`${open} questions wait for the leader already, and more than ${OPEN} are too many. Choose yourself, as a good maker would. Keep this one only if it matters more than all of those.`);
     this.leaveOpen(goal, old, more.map((q) => ({ ...q, by: actor.name, at: taskRef(task.id), ...(holds.length ? { holds } : {}) })));
     this.log(actor.name, "goal.raised", { id: taskRef(goal.id), note: more.map((q) => q.question).join(" ") });
     this.tell(actor, goal.id, `${more.length === 1 ? "An open question" : "Open questions"} from ${taskRef(task.id)}:\n\n${more.map((q) => `- ${whole(q)} I chose: ${q.choice}`).join("\n")}\n\nThe work goes on with that. Answer in the goal, which is not finished before.`, ["leader"]);
     return this.showTask(goal.id);
+  }
+  /** The leader wants something else than the team chose. */
+  overrule(actor: Actor, input: { id?: unknown; question?: unknown; answer?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const goal = this.task(ref(input.id, "T"));
+      const now = questionsOf(goal);
+      const one = now?.chosen?.find((q) => q.question === input.question);
+      if (!now || !one) throw new BoardError("That is no choice of the team any more.");
+      if (goal.status !== "open") throw new BoardError(`${taskRef(goal.id)} is ${goal.status}. Write what you want instead as a comment.`);
+      const answer = text(input.answer, "answer", 1000);
+      this.leaveOpen(goal, { ...now, chosen: now.chosen!.filter((q) => q !== one) }, [one]);
+      const next = questionsOf(this.task(goal.id))!;
+      return this.answerSome(actor, goal.id, next, next.list.map((q) => ({ ...q, answer: q.question === one.question ? answer : "" })));
+    });
+  }
+  /** The leader has better things to do: every open question goes, and the choices of the team stand. */
+  dismissAll(actor: Actor, input: { id?: unknown }) {
+    this.leader(actor);
+    return this.change(() => {
+      const goal = this.task(ref(input.id, "T"));
+      const list = this.stillOpen(goal.id);
+      if (!list.length) throw new BoardError("No question is open.");
+      return this.answerSome(actor, goal.id, questionsOf(goal)!, list.map((q) => ({ ...q, answer: DISMISSED })));
+    });
   }
   /** The leader does not understand these. They stay open, and whoever asked says them again. */
   unclear(actor: Actor, input: { id?: unknown; question?: unknown; note?: unknown }) {
@@ -3115,7 +3155,7 @@ export class Board {
           brief(actor, odd, BRIEF.comment);
           if (repo && actor.role === "dev" && !input.no_code && !odd) throw new BoardError("Say what looked odd to you, what you left as it is and why, and what you did not try, also when you think it is fine: --odd \"...\". The reviewer decides about it. Only if there was really nothing: --odd nothing.");
           const decided = list(input.decided, "decided");
-          if (repo && actor.role === "dev" && !input.no_code && task.goal_id && !decided.length) throw new BoardError(`What did you decide yourself, left out or made simpler, that the person who uses it would notice, and that nobody asked for? Each becomes an open question for the leader, and your work goes on: --decided "Does the gun run out of ammo? | No, it shoots without end". Not how you built it. If there is nothing: --decided nothing.`);
+          if (repo && actor.role === "dev" && !input.no_code && task.goal_id && !decided.length) throw new BoardError(`What did you decide yourself, left out or made simpler, that the person who uses it would notice, and that nobody asked for? It is listed in the goal for the leader, and your work goes on: --decided "Does the gun run out of ammo? | No, it shoots without end". Not how you built it. If there is nothing: --decided nothing.`);
           if (task.goal_id && decided.length && !/^(nothing|none)\W*$/i.test(decided[0]!)) this.addQuestions(actor, { id: name, questions: decided });
           const open = this.all<StepRow>("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", id);
           if (open.length) throw new BoardError(`Tick off these steps first: ${open.map((s) => `S-${s.id} ${s.title}`).join("; ")}.`);
