@@ -4,7 +4,9 @@ use crate::error::{Error, Res};
 use crate::exec::{self, Failed};
 use crate::http::{Load, decode, encode};
 use crate::js::{Fields, cut, len, trim, unique};
-use crate::leaks::on_github;
+use crate::github::place;
+use crate::leaks::{find_leaks, on_github};
+use crate::outside::signed;
 use crate::{re, refuse};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -262,11 +264,23 @@ pub fn open_pull(target: &Code, branch: &str, title: &str, body: &str) -> Res<Op
     Ok(re!(r"https://\S+/pull/\d+").find(&said).map(|link| link.as_str().to_string()))
 }
 /// What the reviewer says, on the pull request too. GitHub lets nobody approve what the same account opened, so then it is a comment.
-pub fn say_on_pull(link: &str, good: bool, words: &str) {
-    let body = format!("{}. {}", if good { "Approved" } else { "Needs changes" }, for_github(words));
+pub fn say_on_pull(link: &str, good: bool, words: &str, name: &str) {
+    let body = signed(&format!("{}. {}", if good { "Approved" } else { "Needs changes" }, for_github(words)), name);
     if gh(&["pr", "review", link, if good { "--approve" } else { "--request-changes" }, "--body", &body]).is_err() {
         let _ = gh(&["pr", "comment", link, "--body", &body]);
     }
+}
+/// Answers on an issue or a pull request, signed, so that nobody takes it for the leader's own words.
+pub fn reply(link: &str, words: &str, name: &str) -> Res<String> {
+    let Some(place) = place(link) else { fail!("Give the link of an issue or a pull request on GitHub.") };
+    if let Some(leak) = find_leaks(words, &[]).first() {
+        fail!("Not sent: it seems to hold {}. Everybody can read what stands on GitHub.", leak.what);
+    }
+    let words = for_github(words);
+    if words.is_empty() {
+        fail!("Say what to answer: reply LINK \"...\"");
+    }
+    Ok(gh(&["api", &format!("repos/{}/issues/{}/comments", place.repo, place.number), "-f", &format!("body={}", signed(&words, name)), "-q", ".html_url"])?)
 }
 fn newest_main(main: &str, task: &str) -> String {
     format!("Bring the newest main branch into yours: git fetch origin && git merge origin/{main}. Solve what clashes, test it, push {task}")

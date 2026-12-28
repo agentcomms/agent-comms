@@ -25,6 +25,7 @@ pub mod look;
 pub mod machines;
 pub mod mcp;
 pub mod mcp_check;
+pub mod outside;
 pub mod paths;
 pub mod picture;
 pub mod program;

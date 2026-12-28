@@ -1003,6 +1003,19 @@ function projectPage(project) {
         project ? el("button", { type: "button", className: project.closed ? "" : "plain", textContent: project.closed ? "Bring it back" : "Archive project", onclick: archive }) : null))];
 }
 
+/** Somebody else asks for something on GitHub. No work starts on it before the leader says yes. */
+function decideRequest(request) {
+  const project = state.projects.find((p) => p.id === request.project);
+  const note = el("textarea", { rows: 2, placeholder: "Only the second part, and keep the old colours" });
+  const decide = (yes) => act(async () => { await call("request", { id: request.id, yes, note: note.value }); node.close(); say(yes ? "It is a goal now." : "Turned down."); await refresh(); });
+  const node = dialog("", el("h1", { textContent: request.title }), el("div", { className: "stack" },
+    el("p", { className: "muted" }, `${request.author} asks for this in ${project?.name ?? "a project"}, ${time(request.at)}. `, web(request.link, "Open it on GitHub")),
+    el("blockquote", { className: "from-outside", textContent: request.text || "No text" }),
+    label("Your note (optional)", note, "If you approve it, this goes to the team with the request. If not, it says why."),
+    el("div", { className: "row" }, el("button", { type: "button", className: "main", textContent: "Approve", title: "Makes it a goal for the team", onclick: decide(true) }),
+      el("button", { type: "button", textContent: "Turn down", onclick: decide(false) }), el("button", { type: "button", textContent: "Later", onclick: () => node.close() }))));
+}
+
 function tasksSide() {
   const work = state.tasks.filter((t) => t.kind === "task" && !closed(t));
   const flowing = work.filter((t) => t.branch);
@@ -1012,6 +1025,7 @@ function tasksSide() {
       item("All tasks", board.filter === "all", show("all"), { after: count(work.length) }),
       item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) }),
       item("Finished", board.filter === "finished", show("finished"))]),
+    group("Asked for on GitHub", (state.requests ?? []).map((r) => item(r.title, false, () => decideRequest(r), { strong: true, after: el("span", { className: "count hot", textContent: "Decide" }) }))),
     group("Projects", sorted("projects", state.projects.filter((p) => !p.closed), (p) => state.tasks.filter((t) => t.project?.id === p.id)).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()], sorter("projects")),
     group("Goals", sorted("goals", goals().filter((g) => g.status !== "cancelled" && !old(g) && (!projectOf(board.filter) || g.project?.id === board.filter)), (g) => [g, ...inGoal(g.id)]).map((g) => {
       const parts = inGoal(g.id);

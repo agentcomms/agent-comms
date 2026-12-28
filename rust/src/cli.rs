@@ -168,6 +168,10 @@ fn login_file() -> PathBuf {
     let owner = std::env::var("AGENT_COMMS_THREAD").unwrap_or_else(|_| format!("folder:{}", std::env::current_dir().unwrap_or_default().to_string_lossy()));
     home().join("logins").join(format!("{}.json", hex(&Sha256::digest(owner))))
 }
+/// Of the member that runs this command.
+fn my_name() -> Res<String> {
+    Ok(act("me", json!({}))?["result"].words("seat"))
+}
 fn act(action: &str, input: Value) -> Res<Value> {
     let known: Value = fs::read_to_string(login_file()).ok().and_then(|words| serde_json::from_str(&words).ok()).unwrap_or_default();
     call(&format!("agent/{action}"), &input, Some(("authorization", format!("Bearer {}", known.words("token")))))
@@ -392,6 +396,7 @@ impl Cli {
                 }
                 act("save", object([("id", id()), ("done", self.words("done")), ("next", self.words("next")), ("blocker", self.words("blocker")), ("branch", self.text("branch")), ("commit", self.text("commit"))]))
             }
+            "reply" => Ok(repo::reply(first_words, second.unwrap_or(""), &my_name()?)?.into()),
             "report" => act("report", object([("as", id()), ("note", words(second)), ("looked", self.words("looked"))])),
             "setup" => act("setup", object([("id", id()), ("done", self.words("done")), ("failed", self.words("failed"))])),
             "note" => act("note", object([("text", words(first))])),
@@ -407,7 +412,7 @@ impl Cli {
                 let answer = change(command)?;
                 let (task, _) = self.task(&id())?;
                 if let (true, Some(note)) = (task.truthy("link"), self.read(self.flag("note").filter(|note| !note.is_empty()))) {
-                    repo::say_on_pull(&task.words("link"), false, note);
+                    repo::say_on_pull(&task.words("link"), false, note, &my_name()?);
                 }
                 Ok(answer)
             }
@@ -437,7 +442,7 @@ impl Cli {
                 if command == "approve" {
                     let (task, _) = self.task(&id())?;
                     if task.truthy("link") {
-                        repo::say_on_pull(&task.words("link"), true, self.read(self.flag("note")).unwrap_or(""));
+                        repo::say_on_pull(&task.words("link"), true, self.read(self.flag("note")).unwrap_or(""), &my_name()?);
                     }
                 }
                 Ok(answer)

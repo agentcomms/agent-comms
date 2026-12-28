@@ -739,6 +739,7 @@ impl Hub {
                 json(gone)
             }
             "role_rule" => json(self.board().set_role_rule(actor, input)?),
+            "request" => json(self.board().decide_request(actor, input)?),
             "key_save" => {
                 let sealed = seal(&key_value(&input.string("kind"), &input.string("value"))?)?;
                 let mut key = json!({ "sealed": sealed });
@@ -1034,6 +1035,7 @@ impl Hub {
                 "vm_helper_old": outdated,
                 "vm_rule": board.vm_rule()?,
                 "role_rule": board.role_rule()?,
+                "requests": board.requests()?,
                 "remote": { "address": board.remote_address()?, "port": self.port.get(), "devices": board.devices()? },
                 "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },
                 "events": board.events(100)?,
