@@ -1206,6 +1206,36 @@ fn every_vm_tries_an_mcp_server_before_its_agent_gets_it() {
 }
 
 #[test]
+fn a_server_can_have_a_command_after_installing_for_one_program() {
+    let team = housed();
+    let board = team.board();
+    let add = json!({ "name": "graph", "run": "graph mcp", "after": "graph setup vibe", "after_for": "vibe" });
+    throws(board.save_mcp(&LEADER, &merge(&[&add, &json!({ "after": "a\nb" })])), "one line");
+    throws(board.save_mcp(&LEADER, &merge(&[&add, &json!({ "after_for": "word" })])), "does not know this program");
+    let id = &v(board.save_mcp(&LEADER, &add))["id"];
+    let seat = &v(board.mcp())[0]["vms"][1]["seat"];
+    let program = |to: &str| v(board.set_program(&LEADER, &json!({ "seat": seat, "program": to })));
+    let ready = |tried: &Value| board.end_mcp(int(&tried["id"]), int(&tried["version"]), "agent-2", Some((true, "1 tool"))).unwrap();
+    program("claude");
+    eq!(v(board.start_mcp("agent-1"))["after"], "graph setup vibe");
+    let other = v(board.start_mcp("agent-2"));
+    eq!(other["after"], "");
+    ready(&other);
+    // An agent that changes to the program gets it then. One that leaves it needs nothing.
+    program("codex");
+    eq!(v(board.start_mcp("agent-2")), Value::Null);
+    program("vibe");
+    let again = v(board.start_mcp("agent-2"));
+    eq!(again["after"], "graph setup vibe");
+    ready(&again);
+    // An update keeps it, and does it again.
+    v(board.save_mcp(&LEADER, &json!({ "id": id, "name": "graph", "run": "graph mcp", "install": "2.0" })));
+    eq!(v(board.start_mcp("agent-2"))["after"], "graph setup vibe");
+    v(board.save_mcp(&LEADER, &merge(&[&add, &json!({ "id": id, "after": "", "after_for": "" })])));
+    eq!(v(board.start_mcp("agent-2"))["after"], "");
+}
+
+#[test]
 fn nobody_waits_for_an_answer_that_is_already_in_the_inbox() {
     let team = setup();
     let (board, lead, a) = (team.board(), &team.lead, &team.a);
