@@ -153,7 +153,7 @@ mod inside {
         bash("sh", here(&place_commands()).as_bytes()).unwrap();
         let mut left: Vec<String> = fs::read_dir(&*folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, ["agent-comms", "board", "package.json", "src"], "nothing half is left");
+        assert_eq!(left, ["agent-comms", "board", "gh", "package.json", "src"], "nothing half is left");
         assert_eq!(bash(&format!("HOME=/home/x {}/board read 'T-3 a'", folder.display()), b"").unwrap(), "new read T-3 a in /home/x/.agent-comms\n");
         assert_eq!(fs::read_to_string(folder.join("package.json")).unwrap(), "{\"type\":\"module\"}\n");
     }
