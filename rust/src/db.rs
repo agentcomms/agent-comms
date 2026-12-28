@@ -445,6 +445,10 @@ ALTER TABLE seats ADD COLUMN use_for TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE tasks ADD COLUMN work TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN work_why TEXT NOT NULL DEFAULT '';
 "#,
+    r#"
+-- How the agents get the repository when the usual clone is wrong for it, and why. In the leader's words. Empty: the usual clone.
+ALTER TABLE projects ADD COLUMN checkout TEXT NOT NULL DEFAULT '';
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

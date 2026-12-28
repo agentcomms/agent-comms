@@ -25,6 +25,10 @@ A **blocked** task is broken or needs a decision, often yours. The bell tells yo
 
 Open the goal under Kanban and press **Pause goal**. Nobody starts, reviews or merges its tasks until you press **Resume goal**. Who works on one saves and stops, and keeps it. Other goals go on. To stop everything, use **Pause work** at the top instead.
 
+## Your own way to check out
+
+Some repositories need more than a plain clone, such as submodules or only one folder of a large one. Open the project under Kanban, choose **Settings**, and write the commands and why under **How to check it out**. The agents do that instead of the usual clone. If it does not work, they block the task and say what went wrong.
+
 ## Forks
 
 To work on somebody else's project, give a fork as the repository, and fill in where pull requests go. Branches stay in your fork, and the owners of the other project decide about the pull request.

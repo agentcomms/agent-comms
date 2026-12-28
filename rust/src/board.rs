@@ -86,7 +86,7 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
     }
     /// Its status is open, claimed, blocked, submitted, approved, done or cancelled.
@@ -185,6 +185,9 @@ pub struct Project {
     pub live: bool,
     pub preview: String,
     pub publish: String,
+    /// How to get the repository instead of the usual clone, and why.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub checkout: String,
 }
 /// `may` is yes, ask or no.
 #[derive(Debug, Serialize, serde::Deserialize)]
@@ -3642,6 +3645,7 @@ impl Board {
             about: p.about,
             preview: p.preview,
             publish: p.publish,
+            checkout: p.checkout,
         }
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
@@ -3692,7 +3696,7 @@ impl Board {
     pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
         let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
-        if old.is_none() || ["name", "closed", "live", "preview", "publish"].iter().any(|key| input.has(key)) {
+        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout"].iter().any(|key| input.has(key)) {
             self.leader(actor)?;
         }
         self.change(|| {
@@ -3734,6 +3738,9 @@ impl Board {
             }
             if input.has("preview") {
                 next.extend(change! { preview: words("preview")? });
+            }
+            if input.has("checkout") {
+                next.extend(change! { checkout: words("checkout")? });
             }
             if input.has("publish") {
                 next.extend(change! { publish: words("publish")? });
@@ -4249,9 +4256,18 @@ impl Board {
             Ok(json!({ "by": row.get::<_, String>(0)?, "done": row.get::<_, String>(1)?, "next": row.get::<_, String>(2)?, "blocker": row.get::<_, Option<String>>(3)?, "commit": row.get::<_, Option<String>>(4)?, "at": iso(row.get(5)?) }))
         })?;
         let steps: Vec<StepRow> = self.all("SELECT * FROM steps WHERE task_id = ? ORDER BY id", [id])?;
+        let code = if full { self.target(&task)? } else { None };
         let project = self.project_of(&task)?.map(|project| {
             let short = json!({ "id": format!("P-{}", project.id), "name": project.name });
-            if full { joined_with(short, json!({ "about": project.about, "files": format!("projects/{}", project.folder) })) } else { short }
+            if !full {
+                return short;
+            }
+            let mut whole = joined_with(short, json!({ "about": project.about, "files": format!("projects/{}", project.folder) }));
+            // It is about the repository of the project, and a task can have another one.
+            if !project.checkout.is_empty() && code.as_ref().map(|code| &code.repo) == project.target_repo.as_ref() {
+                whole["checkout"] = json!(project.checkout);
+            }
+            whole
         });
         let mut shown = json!({ "id": task_ref(id), "kind": task.kind, "goal": task.goal_id.map(task_ref), "project": project, "title": task.title, "summary": task.summary, "body": task.body });
         if !task.scale.is_empty() {

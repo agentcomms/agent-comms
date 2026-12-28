@@ -933,7 +933,7 @@ const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
     say("Saved.");
     await show(saved.id)();
@@ -978,6 +978,7 @@ function projectPage(project) {
       label("Name", field("input", "j-name", project?.name ?? "", { required: true, maxLength: 60, placeholder: "Racing game" })),
       el("div", { className: "stack" }, el("div", { className: "row spread" }, el("strong", { textContent: "What agents need to know" }), versions), markdown("j-about", project?.about ?? "", { "aria-label": "What agents need to know" })),
       label("Repository", field("input", "j-repo", project?.repo ?? "", { placeholder: "https://github.com/you/game" }), "Paste its link. If it does not exist yet, leave this empty: the agents make a private one and fill it in."),
+      label("How to check it out", field("textarea", "j-checkout", project?.checkout ?? "", { rows: 3, placeholder: "git clone --recurse-submodules https://github.com/you/game .\nWhy: the engine is a submodule, and nothing builds without it." }), "Only if the usual clone is wrong for it. Write the commands and why. The agents do that instead. Do not write keys here."),
       label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
       el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Publishing" }),
         label("How finished work goes out", ways, "Nothing goes online before your yes when you choose the second or the third."),

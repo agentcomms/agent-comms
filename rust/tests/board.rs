@@ -7,7 +7,7 @@ use agent_comms::js;
 use agent_comms::js::truthy;
 use agent_comms::leaks::{Leak, LeakCheck};
 use agent_comms::paths::overlaps;
-use agent_comms::repo::{Code, Target, clone, parse_target};
+use agent_comms::repo::{Code, Target, clone, own_checkout, parse_target};
 use agent_comms::vm_keys::apply_keys;
 use agent_comms::waker::{WakerOptions, wake_round};
 use common::*;
@@ -2936,4 +2936,31 @@ fn a_paused_goal_stops_its_tasks_and_no_others() {
     matches(&join(&texts(&v(board.inbox(a))["messages"]), ","), "goes on");
     eq!(v(board.show_task(number(&car), false))["owner"], "dev-a");
     v(board.update(b, &json!({ "id": road, "action": "claim" })));
+}
+
+#[test]
+fn the_leader_says_how_a_repository_is_checked_out_and_why() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let how = "git clone --recurse-submodules URL .\nWhy: the engine is a submodule.";
+    let project = v(board.save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/me/game", "checkout": how })));
+    eq!(project["checkout"], how);
+    throws(board.save_project(lead, &json!({ "id": project["id"], "checkout": "x" })), "leader");
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "x", "project": project["id"] })));
+    v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": "Car", "body": "x" })));
+    v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": "Tool", "body": "x", "target": "https://github.com/me/tool" })));
+    eq!(v(board.show_task(2, true))["project"]["checkout"], how);
+    // Another repository is checked out as usual.
+    assert!(v(board.show_task(3, true))["project"]["checkout"].is_null());
+    matches(&v(board.read(a, &json!({ "id": "T-2" }))).to_string(), "recurse-submodules");
+    v(board.save_project(&LEADER, &json!({ "id": project["id"], "checkout": "" })));
+    assert!(v(board.show_task(2, true))["project"]["checkout"].is_null());
+
+    let home = Folder::new("own-checkout");
+    let target = Code { repo: home.join("game").to_string_lossy().into_owned(), branch: None, upstream: None };
+    let first = v(own_checkout(&target, &home, "game", how));
+    eq!(first["already_there"], false);
+    matches(s(&first["checkout"]), r"in place of the usual clone[\s\S]*Why: the engine is a submodule");
+    fs::create_dir_all(home.join("src").join("game").join(".git")).unwrap();
+    eq!(v(own_checkout(&target, &home, "game", how))["already_there"], true);
 }

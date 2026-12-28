@@ -349,6 +349,15 @@ pub fn push(target: &Code, folder: &Path, wanted: Option<&str>) -> Res<Value> {
     Ok(out)
 }
 
+/// The leader wrote how this repository is checked out, so the agent does that, and the board only says where. `push` works in any folder.
+pub fn own_checkout(target: &Code, home: &Path, project: &str, how: &str) -> Res<Value> {
+    ready_branch(target)?;
+    let folder = home.join("src").join(project);
+    let there = folder.exists() && fs::read_dir(&folder)?.next().is_some();
+    let first = if there { "This folder holds something already. If it was made in this way, go on in it. If not, push what you still need, and make it new." } else { "Do this now, in place of the usual clone." };
+    Ok(json!({ "folder": folder.to_string_lossy(), "already_there": there, "checkout": format!("The leader wrote how to check out {}, and it goes before every other rule about cloning. {first} Put it into the folder above, unless this says otherwise:\n\n{how}\n\nIf it does not work, do not clone in another way: block the task as a problem, with what went wrong.", target.repo) }))
+}
+
 /// Clones the repository into the folder of its project, ~/src/<project>, or to ~/src/<repo> without one. The agent makes its own branches there. A second
 /// repository of the project, and a second agent that shares the home folder, get a folder beside it: two agents in one clone would overwrite each other.
 pub fn clone(target: &Code, seat: &str, home: &Path, project: Option<&str>) -> Res<Value> {

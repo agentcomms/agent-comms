@@ -465,7 +465,8 @@ impl Cli {
                 let target = code(&task["target"]);
                 let seat = act("me", json!({}))?["result"].words("seat");
                 let project = task["project"]["files"].as_str().and_then(|files| files.split('/').nth(1)).map(String::from);
-                let mut place = repo::clone(&target, &seat, &user_home(), project.as_deref())?;
+                let own = task["project"].words("checkout");
+                let mut place = if own.is_empty() { repo::clone(&target, &seat, &user_home(), project.as_deref())? } else { repo::own_checkout(&target, &user_home(), project.as_deref().unwrap_or("project"), &own)? };
                 let (repo, branch) = target.upstream.as_ref().map_or((&target.repo, &target.branch), |up| (&up.repo, &up.branch));
                 let work = task.words("work_branch");
                 place["next"] = if target.upstream.is_some() {
