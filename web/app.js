@@ -319,11 +319,19 @@ function releaseButton() {
   const words = last?.failed ? "Update failed" : last ? `Updated to ${last.to}` : "New version";
   return el("button", { id: "release", className: last?.failed ? "bad" : "", title: last ? "How the update went" : `Version ${newer[0].version} is out. See what is new`, textContent: words, onclick: setupPage("version") });
 }
+/** On a phone the list of a view covers it, until something in it is chosen. */
+function listing(on) {
+  document.body.classList.toggle("listing", on);
+  $("lists")?.setAttribute("aria-expanded", String(on));
+}
+document.addEventListener("click", ({ target }) => { if (target.closest?.(".side .item, .side .makers button, .side .tool, .views button")) listing(false); });
+document.addEventListener("keydown", ({ key }) => { if (key === "Escape") listing(false); });
 function drawBar() {
   const shown = space.shown();
   const unread = state.notifications.filter((n) => n.unread).length;
   document.title = unread ? `(${unread}) agent-comms` : "agent-comms";
   redraw($("bar"), "bar", () => [
+    alone || !VIEWS[shown[0]]?.side ? null : el("button", { id: "lists", "aria-label": "Open the list", "aria-expanded": document.body.classList.contains("listing"), onclick: () => listing(!document.body.classList.contains("listing")) }, icon("menu")),
     el("div", { className: "brand" }, el("img", { src: "/icon.svg", alt: "" }), el("span", { textContent: "agent-comms" })),
     alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).map(([view, { title, icon: picture }]) => el("span", { className: `tab ${shown.includes(view) ? "open" : ""}` },
       el("button", {
@@ -1572,7 +1580,7 @@ const membersWho = (word) => state.seats.filter((seat) => condition(seat).word =
 function overview() {
   return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
     .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", AT_WORK.includes(word)),
-      `${seats.length} ${word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase()}`));
+      String(seats.length), el("span", { className: "words", textContent: word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase() })));
 }
 function historyWindow() {
   const node = dialog("",
