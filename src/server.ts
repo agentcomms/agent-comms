@@ -41,6 +41,7 @@ const PAGES: Record<string, [file: string, type: string]> = {
   "/editor.js": ["editor.js", "text/javascript"],
   "/faces.js": ["faces.js", "text/javascript"],
   "/layout.js": ["layout.js", "text/javascript"],
+  "/load.js": ["load.js", "text/javascript"],
   "/markdown.js": ["markdown.js", "text/javascript"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
   "/screen.js": ["screen.js", "text/javascript"],
