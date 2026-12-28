@@ -4,6 +4,7 @@ use crate::board::{Actor, Board, Doing, LEADER, PROGRAMS, key_value};
 use crate::brief::brief;
 use crate::changes::changes;
 use crate::error::{Error, Res};
+use crate::host_load::HostLoad;
 use crate::js::{Fields, number, slice, string, trim, truthy};
 use crate::leaks::LeakCheck;
 use crate::mcp::{Followed, McpUpdates, commands, from_repository, get, read, repository};
@@ -167,7 +168,7 @@ macro_rules! pages {
     ($($path:literal => $file:literal, $kind:literal;)*) => { [$(($path, include_bytes!(concat!("../../web/", $file)) as &[u8], $kind)),*] };
 }
 /// The page is a part of this program.
-const PAGES: [(&str, &[u8], &str); 17] = pages! {
+const PAGES: [(&str, &[u8], &str); 18] = pages! {
     "/" => "index.html", "text/html";
     "/app.js" => "app.js", "text/javascript";
     "/commands.js" => "commands.js", "text/javascript";
@@ -175,6 +176,7 @@ const PAGES: [(&str, &[u8], &str); 17] = pages! {
     "/editor.js" => "editor.js", "text/javascript";
     "/faces.js" => "faces.js", "text/javascript";
     "/layout.js" => "layout.js", "text/javascript";
+    "/load.js" => "load.js", "text/javascript";
     "/markdown.js" => "markdown.js", "text/javascript";
     "/icon.svg" => "icon.svg", "image/svg+xml";
     "/qr.js" => "qr.js", "text/javascript";
@@ -302,6 +304,7 @@ fn terminal(request: Request, Terminal { id, output }: Terminal, sign_ins: &dyn 
 }
 
 struct Hub {
+    load: Arc<HostLoad>,
     board: Arc<Shared>,
     options: ServerOptions,
     streams: Arc<Streams>,
@@ -726,6 +729,7 @@ impl Hub {
             }
             "agent_events" => json(self.board().events_of(input, 80)?),
             "vm" => self.vm(input),
+            "load" => json(self.load.look(input["after"].as_f64().unwrap_or(0.0))),
             "vm_rule" => json(self.board().set_vm_rule(actor, input)?),
             "remote_set" => {
                 let set = self.board().set_remote(actor, input)?;
@@ -1397,7 +1401,7 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
         viewer.on_change(Box::new(changed()));
     }
     let port = options.port;
-    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default() });
+    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default(), load: Arc::default() });
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
         agents.on_output(Box::new(move |seat| {

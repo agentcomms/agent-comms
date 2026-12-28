@@ -60,6 +60,7 @@ The tests are in `tests/`, one file for each file in `../test`. Those of the pag
 - An update downloads this program from the release on GitHub and checks its sum, instead of using Git. It does not wait for the agents. `stop --restart` only starts the board again.
 - The program of each agent runs under a holder in its VM (`hold.rs`), so a restart or an update of the board does not stop it.
 - Commands of an agent wait while the board restarts. When it is away for longer, they say so in calm words, and `save`, `submit` and the like are kept and run once when it is back.
+- The VMs page shows what the VMs and everything else take of this PC (`host_load.rs`, `web/load.js`). The TypeScript board answers nothing there.
 
 ## The program for the VMs
 

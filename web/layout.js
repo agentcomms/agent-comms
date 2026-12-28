@@ -396,3 +396,14 @@ export function workspace(root, { known, start, pane, changed, key, onresize = (
     },
   };
 }
+
+/** The path of an area between two values of each sample, in a box of 100 by 100. More than 8 seconds without one leaves a gap. */
+export function area(samples, end, span, low, high) {
+  const x = (at) => (100 - ((end - at) / span) * 100).toFixed(2), y = (part) => (100 - part * 100).toFixed(2);
+  const runs = [];
+  for (const one of samples) {
+    if (!runs.length || one.at - runs.at(-1).at(-1).at > 8000) runs.push([]);
+    runs.at(-1).push(one);
+  }
+  return runs.map((run) => `M${run.map((one) => `${x(one.at)} ${y(high(one))}`).join("L")}L${run.toReversed().map((one) => `${x(one.at)} ${y(low(one))}`).join("L")}Z`).join("");
+}

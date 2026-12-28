@@ -15,6 +15,7 @@ pub mod files;
 pub mod github;
 pub mod hold;
 pub mod home;
+pub mod host_load;
 pub mod http;
 pub mod hyperv;
 pub mod js;

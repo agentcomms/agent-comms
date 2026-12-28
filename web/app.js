@@ -4,6 +4,7 @@ import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
+import { loadPanel } from "./load.js";
 import { qr } from "./qr.js";
 import { terminal } from "./terminal.js";
 import { deviceCode, lastWords } from "./device.js";
@@ -2047,6 +2048,19 @@ function vmRule() {
   choice.onchange = limit.onchange = save;
   return el("div", { className: "keys" }, label("The coordinator may add VMs", choice, "For the agents that it takes on. Moving an agent off a broken VM is always allowed."), label("VMs at most", limit, "You can still add more yourself."));
 }
+/** What this PC has left, asked for only while it is on the screen. */
+const hostLoad = { node: el("section", { className: "panel stack load" }), samples: [], busy: false };
+async function drawLoad() {
+  if (hostLoad.busy || !hostLoad.node.isConnected || document.visibilityState !== "visible") return;
+  hostLoad.busy = true;
+  try {
+    const { now, samples } = await call("load", { after: hostLoad.samples.at(-1)?.at ?? 0 });
+    hostLoad.samples = [...hostLoad.samples, ...samples].slice(-150);
+    // Whoever reads a value off a graph keeps it.
+    if (!hostLoad.node.querySelector(".load-plot:hover")) hostLoad.node.replaceChildren(...loadPanel(hostLoad.samples, now, state.vms, vmTitle).filter(Boolean));
+  } catch { /* The next round asks again. */ } finally { hostLoad.busy = false; }
+}
+setInterval(drawLoad, 2000);
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => ["add", "share"].includes(job.action) && !state.vms.some((vm) => vm.name === job.name));
@@ -2056,6 +2070,7 @@ function machinesPage() {
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.filter((vm) => !vm.inside).map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
       shared3d(),
+      hostLoad.node,
       state.vm_helper && state.vm_rule ? vmRule() : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
