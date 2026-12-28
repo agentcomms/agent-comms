@@ -1,12 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { HOME, SERVER_FILE } from "./home.ts";
 import { findLeaks, leakList } from "./leaks.ts";
-import { boardWords, clone, deadLinks, push, pushed } from "./repo.ts";
+import { countLooks, endLooks } from "./look.ts";
+import { boardWords, clone, deadLinks, fitsMain, mergePull, openPull, push, pushed, sayOnPull, unloaded } from "./repo.ts";
 import { holding, noteSaved, prepare, store } from "./sync.ts";
 
 const HELP = `Agents:
@@ -22,14 +23,16 @@ const HELP = `Agents:
   claim T-3
   clone T-3                 get the repository of this task, in ~/src/PROJECT
   push T-3                  send the branch you are on to the repository of this task; you may always do that
+  merge T-3                 a reviewer approved it: merges your pull request and finishes the task
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
   tick S-4 [--undo]         tick a step off, or open it again
   submit T-3 --note "how you checked it" --odd "what looked odd, or was not tried" --decided "What they see there. What did you choose yourself? | your choice"... [--branch NAME --commit ID]
-                            push the branch first; --no-code if there is none. --decided: what the leader would notice and nobody asked for, or: nothing
+                            push the branch first; --no-code if there is none. It opens the pull request. --decided: what the leader would notice and nobody asked for, or: nothing
   question T-3 "You shoot for a while with the gun. Does it run out of ammo? | Yes, after 12 shots"
                             the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. Nobody is asked. Only the coordinator asks the leader, and only for what nobody else can give: --needs account|key|money|permission --looked "what the brief and the answers say about it", with --holds T-9 for a task that cannot start before. --instead "old question": say it in other words
+  question T-1 --told "their words"   the leader told you to stop asking, in these words: your open questions become choices of the team. Change those that do not fit what the leader wrote
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
@@ -48,12 +51,13 @@ Shared files:
                             projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task
 Reviewer (checks what is handed in; reject sends it back):
-  pr T-3 --link URL --note "what you did with it, and the worst you found"
-                                 it is good, and this is its pull request
+  approve T-3 --note "what you did with it, and the worst you found"
+                                 it is good. Who made it then merges it
+  pr T-3 --link URL --note "..."  the same, for a pull request to the repository of somebody else, which you open
      [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
      [--compared "for each thing that was asked, what you saw"]    for the last task of a goal
      [--not-secret "what it is"]    also for push and submit: what looked like a key or a password is none
-  done T-3 [--note "what you checked"]    it is merged
+  done T-3 [--note "what you checked"]    it is merged, or has no code
 Coordinator:
   ask T-1 --question "What is open? | what you would choose"...    before you plan a goal: all questions at once, at most 5.
                             After the answers: ask what they leave open, or --none "how you understood them"
@@ -62,8 +66,10 @@ Coordinator:
        [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
        [--repo LINK]       its repository, if not that of the goal or project
+       [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
-  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--upstream LINK]
+       [--for hard --why "..."]    only when the leader keeps an agent for such work
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK] [--for hard --why "..." | --for none]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals
@@ -90,6 +96,9 @@ Leader:
   pause                     let everyone save and stop; nothing new starts until: continue
   stop [--now]              the same, then stop the board. The next start goes on where they were
   start-team [NAME]         create the coordinator seat and print its brief
+  version                   which version this is, and whether a newer one is out
+  update [--now]            let everyone save and stop, take the newest version and start again. If it does not start, the old one comes back
+  service on|off            Linux: start the board with the PC, or no longer
 Any text can be - to read it from stdin.`;
 
 const options = {
@@ -110,6 +119,7 @@ const options = {
   decided: { type: "string", multiple: true },
   holds: { type: "string", multiple: true },
   needs: { type: "string" },
+  told: { type: "string" },
   instead: { type: "string" },
   short: { type: "string" },
   none: { type: "string" },
@@ -132,6 +142,9 @@ const options = {
   project: { type: "string" },
   about: { type: "string" },
   repo: { type: "string" },
+  shared: { type: "string" },
+  for: { type: "string" },
+  why: { type: "string" },
   upstream: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
@@ -167,7 +180,7 @@ function server(): { port: number; leaderKey: string } {
   }
 }
 
-async function call(path: string, input: object, headers: Record<string, string> = {}) {
+async function call(path: string, input: object, headers: Record<string, string> = {}, wait = 15_000) {
   const { port } = server();
   // `key` lets the board recognise a repeated message, so one retry is safe there.
   for (let attempt = 0; ; attempt++) {
@@ -177,7 +190,7 @@ async function call(path: string, input: object, headers: Record<string, string>
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify(input),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(wait),
       });
     } catch (error) {
       if (attempt === 0 && "key" in input) continue;
@@ -216,6 +229,20 @@ function standsAlone(base: string | null): void {
   const found = boardWords(added);
   if (found.length) throw new Error(`What you made must stand on its own, but it names this board or its tasks:\n${found.slice(0, 8).join("\n")}\nSay what the code does and why, without them. Commit, push, and hand in again. If these words belong there, add --anyway.`);
 }
+/** A part that no page loads is finished for nobody. */
+function isLoaded(base: string | null): void {
+  const run = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe", maxBuffer: 50_000_000 }).trim();
+  let missing: string[];
+  try {
+    const added = run("diff", "--name-only", "--diff-filter=A", run("merge-base", "HEAD", `origin/${base ?? "HEAD"}`), "HEAD").split("\n");
+    const home = run("rev-parse", "--show-toplevel");
+    const files = run("ls-files", "--full-name", home).split("\n").filter((path) => /\.(html|[mc]?[jt]sx?|css|vue|svelte|json)$/.test(path));
+    missing = unloaded(added, files.map((path) => join(home, path)).flatMap((file, i) => (existsSync(file) && statSync(file).size < 2_000_000 ? [{ path: files[i]!, text: readFileSync(file, "utf8") }] : [])));
+  } catch {
+    return; // Not in the clone. The reviewer looks too.
+  }
+  if (missing.length) throw new Error(`Nothing loads ${missing.slice(0, 8).join(", ")}, so nobody would see it in the real page. Loading it belongs to your task, also when the page is a file that others change or the task names only other files. Add it, try the real page, commit, push, and hand in again. If you know that something else loads it, add --anyway.`);
+}
 /** A key that was pushed once must be replaced, so this looks before it leaves the VM. */
 function holdsNoKeys(base: string | null): void {
   let added: string;
@@ -230,6 +257,21 @@ function holdsNoKeys(base: string | null): void {
 const move = (action: string) =>
   act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as, preview: flags.preview, changes: words(flags.changes), compared: words(flags.compared), not_secret: words(flags["not-secret"]) });
 
+async function stop(within = Infinity): Promise<string> {
+  const cookie = `board=${server().leaderKey}`;
+  const { working } = await call("leader/shut_down", { now: flags.now }, { cookie });
+  // A service has only so long to stop. What an agent did not save by then is still in its VM.
+  const until = Date.now() + within * 1000;
+  if (working.length && !flags.now) console.log(`Waiting until ${working.join(", ")} can stop. At once: stop --now`);
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const state = await call("leader/state", {}, { cookie }).catch(() => null);
+    if (!state) return "The board has stopped.";
+    if (Date.now() > until) await call("leader/shut_down", { now: true }, { cookie }).catch(() => {});
+    if (!flags.now && !state.paused) return "Somebody pressed Continue, so the board stays on.";
+  }
+}
+
 async function run(): Promise<unknown> {
   switch (command) {
     case "help":
@@ -243,16 +285,38 @@ async function run(): Promise<unknown> {
       const { working } = await call(`leader/${command}`, {}, { cookie: `board=${server().leaderKey}` });
       return command === "continue" ? "Work goes on." : working.length ? `Paused. These still finish what they are on: ${working.join(", ")}.` : "Paused.";
     }
-    case "stop": {
-      const cookie = `board=${server().leaderKey}`;
-      const { working } = await call("leader/shut_down", { now: flags.now }, { cookie });
-      if (working.length && !flags.now) console.log(`Waiting until ${working.join(", ")} can stop. At once: stop --now`);
-      for (;;) {
+    case "stop":
+      return stop();
+    case "version": {
+      const { version } = await import("./release.ts");
+      const cookie = () => ({ cookie: `board=${server().leaderKey}` });
+      const { release } = await Promise.resolve().then(() => call("leader/state", {}, cookie())).catch(() => ({}));
+      const newest = release?.newer?.[0]?.version;
+      return [`agent-comms ${version()}`, release && release.version !== version() ? `Version ${release.version} still runs. Restart the board to use this one.` : "", newest ? `Version ${newest} is out. To take it: node src/cli.ts update` : ""].filter(Boolean).join("\n");
+    }
+    case "update": {
+      const headers = { cookie: `board=${server().leaderKey}` };
+      const state = () => call("leader/state", {}, headers).catch(() => null);
+      if (!(await state())) throw new Error("The board does not run. Start it first, then update.");
+      const { from, to, working } = await call("leader/update", { now: flags.now }, headers, 10 * 60_000);
+      console.log(working.length && !flags.now ? `Waiting until ${working.join(", ")} can stop. Then ${to} takes the place of ${from}.` : `${to} takes the place of ${from} now.`);
+      for (let gone = 0; gone < 600; ) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
-        const state = await call("leader/state", {}, { cookie }).catch(() => null);
-        if (!state) return "The board has stopped.";
-        if (!flags.now && !state.paused) return "Somebody pressed Continue, so the board stays on.";
+        const now = await state();
+        if (!now) { gone++; continue; }
+        const { last, version } = now.release ?? {};
+        if (last?.to === to && last.failed) throw new Error(`Version ${from} is back, with its data, because ${to} did not work. ${last.failed}`);
+        if (version === to) {
+          // One that stops at once is taken back.
+          await new Promise((resolve) => setTimeout(resolve, 7000));
+          if ((await state())?.release?.version === to) return `Version ${to} runs.`;
+        } else if (!gone && !now.paused && !flags.now) return "Somebody pressed Continue, so nothing was updated.";
       }
+      throw new Error("The board did not come back. Look in its log.");
+    }
+    case "service": {
+      const { service } = await import("./service.ts");
+      return service(first, stop);
     }
     case "start-team": {
       const { leaderKey } = server();
@@ -282,6 +346,7 @@ async function run(): Promise<unknown> {
     case "post":
       return act("post", { to: first, text: words(second), urgent: flags.urgent, key: randomUUID() });
     case "save":
+      if (first) countLooks(first);
       return act("save", { id: first, done: words(flags.done), next: words(flags.next), blocker: words(flags.blocker), branch: flags.branch, commit: flags.commit });
     case "report":
       return act("report", { as: first, note: words(second), looked: words(flags.looked) });
@@ -295,20 +360,29 @@ async function run(): Promise<unknown> {
         const dead = await deadLinks(`${task.body}\n${words(flags.note) ?? ""}`);
         if (dead.length) throw new Error(`The leader cannot open this yet:\n${dead.join("\n")}\nA branch or an open pull request is not online. Make it work, open each link yourself, then hand it in. A page can need a few minutes after a merge. If a link is not meant to open, add --anyway.`);
       }
-      const branch = flags.branch ?? task?.branch;
+      const branch = flags.branch ?? task?.branch ?? (task?.target?.upstream ? null : task?.work_branch);
       // The board cannot look into a private repository, but the agent that hands in can.
       const commit = task?.target && branch && !flags["no-code"] ? await pushed(task.target.repo, branch, flags.commit) : null;
-      if (commit && !flags.anyway) standsAlone(task.target.branch);
-      return act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: flags.branch, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
+      if (commit && !flags.anyway) {
+        standsAlone(task.target.branch);
+        isLoaded(task.target.branch);
+      }
+      const link = commit ? await openPull(task.target, branch, task.title, words(flags.note) ?? "").catch((error: Error) => { console.error(`The pull request could not be opened, and is made when you merge: ${error.message.slice(0, 300)}`); return null; }) : null;
+      if (link) await fitsMain(link, first!);
+      const handed = await act("task_update", { id: first, action: "submit", short: words(flags.short), note: words(flags.note), commit: commit ?? flags.commit, branch: commit ? branch : flags.branch, link: link ?? undefined, pushed: commit !== null, no_code: flags["no-code"], odd: words(flags.odd), decided: flags.decided, not_secret: words(flags["not-secret"]) });
+      endLooks();
+      return handed;
     }
     case "ask":
       return act("ask", { id: first, questions: flags.question, none: words(flags.none), leaves: flags["leaves-out"] });
-    case "claim":
+    case "claim": {
+      const claimed = await move(command);
+      countLooks(first!, true);
+      return claimed;
+    }
     case "release":
     case "block":
     case "unblock":
-    case "approve":
-    case "reject":
     case "done":
     case "assign":
     case "reclaim":
@@ -316,10 +390,29 @@ async function run(): Promise<unknown> {
     case "close":
     case "reopen":
       return move(command);
+    case "reject": {
+      const answer = await move(command);
+      const { link } = (await act("read", { id: first })).result.task;
+      if (link && flags.note) await sayOnPull(link, false, words(flags.note)!);
+      return answer;
+    }
+    case "merge": {
+      const { task } = (await act("read", { id: first })).result;
+      if (task?.status !== "approved") throw new Error(`${first} is ${task?.status ?? "no task"}. It is merged after a reviewer approved it.`);
+      if (task.to_publish) throw new Error("The leader decides when this goes online, and has not said yes. The board tells you.");
+      const link = task.link ?? await openPull(task.target, task.branch, task.title, task.summary ?? "");
+      if (!link) throw new Error(`Nothing to merge was found for ${first}. Give its pull request to the reviewer.`);
+      await mergePull(link, first!);
+      return act("task_update", { id: first, action: "done", link, note: words(flags.note) });
+    }
+    case "approve":
     case "pr": {
       const dead = flags.preview ? await deadLinks(flags.preview) : [];
       if (dead.length && !flags.anyway) throw new Error(`The leader cannot open this preview yet:\n${dead.join("\n")}\nIt can need a few minutes. Open it yourself, then run this again. If it opens only for the leader, add --anyway.`);
-      return move(command);
+      const answer = await move(command);
+      const { link } = command === "approve" ? (await act("read", { id: first })).result.task : { link: null };
+      if (link) await sayOnPull(link, true, words(flags.note) ?? "");
+      return answer;
     }
     case "task":
       return act("task_create", {
@@ -327,8 +420,9 @@ async function run(): Promise<unknown> {
         summary: words(flags.summary),
         body: words(flags.body),
         goal: flags.goal, project: flags.project,
-        target: flags.repo,
+        target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         checks: words(flags.check),
         steps: flags.step,
         attach: flags.attach,
@@ -346,10 +440,11 @@ async function run(): Promise<unknown> {
         body: words(flags.body),
         checks: words(flags.check),
         goal: flags.goal, project: flags.project,
-        target: flags.repo,
+        target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         paths: flags.path,
-        depends_on: flags.after,
+        depends_on: flags.after, anyway: flags.anyway,
       });
     case "clone": {
       const { result, notice } = await act("read", { id: first });
@@ -359,16 +454,17 @@ async function run(): Promise<unknown> {
       const into = target.upstream ?? target;
       const next = target.upstream
         ? "This is a fork. Start your branches from the upstream remote, so they hold its latest work, and push them to origin."
-        : "Make your own branches here as you need them.";
+        : `Make your branch from the newest ${into.branch ? `${into.branch}, which other tasks share` : "main branch"}: git switch -c ${result.task.work_branch} origin/${into.branch ?? "HEAD"}. If it is there already: git switch ${result.task.work_branch}`;
       return { ...place, next, pull_requests_go_into: `${into.repo}, ${into.branch ?? "the default branch"}`, notice };
     }
     case "push": {
       const { task } = (await act("read", { id: first })).result;
       if (!task?.target) throw new Error("This task has no repository. Ask the coordinator which one to use.");
       if (!flags["not-secret"]) holdsNoKeys(task.target.branch);
-      return push(task.target, process.cwd(), flags.branch);
+      return push(task.target, process.cwd(), flags.branch ?? (task.target.upstream ? undefined : task.work_branch ?? undefined));
     }
     case "question":
+      if (flags.told) return act("stop_asking", { id: first, told: words(flags.told) });
       return act("raise", { id: first, questions: second ? [second] : flags.question, holds: flags.holds, needs: flags.needs, looked: words(flags.looked), instead: words(flags.instead) });
     case "step":
       return act("step", { id: first, title: second });

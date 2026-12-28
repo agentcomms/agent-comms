@@ -38,6 +38,7 @@ button.danger { background: #c93c37; border-color: #c93c37; color: #fff; }
 button.danger:hover { background: #b02f2b; border-color: #b02f2b; }
 button.main:hover { filter: brightness(1.08); }
 button.plain { border-color: transparent; background: none; }
+button.small { padding: 2px 6px; font-size: 13px; }
 button.link { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 600; }
 button.link:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -150,6 +151,8 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .list section + section { margin-top: 12px; }
 .list h3 { font-size: 12.5px; color: var(--muted); font-weight: 600; padding: 0 8px 3px; }
 .item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border: 0; background: none; text-align: left; font-weight: 400; }
+.two { flex: 1; min-width: 0; } .two > span { display: flex; align-items: center; gap: 6px; }
+.two > small { display: block; font-size: 12px; font-weight: 400; line-height: 1.3; color: var(--muted); }
 .item[aria-current="true"] { background: var(--raised); font-weight: 600; box-shadow: var(--shadow); }
 .list summary { padding: 3px 8px; font-weight: 500; overflow-wrap: anywhere; }
 .indent { padding-left: 12px; }
@@ -179,23 +182,15 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .questions .question .scene { margin: 18px 0 -12px; }
 .questions .question.back { margin-top: 16px; }
 .questions .question.back p { margin: 0; }
-/* Easy to see, and apart from the messages below it. A light travels around its edge at an even speed, and its ground glows slowly. */
-@property --warm { syntax: "<percentage>"; inherits: false; initial-value: 5%; }
+/* Easy to see, and apart from the messages below it. Its light only fades in and out: the graphics card does that alone, while anything that is drawn anew for each frame makes the whole page slow. */
 button.to-questions {
-  position: relative; flex: none; display: flex; align-items: center; gap: 12px; margin: 14px 16px; padding: 11px 14px; border: 2px solid color-mix(in srgb, var(--accent) 35%, var(--raised)); border-radius: 8px; text-align: left; white-space: normal;
-  background: color-mix(in srgb, var(--accent) var(--warm), var(--raised));
-  animation: warm 5s ease-in-out infinite alternate;
+  position: relative; flex: none; display: flex; align-items: center; gap: 12px; margin: 14px 16px; padding: 11px 14px; border: 2px solid color-mix(in srgb, var(--accent) 45%, var(--raised)); border-radius: 8px; text-align: left; white-space: normal;
+  background: color-mix(in srgb, var(--accent) 8%, var(--raised));
 }
+button.to-questions::after { content: ""; position: absolute; inset: -2px; border-radius: 8px; box-shadow: 0 0 0 2px var(--accent), 0 0 14px 1px var(--accent); pointer-events: none; will-change: opacity; animation: breathe 3s ease-in-out infinite alternate; }
+@keyframes breathe { from { opacity: 0; } to { opacity: .75; } }
 button.to-questions + .to-questions { margin-top: 0; }
 .to-questions strong { color: var(--accent); }
-.to-questions .light { position: absolute; inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); overflow: visible; pointer-events: none; }
-.to-questions .light rect { x: 1px; y: 1px; width: calc(100% - 2px); height: calc(100% - 2px); rx: 7px; fill: none; stroke: var(--accent); stroke-width: 2px; opacity: .075; }
-.to-questions .light rect { animation: around 40s linear infinite; }
-.to-questions .glow { z-index: -1; filter: blur(5px); }
-.to-questions .glow rect { stroke-width: 7px; }
-.main-part:has(> .to-questions) { position: relative; z-index: 0; }
-@keyframes around { from { stroke-dashoffset: var(--middle); } to { stroke-dashoffset: calc(var(--middle) - 100px); } }
-@keyframes warm { to { --warm: 14%; } }
 .task-body > .questions { grid-column: 1 / -1; margin: 0; }
 #status { z-index: 9; position: fixed; bottom: 20px; left: 50%; translate: -50% 0; max-width: 90vw; padding: 10px 16px; border-radius: 10px; background: var(--text); color: var(--bg); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
 #status:empty { display: none; }
@@ -425,6 +420,7 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 
 dialog { width: min(720px, 94vw); max-height: 88dvh; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--text); box-shadow: 0 12px 48px rgb(0 0 0 / 35%); }
 dialog:focus-visible { outline: none; }
+dialog.sure { width: min(440px, 94vw); }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }
 dialog > * + * { margin-top: 14px; }
 @media (max-width: 1400px) { .wide-only { display: none; } }
@@ -486,6 +482,9 @@ dialog > * + * { margin-top: 14px; }
 .beside.commands { overflow: hidden; padding-bottom: 0; }
 .commands .follow { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; overflow: auto; padding-bottom: 16px; }
 .beside.activity { overflow: auto; }
+.beside.agent { gap: 18px; }
+.beside.agent .sizes { grid-template-columns: minmax(0, 1fr); }
+.beside.agent h2 { font-size: 15px; }
 .activity .follow { min-height: 240px; }
 .commands .follow > * { flex: none; min-width: 0; }
 .agent > * { flex: none; max-width: 860px; }
@@ -555,6 +554,8 @@ dialog > * + * { margin-top: 14px; }
 .sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: end; }
 .sizes label { align-self: stretch; display: flex; flex-direction: column; }
 .sizes select { margin-top: auto; }
+.side-by-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; } .side-by-side > .panel { max-width: none; align-content: start; }
+.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .programs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 16px; }
 
 /* Markdown, formatted or raw */
@@ -659,6 +660,7 @@ dialog > * + * { margin-top: 14px; }
 .menu [aria-checked="true"]::after { content: "\2713"; margin-left: auto; color: var(--accent); }
 .avatar.none { border: 1px dashed var(--line); background: none; }
 /* How much of the plan is used */
+#release { white-space: nowrap; }
 #usage.high, #pause.high { color: var(--accent); } #usage.full { color: var(--bad); }
 .meter { display: block; width: 44px; height: 5px; overflow: hidden; border-radius: 3px; background: var(--line); } .meter i { display: block; height: 100%; min-width: 2px; border-radius: 3px; background: var(--good); }
 .meter.high i { background: var(--accent); } .meter.full i { background: var(--bad); }
@@ -668,6 +670,14 @@ dialog > * + * { margin-top: 14px; }
 .usage-card .meter { width: 100%; height: 7px; margin: 5px 0 4px; }
 dialog .link { justify-self: start; }
 .tool-card { width: 100%; max-width: 560px; }
+.program { width: 18px; height: 18px; flex: none; } .pick .program { width: 15px; height: 15px; }
+.ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 12px 0; } .ways button { display: grid; gap: 2px; justify-items: start; text-align: left; } .ways span { font-size: 13px; opacity: .8; }
+.one-time { margin: 4px 0; font: 700 34px/1.3 ui-monospace, Consolas, monospace; letter-spacing: .06em; user-select: all; }
+dialog.sign-in { width: min(860px, 96vw); }
+.terminal { margin: 0; padding: 12px; overflow: auto; border-radius: 10px; background: #14161b; color: #e9e7e1; font: 13px/1.4 ui-monospace, Consolas, monospace; white-space: pre; }
+.terminal:focus { outline: 2px solid var(--accent); outline-offset: 2px; } .terminal a { color: #8ab4ff; }
+.terminal .here { background: #9ba0ab; color: #14161b; } .terminal:focus .here { background: #e8a33d; } .terminal .bold { font-weight: 700; } .terminal .dim { opacity: .65; } .terminal .under { text-decoration: underline; } .terminal .turned { background: #e9e7e1; color: #14161b; }
+.terminal .black { color: #8a8f99; } .terminal .red { color: #ff9580; } .terminal .green { color: #6fc78f; } .terminal .yellow { color: #e8c33d; } .terminal .blue { color: #8ab4ff; } .terminal .magenta { color: #d9a0e8; } .terminal .cyan { color: #7fd0d8; } .terminal .white { color: #ffffff; }
 .tool-card .problem { padding: 10px; border-radius: 8px; background: var(--bad-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-card .wish { max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
 .tool-card .with { position: relative; } .tool-card .waits { opacity: .35; }

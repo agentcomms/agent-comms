@@ -1,15 +1,23 @@
 import type { Readable, Writable } from "node:stream";
+import { COMPACTING, SignedOut } from "./program.ts";
+import type { Plan, Program, Start, Talk, Window } from "./program.ts";
 
 type Json = Record<string, unknown>;
 type Waiting = { resolve(value: Json): void; reject(error: Error): void; timer?: NodeJS.Timeout };
 type Block = { type?: string; text?: string; thinking?: string; id?: string; name?: string; input?: Json; tool_use_id?: string; content?: unknown; is_error?: boolean };
 type Model = { value: string; displayName: string; supportedEffortLevels?: string[]; overflow?: boolean };
 
-/** Claude Code takes part in the board through the same calls as Vibe (see acp.ts). It speaks a protocol of its own, one JSON message per line, which this translates. */
-export class Claude {
+/** Claude Code takes part in the board through the same calls as Vibe (see program.ts). It speaks a protocol of its own, one JSON message per line, which this translates. */
+export class Claude implements Talk {
   private readonly input: Writable;
   private readonly onUpdate: (update: Json) => void;
-  private readonly session: string;
+  /** The conversation that the process was started with. */
+  private session: string;
+  private readonly start: Start;
+  /** Why it could not open the earlier conversation. */
+  private lost = "";
+  /** What it said last fails because nobody is signed in. */
+  private signedOut = false;
   private readonly asked = new Map<string, Waiting>();
   private turn: Waiting | null = null;
   private stopping = false;
@@ -24,10 +32,10 @@ export class Claude {
   private used = 0;
   private size = 0;
 
-  /** `session` is the conversation that the process was started with. */
-  constructor(output: Readable, input: Writable, session: string, onUpdate: (update: Json) => void) {
+  constructor(output: Readable, input: Writable, start: Start, onUpdate: (update: Json) => void) {
     this.input = input;
-    this.session = session;
+    this.start = start;
+    this.session = start.session ?? start.fresh;
     this.onUpdate = onUpdate;
     input.on("error", () => {});
     output.setEncoding("utf8");
@@ -49,6 +57,11 @@ export class Claude {
     // What its own helpers do stands in the result of the command that started them.
     if (m.parent_tool_use_id) return;
     switch (m.type) {
+      // From the command below, before Claude itself starts.
+      case "board_new_conversation":
+        this.lost = "Claude does not have it any more";
+        this.session = this.start.fresh;
+        return;
       case "control_response": {
         const { request_id, subtype, response, error } = m.response as { request_id: string; subtype: string; response?: Json; error?: string };
         const waiting = this.asked.get(request_id);
@@ -61,6 +74,7 @@ export class Claude {
         return this.streamed(m.event as Json);
       case "assistant": {
         const { content, usage } = m.message as { content: Block[]; usage?: Json };
+        this.signedOut = m.error === "authentication_failed";
         for (const block of content) if (block.type === "tool_use") this.started(block);
         return this.full(usage);
       }
@@ -73,8 +87,6 @@ export class Claude {
       }
       case "system":
         return this.noted(m);
-      case "rate_limit_event":
-        return this.onUpdate({ sessionUpdate: "limits_update", windows: limitsOf(m.rate_limit_info as Json) });
       case "result":
         return this.ended(m);
     }
@@ -100,7 +112,7 @@ export class Claude {
     const compacts = m.subtype === "status" && m.status === "compacting";
     if (compacts && !this.compacting) {
       this.compacting = `compact-${this.next++}`;
-      this.onUpdate({ sessionUpdate: "tool_call", toolCallId: this.compacting, status: "in_progress", title: "Compacting conversation history..." });
+      this.onUpdate({ sessionUpdate: "tool_call", toolCallId: this.compacting, status: "in_progress", title: COMPACTING });
     } else if (this.compacting && !compacts && ["status", "compact_boundary"].includes(String(m.subtype))) {
       this.onUpdate({ sessionUpdate: "tool_call_update", toolCallId: this.compacting, status: m.compact_error ? "failed" : "completed" });
       this.compacting = "";
@@ -123,7 +135,8 @@ export class Claude {
     if (!turn) return;
     if (stopped) return turn.resolve({ stopReason: "cancelled" });
     if (m.subtype === "error_max_turns") return turn.resolve({ stopReason: "max_turn_requests" });
-    if (m.is_error) return turn.reject(new Error(String((m.errors as string[] | undefined)?.join(" ") || m.result || "Claude stopped with an error.").slice(0, 500)));
+    const why = String((m.errors as string[] | undefined)?.join(" ") || m.result || "Claude stopped with an error.").slice(0, 500);
+    if (m.is_error) return turn.reject(this.signedOut ? new SignedOut(why) : new Error(why));
     turn.resolve({ stopReason: m.stop_reason ?? "end_turn" });
   }
 
@@ -156,8 +169,15 @@ export class Claude {
         this.models = Array.isArray(models) ? models as Model[] : [];
         return {};
       }
-      case "session/new":
       case "session/resume":
+        if (this.lost) throw new Error(this.lost);
+        await this.tools(params.mcpServers, seconds);
+        // It may go on with the model of that time. The board sets the chosen one after this.
+        await this.control({ subtype: "set_model", model: "default" }, seconds);
+        await this.control({ subtype: "apply_flag_settings", settings: { effortLevel: null } }, seconds);
+        return this.options();
+      case "session/new":
+        await this.tools(params.mcpServers, seconds);
         return { sessionId: this.session, ...this.options() };
       case "session/set_config_option": {
         const value = String(params.value);
@@ -179,6 +199,16 @@ export class Claude {
     }
     throw new Error(`Claude has no ${method}.`);
   }
+  /** Gives it the tools of the board. They go through its input, because their keys would show in a list of processes. */
+  private async tools(servers: unknown, seconds?: number): Promise<void> {
+    if (!Array.isArray(servers) || !servers.length) return;
+    await this.control({ subtype: "mcp_set_servers", servers: Object.fromEntries((servers as Wire[]).map((s) => [s.name, serverOf(s)])) }, seconds);
+  }
+  /** How much of the plan is used. With an API key, or while nobody is signed in, there is none. */
+  async plan(): Promise<Plan | null> {
+    // Without the skip it reads through all conversations of the last week.
+    return planOf(await this.control({ subtype: "get_usage", skip_behaviors: true }, 30));
+  }
   notify(method: string, _params: Json): void {
     if (method !== "session/cancel" || !this.turn) return;
     this.stopping = true;
@@ -198,10 +228,54 @@ export class Claude {
 const wordsOf = (content: unknown): string => (typeof content === "string" ? content
   : Array.isArray(content) ? (content as Block[]).map((one) => (one.type === "text" ? one.text : `[${one.type}]`)).join("\n") : "");
 
-const WINDOWS: Record<string, string> = { five_hour: "5 hours", seven_day: "This week" };
-/** How much of the plan is used, for the Usage card. */
-export function limitsOf(info: Json): { name: string; percent: number; resets_at: string | null }[] {
-  return Object.entries((info.unifiedWindows ?? {}) as Record<string, { utilization?: number; resetsAt?: number }>)
-    .filter(([key, one]) => WINDOWS[key] && typeof one.utilization === "number")
-    .map(([key, one]) => ({ name: WINDOWS[key]!, percent: Math.round(one.utilization! * 100), resets_at: one.resetsAt ? new Date(one.resetsAt * 1000).toISOString() : null }));
+type Pair = { name: string; value: string };
+type Wire = { name: string; command?: string; args?: string[]; env?: Pair[]; type?: string; url?: string; headers?: Pair[] };
+const pairs = (list: Pair[] = []) => Object.fromEntries(list.map(({ name, value }) => [name, value]));
+/** The way in which Claude wants to hear of an MCP server. The board has it as the Agent Client Protocol does: see mcp.ts. */
+const serverOf = ({ command, args, env, type, url, headers }: Wire): Json => (url ? { type, url, headers: pairs(headers) } : { command, args, env: pairs(env) });
+
+type Limit = { utilization?: number | null; utilization_precise?: number | null; resets_at?: string | null } | null;
+/** Reads its answer about the plan. A window that it knows nothing about is left out. */
+export function planOf(answer: Json): Plan | null {
+  const limits = answer.rate_limits as ({ five_hour?: Limit; seven_day?: Limit; model_scoped?: (Limit & { display_name: string })[] }) | null | undefined;
+  if (!limits) return null;
+  const windows = ([["session", limits.five_hour], ["week", limits.seven_day], ...(limits.model_scoped ?? []).map((one): [string, Limit] => [`This week, ${one.display_name}`, one])] as [string, Limit | undefined][])
+    .flatMap(([name, one]): Window[] => (typeof one?.utilization === "number" ? [{ name, percent: one.utilization_precise ?? one.utilization, resets_at: one.resets_at ?? null }] : []));
+  const plan = typeof answer.subscription_type === "string" ? answer.subscription_type : "";
+  return windows.length ? { plan: plan ? plan[0]!.toUpperCase() + plan.slice(1) : null, windows } : null;
 }
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const uuid = (id: string) => {
+  if (!UUID.test(id)) throw new Error("This is no conversation of Claude Code.");
+  return id;
+};
+/** Only for this process. The memory of an agent is on the board, and what it makes goes to GitHub, not to a page on claude.ai. It reads the board's AGENTS.md also beside a CLAUDE.md of the project. */
+const SETTINGS = { autoMemoryEnabled: false, enableArtifact: false, pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "claude-md-and-agents-md" } } } };
+
+/** Claude Code as Anthropic publishes it. Each user signs in to it with their own account, inside the VM. */
+export const claude: Program = {
+  install: '[ -x ~/.local/bin/claude ] || { set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash; }; ~/.local/bin/claude --version',
+  signIn: {
+    // Its code is 1 when nobody is signed in.
+    status: "~/.local/bin/claude auth status || true",
+    out: "~/.local/bin/claude auth logout",
+    signedIn(answer) {
+      try { return (JSON.parse(answer) as { loggedIn?: boolean }).loggedIn === true; } catch { throw new Error("Claude Code did not say whether somebody is signed in."); }
+    },
+    ways: [
+      { id: "plan", name: "Claude plan", about: "Pro, Max, Ultra, Team or Enterprise", command: "claude auth login --claudeai" },
+      { id: "console", name: "Anthropic Console", about: "You pay for what is used", command: "claude auth login --console" },
+      { id: "sso", name: "Single sign-on", about: "For companies", command: "claude auth login --sso" },
+    ],
+  },
+  // It has full access inside its own VM. --strict-mcp-config keeps the tools of the user's own account away from it, such as their mail.
+  command: ({ folder, session, fresh }) => [
+    `cd ~/src/${/^[a-z0-9-]*$/.test(folder) ? folder : ""}`,
+    session && UUID.test(session)
+      ? `if ls ~/.claude/projects/*/${session}.jsonl >/dev/null 2>&1; then set -- --resume ${session}; else echo '{"type":"board_new_conversation"}'; set -- --session-id ${uuid(fresh)}; fi`
+      : `set -- --session-id ${uuid(fresh)}`,
+    `exec claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions --strict-mcp-config --settings '${JSON.stringify(SETTINGS)}' "$@"`,
+  ].join("; "),
+  talk: (output, input, start, onUpdate) => new Claude(output, input, start, onUpdate),
+};

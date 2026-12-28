@@ -12,6 +12,8 @@ export type Runner = {
   restart?(seat: string): Promise<void>;
   /** What it runs right now. */
   doing?(seat: string): string;
+  /** Whether its program is installed and signed in. Until then there is nobody to wake. */
+  reachable?(seat: string): boolean;
   /** Ends the sleep commands in its VM that run longer than a minute. What follows them goes on. */
   endSleep?(vm: string): Promise<void>;
 };
@@ -70,6 +72,7 @@ async function visit(board: Board, runner: Runner, seat: Seat, options: WakerOpt
   const vm = board.vms().find((v) => v.name === seat.vm);
   // The board starts the VM of a member on duty by itself: see vm-keeper.ts.
   if (vm && vm.state !== "ready") return;
+  if (runner.reachable?.(seat.name) === false) return;
   board.checkAgain(seat.name, now + RECHECK);
 
   const state = await runner.state(seat.name);
@@ -100,6 +103,8 @@ export async function wakeRound(board: Board, runner: Runner, options: WakerOpti
     return;
   }
   board.raiseQuietTasks();
+  board.bringShared();
+  board.passOnWork();
   board.offerTasks();
   board.remindChecks();
   board.shareReviews();

@@ -1,10 +1,11 @@
 import type { Readable, Writable } from "node:stream";
+import type { Talk } from "./program.ts";
 
 type Json = Record<string, unknown>;
 type Pending = { resolve(value: Json): void; reject(error: Error): void; timer?: NodeJS.Timeout };
 
 /** The Agent Client Protocol: one JSON message per line, over the input and output of an agent's process. */
-export class Acp {
+export class Acp implements Talk {
   private readonly input: Writable;
   private readonly pending = new Map<number, Pending>();
   private next = 0;

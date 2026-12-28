@@ -52,6 +52,14 @@ sealed class Tray : ApplicationContext {
   bool openWhenReady, running, told;
 
   string DataFolder { get { return Environment.GetEnvironmentVariable("AGENT_COMMS_HOME") ?? Path.Combine(root, "data"); } }
+  /// <summary>The board is one program. Without it, the older one that Node runs starts.</summary>
+  string Program { get { return Path.Combine(root, "bin", "agent-comms.exe"); } }
+  ProcessStartInfo Command(string words) {
+    var own = File.Exists(Program);
+    var command = new ProcessStartInfo(own ? Program : "node", own ? words : words == "start" ? "src\\main.ts" : "src\\cli.ts " + words) { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true };
+    command.EnvironmentVariables["AGENT_COMMS_HOME"] = DataFolder;
+    return command;
+  }
   string LogFile { get { return Path.Combine(DataFolder, "board.log"); } }
 
   public Tray(EventWaitHandle show, bool open) {
@@ -85,13 +93,14 @@ sealed class Tray : ApplicationContext {
     icon.Icon = up ? on : off;
   }
 
-  /// <summary>Ends the board once the agents have saved and stopped, then starts it again or quits. Chosen a second time, it does not wait for them.</summary>
+  /// <summary>Quits once the agents have saved and stopped. A restart stops nobody: the agents work on, and the board finds them again. Chosen a second time, it does not wait.</summary>
   void Leave(bool restart) {
     if (board == null || !running || stopper != null) { EndWait(); Left(restart); return; }
     again = restart;
     try {
-      stopper = Process.Start(new ProcessStartInfo("node", "src\\cli.ts stop") { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true });
-      Say(restart ? "Restarts when the agents have stopped" : "Quits when the agents have stopped", true);
+      var own = File.Exists(Program);
+      stopper = Process.Start(Command(restart && own ? "stop --restart" : "stop"));
+      Say(restart ? own ? "Restarting" : "Restarts when the agents have stopped" : "Quits when the agents have stopped", true);
     } catch (System.ComponentModel.Win32Exception) { Left(restart); }
   }
   void Left(bool restart) {
@@ -114,9 +123,10 @@ sealed class Tray : ApplicationContext {
       if (File.Exists(LogFile) && new FileInfo(LogFile).Length > 2000000) File.Delete(LogFile);
       log = new StreamWriter(new FileStream(LogFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
       Write("--- " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " start");
-      board = new Process { StartInfo = new ProcessStartInfo("node", "src\\main.ts") {
-        WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-        StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 } };
+      var command = Command("start");
+      command.RedirectStandardOutput = command.RedirectStandardError = true;
+      command.StandardOutputEncoding = command.StandardErrorEncoding = Encoding.UTF8;
+      board = new Process { StartInfo = command };
       board.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { Write(e.Data); };
       board.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { Write(e.Data); };
       board.Start();
@@ -127,7 +137,7 @@ sealed class Tray : ApplicationContext {
     } catch (Exception error) {
       Write(error.Message);
       board = null;
-      Failed(error is System.ComponentModel.Win32Exception ? "Node.js was not found. Install it from nodejs.org." : error.Message);
+      Failed(error is System.ComponentModel.Win32Exception ? "The board could not be started: bin\\agent-comms.exe is missing, and so is Node.js." : error.Message);
     }
   }
 
@@ -150,6 +160,7 @@ sealed class Tray : ApplicationContext {
       var code = board.ExitCode;
       CloseBoard();
       if (stopper != null) { EndWait(); Left(again); return; }
+      if (code == 4) { failures = 0; StartBoard(); return; }
       if (code == 3) { retryAt = DateTime.MaxValue; Say("Stopped", false); return; }
       Failed(code == 0 ? "Another copy of the board is already running." : "It stopped by itself. Click here for the log.");
     }

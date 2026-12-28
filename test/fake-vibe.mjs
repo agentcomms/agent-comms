@@ -9,6 +9,8 @@ let turn = null;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") return say({ id, result: { protocolVersion: 1 } });
+  // Nobody may look into the folder of another account.
+  if (method === "session/new" && params.cwd.startsWith("/home/agent-")) return say({ id, error: { code: -1, message: `no access to ${params.cwd}` } });
   if (method === "session/new") return say({ id, result: { sessionId: `s-${process.pid}`, configOptions: configOptions() } });
   if (method === "session/resume") {
     update(params.sessionId, { sessionUpdate: "agent_message_chunk", messageId: "old", content: { type: "text", text: "old history" } });
@@ -28,6 +30,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const s = params.sessionId;
     turn = id;
     if (text === "hang") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "sleep", status: "in_progress", rawInput: { command: "sleep" } });
+    if (text === "wait") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "Waiting for background work", status: "in_progress" });
     if (text === "step") {
       const step = { toolCallId: `t-${id}`, title: "npm test" };
       update(s, { sessionUpdate: "tool_call", ...step, status: "in_progress" });

@@ -53,5 +53,14 @@ test("a page that must be built first is not shown empty", () => {
   mkdirSync(join(folder, "dist"));
   writeFileSync(join(folder, "dist", "index.html"), '<script src="a.js"></script>');
   assert.equal(startPage(folder), "dist/index.html");
+  const several = join(folder, "several");
+  for (const name of ["golf", "race"]) {
+    mkdirSync(join(several, name), { recursive: true });
+    writeFileSync(join(several, name, "index.html"), "");
+  }
+  assert.equal(startPage(several, "race"), "race/index.html");
+  assert.throws(() => startPage(several), /no index\.html/, "nobody knows which one");
+  rmSync(join(several, "golf"), { recursive: true });
+  assert.equal(startPage(several, "other"), "race/index.html");
   rmSync(folder, { recursive: true, force: true });
 });

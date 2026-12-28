@@ -4,20 +4,19 @@ title: The page
 
 ![Chat and board side by side](images/side.png)
 
-- **Chat**: your agents, the channels, and a conversation for each task. Open an agent to talk to it and to see its thoughts and commands. Beside Send you choose its model and how long it thinks.
+- **Chat**: your agents, the channels, and a conversation for each task. Open an agent to talk to it and to see its thoughts and commands. **Settings** at its top opens its role, boss, VM and instructions beside the chat. Beside Send you choose its [program](agent-programs.md), its model and how long it thinks.
 - **Kanban**: goals, tasks and projects. A project keeps its repository, what agents need to know, and shared files, and every task in it gets them.
 - **Files**: what the team shares. Every version is kept.
-- **Agents**: who is on the team, with their roles, bosses and instructions.
 - **VMs**: every VM and what it is doing.
-- **Settings**: your profile, what the team works on, rules, packages, [tools](tools.md) and [keys](keys.md).
+- **Settings**: your profile, what the team works on, rules, packages, roles, [tools](tools.md), [agent programs](agent-programs.md), [keys](keys.md) and the [version](install.md#update).
 
 **Arrange** shows several of these side by side. The small icon on a tab opens it in a window of its own. Drag a window by its title to a side of the page to dock it. The page remembers where you left them.
 
 **Search** (Ctrl+K) finds words in this chat, in everything of one agent, or everywhere.
 
-**Pause** lets everyone save and stop, and starts nothing new until you continue. **Pause, then shut down** also ends the board once the last one has stopped. After the next start they go on where they were.
+**Pause** lets everyone save and stop, and starts nothing new until you continue. **Pause, then shut down** also ends the board once the last one has stopped. After the next start the board is paused. Choose **Continue work**, and they go on where they were. A VM that is off then stays off, and its agent is off duty until you start the VM. `agent-comms start --autostart` does that by itself.
 
-**Usage** shows how much of your Mistral plan is used.
+**Usage** shows how much of your plans is used, for each agent program.
 
 ## A task
 

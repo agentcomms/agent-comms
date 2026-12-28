@@ -106,22 +106,22 @@ test("one task moves from claim to done, and nothing skips a step", () => {
   assert.throws(() => go(a, "submit", { commit: "abc", note: "12 tests pass" }), /which branch/);
   go(a, "submit", { branch: "t-1-export", commit: "abc", note: "12 tests pass" });
   assert.throws(() => go(a, "approve", { note: "fine" }), /other than the author/);
-  assert.throws(() => go(pr, "done"), /Open its pull request/);
+  assert.throws(() => go(pr, "done"), /dev-a merges T-1, not you/);
   go(b, "reject", { note: "empty file fails" });
   assert.throws(() => go(a, "submit", { note: "fixed" }), /Save your progress first/);
   board.save(a, { id: "T-1", done: "fixed", next: "review" });
   go(a, "submit", { commit: "def", note: "13 tests pass" });
   board.inbox(pr);
   go(b, "approve", { note: "ran the tests" });
-  assert.equal(board.waiting("pr-1"), 1);
-  assert.match(board.inbox(pr).messages[0]!.text, /Branch t-1-export\. Commit def/);
-  assert.throws(() => go(b, "done"), /The reviewer/);
-  assert.throws(() => go(pr, "pr", { link: "javascript:alert(1)" }), /https/);
-  assert.equal(go(pr, "pr", { link: "https://example.test/1" }).status, "approved");
-  const closed = go(pr, "done");
+  assert.equal(board.waiting("pr-1"), 0, "only who merges it hears of it");
+  assert.match(texts(board.inbox(a).messages).join("\n"), /Merge T-1 now/);
+  assert.throws(() => go(b, "done"), /when a reviewer approved it/);
+  assert.throws(() => go(pr, "pr", { link: "https://example.test/1" }), /dev-a opens the pull request/);
+  assert.throws(() => go(a, "done", { link: "javascript:alert(1)" }), /https/);
+  const closed = go(a, "done", { link: "https://example.test/1" });
   assert.deepEqual([closed.status, closed.link, closed.branch, closed.reviewer], ["done", "https://example.test/1", "t-1-export", "dev-b"]);
   assert.deepEqual(board.taskLog({ id: "T-1" }).map((e) => e.kind.slice(5)).filter((k) => !["saved", "created", "assigned"].includes(k)), [
-    "claim", "submit", "reject", "submit", "approve", "pr", "done",
+    "claim", "submit", "reject", "submit", "approve", "done",
   ]);
   assert.equal(go(b, "claim", {}, "T-2").owner, "dev-b");
 });
@@ -205,6 +205,19 @@ test("only idle agents with something to do are woken", async () => {
   assert.match(runs.sent[0]!, /^dev-b: .*You are dev-b.*1 new board item.*Run: board inbox/);
   await wakeRound(board, runs, options);
   assert.equal(runs.sent.length, 1, "no second wake while it reacts");
+});
+
+test("nobody wakes an agent whose program is not signed in", async () => {
+  const { board, a, pass } = housed();
+  let inside = false;
+  const runs = { ...runner({ lead: "busy" }), reachable: () => inside };
+  board.post(a, { to: "dev-b", text: "hi" });
+  pass(5);
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, []);
+  inside = true;
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
 });
 
 test("an off duty agent is left alone, and wakes when back on duty", async () => {
@@ -325,8 +338,18 @@ test("only reviewers review: they share the queue, and the coordinator hears whe
   board.inbox(second2);
   board.shareReviews();
   assert.deepEqual([board.toReview("rev"), board.toReview("dev-b")], [[second], [first]], "the reviewer keeps the one it is at");
-  assert.match(board.inbox(second2).messages[0]!.text, /you review T-1 by dev-a[^]*pr T-1 --link/);
+  assert.match(board.inbox(second2).messages[0]!.text, /you review T-1 by dev-a[^]*approve T-1 --note/);
   assert.throws(() => board.update(rev, { id: first, action: "reject", note: "no" }), /dev-b reviews T-1/);
+  board.post(lead, { to: "rev", text: "yes, take the T-1 review" });
+  assert.match(board.inbox(rev).messages.at(-1)!.text, /Board: dev-b reviews T-1\. Work only on what the board gives you/, "a message moves no review");
+  board.addOutput("dev-b", { kind: "tool", key: "k", title: `bash: git checkout b-${first}`, text: "" });
+  assert.throws(() => board.update(lead, { id: first, action: "assign", to: "rev" }), /dev-b reviews T-1 right now/);
+  assert.throws(() => board.update(lead, { id: second, action: "assign", to: "dev-a" }), /dev-a cannot review T-2/);
+  pass(6);
+  board.update(lead, { id: first, action: "assign", to: "rev" });
+  assert.deepEqual(board.toReview("rev").sort(), [first, second]);
+  assert.match(board.inbox(rev).messages.at(-1)!.text, /rev, you review T-1 by dev-a/);
+  board.update(lead, { id: first, action: "assign", to: "dev-b" });
   board.update(second2, { id: first, action: "reject", note: "no" });
   board.save(a, { id: first, done: "all", next: "hand in" });
   board.update(a, { id: first, action: "submit", note: "ran it" });
@@ -381,6 +404,24 @@ test("work that waits for another task is not handed in", () => {
   assert.equal(board.update(a, { id, action: "submit", note: "ran it" }).status, "submitted");
 });
 
+test("work that was handed in once goes in before new wishes, and its second review is short", () => {
+  const { board, lead, a, enter } = housed();
+  const rev = enter("rev", "pr");
+  const { id } = board.createTask(lead, { summary: "s", title: "Missions", body: "x", assignee: "dev-a" });
+  board.update(a, { id, action: "claim" });
+  board.save(a, { id, done: "all", next: "hand in" });
+  board.update(a, { id, action: "submit", note: "ran it", branch: "missions" });
+  const said = () => board.read(rev, { id }).messages!.map((m) => m.text).join("\n");
+  assert.doesNotMatch(said(), /sent this back before/);
+  board.update(rev, { id, action: "reject", note: "no text" });
+  const more = board.createTask(lead, { summary: "s", title: "Markers", body: "x" });
+  assert.throws(() => board.editTask(lead, { id, depends_on: [more.id] }), /goes in first: do not make it wait for T-2/);
+  board.editTask(lead, { id: more.id, depends_on: [id] });
+  board.save(a, { id, done: "all", next: "hand in" });
+  board.update(a, { id, action: "submit", note: "text is there", branch: "missions" });
+  assert.match(said(), /You sent this back before/);
+});
+
 test("an agent that goes on step by step raises no alarm, unless it takes much too long", () => {
   const { board, lead, a, pass } = housed();
   const { id } = board.createTask(lead, { summary: "s", title: "Camera", body: "x", assignee: "dev-a" });
@@ -398,7 +439,8 @@ test("an agent that goes on step by step raises no alarm, unless it takes much t
   other.pass(91);
   other.board.addOutput("dev-a", { kind: "tool", key: "k", title: "bash: ls", text: "" });
   other.board.raiseQuietTasks();
-  assert.match(other.board.history("#alerts").at(-1)!.text, /for 91 minutes/);
+  assert.equal(other.board.history("#alerts").length, 0, "it works, so the leader hears nothing");
+  assert.match(other.board.history(`task:${next.slice(2)}`).at(-1)!.text, /for 91 minutes without a save/);
 });
 
 test("only a new question in help wakes an agent, and only when it has no work", async () => {
@@ -512,29 +554,29 @@ test("what goes online when it is merged waits for the leader", () => {
   go(a, "claim");
   handIn();
   assert.match(told(pr), /Do not merge it/);
-  assert.throws(() => go(pr, "pr", { link }), /last task of T-1.*--compared/);
-  assert.throws(() => go(pr, "pr", { link, compared: "The page is there, and a stranger would call it a page." }), /--changes/);
-  assert.throws(() => go(pr, "done", { link }), /has not said yes/);
+  assert.throws(() => go(pr, "approve", { link }), /last task of T-1.*--compared/);
+  assert.throws(() => go(pr, "approve", { link, compared: "The page is there, and a stranger would call it a page." }), /--changes/);
+  assert.throws(() => go(pr, "done", { link }), /dev-a merges T-2/);
   assert.throws(() => go(LEADER, "publish"), /does not wait/);
-  assert.equal(go(pr, "pr", { link, changes: "a new page", compared: "The page is there, and a stranger would call it a page." }).to_publish, true);
+  assert.equal(go(pr, "approve", { link, changes: "a new page", compared: "The page is there, and a stranger would call it a page." }).to_publish, true);
   assert.match(told(pr), /do not merge T-2/);
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /ready to go online/);
   board.remindMerges();
   assert.doesNotMatch(told(pr), /merge/i);
-  assert.throws(() => go(pr, "done"), /has not said yes/);
+  assert.throws(() => go(a, "done"), /has not said yes/);
   assert.throws(() => go(lead, "done"), /has not said yes/);
   assert.throws(() => go(pr, "publish"), /leader/);
   // Sent back, it needs a new yes.
   assert.equal(go(LEADER, "publish").to_publish, false);
-  assert.match(told(pr), /says yes to T-2: put it online now\. Merge/);
+  assert.match(told(a), /says yes to T-2: put it online now\. Merge it: merge T-2/, "who made it merges it");
   go(LEADER, "reject");
   if (board.showTask(2).status === "open") go(a, "claim");
   handIn();
-  assert.throws(() => go(pr, "done", { link }), /has not said yes/);
-  go(pr, "pr", { link, changes: "a better page", compared: "The page is there, and a stranger would call it a page." });
+  assert.throws(() => go(pr, "done", { link }), /dev-a merges T-2/);
+  go(pr, "approve", { link, changes: "a better page", compared: "The page is there, and a stranger would call it a page." });
   go(LEADER, "publish");
-  assert.throws(() => go(pr, "done", { note: "" }), /where it is online/);
-  assert.equal(go(pr, "done").status, "done");
+  assert.throws(() => go(a, "done", { note: "" }), /where it is online/);
+  assert.equal(go(a, "done").status, "done");
 });
 
 test("a project says how to try its work and how to publish it", () => {
@@ -554,12 +596,12 @@ test("a project says how to try its work and how to publish it", () => {
   assert.match(asked, /--preview URL/);
   assert.match(asked, /Push it to the branch preview\./);
   assert.doesNotMatch(asked, /make a release/);
-  assert.throws(() => go(pr, "pr", { link, changes: "a page", compared: "The page is there, and a stranger would call it a page." }), /--preview URL/);
-  assert.throws(() => go(pr, "pr", { link, changes: "a page", preview: "javascript:alert(1)", compared: "The page is there, and a stranger would call it a page." }), /https/);
-  assert.equal(go(pr, "pr", { link, changes: "a page", preview: "https://example.test/preview/", compared: "The page is there, and a stranger would call it a page." }).preview, "https://example.test/preview/");
+  assert.throws(() => go(pr, "approve", { link, changes: "a page", compared: "The page is there, and a stranger would call it a page." }), /--preview URL/);
+  assert.throws(() => go(pr, "approve", { link, changes: "a page", preview: "javascript:alert(1)", compared: "The page is there, and a stranger would call it a page." }), /https/);
+  assert.equal(go(pr, "approve", { link, changes: "a page", preview: "https://example.test/preview/", compared: "The page is there, and a stranger would call it a page." }).preview, "https://example.test/preview/");
   assert.match(texts(board.read(LEADER, { id: "task:2" }).messages!).join("\n"), /Try it: https:\/\/example\.test\/preview\/[^]*What is new: a page/);
   go(LEADER, "publish");
-  assert.match(told(pr), /Merge it, then make a release\./);
+  assert.match(told(a), /Merge it, then make a release\./);
 });
 
 test("a key in the work stops it, and one of the team also reaches the leader", () => {
@@ -1164,6 +1206,17 @@ test("the text that a project had before versions becomes its first version", ()
   db.close();
   rmSync(folder, { recursive: true, force: true });
 });
+test("a free developer first gets what other tasks wait for", () => {
+  const { board, lead, a, pass } = setup();
+  board.update(a, { id: board.createTask(lead, { summary: "s", title: "Busy", body: "b", assignee: "dev-a" }).id, action: "claim" });
+  const small = board.createTask(lead, { summary: "s", title: "Small", body: "b" });
+  const key = board.createTask(lead, { summary: "s", title: "Key", body: "b" });
+  board.createTask(lead, { summary: "s", title: "Later", body: "b", depends_on: [key.id] });
+  pass(6);
+  board.offerTasks();
+  assert.deepEqual([small.id, key.id].map((id) => board.showTask(Number(id.slice(2))).assignee), [null, "dev-b"]);
+});
+
 test("a free developer gets a task of any project, but only after the coordinator had time", () => {
   const { board, lead, a, pass } = setup();
   board.saveProject(LEADER, { name: "One", target: "https://github.com/me/one" });
@@ -1197,28 +1250,25 @@ test("a reviewer with nothing to do takes a task that waits, and what it approve
   board.update(a, { id: first, action: "submit", note: "ran it", branch: "b-1", pushed: true, odd: "nothing", decided: ["nothing"] });
   const reviewer = board.showTask(1).reviewer!;
   const rev: Actor = { name: reviewer, role: "pr" };
-  board.update(rev, { id: first, action: "pr", link: "https://github.com/me/one/pull/1", note: "used it" });
+  board.update(rev, { id: first, action: "approve", link: "https://github.com/me/one/pull/1", note: "used it" });
   board.inbox(rev);
   add("Three", "dev-a");
   const waits = add("Four");
   const roles = () => board.seats().filter((s) => s.role === "pr").map((s) => s.name);
   pass(2);
-  assert.match(board.idle(reviewer)!.why, /approved T-1 and still has to merge it/);
+  assert.match(board.idle("dev-a")!.why, /T-1 is approved, and it still has to merge it/);
+  board.inbox(a);
   board.remindMerges();
-  assert.match(texts(board.inbox(rev).messages).join(), /you approved T-1, and it is not merged yet/);
+  assert.match(texts(board.inbox(a).messages).join(), /T-1 is approved and not merged yet/);
   board.remindMerges();
-  assert.equal(board.inbox(rev).messages.length, 0, "it says so once");
+  assert.equal(board.inbox(a).messages.length, 0, "it says so once");
   board.offerTasks();
   const taken = board.showTask(4).assignee!;
-  assert.ok(taken.startsWith("rev-") && taken !== reviewer, waits);
+  assert.ok(taken.startsWith("rev-"), waits);
   assert.equal(board.seat(taken).role, "dev");
-  const later = add("Five");
+  board.update(a, { id: first, action: "done" });
+  add("Five");
   pass(1);
-  board.offerTasks();
-  assert.equal(board.showTask(5).assignee, null, `${later}: two stay reviewers for more than three developers while one is busy`);
-  assert.equal(roles().length, 2);
-  board.update(rev, { id: first, action: "done", note: "merged" });
-  for (const name of roles()) board.inbox({ name, role: "pr" });
   board.offerTasks();
   assert.notEqual(board.showTask(5).assignee, null, "with nothing to review, one is enough");
   assert.equal(roles().length, 1);
@@ -1685,7 +1735,7 @@ test("a member without a task is told to wait for one, and not to start on a goa
   assert.equal(board.briefing("dev-a").now, undefined);
 });
 
-test("the PR author merges what was approved, but not in somebody else's repository", () => {
+test("who made it merges what was approved, but not in somebody else's repository", () => {
   const { board, enter, lead, a } = setup();
   const pr = enter("pr", "pr");
   const approve = (upstream?: string) => {
@@ -1694,10 +1744,14 @@ test("the PR author merges what was approved, but not in somebody else's reposit
     board.save(a, { id, done: "it", next: "nothing" });
     board.update(a, { id, action: "submit", note: "tests pass", odd: "nothing", decided: ["nothing"], branch: "part", commit: "abc1234", pushed: true });
     board.update(lead, { id, action: "approve", note: "good" });
-    return texts(board.inbox(pr).messages).find((text) => text.includes("Open its pull request"))!;
+    return [texts(board.inbox(pr).messages).join("\n"), texts(board.inbox(a).messages).join("\n")];
   };
-  assert.match(approve(), /merge it, unless the project says otherwise, and run: done/);
-  assert.doesNotMatch(approve("https://github.com/them/game"), /merge it/);
+  const [reviewer, author] = approve();
+  assert.match(author!, /Merge T-1 now/, "who made it merges it, also when the coordinator approved it");
+  assert.doesNotMatch(reviewer!, /Open its pull request/);
+  board.update(a, { id: "T-1", action: "done", link: "https://github.com/me/game/pull/1" });
+  assert.match(approve("https://github.com/them/game")[0]!, /Open its pull request/);
+  assert.doesNotMatch(approve("https://github.com/them/game")[0]!, /merge it/);
 });
 
 test("the reviewer checks and merges what is handed in, in one go", () => {
@@ -1714,18 +1768,18 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
     return id;
   };
   const id = handIn("Track", { branch: "track", commit: "abc1234", pushed: true });
-  assert.match(texts(board.inbox(reviewer).messages)[0]!, /ready for review[^]*The car sticks to walls[^]*reject T-1[^]*pr T-1 --link URL --note [^]*Then merge it/);
+  assert.match(texts(board.inbox(reviewer).messages)[0]!, /ready for review[^]*The car sticks to walls[^]*reject T-1[^]*approve T-1 --note [^]*dev-a then merges it/);
   assert.equal(board.waiting("lead"), 0, "the coordinator does not review it too");
   assert.throws(() => board.createTask(lead, { title: `Merge ${id}`, summary: "s", body: "x", assignee: "rev" }), /No task is needed/);
   assert.throws(() => board.update(a, { id, action: "pr", link: "https://github.com/me/game/pull/1" }), /The reviewer/);
   board.update(reviewer, { id, action: "reject", note: "the car leaves the road" });
   assert.equal(board.waiting("lead"), 0);
   board.save(a, { id, done: "it", next: "nothing" });
-  assert.throws(() => board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "I was wrong." }), /is claimed/, "the author works on it again");
+  assert.throws(() => board.update(reviewer, { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "I was wrong." }), /is claimed/, "the author works on it again");
   board.update(a, { id, action: "submit", note: "fixed", odd: "nothing", decided: ["nothing"], branch: "track", commit: "abc1235", pushed: true });
-  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "Drove three laps, and into each wall. The horn is quiet." }).status, "approved");
+  assert.equal(board.update(reviewer, { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "Drove three laps, and into each wall. The horn is quiet." }).status, "approved");
   assert.equal(board.waiting("lead"), 0);
-  const done = board.update(reviewer, { id, action: "done" });
+  const done = board.update(a, { id, action: "done" });
   assert.deepEqual([done.status, done.reviewer], ["done", "rev"]);
   assert.equal(board.waiting("lead"), 1);
   board.createTask(lead, { title: "Next", summary: "s", body: "x", depends_on: [id] });
@@ -1736,6 +1790,96 @@ test("the reviewer checks and merges what is handed in, in one go", () => {
   const plain = handIn("Look it up", { no_code: true });
   assert.throws(() => board.update(reviewer, { id: plain, action: "done" }), /what you checked/);
   assert.equal(board.update(reviewer, { id: plain, action: "done", note: "read it" }).status, "done");
+});
+
+test("who made it opens the pull request, a reviewer approves it, and who made it merges it", () => {
+  const { board, enter, lead, a } = setup();
+  const rev = enter("rev", "reviewer");
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  const link = "https://github.com/me/game/pull/1";
+  board.createTask(LEADER, { kind: "goal", title: "Real Car", body: "x", target: "https://github.com/me/game" });
+  const make = (title: string) => board.createTask(lead, { goal: "T-1", title, summary: "s", body: "x" }).id;
+  const id = make("Real Car assets: packed vehicle and character models with headlights");
+  make("Police");
+  const branch = "T-1-real-car/T-2-assets-packed-vehicle-and-character";
+  assert.equal(board.showTask(2).work_branch, branch, "every goal has its own folder of branches");
+  assert.equal(board.showTask(1).work_branch, null);
+  const handIn = () => {
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "x", next: "y" });
+    return board.update(a, { id, action: "submit", note: "drove it", odd: "nothing", decided: ["nothing"], pushed: true, branch, link });
+  };
+  assert.equal(handIn().link, link);
+  assert.match(told(rev), /approve T-2 --note [^]*do not merge it yourself/);
+  assert.throws(() => board.update(a, { id, action: "done" }), /when a reviewer approved it/);
+  assert.throws(() => board.update(a, { id, action: "approve", note: "good" }), /author|reviewer/i);
+  board.update(rev, { id, action: "reject", note: "no lights" });
+  if (board.showTask(2).status === "open") handIn();
+  else board.save(a, { id, done: "lights", next: "hand in" });
+  if (board.showTask(2).status === "claimed") board.update(a, { id, action: "submit", note: "lights", odd: "nothing", decided: ["nothing"], pushed: true, branch, link });
+  told(a);
+  assert.deepEqual([board.update(rev, { id, action: "approve", note: "Drove at night." }).status, board.showTask(2).link], ["approved", link]);
+  assert.match(told(a), /dev-a, rev approved T-2\. Drove at night\.[^]*merge T-2/);
+  const later = board.createTask(LEADER, { title: "Horn", body: "x", allow_overlap: true });
+  assert.throws(() => board.update(a, { id: later.id, action: "claim" }), /T-2 is approved, so merge it first: merge T-2/);
+  board.update(LEADER, { id: later.id, action: "cancel", note: "test" });
+  assert.equal(board.update(a, { id, action: "done", link }).status, "done");
+  // When who made it is gone, the reviewer merges.
+  const other = make("Weather");
+  board.update(a, { id: other, action: "claim" });
+  board.save(a, { id: other, done: "x", next: "y" });
+  board.update(a, { id: other, action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true, branch: "x", link });
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  board.update(rev, { id: other, action: "approve", note: "It rains." });
+  assert.match(board.idle("rev")!.why, /T-5 is approved, and it still has to merge it/);
+});
+
+test("when the work of a goal moves to another branch, everybody who is at it hears it", () => {
+  const { board, lead, a, b } = setup();
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x", target: "https://github.com/me/games#game" });
+  board.createTask(lead, { goal: "T-1", title: "Track", summary: "s", body: "x" });
+  board.update(a, { id: "T-2", action: "claim" });
+  for (const one of [lead, a, b]) told(one);
+  board.editTask(LEADER, { id: "T-1", title: "Racing game" });
+  assert.doesNotMatch(told(a), /now goes into/);
+  board.editTask(LEADER, { id: "T-1", target: "https://github.com/me/games" });
+  assert.match(told(a), /now goes into https:\/\/github\.com\/me\/games, its main branch[^]*git merge origin\/main/);
+  assert.match(told(lead), /correct the plan/);
+  assert.equal(told(b), "", "who does not work on it is left alone");
+});
+
+test("tasks that need each other share a branch, and the board has it brought into the main branch", () => {
+  const { board, enter, lead, a, b } = setup();
+  const rev = enter("rev", "reviewer");
+  board.createTask(LEADER, { kind: "goal", title: "Real Car", body: "x", target: "https://github.com/me/games" });
+  const make = (title: string, more = {}) => board.createTask(lead, { goal: "T-1", title, summary: "s", body: "x", ...more }).id;
+  assert.throws(() => board.createTask(lead, { title: "Alone", summary: "s", body: "x", shared: "x" }), /tasks of a goal/);
+  make("Police", { shared: "Police and weapons" });
+  make("Weapons");
+  board.editTask(lead, { id: "T-3", shared: "police and weapons" });
+  const shared = "T-1-real-car/police-and-weapons";
+  assert.deepEqual([2, 3].map((n) => board.showTask(n).target!.branch), [shared, shared]);
+  const finish = (who: Actor, id: string, branch: string) => {
+    board.update(who, { id, action: "claim" });
+    board.save(who, { id, done: "x", next: "y" });
+    board.update(who, { id, action: "submit", note: "ok", odd: "nothing", decided: ["nothing"], pushed: true, branch });
+    board.update(rev, { id, action: "approve", note: "Tried it.", compared: "Everything that was asked is there, and works together." });
+    board.update(who, { id, action: "done", link: "https://github.com/me/games/pull/1" });
+  };
+  finish(a, "T-2", "p");
+  board.bringShared();
+  assert.equal(board.tasks().length, 2, "the other part is not ready");
+  finish(b, "T-3", "w");
+  board.bringShared();
+  board.bringShared();
+  const join = board.tasks().filter((t) => /^Bring police and weapons/.test(t.title));
+  assert.equal(join.length, 1);
+  assert.deepEqual([join[0]!.work_branch, join[0]!.target!.branch, join[0]!.assignee], [shared, null, "dev-b"]);
+  finish(b, "T-4", shared);
+  board.bringShared();
+  assert.equal(board.tasks().length, 1, "it is in the main branch now");
+  assert.equal(board.editTask(lead, { id: make("Later", { shared: "x" }), shared: "none" }).target!.branch, null);
 });
 
 test("the leader searches everything, or one conversation", () => {
@@ -1784,8 +1928,8 @@ test("a reviewer can take a rejection back while nothing happened since", () => 
   board.post(a, { to: id, text: "Is one row enough?" });
   assert.equal(board.waiting("lead"), 1);
   board.update(reviewer, { id, action: "reject", note: "the stub is wrong" });
-  assert.throws(() => board.update(enter("rev-b", "reviewer"), { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "fine" }), /is claimed/);
-  assert.equal(board.update(reviewer, { id, action: "pr", link: "https://github.com/me/game/pull/1", note: "The stub goes anyway." }).status, "approved");
+  assert.throws(() => board.update(enter("rev-b", "reviewer"), { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "fine" }), /is claimed/);
+  assert.equal(board.update(reviewer, { id, action: "approve", link: "https://github.com/me/game/pull/1", note: "The stub goes anyway." }).status, "approved");
 });
 
 test("a goal is measured by the words of the leader before it is handed in", () => {
@@ -1926,6 +2070,24 @@ test("the size of a goal says how many agents the coordinator may take on", () =
   assert.equal(board.hire(lead, { name: "dev-b" }), "dev-b");
 });
 
+test("the leader says whether the coordinator may add VMs, and how many", () => {
+  const board = new Board(openDatabase(":memory:"));
+  const lead = board.login(board.join({ code: board.openSeat(LEADER, { name: "lead", role: "coordinator" }).code, thread: "t" }).token);
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "x" });
+  assert.deepEqual(board.vmRule(), { may: "yes", most: 0 });
+  assert.throws(() => board.setVmRule(lead, { may: "yes" }), /leader/i);
+  assert.throws(() => board.setVmRule(LEADER, { may: "yes", most: 1.5 }), /whole number/);
+  board.setVmRule(LEADER, { may: "no" });
+  assert.throws(() => board.hire(lead, { name: "ann" }), /nobody can be taken on/);
+  board.setVmRule(LEADER, { may: "ask", most: "" });
+  assert.equal(board.hire(lead, { name: "ann" }), "ann");
+  assert.ok(texts(board.notifications() as never).some((words) => /wants to take on ann, who needs a VM/.test(words)));
+  assert.throws(() => board.hire(lead, { name: "ann" }), /was asked for a VM for ann/);
+  board.setVmRule(LEADER, { may: "yes", most: "1" });
+  board.addVm(LEADER, { name: "one", address: "10.87.0.21" });
+  assert.throws(() => board.hire(lead, { name: "bob" }), /allows 1 VM, and they are all there/);
+});
+
 test("alerts stay in the order they came, read or not", () => {
   const { board, a, b } = setup();
   board.post(a, { to: "leader", text: "first" });
@@ -1965,6 +2127,76 @@ test("a coordinator hears who is free before it may wait", () => {
   board.createTask(LEADER, { title: "Police", body: "x", depends_on: ["T-2"] });
   wait();
   assert.equal(board.resting("lead"), "For T-1.");
+});
+
+test("the task of a developer who is off duty goes to somebody who works", () => {
+  const { board, pass } = housed();
+  const a = { name: "dev-a", role: "dev" as const };
+  board.createTask(LEADER, { title: "Road", body: "x", assignee: "dev-a" });
+  board.createTask(LEADER, { title: "Sky", body: "x", assignee: "dev-a" });
+  board.update(a, { id: "T-1", action: "claim" });
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  pass(9);
+  board.passOnWork();
+  assert.equal(board.current("dev-a")?.id, 1, "a short break changes nothing");
+  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
+  pass(2);
+  board.passOnWork();
+  assert.equal(board.current("dev-a")?.id, 1, "nor does a stop of everybody");
+  board.setDuty(LEADER, { seat: "dev-b", duty: "on" });
+  board.passOnWork();
+  assert.equal(board.current("dev-a"), undefined);
+  pass(1);
+  board.offerTasks();
+  assert.deepEqual(board.tasks().map((t) => [t.id, t.status, t.assignee]).sort(), [["T-1", "open", "dev-b"], ["T-2", "open", null]]);
+  assert.match(board.history("task:1").map((m) => m.text).join(" "), /dev-a is off duty, so T-1 is free.*pushed is on the branch/);
+});
+
+test("an agent that the leader keeps for hard tasks gets only those, and they wait for it", () => {
+  const { board, pass } = housed();
+  const [lead, a, b] = [{ name: "lead", role: "coordinator" as const }, { name: "dev-a", role: "dev" as const }, { name: "dev-b", role: "dev" as const }];
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard", work_why: "x" }), /keeps nobody/);
+  assert.throws(() => board.useFor(lead, { seat: "dev-a", use: ["hard"] }), /leader/);
+  board.createTask(LEADER, { title: "Menu", body: "x", assignee: "dev-a" });
+  board.useFor(LEADER, { seat: "dev-a", use: ["hard"] });
+  assert.equal(board.tasks()[0]!.assignee, null, "what it did not begin goes to somebody else");
+  assert.match(board.history("#announcements").map((m) => m.text).join(" "), /--for hard --why/);
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard" }), /why/);
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "music", work_why: "x" }), /There is: hard tasks/);
+  board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard", work_why: "Shapes" });
+  assert.throws(() => board.update(a, { id: "T-1", action: "claim" }), /keeps dev-a for hard tasks/);
+  assert.throws(() => board.update(b, { id: "T-2", action: "claim" }), /waits for dev-a/);
+  assert.throws(() => board.update(lead, { id: "T-2", action: "assign", to: "dev-b" }), /waits for dev-a/);
+  assert.throws(() => board.placeSeat(lead, { name: "dev-a", role: "pr" }), /role stays/);
+  pass(1);
+  board.offerTasks();
+  const given = () => Object.fromEntries(board.tasks().map((t) => [t.id, t.assignee]));
+  assert.deepEqual(given(), { "T-1": "dev-b", "T-2": "dev-a" });
+  board.update(lead, { id: "T-2", action: "assign", to: "dev-a" });
+  board.editTask(LEADER, { id: "T-2", work: "" });
+  assert.equal(given()["T-2"], null, "without the mark it is for the others");
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  board.editTask(LEADER, { id: "T-2", work: "hard" });
+  board.update(b, { id: "T-2", action: "claim" });
+  assert.equal(board.current("dev-b")?.id, 2, "with nobody there for it, it does not wait");
+  board.useFor(LEADER, { seat: "dev-a", use: ["reviews"] });
+  assert.equal(board.seat("dev-a").role, "pr");
+  assert.throws(() => board.useFor(LEADER, { seat: "dev-a", use: ["reviews", "hard"] }), /only reviews/);
+  board.useFor(LEADER, { seat: "dev-a", use: [] });
+  assert.deepEqual(JSON.parse(board.seat("dev-a").use_for), []);
+});
+
+test("a large answer asks the database each thing once, and says the same", () => {
+  const { board, a } = housed();
+  for (const title of ["Road", "Sky", "Sea"]) board.createTask(LEADER, { title, body: "x" });
+  board.update(a, { id: "T-1", action: "claim" });
+  const look = () => [board.tasks(), board.seats().map((s) => [board.idle(s.name), board.resting(s.name), board.reviewing(s.name)])];
+  assert.deepEqual(board.reading(look), look());
+  board.reading(() => {
+    assert.equal(board.tasks().length, 3);
+    board.createTask(LEADER, { title: "Moon", body: "x" });
+    assert.equal(board.tasks().length, 4, "a change is seen at once");
+  });
 });
 
 test("a task stays with who is at work on it", () => {
@@ -2032,15 +2264,15 @@ test("the leader sees the first version, and the last review stands beside what 
   };
   make("T-2");
   assert.doesNotMatch(told(pr), /real road/);
-  board.update(pr, { id: "T-2", action: "pr", link, note: "drove it" });
-  board.update(pr, { id: "T-2", action: "done", note: "ok" });
+  board.update(pr, { id: "T-2", action: "approve", link, note: "drove it" });
+  board.update(a, { id: "T-2", action: "done", note: "ok" });
   assert.match(leader(), /first version of T-1 is there/);
   make("T-3");
   assert.match(told(pr), /last task of T-1[^]*It must look like a real road/);
-  assert.throws(() => board.update(pr, { id: "T-3", action: "pr", link, note: "drove it", compared: "fine" }), /--compared/);
-  board.update(pr, { id: "T-3", action: "pr", link, note: "drove it", compared: "The road has lanes and wear, a stranger calls it a road." });
+  assert.throws(() => board.update(pr, { id: "T-3", action: "approve", link, note: "drove it", compared: "fine" }), /--compared/);
+  board.update(pr, { id: "T-3", action: "approve", link, note: "drove it", compared: "The road has lanes and wear, a stranger calls it a road." });
   assert.match(leader(), /a stranger calls it a road/);
-  board.update(pr, { id: "T-3", action: "done", note: "ok" });
+  board.update(a, { id: "T-3", action: "done", note: "ok" });
   assert.equal(leader().match(/first version/g)!.length, 1);
 });
 
@@ -2086,8 +2318,8 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   assert.match(texts(board.inbox(LEADER).messages).join("\n"), /I chose: Yes/);
   assert.throws(() => board.openQuestion(lead, { id: "T-2", questions: ["You play the game for a while. Sound? | Loud"], holds: ["T-2"], needs: "permission", looked: "nothing" }), /still has to start/);
   // The gun gets merged, and only what needs the answer waits.
-  board.update(pr, { id: "T-2", action: "pr", link, note: "shot it" });
-  board.update(pr, { id: "T-2", action: "done", note: "ok" });
+  board.update(pr, { id: "T-2", action: "approve", link, note: "shot it" });
+  board.update(a, { id: "T-2", action: "done", note: "ok" });
   assert.throws(() => board.update(a, { id: "T-3", action: "claim" }), /leader must answer first: "Can you collect ammo\?"/);
   assert.throws(() => board.answer(LEADER, { id: "T-1", answers: ["", ""] }), /at least one/);
   told(lead);
@@ -2105,6 +2337,7 @@ test("a decision that nobody asked for is an open question: the work goes on, th
   assert.throws(() => board.openQuestion(lead, { id: "T-1", questions: ["One", "Two", "Three"].map((n) => `You play the game for a while. Is there a level ${n}? | Yes`), needs: "money", looked: "nothing" }), /more than 3 are too many/);
   board.dismissAll(LEADER, { id: "T-1" });
   assert.match(told(lead), /what was chosen, so go on/);
+  assert.throws(() => board.update(lead, { id: "T-1", action: "submit", note: "open it" }), /The team chose this itself[^]*Are people made of blocks\? No, they look real \(T-2\)/);
   assert.equal(hand().status, "submitted");
 });
 
@@ -2173,6 +2406,33 @@ test("a question that the team can answer itself does not come back to the leade
   assert.deepEqual([two.answered, two.list.length, two.chosen!.length], [true, 0, 2]);
 });
 
+test("when the leader says to stop asking, the coordinator takes its questions back", () => {
+  const { db, board, lead, a, pass } = setup();
+  board.createTask(LEADER, { kind: "goal", title: "Game", body: "Like GTA.", target: "https://github.com/me/game" });
+  board.createTask(lead, { summary: "s", goal: "T-1", title: "Guns", body: "x" });
+  for (const what of ["Does the pistol run out of ammo?", "How many stars are there?", "May we buy these sounds?"]) board.openQuestion(lead, { id: "T-2", questions: [`You play the game for a while. ${what} | No`], needs: "money", looked: "nothing" });
+  const { questions } = db.prepare("SELECT questions FROM tasks WHERE id = 1").get() as { questions: string };
+  db.prepare("UPDATE tasks SET questions = ? WHERE id = 1").run(questions.replace(',"needs":"money"', "").replace(',"needs":"money"', ""));
+  board.unclear(LEADER, { id: "T-1", question: "How many stars are there?" });
+  assert.throws(() => board.stopAsking(lead, { id: "T-1", told: "I do not understand this question" }), /did not write that/);
+  assert.throws(() => board.stopAsking(lead, { id: "T-1", told: "look at GTA" }), /did not write that/);
+  board.wroteWhileAsked("lead");
+  assert.doesNotMatch(texts(board.inbox(lead).messages).join(), /The leader wrote to/);
+  pass(1);
+  board.post(LEADER, { to: "lead", text: "Go and look at GTA, and stop asking me questions" });
+  board.wroteWhileAsked("lead");
+  board.wroteWhileAsked("lead");
+  const notes = texts(board.inbox(lead).messages).filter((m) => /The leader wrote to/.test(m));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0]!, /2 of your questions[^]*pistol[^]*stars/);
+  assert.doesNotMatch(notes[0]!, /buy these sounds/);
+  const told = "go and look at gta and stop asking";
+  assert.throws(() => board.stopAsking(a, { id: "T-1", told }), /coordinator|lead/i);
+  const now = board.stopAsking(lead, { id: "T-1", told }).questions!;
+  assert.deepEqual([now.answered, now.list.map((q) => q.question), now.chosen!.length], [false, ["May we buy these sounds?"], 2], "money stays with the leader");
+  assert.throws(() => board.stopAsking(lead, { id: "T-1", told }), /No question is open/);
+});
+
 test("before the plan, an answer that says the question is unclear keeps the others", () => {
   const { board, lead } = setup();
   const { id } = board.createTask(LEADER, { kind: "goal", title: "Game", body: "A car game", ask: true, target: "https://github.com/me/game" });
@@ -2231,4 +2491,61 @@ test("the many ways to say that a question is not clear are no answers", () => {
   const answers = ["I have no idea, you choose", "Yes", "I don't get cars that are slow, so yes", "No idea is too silly, add them all", "What you have now is fine", "I have what I need"];
   assert.deepEqual(unclear.filter((words, n) => !said(words, n)), []);
   assert.deepEqual(answers.filter((words, n) => said(words, n + 50)), []);
+});
+
+test("each member has its program, first from its role, and choices count only for the program they were made for", () => {
+  const { board, lead } = setup();
+  assert.equal(board.seat("dev-a").program, "vibe");
+  const dev = board.roles().find((r) => r.kind === "dev" && r.builtin)!;
+  board.editRole(LEADER, { id: dev.id, choices: { model: "medium" } });
+  board.editRole(LEADER, { id: dev.id, program: "claude" });
+  assert.deepEqual([board.role(dev.id).program, board.role(dev.id).choices], ["claude", {}], "a model of Vibe means nothing to Claude");
+  board.editRole(LEADER, { id: dev.id, choices: { model: "opus" } });
+  assert.equal(board.role(dev.id).program, "claude");
+  assert.equal(board.seat("dev-a").program, "vibe", "who is on the team stays on its program");
+  assert.deepEqual(board.agentOf("dev-a").choices, {});
+  board.openSeat(LEADER, { name: "dev-x" });
+  assert.deepEqual([board.agentOf("dev-x").program, board.agentOf("dev-x").choices], ["claude", { model: "opus" }]);
+  board.openSeat(LEADER, { name: "dev-y", program: "vibe", choices: { model: "small" } });
+  assert.deepEqual([board.agentOf("dev-y").program, board.agentOf("dev-y").choices], ["vibe", { model: "small" }]);
+  board.openSeat(lead, { name: "dev-z", program: "vibe" });
+  assert.equal(board.seat("dev-z").program, "claude", "a coordinator takes the default of the role");
+  assert.throws(() => board.openSeat(LEADER, { name: "dev-q", program: "bash" }), /does not know this program/);
+
+  board.setSession("dev-y", "s-1");
+  assert.equal(board.setProgram(LEADER, { seat: "dev-y", program: "vibe" }), false);
+  assert.equal(board.agentOf("dev-y").session, "s-1");
+  assert.equal(board.setProgram(LEADER, { seat: "dev-y", program: "claude" }), true);
+  assert.deepEqual(board.agentOf("dev-y"), { session: null, program: "claude", choices: { model: "opus" }, own: {} });
+  assert.equal(board.sessionIn("dev-y", ""), null);
+  assert.throws(() => board.setProgram(lead, { seat: "dev-y", program: "vibe" }), /leader/);
+});
+
+test("the Mistral key goes only to agents on Mistral Vibe, and a printed Claude key is hidden", () => {
+  const { board } = setup();
+  const { id } = board.saveKey(LEADER, { name: "m", kind: "mistral", sealed: "x" });
+  board.useKey(LEADER, { scope: "everyone", kind: "mistral", key: id });
+  assert.ok(board.sealedKeys("dev-a").mistral);
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude" });
+  assert.equal(board.sealedKeys("dev-a").mistral, null);
+  board.addOutput("dev-a", { kind: "agent", key: null, text: `it is sk-ant-oat01-${"aB3_".repeat(8)}.` });
+  assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is sk-ant-[hidden].");
+  board.addOutput("dev-a", { kind: "agent", key: null, text: `it is eyJ${"aB3_".repeat(8)}.eyJ${"cD4-".repeat(8)}.${"eF5_".repeat(8)} here` });
+  assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is [hidden] here", "a sign-in of Codex");
+});
+
+test("the leader decides whether the board looks for new versions, and sees how an update went", () => {
+  const { board, lead } = setup();
+  const release = (version: string) => ({ version, tag: `v${version}`, notes: "" });
+  assert.equal(board.releaseCheck().on, true);
+  board.keepReleases([release("0.3.0"), release("0.2.0")]);
+  assert.deepEqual(board.newerThan("0.2.0").map((one) => one.version), ["0.3.0"]);
+  assert.throws(() => board.setReleaseCheck(lead, { on: false }), /Only the leader/);
+  board.setReleaseCheck(LEADER, { on: false });
+  assert.deepEqual([board.releaseCheck(), board.newerThan("0.2.0")], [{ on: false, at: 0 }, []]);
+  board.noteUpdate({ from: "0.2.0", to: "0.3.0", failed: "It stopped." });
+  assert.equal(board.lastUpdate()?.failed, "It stopped.");
+  assert.throws(() => board.seenUpdate(lead), /Only the leader/);
+  board.seenUpdate(LEADER);
+  assert.equal(board.lastUpdate(), null);
 });

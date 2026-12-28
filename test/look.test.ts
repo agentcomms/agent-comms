@@ -3,8 +3,32 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { serve } from "../src/look.ts";
+import { pathToFileURL } from "node:url";
+import { countLooks, endLooks, freshEyes, localFile, oneMore, serve } from "../src/look.ts";
 
+test("a file:// address is read from this machine, also for the 3D machine", () => {
+  const path = join(tmpdir(), "my game", "index.html");
+  assert.equal(localFile(`${pathToFileURL(path).href}?day=1#top`), path);
+  assert.equal(localFile("http://localhost:8761/"), "http://localhost:8761/");
+});
+test("a developer hears when a page was looked at often enough, and plays it no more by script", () => {
+  const folder = mkdtempSync(join(tmpdir(), "look-test-"));
+  const file = join(folder, "deep", "looks.json");
+  try {
+    assert.equal(oneMore(true, file), null, "a reviewer is not counted");
+    countLooks("T-3", true, file);
+    for (let i = 0; i < 14; i++) assert.equal(oneMore(true, file), null);
+    countLooks("T-3", false, file);
+    assert.match(oneMore(true, file)!, /15 times for T-3.*submit T-3/);
+    for (let i = 0; i < 15; i++) oneMore(true, file);
+    assert.throws(() => oneMore(true, file), /no more scripts.*submit T-3/);
+    assert.match(oneMore(false, file)!, /31 times/, "a picture is always possible");
+    countLooks("T-4", false, file);
+    assert.equal(oneMore(true, file), null, "another task begins again");
+    endLooks(file);
+    assert.equal(oneMore(true, file), null);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
 test("a page for the 3D machine comes with the files of its repository, and no others", async () => {
   const folder = mkdtempSync(join(tmpdir(), "look-test-"));
   try {
@@ -22,4 +46,14 @@ test("a page for the 3D machine comes with the files of its repository, and no o
       assert.equal((await fetch(new URL("/..%2fsecret.txt", site.url))).status, 404);
     } finally { site.close(); }
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("fresh eyes come from the program of the agent, and can only read", () => {
+  const [vibe, claude] = [freshEyes(undefined, "/tmp/x", "-look"), freshEyes("claude", "/tmp/x", "-look")];
+  assert.deepEqual([vibe[0], vibe[1].slice(-2)], ["vibe", ["-p", "-look"]]);
+  assert.deepEqual([claude[0], claude[1].slice(-2)], ["claude", ["--", "-look"]]);
+  assert.equal(claude[1][claude[1].indexOf("--tools") + 1], "Read");
+  const codex = freshEyes("codex", "/tmp/x", "-look");
+  assert.deepEqual([codex[0], codex[1].slice(-2)], ["codex", ["--", "-look"]]);
+  assert.equal(codex[1][codex[1].indexOf("--sandbox") + 1], "read-only");
 });

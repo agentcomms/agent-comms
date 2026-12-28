@@ -70,7 +70,7 @@ function forget(address: string): void {
 }
 
 /** Adds, changes, starts, stops and deletes VMs, one at a time, and shows how far each one is. */
-export function machines(board: Board, host: VmHost = vmHost, threeD: ViewerWatch | null = null): Machines {
+export function machines(board: Board, host: VmHost = vmHost, threeD: ViewerWatch | null = null, /** Whether this agent is in the middle of a turn. */ atWork: (seat: string) => boolean = () => false): Machines {
   let last: Promise<unknown> = Promise.resolve();
   let jobs: Job[] = [];
   let count = 0;
@@ -170,6 +170,13 @@ export function machines(board: Board, host: VmHost = vmHost, threeD: ViewerWatc
       return input;
     },
     onChange: (listener) => void listeners.add(listener),
+    due() {
+      for (const [name, input] of Object.entries(board.vmLater())) {
+        const vm = board.vms().find((one) => one.name === name);
+        if (!vm) board.keepVmLater(name, null);
+        else if (!jobs.some((job) => job.name === name && !job.error) && !(vm.seat && atWork(vm.seat))) this.act({ ...input, now: true }).catch(() => {});
+      }
+    },
     async act(input) {
       const { action, name, id } = input;
       if (action === "dismiss") return drop(Number(id));
@@ -187,7 +194,18 @@ export function machines(board: Board, host: VmHost = vmHost, threeD: ViewerWatc
       if (host.outdated() && (action === "change" ? hardware : action === "add" || action === "delete")) throw new BoardError("Update the VM helper first. The button is on the VMs page.");
       if (input.usual === true) board.setUsualDesign(LEADER, next);
       // Programs are installed from inside, while the VM runs.
-      if (action === "change" && !hardware) return board.setDesign(LEADER, old!.name, next);
+      if (action === "change" && !hardware) {
+        board.keepVmLater(old!.name, null);
+        return board.setDesign(LEADER, old!.name, next);
+      }
+      // A new size restarts the VM, so the agent in it ends its turn first, and begins no other one.
+      if (action === "change") {
+        board.keepVmLater(old!.name, { action, name, ...next });
+        if (input.now !== true && old!.seat && atWork(old!.seat)) {
+          tell();
+          return { vm: old!.name, later: true };
+        }
+      }
       const job: Job = { id: ++count, action: String(action), name: action === "add" ? (name ? String(name) : null) : String(name), since: board.now(), error: null, seat: action === "add" && input.seat ? String(input.seat) : null };
       // A new try takes the place of the one that failed, not of one for somebody else.
       if (action === "add" || action === "change") jobs = jobs.filter((other) => !other.error || other.action !== action || (action === "change" ? other.name !== name : other.seat !== job.seat));
@@ -201,7 +219,7 @@ export function machines(board: Board, host: VmHost = vmHost, threeD: ViewerWatc
         }
         const vm = old!;
         if (action === "change") {
-          await host.change(vm.name, sizes);
+          await host.change(vm.name, sizes).finally(() => board.keepVmLater(vm.name, null));
           board.setDesign(LEADER, vm.name, next);
           return { vm: vm.name };
         }

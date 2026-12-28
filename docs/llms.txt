@@ -9,11 +9,11 @@ The guide for people: https://agentcomms.github.io/guide/
 ## Never do this
 
 - Never ask for keys or tokens in the chat. The person pastes them into the page of the board.
-- Never read, print or copy the folder `data/`, or the link to the page: it holds the leader's key. So do not run `node src/cli.ts open` yourself. The page opens by itself, or the person runs that command in their own terminal. Do not open the page in a browser that you control.
+- Never read, print or copy the folder `data/`, or the link to the page: it holds the leader's key. So do not run `agent-comms open` yourself. The page opens by itself, or the person runs that command in their own terminal. Do not open the page in a browser that you control.
 - Never answer Windows' administrator prompt or type a password for the person.
 - Never restart the PC without a yes. Change no other settings of the PC, and turn off no protection.
 - Do not install it inside WSL. No VM starts there. On a Windows PC, use the Windows steps.
-- Only look around, without VMs or keys? Do steps 1 to 3, then go to "Demo".
+- Only look around, without VMs or keys? Go to "Demo".
 
 ## 1. Look at the PC
 
@@ -24,8 +24,6 @@ Windows, in PowerShell:
 ```powershell
 (Get-CimInstance Win32_OperatingSystem).Caption
 Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{ n = 'FreeGB'; e = { [math]::Round($_.Free / 1GB) } }
-node --version
-git --version
 ```
 
 It needs Windows 10 or 11 Pro, Enterprise or Education. Windows Home cannot do it: say so and stop.
@@ -35,13 +33,11 @@ Linux (it is tried on Ubuntu 24.04 only):
 ```sh
 uname -srm
 df -h "$HOME" /var/lib
-node --version
-git --version
 ```
 
 If `uname` says `microsoft`, this is WSL: stop, and use the Windows steps on the PC itself.
 
-Both need Node 24 or newer, Git, 80 GB of free disk, and 32 GB of memory for a team of four. With less memory fewer agents fit.
+Both need 80 GB of free disk, and 32 GB of memory for a team of four. With less memory fewer agents fit.
 
 ## 2. Ask the person, all in one message
 
@@ -49,48 +45,31 @@ Give a suggestion for each, from what you saw:
 
 1. In which folder may the program live? It must stay there. For example `D:\agent-comms` or `~/agent-comms`.
 2. Windows only: in which folder may the VMs live? A new folder on a disk inside this PC, with 80 GB free and no spaces in its path, for example `D:\AgentVMs`. On Linux they are always in `/var/lib/libvirt/images/agent-comms`.
-3. May you install what is missing? Name it: Node, Git, and on Linux the packages of step 4.
-4. Windows only: may an administrator prompt appear now? Windows shows one for each program to install, one to turn on Hyper-V if it is off, and one for the helper that makes the VMs. The person must be there to approve them.
+3. Windows only: may an administrator prompt appear now? Windows shows one to turn on Hyper-V if it is off, and one for the helper that makes the VMs. The person must be there to approve them.
 
 Wait for the answers. Below, replace `D:\agent-comms`, `D:\AgentVMs` and `~/agent-comms` with them.
 
-## 3. Install what is missing, and get the program
+## 3. Get the program
 
-Windows. Leave out what is there already. If the person manages Node with another tool, such as nvm, use that tool:
+It is one folder with everything in it. Check that it arrived whole before you unpack it.
 
-```powershell
-winget install --id OpenJS.NodeJS.LTS -e --silent --accept-source-agreements --accept-package-agreements --disable-interactivity
-winget install --id Git.Git -e --silent --accept-source-agreements --accept-package-agreements --disable-interactivity
-```
-
-A new program is not in the PATH of a shell that was open before. Put this line in front of your next commands until `node --version` works without it:
+Windows. `D:\` is the folder that holds `agent-comms` afterwards:
 
 ```powershell
-$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+$ProgressPreference = 'SilentlyContinue'
+$site = 'https://github.com/agentcomms/agent-comms/releases/latest/download'; $file = 'agent-comms-windows.zip'
+Invoke-WebRequest "$site/$file" -OutFile "$env:TEMP\$file" -UseBasicParsing
+Invoke-WebRequest "$site/SHA256SUMS" -OutFile "$env:TEMP\SHA256SUMS" -UseBasicParsing
+$sum = (Get-FileHash "$env:TEMP\$file" -Algorithm SHA256).Hash
+if (Select-String -Path "$env:TEMP\SHA256SUMS" -SimpleMatch "$sum  $file") { Expand-Archive "$env:TEMP\$file" 'D:\' } else { 'The file did not arrive whole.' }
 ```
 
-```powershell
-git clone https://github.com/agentcomms/agent-comms.git 'D:\agent-comms'
-```
-
-Linux. The packages of Ubuntu 24.04 hold a Node that is too old. This puts the right one into the home folder, without root. Leave it out if Node is there:
+Linux. `~` is the folder that holds `agent-comms` afterwards:
 
 ```sh
-mkdir -p ~/.local/node && cd ~/.local/node
-site=https://nodejs.org/dist/latest-v24.x
-file=$(curl -fsSL $site/SHASUMS256.txt | grep -o 'node-v[0-9.]*-linux-x64.tar.xz')
-curl -fsSLO $site/$file
-curl -fsSL $site/SHASUMS256.txt | grep " $file\$" | sha256sum -c && tar -xJf $file --strip-components=1 && rm $file
-export PATH="$HOME/.local/node/bin:$PATH"
+cd /tmp && site=https://github.com/agentcomms/agent-comms/releases/latest/download && file=agent-comms-linux.tar.gz
+curl -fsSLO $site/$file && curl -fsSL $site/SHA256SUMS | grep " $file\$" | sha256sum -c && tar -xzf $file -C ~ && rm $file
 ```
-
-The last line is needed in each new shell. Ask before you add it to `~/.profile`.
-
-```sh
-git clone https://github.com/agentcomms/agent-comms.git ~/agent-comms
-```
-
-There is nothing to build, and `npm install` is not needed.
 
 ## 4. Prepare the PC for VMs, once
 
@@ -147,11 +126,19 @@ Windows. The board runs in the system tray, and its page opens in the person's b
 Start-Process -FilePath 'D:\agent-comms\Start board.cmd' -ArgumentList '--no-pause' -WorkingDirectory 'D:\agent-comms' -WindowStyle Hidden
 ```
 
-Linux. There is no tray app, so it runs in the background, with its log beside the program folder:
+Linux. There is no tray app. Ask whether the board may start with the PC. If yes, make it a service of this account. It needs no root:
 
 ```sh
-cd ~/agent-comms && nohup node src/main.ts > ../agent-comms.log 2>&1 < /dev/null &
+~/agent-comms/bin/agent-comms service on
 ```
+
+If it prints a command with `sudo`, the person runs that one. If not, or if there is no systemd, run the board in the background, with its log beside the program folder, if that is `~`:
+
+```sh
+nohup ~/agent-comms/bin/agent-comms start > ~/agent-comms.log 2>&1 < /dev/null &
+```
+
+The board starts paused: no agent works until the person chooses **Continue work** on the page. `start --autostart` skips that.
 
 Check that it runs. Try for up to 30 seconds. It must say 200:
 
@@ -168,7 +155,7 @@ If it does not on Windows, ask the person to double-click `Start board.cmd`: it 
 On Linux, ask the person to run this in their own terminal, and to open the link that it prints. They must not send you the link:
 
 ```sh
-cd ~/agent-comms && node src/cli.ts open
+~/agent-comms/bin/agent-comms open
 ```
 
 ## 6. Tell the person what they do now
@@ -176,7 +163,7 @@ cd ~/agent-comms && node src/cli.ts open
 On the page, under Chat:
 
 1. Say in a sentence or two what the team works on.
-2. Add the keys: a Mistral key and a GitHub token for one repository. How to make them: https://agentcomms.github.io/guide/keys.html
+2. Add the keys: a Mistral key and a GitHub token for one repository. How to make them: https://agentcomms.github.io/guide/keys.html . Agents can also run on Claude Code or Codex, without a Mistral key: https://agentcomms.github.io/guide/agent-programs.html . The person signs in there themselves. Never do that for them.
 3. Add the coordinator. Its VM takes a few minutes.
 
 Then under Kanban, **New goal**: write what they want. The repository of the goal needs at least one commit. More: https://agentcomms.github.io/guide/your-first-goal.html
@@ -187,25 +174,43 @@ Then you are done. The team does the work, not you.
 
 ## Demo
 
-A board with an invented team. It needs only Node and the program folder, and keeps nothing. It runs until you stop it, so start it in the background, in the program folder:
+A board with an invented team. It needs Node 24 or newer and Git, and keeps nothing. Ask before you install them. It runs until you stop it, so start it in the background:
 
 ```sh
-npm run demo
+git clone https://github.com/agentcomms/agent-comms.git agent-comms-demo
+cd agent-comms-demo && npm run demo
 ```
 
 The person opens http://127.0.0.1:47780/#demo. This link holds no key. To use another port, set `AGENT_COMMS_PORT`. Stop it when they have seen enough, and check that the port no longer answers: `npm` and tools such as nvm start the real process as a child, which can live on.
 
 ## Update
 
-1. The agents must stop first, so ask the person. On Windows they choose Quit in the menu of the tray icon, which waits until the agents have saved. On Linux run `node src/cli.ts stop` in the program folder, which waits too.
-2. In the program folder: `git pull --ff-only`.
-3. Start the board as in step 5. If the VM helper is newer too, the page shows a button for it under VMs.
+The person can press a button for it, under Settings, Version. When they ask you, the board must be running. In the program folder, and on Windows with `bin\agent-comms.exe`:
+
+```sh
+bin/agent-comms version
+```
+
+It prints the version, and the newest one if the board knows of it. The agents work on during the update. Wait for a yes of the person, then:
+
+```sh
+bin/agent-comms update
+```
+
+- "Version ... runs.": done. The data and the work of the agents are as before.
+- "There is no newer version": nothing to do.
+- "... is back, with its data": the new version did not work, so the old one runs again. Tell the person why, from the same line. Do not try to repair it.
+- Any other refusal says what is in the way, and nothing was changed. Tell the person.
+
+If there is no `bin` in the program folder, that copy still runs on Node. Ask first, because the agents must stop. On Windows the person chooses Quit in the menu of the tray icon. On Linux run `node src/cli.ts stop`. Then rename its folder, do step 3, move the folder `data` from the old one into the new one, and start the board as in step 5.
+
+If the VM helper is newer too, the page shows a button for it under VMs. The person presses it.
 
 ## Remove
 
 This deletes the VMs and the work in them that was not pushed. The program folder holds the board's history and the encrypted keys. Ask the person before each step.
 
-1. The person deletes each VM on the page, under VMs. Then stop the board, as under "Update", and on Windows turn off "Start with Windows" in the tray menu before that.
+1. The person deletes each VM on the page, under VMs. Then stop the board: Quit in the menu of the tray icon, or `bin/agent-comms stop` on Linux. Both wait until the agents have saved. And on Windows turn off "Start with Windows" in the tray menu before that. On Linux, `bin/agent-comms service off` stops the board and removes its service, if there is one.
 2. Remove what the setup made. Hyper-V and the packages stay, because other programs may use them.
 3. Delete the program folder. The person can also delete the tokens at GitHub and Mistral.
 

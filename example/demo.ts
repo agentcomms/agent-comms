@@ -1,7 +1,9 @@
 /** A board with an invented team in the middle of its work, to look at the page without VMs, agents or keys: npm run demo */
+import { spawn } from "node:child_process";
 import { Board, LEADER } from "../src/board.ts";
 import type { Actor, OutputKind } from "../src/board.ts";
 import { openDatabase } from "../src/db.ts";
+import { SignIns } from "../src/sign-in.ts";
 import { startServer } from "../src/server.ts";
 import type { ServerOptions } from "../src/server.ts";
 
@@ -65,8 +67,8 @@ const finish = (name: Name, id: string, steps: string[], branch: string, commit:
   board.update(as(name), { id, action: "submit", branch, commit, pushed: true, note: how, odd: "Nothing.", decided: ["nothing"] });
   pass(3);
   const link = `https://github.com/example/star-map/pull/${pr}`;
-  board.update(as("luna"), { id, action: "pr", link, note: checked });
-  board.update(as("luna"), { id, action: "done", link, note: checked });
+  board.update(as("luna"), { id, action: "approve", link, note: checked });
+  board.update(as(name), { id, action: "done", link, note: checked });
 };
 pass(1);
 board.update(as("nova"), { id: "T-2", action: "claim" });
@@ -128,22 +130,57 @@ for (const [name, kind] of [["Mistral of the club", "mistral"], ["Only star-map"
 }
 
 const choice = (id: string, name: string, value: string, values: [string, string][]) => ({ id, name, value, values: values.map(([v, n]) => ({ value: v, name: n })) });
-const options = [choice("model", "Model", "medium", [["medium", "Mistral Medium"]]), choice("thought_level", "Thinking", "high", [["low", "Low"], ["high", "High"]])];
+const vibe = [choice("model", "Model", "medium", [["medium", "Mistral Medium"]]), choice("thinking", "Thinking", "high", [["low", "Low"], ["high", "High"]])];
+const claude = [choice("model", "Model", "default", [["default", "Default (recommended)"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]]), choice("thinking", "Thinking", "", [["", "Default"], ["low", "Low"], ["high", "High"]])];
+board.setProgram(LEADER, { seat: "luna", program: "claude" });
+board.setSession("luna", "demo-luna");
+board.setProgram(LEADER, { seat: "orion", program: "claude" });
+const codex = [choice("model", "Model", "large", [["large", "GPT Large"], ["small", "GPT Small"]]), choice("thinking", "Thinking", "", [["", "Default"], ["medium", "Medium"], ["high", "High"]])];
+board.setProgram(LEADER, { seat: "comet", program: "codex" });
+board.setSession("comet", "demo-comet");
+/** Plays the sign-in with a code. It works by itself after some seconds. */
+const CODE = `console.log("1. Open this link in your browser\\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\\n\\n2. Enter this one-time code\\n   \x1b[94mDEMO-ONLY1\x1b[0m\\n"); setTimeout(() => {}, 15000);`;
+/** Plays the sign-in of an agent program. Any code will do, and nobody is asked for a real one. */
+const LOGIN = `process.stdout.write("Opening browser to sign in\\u2026\\r\\nIf the browser didn't open, visit:\\r\\n\\x1b[94mhttps://example.com/authorize?this=is-only-a-demo&${"nothing-happens-there&".repeat(5)}end=1\\x1b[39m\\r\\n\\r\\nPaste code here if prompted > ");
+process.stdin.on("data", (keys) => { for (const key of String(keys)) { if (key === "\\x03") process.exit(1); if (key === "\\r") { process.stdout.write("\\r\\n\\x1b[32mLogin successful.\\x1b[39m\\r\\n"); return setTimeout(() => process.exit(0), 300); } process.stdout.write("*"); } });`;
+const inside = new Set([board.seat("luna").vm]);
+const signIns = new SignIns(async (vm, command) => {
+  if (command.endsWith("logout")) inside.delete(vm);
+  return command.includes("codex") ? inside.has(vm) ? "Logged in using ChatGPT" : "Not logged in" : JSON.stringify({ loggedIn: inside.has(vm) });
+}, (vm, command) => {
+  const child = spawn(process.execPath, ["-e", command.includes("codex") ? CODE : LOGIN], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  child.on("close", (code) => { if (code === 0) inside.add(vm); });
+  return child;
+});
+const lookAll = () => { for (const seat of board.seats()) if (seat.vm) void signIns.look(seat.vm, seat.program); };
+lookAll();
+setInterval(lookAll, 1000);
 const doing: Record<Name, string> = { atlas: "", nova: "node look.js --zone Australia/Sydney", comet: "Thinking", luna: "Writing", orion: "" };
+/** Who has a model and was started. */
+const picked = new Set<Name>();
 const agents = {
-  of: (name: Name) => ({ state: doing[name] ? "busy" : "idle", since: started - 90_000, waiting: 0, doing: doing[name] ?? "", options, used: 61_000, size: 200_000 }),
+  of: (name: Name) => ({ state: doing[name] ? "busy" : "idle", since: started - 90_000, waiting: 0, doing: doing[name] ?? "", options: board.seat(name).program === "vibe" ? vibe : !inside.has(board.seat(name).vm) ? [] : board.seat(name).program === "codex" ? codex : claude, used: 61_000, size: 200_000 }),
   unread: () => [],
   onOutput: () => () => {},
+  leave: () => {},
+  close: () => {},
+  start: (name: Name) => void picked.add(name),
+  chooses: (name: Name) => name === "orion" && !picked.has(name) && inside.has(board.seat(name).vm),
+  mustHaveKey: () => {},
   working: () => Object.keys(doing).filter((name) => doing[name as Name]),
   pause: () => board.pause(LEADER, true),
   carryOn: () => board.pause(LEADER, false),
 } as unknown as ServerOptions["agents"];
 const machines = { installed: () => true, outdated: () => false, act: async () => ({}), jobs: () => [], room: () => 3, onChange: () => () => {} } as unknown as ServerOptions["machines"];
 const usage = {
-  list: () => [{ provider: "mistral", keys: ["Mistral of the club"], plan: "Pro", windows: [{ name: "This month", percent: 34, resets_at: new Date(started + 9 * 86_400_000).toISOString() }], at: started }],
+  list: () => [{ provider: "mistral", keys: ["Mistral of the club"], plan: "Pro", windows: [{ name: "month", percent: 34, resets_at: new Date(started + 9 * 86_400_000).toISOString() }], at: started },
+    { provider: "claude", keys: ["luna"], plan: "Max", windows: [{ name: "session", percent: 18, resets_at: new Date(started + 3 * 3_600_000).toISOString() }, { name: "week", percent: 9, resets_at: new Date(started + 5 * 86_400_000).toISOString() }], at: started },
+    { provider: "codex", keys: ["comet"], plan: "Plus", windows: [{ name: "session", percent: 41, resets_at: new Date(started + 2 * 3_600_000).toISOString() }, { name: "week", percent: 12, resets_at: new Date(started + 4 * 86_400_000).toISOString() }], at: started }],
   onChange: () => () => {},
 } as unknown as ServerOptions["usage"];
 board.noteMenu({ value: "medium", values: [{ value: "medium", name: "Mistral Medium" }, { value: "small", name: "Mistral Small" }] }, [{ value: "low", name: "Low" }, { value: "high", name: "High" }]);
+board.noteMenu(claude[0], claude[1]!.values, "claude");
+board.noteMenu(codex[0], codex[1]!.values, "codex");
 clock = started;
-await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, leave: { now() {}, whenQuiet() {}, stay() {}, leaving: false }, machines, usage, viewer: { state: () => ({ name: "3D machine", about: "Windows 11, 8 GB of memory, a share of the graphics card", address: "10.87.0.90", ready: true, note: "", made: true, off: false }), onChange() {} } });
+await startServer(board, { port: PORT, leaderKey: "demo", cli: "cli.ts", agents, leave: { now() {}, whenQuiet() {}, stay() {}, leaving: false }, machines, usage, signIns, viewer: { state: () => ({ name: "3D machine", about: "Windows 11, 8 GB of memory, a share of the graphics card", address: "10.87.0.90", ready: true, note: "", made: true, off: false }), onChange() {} } });
 console.log(`Demo: http://127.0.0.1:${PORT}/#demo\nNothing you do here is kept, and no agent answers.`);
