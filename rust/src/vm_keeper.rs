@@ -123,6 +123,10 @@ impl Inner {
         if now - at < patience || vm.note.starts_with(GETTING_READY) {
             return Ok(());
         }
+        if vm.inside.is_none() && lived_in && self.board.lock().stays_off(name)? {
+            self.outages.lock().remove(name);
+            return self.board.lock().leave_off(name);
+        }
         if let Some(machine) = &vm.inside {
             // Nothing is started or stopped for one of several, and the others show when the VM itself is down.
             let runs = self.board.lock().vms()?.iter().any(|one| one.name == *machine && one.state == "ready");

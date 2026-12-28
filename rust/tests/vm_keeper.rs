@@ -130,9 +130,32 @@ fn no_vm_is_started_while_work_is_paused() {
     kept.pass(1800);
     assert!(kept.did().is_empty());
     assert_eq!(kept.problem(), "", "off is no problem now");
+    // It was off when work went on, so it stays off, and nobody waits for its member.
     kept.board().pause(&LEADER, false).unwrap();
     kept.pass(60);
+    assert!(kept.did().is_empty());
+    let duty = || kept.board().seat("dev-a").unwrap().duty;
+    assert_eq!(duty(), "off");
+    kept.board().vm_switched("agent-1", "start").unwrap();
+    assert_eq!(duty(), "on");
+    kept.note("agent-1", "ready", "");
+    // One that stops by itself while work goes on is started again. One that the leader shuts down is not.
+    kept.note("agent-1", "offline", "timed out");
+    kept.pass(60);
     assert_eq!(kept.did(), ["start agent-1"]);
+    kept.note("agent-1", "ready", "");
+    kept.board().vm_switched("agent-1", "stop").unwrap();
+    kept.note("agent-1", "offline", "timed out");
+    kept.pass(1800);
+    assert_eq!((kept.did().len(), duty().as_str()), (1, "off"));
+}
+
+#[test]
+fn starting_a_vm_leaves_a_member_off_duty_that_the_leader_sent_off() {
+    let kept = kept(|_| None);
+    v(kept.board().set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
+    kept.board().vm_switched("agent-1", "start").unwrap();
+    assert_eq!(kept.board().seat("dev-a").unwrap().duty, "off");
 }
 
 #[test]

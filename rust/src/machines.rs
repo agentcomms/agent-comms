@@ -526,7 +526,7 @@ impl Inner {
                 "stop" => this.host.stop(&vm.name)?,
                 _ => refuse!("A VM can be added, changed, started, stopped or deleted."),
             }
-            this.board.lock().log("leader", &format!("vm.{what}"), &json!({ "vm": vm.name }))?;
+            this.board.lock().vm_switched(&vm.name, &what)?;
             Ok(json!({ "vm": vm.name }))
         }))
     }

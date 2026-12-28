@@ -43,7 +43,7 @@ The tests are in `tests/`, one file for each file in `../test`. Those of the pag
 ## What differs
 
 - There is one program. `agent-comms start` runs the board, everything else is a command for it. The few sentences that named `npm start` or `node src/cli.ts` name it instead.
-- A start is paused until the leader continues. `start --autostart` is not. A restart, also for an update, leaves that as it was. While work is paused, the board starts no VM.
+- A start is paused until the leader continues. `start --autostart` is not. A restart, also for an update, leaves that as it was. While work is paused, the board starts no VM. One that the leader shut down, or that was off when work went on, stays off, and its members are off duty until the leader starts it.
 - The leader can pause one goal (`pause`, `resume`). It has the status `blocked` meanwhile, so the tables are the same.
 - Without `AGENT_COMMS_HOME`, the folder `data` beside the program holds the database.
 - A body that is no JSON gets another text than the one V8 writes.

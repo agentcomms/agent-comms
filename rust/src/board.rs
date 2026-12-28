@@ -2058,6 +2058,44 @@ impl Board {
             self.store(&BOARD, "#alerts", &words, hear, Extra::default()).map(drop)
         })
     }
+    /// Whether the leader wants this VM off: they shut it down, or it was off already when work went on. One that stops later is started again.
+    pub fn stays_off(&self, name: &str) -> Res<bool> {
+        let last = |kind: &str| self.count("SELECT coalesce(max(seq), 0) FROM events WHERE kind = ? AND json_extract(detail, '$.vm') = ?", params![kind, name]);
+        let (offline, stopped, ready) = (last("vm.offline")?, last("vm.stop")?, last("vm.ready")?);
+        let mut wanted = last("vm.start")?;
+        for seat in self.members_at(name)? {
+            wanted = wanted.max(self.count("SELECT coalesce(max(seq), 0) FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ? AND json_extract(detail, '$.duty') = 'on'", [&seat])?);
+        }
+        let went_on = self.count("SELECT coalesce(max(seq), 0) FROM events WHERE kind = 'work.continued'", [])?;
+        Ok((stopped > wanted && stopped > ready) || (wanted < offline && offline < went_on))
+    }
+    /// Whoever lives in a VM that stays off gets no work until the leader starts it.
+    pub fn leave_off(&self, name: &str) -> Res<()> {
+        self.change(|| {
+            for seat in self.members_at(name)? {
+                if self.seat(&seat)?.duty != "off" {
+                    self.run("UPDATE seats SET duty = 'off', next_check = 0, alert = NULL WHERE name = ?", [&seat])?;
+                    self.log("board", "seat.duty", &json!({ "seat": seat, "duty": "off", "vm_off": true }))?;
+                }
+            }
+            Ok(())
+        })?;
+        self.vm_rests(name)
+    }
+    /// The leader started or shut down a VM. Who only went off duty because it was off is back with it.
+    pub fn vm_switched(&self, name: &str, what: &str) -> Res<()> {
+        self.change(|| {
+            self.log("leader", &format!("vm.{what}"), &json!({ "vm": name }))?;
+            for seat in if what == "start" { self.members_at(name)? } else { vec![] } {
+                let left: Option<i64> = self.value("SELECT coalesce(json_extract(detail, '$.vm_off'), 0) FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&seat])?;
+                if left == Some(1) && self.seat(&seat)?.duty == "off" {
+                    self.run("UPDATE seats SET duty = 'on', silent_wakes = 0, work_wakes = 0, next_check = 0 WHERE name = ?", [&seat])?;
+                    self.log("board", "seat.duty", &json!({ "seat": seat, "duty": "on" }))?;
+                }
+            }
+            Ok(())
+        })
+    }
     /// It is off because nobody works now, so what was wrong before says nothing any more.
     pub fn vm_rests(&self, name: &str) -> Res<()> {
         if self.vm(name)?.is_none_or(|vm| vm.problem.is_none()) {

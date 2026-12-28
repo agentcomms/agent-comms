@@ -288,7 +288,7 @@ function pauseButton() {
 function pauseWindow() {
   const node = dialog("", el("div", { id: "pausing", className: "stack" }));
   node.addEventListener("close", () => clearInterval(timer));
-  const button = (words, action, input, className = "") => el("button", { className, textContent: words, onclick: act(async () => { await call(action, input); await refresh(); draw(); }) });
+  const button = (words, action, input, className = "") => el("button", { className, textContent: words, onclick: act(async () => { await call(action, input); await refresh(); if (action === "continue") node.close(); else draw(); }) });
   let shown = "";
   const draw = () => {
     const busy = busyNow();
@@ -303,8 +303,8 @@ function pauseWindow() {
         : busy.length ? "They finish the command they are on, then stop. What you write to them now is kept." : paused.updating ? "The board updates now." : paused.leaving ? "The board shuts down now." : "It is safe to stop the board or the PC. What you write to them now is kept." }),
       busy.length && paused ? el("ul", { className: "waiting-for" }, ...busy.map((s) => el("li", {}, dot(s), el("strong", { textContent: s.name }), el("span", { className: "muted cut", textContent: s.agent.doing || "Working" })))) : "",
       paused?.updating ? el("p", { className: "muted", textContent: `Version ${paused.updating} comes when the last one has stopped. The board starts again by itself, and everyone goes on.` })
-        : paused?.leaving ? el("p", { className: "muted", textContent: "The board shuts down when the last one has stopped. Start it again as usual, and everyone goes on." })
-        : paused ? "" : el("p", { className: "muted", textContent: "After a shutdown, everyone goes on by themselves when you start the board again. After a pause, you press Continue." }),
+        : paused?.leaving ? el("p", { className: "muted", textContent: "The board shuts down when the last one has stopped. Start it again as usual, then press Continue work." })
+        : paused ? "" : el("p", { className: "muted", textContent: "To go on, press Continue work here, also after a shutdown." }),
       el("div", { className: "row" }, ...(!paused ? [button("Pause", "pause", {}, "main"), button("Pause, then shut down", "shut_down")]
         : [button("Continue work", "continue", {}, "main"), paused.leaving ? null : button("Shut down", "shut_down"), busy.length && !paused.updating ? button("Shut down at once", "shut_down", { now: true }, "plain") : null].filter(Boolean))));
   };
@@ -1537,7 +1537,7 @@ function condition(seat) {
   if (!vm) return movesSoon(seat) ? say("Starting", "Its new VM is being made.") : say("No VM", "It needs a VM to run in.");
   if (vm.problem) return say("VM problem", vm.problem);
   if (seat.alert) return say("Needs you", seat.alert);
-  if (vm.state !== "ready" && seat.duty === "on" && state.paused) return say("Paused", `Its VM is off. It starts when work goes on.`);
+  if (vm.state !== "ready" && seat.duty === "on" && state.paused) return say("Paused", "Its VM is off. Start it under VMs.");
   if (vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vmTitle(vm.name)} is starting.`);
   if (seat.access?.state === "failed") return say("Needs you", `${programName(seat)} could not be installed.`);
   if (seat.access?.state === "installing") return say("Starting", `${programName(seat)} is being installed.`);
