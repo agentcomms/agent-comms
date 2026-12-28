@@ -207,6 +207,19 @@ test("only idle agents with something to do are woken", async () => {
   assert.equal(runs.sent.length, 1, "no second wake while it reacts");
 });
 
+test("nobody wakes an agent whose program is not signed in", async () => {
+  const { board, a, pass } = housed();
+  let inside = false;
+  const runs = { ...runner({ lead: "busy" }), reachable: () => inside };
+  board.post(a, { to: "dev-b", text: "hi" });
+  pass(5);
+  await wakeRound(board, runs, options);
+  assert.deepEqual(runs.sent, []);
+  inside = true;
+  await wakeRound(board, runs, options);
+  assert.equal(runs.sent.length, 1);
+});
+
 test("an off duty agent is left alone, and wakes when back on duty", async () => {
   const { board, a, pass } = housed();
   const runs = runner({ lead: "busy" });
@@ -2139,6 +2152,40 @@ test("the task of a developer who is off duty goes to somebody who works", () =>
   assert.match(board.history("task:1").map((m) => m.text).join(" "), /dev-a is off duty, so T-1 is free.*pushed is on the branch/);
 });
 
+test("an agent that the leader keeps for hard tasks gets only those, and they wait for it", () => {
+  const { board, pass } = housed();
+  const [lead, a, b] = [{ name: "lead", role: "coordinator" as const }, { name: "dev-a", role: "dev" as const }, { name: "dev-b", role: "dev" as const }];
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard", work_why: "x" }), /keeps nobody/);
+  assert.throws(() => board.useFor(lead, { seat: "dev-a", use: ["hard"] }), /leader/);
+  board.createTask(LEADER, { title: "Menu", body: "x", assignee: "dev-a" });
+  board.useFor(LEADER, { seat: "dev-a", use: ["hard"] });
+  assert.equal(board.tasks()[0]!.assignee, null, "what it did not begin goes to somebody else");
+  assert.match(board.history("#announcements").map((m) => m.text).join(" "), /--for hard --why/);
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard" }), /why/);
+  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "music", work_why: "x" }), /There is: hard tasks/);
+  board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard", work_why: "Shapes" });
+  assert.throws(() => board.update(a, { id: "T-1", action: "claim" }), /keeps dev-a for hard tasks/);
+  assert.throws(() => board.update(b, { id: "T-2", action: "claim" }), /waits for dev-a/);
+  assert.throws(() => board.update(lead, { id: "T-2", action: "assign", to: "dev-b" }), /waits for dev-a/);
+  assert.throws(() => board.placeSeat(lead, { name: "dev-a", role: "pr" }), /role stays/);
+  pass(1);
+  board.offerTasks();
+  const given = () => Object.fromEntries(board.tasks().map((t) => [t.id, t.assignee]));
+  assert.deepEqual(given(), { "T-1": "dev-b", "T-2": "dev-a" });
+  board.update(lead, { id: "T-2", action: "assign", to: "dev-a" });
+  board.editTask(LEADER, { id: "T-2", work: "" });
+  assert.equal(given()["T-2"], null, "without the mark it is for the others");
+  board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+  board.editTask(LEADER, { id: "T-2", work: "hard" });
+  board.update(b, { id: "T-2", action: "claim" });
+  assert.equal(board.current("dev-b")?.id, 2, "with nobody there for it, it does not wait");
+  board.useFor(LEADER, { seat: "dev-a", use: ["reviews"] });
+  assert.equal(board.seat("dev-a").role, "pr");
+  assert.throws(() => board.useFor(LEADER, { seat: "dev-a", use: ["reviews", "hard"] }), /only reviews/);
+  board.useFor(LEADER, { seat: "dev-a", use: [] });
+  assert.deepEqual(JSON.parse(board.seat("dev-a").use_for), []);
+});
+
 test("a large answer asks the database each thing once, and says the same", () => {
   const { board, a } = housed();
   for (const title of ["Road", "Sky", "Sea"]) board.createTask(LEADER, { title, body: "x" });
@@ -2444,4 +2491,61 @@ test("the many ways to say that a question is not clear are no answers", () => {
   const answers = ["I have no idea, you choose", "Yes", "I don't get cars that are slow, so yes", "No idea is too silly, add them all", "What you have now is fine", "I have what I need"];
   assert.deepEqual(unclear.filter((words, n) => !said(words, n)), []);
   assert.deepEqual(answers.filter((words, n) => said(words, n + 50)), []);
+});
+
+test("each member has its program, first from its role, and choices count only for the program they were made for", () => {
+  const { board, lead } = setup();
+  assert.equal(board.seat("dev-a").program, "vibe");
+  const dev = board.roles().find((r) => r.kind === "dev" && r.builtin)!;
+  board.editRole(LEADER, { id: dev.id, choices: { model: "medium" } });
+  board.editRole(LEADER, { id: dev.id, program: "claude" });
+  assert.deepEqual([board.role(dev.id).program, board.role(dev.id).choices], ["claude", {}], "a model of Vibe means nothing to Claude");
+  board.editRole(LEADER, { id: dev.id, choices: { model: "opus" } });
+  assert.equal(board.role(dev.id).program, "claude");
+  assert.equal(board.seat("dev-a").program, "vibe", "who is on the team stays on its program");
+  assert.deepEqual(board.agentOf("dev-a").choices, {});
+  board.openSeat(LEADER, { name: "dev-x" });
+  assert.deepEqual([board.agentOf("dev-x").program, board.agentOf("dev-x").choices], ["claude", { model: "opus" }]);
+  board.openSeat(LEADER, { name: "dev-y", program: "vibe", choices: { model: "small" } });
+  assert.deepEqual([board.agentOf("dev-y").program, board.agentOf("dev-y").choices], ["vibe", { model: "small" }]);
+  board.openSeat(lead, { name: "dev-z", program: "vibe" });
+  assert.equal(board.seat("dev-z").program, "claude", "a coordinator takes the default of the role");
+  assert.throws(() => board.openSeat(LEADER, { name: "dev-q", program: "bash" }), /does not know this program/);
+
+  board.setSession("dev-y", "s-1");
+  assert.equal(board.setProgram(LEADER, { seat: "dev-y", program: "vibe" }), false);
+  assert.equal(board.agentOf("dev-y").session, "s-1");
+  assert.equal(board.setProgram(LEADER, { seat: "dev-y", program: "claude" }), true);
+  assert.deepEqual(board.agentOf("dev-y"), { session: null, program: "claude", choices: { model: "opus" }, own: {} });
+  assert.equal(board.sessionIn("dev-y", ""), null);
+  assert.throws(() => board.setProgram(lead, { seat: "dev-y", program: "vibe" }), /leader/);
+});
+
+test("the Mistral key goes only to agents on Mistral Vibe, and a printed Claude key is hidden", () => {
+  const { board } = setup();
+  const { id } = board.saveKey(LEADER, { name: "m", kind: "mistral", sealed: "x" });
+  board.useKey(LEADER, { scope: "everyone", kind: "mistral", key: id });
+  assert.ok(board.sealedKeys("dev-a").mistral);
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude" });
+  assert.equal(board.sealedKeys("dev-a").mistral, null);
+  board.addOutput("dev-a", { kind: "agent", key: null, text: `it is sk-ant-oat01-${"aB3_".repeat(8)}.` });
+  assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is sk-ant-[hidden].");
+  board.addOutput("dev-a", { kind: "agent", key: null, text: `it is eyJ${"aB3_".repeat(8)}.eyJ${"cD4-".repeat(8)}.${"eF5_".repeat(8)} here` });
+  assert.equal(board.output({ seat: "dev-a" }).at(-1)!.text, "it is [hidden] here", "a sign-in of Codex");
+});
+
+test("the leader decides whether the board looks for new versions, and sees how an update went", () => {
+  const { board, lead } = setup();
+  const release = (version: string) => ({ version, tag: `v${version}`, notes: "" });
+  assert.equal(board.releaseCheck().on, true);
+  board.keepReleases([release("0.3.0"), release("0.2.0")]);
+  assert.deepEqual(board.newerThan("0.2.0").map((one) => one.version), ["0.3.0"]);
+  assert.throws(() => board.setReleaseCheck(lead, { on: false }), /Only the leader/);
+  board.setReleaseCheck(LEADER, { on: false });
+  assert.deepEqual([board.releaseCheck(), board.newerThan("0.2.0")], [{ on: false, at: 0 }, []]);
+  board.noteUpdate({ from: "0.2.0", to: "0.3.0", failed: "It stopped." });
+  assert.equal(board.lastUpdate()?.failed, "It stopped.");
+  assert.throws(() => board.seenUpdate(lead), /Only the leader/);
+  board.seenUpdate(LEADER);
+  assert.equal(board.lastUpdate(), null);
 });

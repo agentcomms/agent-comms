@@ -6,6 +6,8 @@
 param([string]$Root, [switch]$Check, [string]$Config = "$env:ProgramFiles\agent-comms\config.json")
 $ErrorActionPreference = 'Stop'
 $here = Split-Path $PSScriptRoot
+# The board as one program. Without it, Node runs the board.
+$program = Join-Path $here 'bin\agent-comms.exe'
 function Invoke-AsAdmin([string]$command) {
   $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
   try { (Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $code).ExitCode }
@@ -47,7 +49,8 @@ function Show-Check {
   $on = $hyperV -and $hyperV.InstallState -eq 1
   $restart = $false
   $node = Get-NodeVersion
-  Say (Test-Node $node) "Node $node" "Node 24 or newer$(if ($node) { ", this is $node" }): https://nodejs.org"
+  if (Test-Path $program) { Say $true 'The board is one program, and needs no Node' }
+  else { Say (Test-Node $node) "Node $node" "Node 24 or newer$(if ($node) { ", this is $node" }): https://nodejs.org" }
   Say ([bool]$hyperV) $windows.Caption "Hyper-V: this is $($windows.Caption). It needs Windows 10 or 11 Pro, Enterprise or Education."
   if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { Say $false '' 'An x64 processor: this one is ARM.' }
   # Once Hyper-V runs, Windows no longer says whether the BIOS allows it.
@@ -84,7 +87,7 @@ function Show-Check {
 try {
   if ($Check) { exit (Show-Check) }
   if ($PSBoundParameters.ContainsKey('Root')) { $Root = Get-Folder $Root }
-  if (-not (Test-Node (Get-NodeVersion))) { throw 'Install Node 24 or newer first: https://nodejs.org' }
+  if (-not (Test-Path $program) -and -not (Test-Node (Get-NodeVersion))) { throw 'Install Node 24 or newer first: https://nodejs.org' }
   $hyperV = Get-HyperV
   if (-not $hyperV) { throw 'This Windows has no Hyper-V. It needs Windows 10 or 11 Pro, Enterprise or Education.' }
   if ($hyperV.InstallState -ne 1) {
@@ -110,7 +113,8 @@ try {
     $Root = Get-Folder $Root
   }
   Assert-Room $Root
-  & node (Join-Path $here 'src\base-disk.ts') (Join-Path $Root 'images')
+  if (Test-Path $program) { & $program make-disk (Join-Path $Root 'images') }
+  else { & node (Join-Path $here 'src\base-disk.ts') (Join-Path $Root 'images') }
   if ($LASTEXITCODE) { throw 'The disk for the VMs could not be made.' }
   Write-Host 'Installing the VM helper. Windows asks for your approval.'
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value

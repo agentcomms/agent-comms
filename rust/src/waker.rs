@@ -1,0 +1,214 @@
+//! Wakes the agents that have something to do: src/waker.ts.
+
+use crate::board::{Board, SILENT, Seat};
+use crate::brief::command;
+use crate::error::Res;
+use crate::re;
+use crate::timer::{Timer, every};
+use parking_lot::ReentrantMutex;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The board, for several threads. Whoever holds it may take it again.
+pub type Shared = ReentrantMutex<Board>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum State {
+    Idle,
+    Busy,
+}
+/// What runs the agents, by the name of the member. It is called without holding the board, because it can take long.
+pub trait Runner: Send + Sync {
+    fn state(&self, seat: &str) -> Res<State>;
+    fn send(&self, seat: &str, message: &str) -> Res<()>;
+    /// Whether its last turn broke off before the end.
+    fn cut_off(&self, _seat: &str) -> bool {
+        false
+    }
+    /// Whether `restart` does something.
+    fn restarts(&self) -> bool {
+        false
+    }
+    /// Ends its process and opens the same conversation again.
+    fn restart(&self, _seat: &str) -> Res<()> {
+        Ok(())
+    }
+    /// What it runs right now.
+    fn doing(&self, _seat: &str) -> String {
+        String::new()
+    }
+    /// Whether its program is installed and signed in. Until then there is nobody to wake.
+    fn reachable(&self, _seat: &str) -> bool {
+        true
+    }
+    /// Ends the sleep commands in its VM that run longer than a minute. What follows them goes on.
+    fn end_sleep(&self, _vm: &str) -> Res<()> {
+        Ok(())
+    }
+}
+
+const SECOND: i64 = 1000;
+const MINUTE: i64 = 60 * SECOND;
+/// An agent that spoke to the board this recently is awake.
+const AWAKE: i64 = 20 * SECOND;
+const RECHECK: i64 = MINUTE;
+/// Wake-ups with no contact afterwards before the seat counts as stuck.
+const MAX_SILENT: i64 = 2;
+/// Wake-ups to continue a task without any saved progress.
+const MAX_WORK: i64 = 4;
+const BUSY_TOO_LONG: i64 = 45 * MINUTE;
+/// This passes by itself. The others need a new agent.
+const LONG_BUSY: &str = "it is busy but nothing came from it for 45 minutes";
+const RECLAIM: &str = "Look with: check NAME. Then restart NAME, or give its seat to a new agent: seat NAME. The leader can also press Restart or Start over on its page.";
+
+#[derive(Clone, Debug)]
+pub struct WakerOptions {
+    pub browse_minutes: f64,
+    pub cli: String,
+}
+struct Why {
+    words: String,
+    for_work: bool,
+}
+
+/// Why this seat should be awake now, or None to leave it asleep.
+fn reason(board: &Board, runner: &dyn Runner, seat: &Seat, options: &WakerOptions) -> Res<Option<Why>> {
+    let run = command(&options.cli, seat.vm.as_deref());
+    let why = |for_work: bool, words: String| Ok(Some(Why { words, for_work }));
+    let waiting = board.waiting(&seat.name)?;
+    if waiting > 0 {
+        return why(false, format!("You have {waiting} new board item{}. Run: {run} inbox - and act on it.", if waiting == 1 { "" } else { "s" }));
+    }
+    if runner.cut_off(&seat.name) {
+        return why(false, format!("You stopped in the middle of your work. Run: {run} me - then go on from there."));
+    }
+    // Others wait for a review, so it goes before the own work.
+    let review = board.to_review(&seat.name)?;
+    if let Some(first) = review.first() {
+        return why(true, format!("{} {} for your review. Run: {run} read {first}", review.join(", "), if review.len() > 1 { "wait" } else { "waits" }));
+    }
+    let task = board.current(&seat.name)?;
+    if let Some(task) = &task
+        && task.status == "claimed"
+        && task.blocked_by.is_none()
+        && board.waits_for(task)?.is_empty()
+    {
+        return why(true, format!("You still hold T-{}. Run: {run} me - then continue from your last checkpoint, and save, submit or report a blocker.", task.id));
+    }
+    if task.is_none()
+        && let Some(ready) = board.ready(&seat.name)?
+    {
+        return why(true, format!("T-{} is assigned to you and can start now. Run: {run} claim T-{}", ready.id, ready.id));
+    }
+    let last = seat.last_seen.unwrap_or(0).max(seat.last_wake.unwrap_or(0));
+    if options.browse_minutes > 0.0 && task.is_none() && (board.now() - last) as f64 >= options.browse_minutes * MINUTE as f64 && board.open_chat_since(&seat.name, last)? > 0 {
+        return why(false, format!("Somebody asks for help. Run: {run} read help. Reply only if you can help, then stop."));
+    }
+    Ok(None)
+}
+
+fn vm_state(board: &Board, name: &str) -> Res<Option<String>> {
+    Ok(board.vms()?.into_iter().find(|v| v.name == name).map(|v| v.state))
+}
+/// An agent that waits with one long sleep would sleep on after the thing it waits for is there, and hears nobody meanwhile.
+fn rouse(board: &Shared, runner: &dyn Runner, seat: &Seat) -> Res<()> {
+    let Some(vm) = &seat.vm else { return Ok(()) };
+    if !re!(r"\bsleep\s+\d").is_match(&runner.doing(&seat.name)) {
+        return Ok(());
+    }
+    let state = vm_state(&board.lock(), vm)?;
+    if state.as_deref() == Some("ready") { runner.end_sleep(vm) } else { Ok(()) }
+}
+
+fn visit(shared: &Shared, runner: &dyn Runner, seat: &Seat, options: &WakerOptions) -> Res<()> {
+    let name = seat.name.as_str();
+    let (now, why) = {
+        let board = shared.lock();
+        let now = board.now();
+        let Some(vm) = &seat.vm else { return Ok(()) };
+        if seat.duty == "off" || seat.thread_id.is_none() || now < seat.next_check || seat.alert.as_ref().is_some_and(|alert| alert != LONG_BUSY) || now - seat.last_seen.unwrap_or(0) < AWAKE {
+            return Ok(());
+        }
+        let Some(why) = reason(&board, runner, seat, options)? else { return Ok(()) };
+        // The board starts the VM of a member on duty by itself: see vm-keeper.ts.
+        if vm_state(&board, vm)?.is_some_and(|state| state != "ready") {
+            return Ok(());
+        }
+        (now, why)
+    };
+    if !runner.reachable(name) {
+        return Ok(());
+    }
+    shared.lock().check_again(name, now + RECHECK)?;
+
+    let state = runner.state(name)?;
+    let board = shared.lock();
+    // Anything may have changed during that wait: look again before acting on it.
+    let fresh = board.seat(name)?;
+    if fresh.duty == "off" || fresh.thread_id != seat.thread_id || fresh.last_seen != seat.last_seen {
+        return Ok(());
+    }
+    if state == State::Busy {
+        // It may only be starting, so look again in the next round.
+        board.check_again(name, now)?;
+        if now - seat.last_seen.unwrap_or(0).max(board.last_output(name)?) > BUSY_TOO_LONG {
+            board.raise(name, LONG_BUSY, "Look with: check NAME. A long command is normal. The leader can open the member in Chat.")?;
+        }
+        return Ok(());
+    }
+    if fresh.silent_wakes >= MAX_SILENT {
+        // A fresh process in the same conversation helps most of the time. Only when it does not is it something for others.
+        if runner.restarts() && board.revive(name)? {
+            drop(board);
+            return runner.restart(name);
+        }
+        return board.raise(name, SILENT, RECLAIM);
+    }
+    if why.for_work && fresh.work_wakes >= MAX_WORK {
+        return board.raise(name, "it keeps stopping without saving progress", RECLAIM);
+    }
+    board.note_wake(name, why.for_work)?;
+    drop(board);
+    runner.send(name, &format!("[agent-comms board] You are {name}. {} All commands: {} help", why.words, command(&options.cli, seat.vm.as_deref())))
+}
+
+/// One round over all seats. One seat's failure does not stop the others.
+pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) -> Res<()> {
+    let (paused, seats) = {
+        let board = shared.lock();
+        let paused = board.paused()?;
+        if !paused {
+            board.raise_quiet_tasks()?;
+            board.bring_shared()?;
+            board.pass_on_work()?;
+            board.offer_tasks()?;
+            board.remind_checks()?;
+            board.share_reviews()?;
+            board.remind_merges()?;
+            board.ask_for_work()?;
+            board.ask_to_set_up()?;
+            board.ask_to_tidy()?;
+        }
+        (paused, board.seats()?)
+    };
+    for seat in &seats {
+        // Whoever sleeps could not stop for the pause.
+        let roused = rouse(shared, runner, seat);
+        if paused {
+            continue;
+        }
+        if let Err(error) = roused.and_then(|()| visit(shared, runner, seat, options)) {
+            shared.lock().log("board", "wake.failed", &json!({ "seat": seat.name, "error": error.to_string() }))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn start_waker(board: Arc<Shared>, runner: Arc<dyn Runner>, options: WakerOptions) -> Timer {
+    every(Duration::from_secs(1), Duration::from_secs(10), move || {
+        if let Err(error) = wake_round(&board, &*runner, &options) {
+            eprintln!("Wake round failed: {error}");
+        }
+    })
+}

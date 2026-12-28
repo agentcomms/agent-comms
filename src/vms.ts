@@ -6,7 +6,10 @@ import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
 import { HOME } from "./home.ts";
 import { commands, wire } from "./mcp.ts";
+import type { ProgramId, Start } from "./program.ts";
+import { programs } from "./programs.ts";
 import { unseal } from "./secret.ts";
+import type { SignIns } from "./sign-in.ts";
 import { program } from "./vm-design.ts";
 import { GETTING_READY } from "./vm-keeper.ts";
 import type { Delivery } from "./vm-keys.ts";
@@ -159,11 +162,20 @@ export type VmOptions = {
   viewerPort?: number | null;
   /** Called after the keys in a VM changed. */
   keysChanged?: (vm: string) => void;
+  /** Installs the program of the member in a VM, and looks whether somebody is signed in to it. */
+  signIns?: SignIns;
 };
 
-/** Starts Vibe in a VM. The board talks to it over this process's input and output. Tools other than git and gh look for the GitHub key in these variables. */
-export const openVibe = (vm: Vm, folder = ""): ChildProcess =>
-  spawn(SSH, ["-F", "none", "-T", ...login(), target(vm), 'key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; mkdir -p ~/src'+`/${/^[a-z0-9-]*$/.test(folder) ? folder : ""}`+' && cd ~/src && PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" AGENT_COMMS_THREAD=vibe exec vibe-acp'], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+const PATHS = 'PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH"';
+/** Starts the program of an agent in its VM. The board talks to it over this process's input and output. Tools other than git and gh look for the GitHub key in these variables. */
+export const openAgent = (vm: Vm, id: ProgramId, start: Start): ChildProcess =>
+  spawn(SSH, ["-F", "none", "-T", ...login(), target(vm), `key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; mkdir -p ~/src/${/^[a-z0-9-]*$/.test(start.folder) ? start.folder : ""} && cd ~/src && export ${PATHS} AGENT_COMMS_THREAD=${id} AGENT_COMMS_PROGRAM=${id} && ${programs[id].command(start)}`], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+/** Runs one command in a VM with a terminal around it. `script` makes the terminal, and /dev/null is where it would write down what goes through. Nobody waits longer than a quarter of an hour for a sign-in. */
+export const terminalCommand = (command: string): string => `cd ~ && export ${PATHS} TERM=xterm-256color && exec timeout 900 script -qefc 'stty cols ${SCREEN.cols} rows ${SCREEN.rows}; ${command}' /dev/null`;
+/** The page draws this many columns and lines: see web/screen.js. */
+const SCREEN = { cols: 90, rows: 24 };
+export const openTerminal = (vm: Vm, command: string): ChildProcess =>
+  spawn(SSH, ["-F", "none", "-T", ...login(), target(vm), terminalCommand(command)], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
 
 /** Keeps every VM connected, set up, and in step with the keys on the Keys page. */
 export function startVms(board: Board, options: VmOptions): { stop(): void; deliver(vm: string): Promise<void> } {
@@ -191,7 +203,7 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
         }
         let installing = false;
         let trying = false;
-        const programs = () => {
+        const installChosen = () => {
           const { programs_note: said, ...latest } = board.vms().find((v) => v.name === vm.name)!;
           if (installing || said.startsWith(MISSING) || programsMark({ ...latest, programs_note: said }) === installed) return;
           installing = true;
@@ -219,7 +231,10 @@ export function startVms(board: Board, options: VmOptions): { stop(): void; deli
           await keys();
           if (first && !(await boardAnswers(vm))) throw new Error("The VM cannot reach the board.");
           board.noteVm(vm.name, "ready");
-          programs();
+          installChosen();
+          const member = board.memberIn(vm.name);
+          // Not awaited: installing takes a minute, and the connection has to be watched meanwhile.
+          if (member) void options.signIns?.look(vm.name, board.seat(member).program);
           if (!trying) {
             trying = true;
             // An agent gets a new server when its program starts.

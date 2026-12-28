@@ -68,7 +68,8 @@ Coordinator:
        [--repo LINK]       its repository, if not that of the goal or project
        [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
-  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK]
+       [--for hard --why "..."]    only when the leader keeps an agent for such work
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK] [--for hard --why "..." | --for none]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals
@@ -95,6 +96,9 @@ Leader:
   pause                     let everyone save and stop; nothing new starts until: continue
   stop [--now]              the same, then stop the board. The next start goes on where they were
   start-team [NAME]         create the coordinator seat and print its brief
+  version                   which version this is, and whether a newer one is out
+  update [--now]            let everyone save and stop, take the newest version and start again. If it does not start, the old one comes back
+  service on|off            Linux: start the board with the PC, or no longer
 Any text can be - to read it from stdin.`;
 
 const options = {
@@ -139,6 +143,8 @@ const options = {
   about: { type: "string" },
   repo: { type: "string" },
   shared: { type: "string" },
+  for: { type: "string" },
+  why: { type: "string" },
   upstream: { type: "string" },
   check: { type: "string" },
   title: { type: "string" },
@@ -174,7 +180,7 @@ function server(): { port: number; leaderKey: string } {
   }
 }
 
-async function call(path: string, input: object, headers: Record<string, string> = {}) {
+async function call(path: string, input: object, headers: Record<string, string> = {}, wait = 15_000) {
   const { port } = server();
   // `key` lets the board recognise a repeated message, so one retry is safe there.
   for (let attempt = 0; ; attempt++) {
@@ -184,7 +190,7 @@ async function call(path: string, input: object, headers: Record<string, string>
         method: "POST",
         headers: { "content-type": "application/json", ...headers },
         body: JSON.stringify(input),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(wait),
       });
     } catch (error) {
       if (attempt === 0 && "key" in input) continue;
@@ -251,6 +257,21 @@ function holdsNoKeys(base: string | null): void {
 const move = (action: string) =>
   act("task_update", { id: first, action, note: words(flags.note), commit: flags.commit, branch: flags.branch, link: flags.link, to: flags.to, as: flags.as, preview: flags.preview, changes: words(flags.changes), compared: words(flags.compared), not_secret: words(flags["not-secret"]) });
 
+async function stop(within = Infinity): Promise<string> {
+  const cookie = `board=${server().leaderKey}`;
+  const { working } = await call("leader/shut_down", { now: flags.now }, { cookie });
+  // A service has only so long to stop. What an agent did not save by then is still in its VM.
+  const until = Date.now() + within * 1000;
+  if (working.length && !flags.now) console.log(`Waiting until ${working.join(", ")} can stop. At once: stop --now`);
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const state = await call("leader/state", {}, { cookie }).catch(() => null);
+    if (!state) return "The board has stopped.";
+    if (Date.now() > until) await call("leader/shut_down", { now: true }, { cookie }).catch(() => {});
+    if (!flags.now && !state.paused) return "Somebody pressed Continue, so the board stays on.";
+  }
+}
+
 async function run(): Promise<unknown> {
   switch (command) {
     case "help":
@@ -264,16 +285,38 @@ async function run(): Promise<unknown> {
       const { working } = await call(`leader/${command}`, {}, { cookie: `board=${server().leaderKey}` });
       return command === "continue" ? "Work goes on." : working.length ? `Paused. These still finish what they are on: ${working.join(", ")}.` : "Paused.";
     }
-    case "stop": {
-      const cookie = `board=${server().leaderKey}`;
-      const { working } = await call("leader/shut_down", { now: flags.now }, { cookie });
-      if (working.length && !flags.now) console.log(`Waiting until ${working.join(", ")} can stop. At once: stop --now`);
-      for (;;) {
+    case "stop":
+      return stop();
+    case "version": {
+      const { version } = await import("./release.ts");
+      const cookie = () => ({ cookie: `board=${server().leaderKey}` });
+      const { release } = await Promise.resolve().then(() => call("leader/state", {}, cookie())).catch(() => ({}));
+      const newest = release?.newer?.[0]?.version;
+      return [`agent-comms ${version()}`, release && release.version !== version() ? `Version ${release.version} still runs. Restart the board to use this one.` : "", newest ? `Version ${newest} is out. To take it: node src/cli.ts update` : ""].filter(Boolean).join("\n");
+    }
+    case "update": {
+      const headers = { cookie: `board=${server().leaderKey}` };
+      const state = () => call("leader/state", {}, headers).catch(() => null);
+      if (!(await state())) throw new Error("The board does not run. Start it first, then update.");
+      const { from, to, working } = await call("leader/update", { now: flags.now }, headers, 10 * 60_000);
+      console.log(working.length && !flags.now ? `Waiting until ${working.join(", ")} can stop. Then ${to} takes the place of ${from}.` : `${to} takes the place of ${from} now.`);
+      for (let gone = 0; gone < 600; ) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
-        const state = await call("leader/state", {}, { cookie }).catch(() => null);
-        if (!state) return "The board has stopped.";
-        if (!flags.now && !state.paused) return "Somebody pressed Continue, so the board stays on.";
+        const now = await state();
+        if (!now) { gone++; continue; }
+        const { last, version } = now.release ?? {};
+        if (last?.to === to && last.failed) throw new Error(`Version ${from} is back, with its data, because ${to} did not work. ${last.failed}`);
+        if (version === to) {
+          // One that stops at once is taken back.
+          await new Promise((resolve) => setTimeout(resolve, 7000));
+          if ((await state())?.release?.version === to) return `Version ${to} runs.`;
+        } else if (!gone && !now.paused && !flags.now) return "Somebody pressed Continue, so nothing was updated.";
       }
+      throw new Error("The board did not come back. Look in its log.");
+    }
+    case "service": {
+      const { service } = await import("./service.ts");
+      return service(first, stop);
     }
     case "start-team": {
       const { leaderKey } = server();
@@ -379,6 +422,7 @@ async function run(): Promise<unknown> {
         goal: flags.goal, project: flags.project,
         target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         checks: words(flags.check),
         steps: flags.step,
         attach: flags.attach,
@@ -398,6 +442,7 @@ async function run(): Promise<unknown> {
         goal: flags.goal, project: flags.project,
         target: flags.repo, shared: words(flags.shared),
         upstream: flags.upstream,
+        work: flags.for, work_why: words(flags.why),
         paths: flags.path,
         depends_on: flags.after, anyway: flags.anyway,
       });

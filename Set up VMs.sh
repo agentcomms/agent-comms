@@ -2,10 +2,12 @@
 # Prepares a Linux PC for the agents' VMs, once: a network of their own, its rules, and a disk with Ubuntu.
 # With --check it only says what is there and what is missing, and changes nothing. Exit codes then: 0 ready, 1 something is missing, 2 can be prepared now.
 cd "$(dirname "$0")" || exit 1
+# The board as one program. Without it, Node runs the board.
+program=bin/agent-comms
 if [ "$1" = --check ]; then
   missing=0
   say() { if [ "$1" = 0 ]; then echo "ok       $2"; else echo "MISSING  $3"; missing=1; fi; }
-  node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null; say $? "Node $(node --version 2>/dev/null)" "Node 24 or newer: https://nodejs.org"
+  if [ -x $program ]; then say 0 "The board is one program, and needs no Node"; else node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null; say $? "Node $(node --version 2>/dev/null)" "Node 24 or newer: https://nodejs.org"; fi
   ! grep -qi microsoft /proc/version; say $? "Not WSL" "Linux of its own: this is WSL, where no VM starts. Install it on Windows instead."
   [ "$(uname -m)" = x86_64 ]; say $? "An x86_64 processor" "An x86_64 processor: this one is $(uname -m)."
   [ -e /dev/kvm ]; say $? "Virtualization is on" "Virtualization: turn on VT-x or AMD-V (SVM) in the BIOS of this PC."
@@ -22,7 +24,7 @@ if [ "$1" = --check ]; then
   echo "Nothing is in the way. This PC can be prepared now. Nothing was changed."
   exit 2
 fi
-node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null || { echo "Install Node 24 or newer first: https://nodejs.org"; exit 1; }
+[ -x $program ] || node -e 'process.exit(+process.versions.node.split(".")[0] < 24 ? 1 : 0)' 2>/dev/null || { echo "Install Node 24 or newer first: https://nodejs.org"; exit 1; }
 if ! command -v virsh >/dev/null || ! command -v cloud-localds >/dev/null; then
   echo "First install KVM and libvirt. On Ubuntu and Debian:"
   echo "  sudo apt install qemu-system-x86 libvirt-daemon-system libvirt-clients dnsmasq-base cloud-image-utils libegl1"
@@ -33,4 +35,5 @@ if ! id -nG | grep -qw libvirt; then
   echo "  sudo usermod -aG libvirt $(id -un)"
   exit 1
 fi
+[ -x $program ] && exec $program prepare-kvm
 exec node src/kvm.ts

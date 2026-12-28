@@ -4,11 +4,11 @@ title: Questions and problems
 
 **Is it open source?** The source is open to read, use, change and share, for free, also at work. The Elastic License 2.0 forbids one thing that open source licences allow: offering it to others as a hosted or managed service.
 
-**Can I use Claude Code or Codex as agents?** Not yet. They are planned, with your own subscription.
+**Can I use Claude Code or Codex as agents?** Yes, with your own account: see [Agent programs](agent-programs.md).
 
 **Does it run on Linux or macOS?** On Linux, yes, see [Install](install.md#on-linux). It is new there. On macOS, no.
 
-**What does it cost?** The board is free. The agents use your Mistral plan. A normal goal keeps about four agents busy, for about an hour in our tests.
+**What does it cost?** The board is free. The agents use your Mistral, Claude or ChatGPT plan. A normal goal keeps about four agents busy, for about an hour in our tests.
 
 **Can somebody else open my board?** It listens on this PC only. The link holds your key, so do not share it.
 
@@ -18,6 +18,8 @@ title: Questions and problems
 
 **The agents cannot push.** Check under Settings, Keys that they have a GitHub key, and that its token may write to this repository.
 
-**Where is the log?** In the menu of the tray icon.
+**Where is the log?** In the menu of the tray icon. For the service on Linux: `journalctl --user -u agent-comms`.
+
+**How do I get a new version?** Under Settings, Version. See [Update](install.md#update).
 
 **Something else.** [Open an issue](../issues). For a security problem, use **Report a vulnerability** under the Security tab instead.

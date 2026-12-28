@@ -167,7 +167,7 @@ test("a member follows the default of its role until it has a choice of its own"
 test("an agent has a conversation for each project, in the folder of its code", async () => {
   const { board, ready, until } = setup();
   const folders: string[] = [];
-  const agents = new Agents(board, (_, folder) => (folders.push(folder), spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300);
+  const agents = new Agents(board, (_, __, start) => (folders.push(start.folder), spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300);
   ready();
   const idle = () => until(() => agents.of("dev-a").state === "idle" && agents.of("dev-a").waiting === 0);
   const say = async (text: string) => { await agents.send("dev-a", you(text)); await idle(); return board.agentOf("dev-a").session; };
@@ -356,5 +356,159 @@ test("a pause lets a command finish, starts nothing new, and loses nothing over 
   } finally {
     agents.closeAll();
     after?.closeAll();
+  }
+});
+
+test("nothing runs on a plan before a model is chosen and Start is pressed, also after a restart of the board", async () => {
+  const { board, ready, until } = setup();
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude" });
+  let state: "out" | "ready" = "out";
+  const make = () => new Agents(board, () => spawn(process.execPath, [join(import.meta.dirname, "fake-claude.mjs")], { stdio: "pipe" }), undefined, 300, undefined, 100, { of: () => state, lost() {} });
+  const heard = () => board.output({ seat: "dev-a" }).filter((r) => r.kind === "agent").map((r) => r.text);
+  ready();
+  let agents = make();
+  const again = async () => {
+    agents.closeAll();
+    agents = make();
+    agents.resume("dev-a");
+    await until(() => agents.of("dev-a").state === "idle" && agents.chooses("dev-a"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(heard(), []);
+  };
+  try {
+    agents.start("dev-a", "brief");
+    state = "ready";
+    await again();
+    await agents.send("dev-a", { kind: "board", text: "T-1 is assigned to you" });
+    await agents.restart("dev-a");
+    assert.deepEqual(heard(), [], "a wake-up and Restart do not start it either");
+    await agents.configure("dev-a", "model", "opus");
+    await again();
+    agents.start("dev-a", "from the coordinator");
+    await until(() => agents.of("dev-a").state === "idle");
+    assert.deepEqual(heard(), [], "only the leader presses Start");
+    agents.start("dev-a", "go", true);
+    await until(() => heard().length === 1);
+    assert.deepEqual([heard(), agents.chooses("dev-a"), board.awaitingStart()], [["heard go"], false, []]);
+    // The model was taken away again. It asks for one at once, offers the models without running, and then goes on in its conversation.
+    await until(() => agents.of("dev-a").state === "idle");
+    const { session } = board.agentOf("dev-a");
+    board.setChoice("dev-a", "model", "");
+    agents.closeAll();
+    agents = make();
+    assert.equal(agents.chooses("dev-a"), true);
+    assert.ok(agents.of("dev-a").options[0]!.values.some((v) => v.value === "opus"));
+    await agents.configure("dev-a", "model", "opus");
+    assert.equal(agents.of("dev-a").state, "off", "choosing runs nothing");
+    agents.chosen("dev-a");
+    await agents.send("dev-a", { kind: "board", text: "go on" });
+    await until(() => heard().length === 2);
+    assert.deepEqual([heard()[1], board.agentOf("dev-a").session], ["heard go on", session]);
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("a model chosen during a turn is used from the end of that turn", async () => {
+  const { agents, ready, idle, until, board } = setup();
+  ready();
+  const model = () => agents.of("dev-a").options.find((o) => o.id === "model")!;
+  try {
+    await agents.send("dev-a", you("hang"));
+    await until(() => agents.of("dev-a").doing === "sleep");
+    const before = model().value;
+    const other = model().values.find((v) => v.value !== before)!.value;
+    await agents.configure("dev-a", "model", other);
+    assert.deepEqual([agents.of("dev-a").state, model().value, board.agentOf("dev-a").own.model], ["busy", before, other]);
+    agents.interrupt("dev-a");
+    await idle();
+    await until(() => model().value === other);
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("Stop ends the turn at once, and nothing of the board starts another before it is on duty", async () => {
+  const { board, agents, ready, said, idle, until } = setup();
+  ready();
+  try {
+    await agents.send("dev-a", you("hang"));
+    await until(() => agents.of("dev-a").doing === "sleep");
+    await agents.send("dev-a", { kind: "board", text: "wake up" });
+    board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
+    agents.stop("dev-a");
+    await until(() => agents.of("dev-a").state === "idle");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual([agents.of("dev-a").state, agents.of("dev-a").waiting], ["idle", 1]);
+    const before = said().length;
+    board.setDuty(LEADER, { seat: "dev-a", duty: "on" });
+    agents.goOn("dev-a");
+    await idle();
+    assert.equal(said().length, before + 1);
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("an agent on Claude Code waits for the sign-in, and loses no message when it is signed out", async () => {
+  const { board, ready, until } = setup();
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude" });
+  board.noteVm("agent-1", "ready");
+  let state: "out" | "ready" | "installing" = "installing";
+  let out = false;
+  const starts: string[] = [];
+  const agents = new Agents(board, (_, program, start) => (starts.push(`${program} ${start.session !== null}`), spawn(process.execPath, [join(import.meta.dirname, "fake-claude.mjs"), out ? "OUT" : ""], { stdio: "pipe" })),
+    undefined, 300, undefined, 100, { of: () => state, lost: () => { state = "out"; } });
+  const rows = (kind: string) => board.output({ seat: "dev-a" }).filter((r) => r.kind === kind).map((r) => r.text);
+  try {
+    await assert.rejects(agents.send("dev-a", you("hi")), /still being installed/);
+    state = "out";
+    await assert.rejects(agents.send("dev-a", you("hi")), /not signed in to Claude Code/);
+    assert.equal(agents.reachable("dev-a"), false);
+    ready();
+    agents.start("dev-a", "brief");
+    agents.resume("dev-a");
+    assert.deepEqual(starts, [], "nothing runs before the sign-in");
+    state = "ready";
+    agents.resume("dev-a");
+    await until(() => agents.of("dev-a").options.length > 0 && agents.of("dev-a").state === "idle");
+    agents.resume("dev-a");
+    assert.deepEqual([agents.chooses("dev-a"), rows("agent"), starts], [true, [], ["claude false"]], "the models are there, and nothing runs before one is chosen");
+    await agents.configure("dev-a", "model", "opus");
+    agents.resume("dev-a");
+    assert.deepEqual(rows("agent"), [], "choosing one does not start it");
+    board.setChoice("dev-a", "model", "default");
+    agents.start("dev-a", "brief", true);
+    assert.equal(agents.chooses("dev-a"), false);
+    await until(() => rows("agent").length === 1);
+    assert.deepEqual(rows("agent"), ["heard brief"], "it needs no Mistral key");
+    await until(() => agents.of("dev-a").state === "idle");
+    assert.deepEqual(agents.of("dev-a").options.map((o) => o.id), ["model"]);
+    assert.deepEqual(agents.planned(), ["dev-a"]);
+    assert.equal((await agents.plan("dev-a"))!.plan, "Max");
+    assert.deepEqual(board.agentMenu("claude").models.map((m) => m.value), ["default", "opus"]);
+    assert.deepEqual(board.agentMenu().models, [], "the menu of Vibe is another one");
+
+    out = true;
+    agents.close("dev-a");
+    await agents.send("dev-a", you("later"));
+    await until(() => state === "out");
+    assert.equal(agents.of("dev-a").state, "off");
+    assert.equal(agents.of("dev-a").waiting, 1);
+    assert.match(rows("note").at(-1)!, /not signed in to Claude Code any more/);
+    out = false;
+    state = "ready";
+    agents.signedIn("agent-1");
+    agents.resume("dev-a");
+    await until(() => rows("agent").length === 2);
+    assert.equal(rows("agent").at(-1), "heard later");
+    assert.deepEqual(rows("you"), ["later"], "it stands in the chat once");
+    assert.deepEqual(starts, ["claude false", "claude true", "claude true", "claude true"]);
+    await until(() => agents.of("dev-a").state === "idle");
+    agents.leave("dev-a");
+    board.setProgram(LEADER, { seat: "dev-a", program: "vibe" });
+    assert.equal(agents.of("dev-a").options.length, 0, "the models of the old program are gone");
+  } finally {
+    agents.closeAll();
   }
 });
