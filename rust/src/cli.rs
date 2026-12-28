@@ -396,7 +396,7 @@ impl Cli {
                 }
                 act("save", object([("id", id()), ("done", self.words("done")), ("next", self.words("next")), ("blocker", self.words("blocker")), ("branch", self.text("branch")), ("commit", self.text("commit"))]))
             }
-            "reply" => Ok(repo::reply(first_words, second.unwrap_or(""), &my_name()?)?.into()),
+            "reply" => act("reply", object([("link", words(first)), ("text", words(second))])),
             "report" => act("report", object([("as", id()), ("note", words(second)), ("looked", self.words("looked"))])),
             "setup" => act("setup", object([("id", id()), ("done", self.words("done")), ("failed", self.words("failed"))])),
             "note" => act("note", object([("text", words(first))])),

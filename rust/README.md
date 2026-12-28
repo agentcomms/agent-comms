@@ -47,7 +47,7 @@ The tests are in `tests/`, one file for each file in `../test`. Those of the pag
 - The leader can pause one goal (`pause`, `resume`). It has the status `blocked` meanwhile, so the tables are the same.
 - The leader chooses who may change roles, for the board (`role_rule`) and for a project, which goes first.
 - The leader can open the board from other devices through Tailscale Serve (`remote_set`, `device_code`, `device_login`, `device_delete`). Each has a login of its own. A call that a proxy forwarded is never taken for one from this PC, whatever its host says.
-- What others write on GitHub reaches the agents, marked as from outside, and what they ask for waits for the leader (`outside.rs`, `news_round` in `watcher.rs`, `hear` in `board.rs`). Only here.
+- What others write on GitHub waits for the leader, and so does every answer of an agent (`outside.rs`, `news_round` in `watcher.rs`, `hear`, `want_reply` and `decide_request` in `board.rs`). Only here.
 - Without `AGENT_COMMS_HOME`, the folder `data` beside the program holds the database.
 - A body that is no JSON gets another text than the one V8 writes.
 - Two calls with values of a wrong kind: `reports_to: []` means nobody instead of being refused, and an MCP text of `-1` is read instead of ending in an internal error.

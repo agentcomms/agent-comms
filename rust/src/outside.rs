@@ -22,6 +22,15 @@ pub enum Deed {
     Comment,
     Changes,
 }
+impl Deed {
+    const ALL: [(Deed, &str); 4] = [(Deed::Issue, "issue"), (Deed::Pull, "pull"), (Deed::Comment, "comment"), (Deed::Changes, "changes")];
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(deed, _)| *deed == self).map_or("", |(_, name)| name)
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, known)| *known == name).map(|(deed, _)| *deed)
+    }
+}
 /// One thing that somebody said on GitHub.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {

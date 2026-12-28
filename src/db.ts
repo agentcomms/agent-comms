@@ -454,10 +454,10 @@ ALTER TABLE projects ADD COLUMN role_rule TEXT NOT NULL DEFAULT '';
 CREATE TABLE devices (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, added_at INTEGER NOT NULL, seen_at INTEGER NOT NULL) STRICT;
 `,
   `
--- What was heard on GitHub, once each, and up to when it was read. And what others ask for there, which waits for the leader.
-CREATE TABLE heard (link TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
+-- What was heard on GitHub, once each, and up to when it was read. And what waits for the leader: what others wrote there, and what an agent (seat) wants to answer.
+CREATE TABLE heard (link TEXT PRIMARY KEY) STRICT;
 CREATE TABLE heard_until (place TEXT PRIMARY KEY, until TEXT NOT NULL) STRICT;
-CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects (id), link TEXT NOT NULL UNIQUE, title TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER REFERENCES projects (id), kind TEXT NOT NULL, maintainer INTEGER NOT NULL DEFAULT 0, seat TEXT, link TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL) STRICT;
 `,
 ];
 

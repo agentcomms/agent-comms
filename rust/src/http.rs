@@ -22,6 +22,7 @@ impl Answer {
 pub type Headers = Vec<(&'static str, String)>;
 /// Asks for an address. An error means that nobody answered.
 pub type Load = dyn Fn(&str, &Headers, Duration) -> Result<Answer, String> + Send + Sync;
+pub type Post = dyn Fn(&str, &Headers, &[u8], Duration) -> Result<Answer, String> + Send + Sync;
 
 /// One for all, because it reads the certificates when it is made.
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().http_status_as_error(false).build().into());

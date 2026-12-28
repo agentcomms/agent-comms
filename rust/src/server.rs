@@ -373,6 +373,7 @@ impl Hub {
             "tick" => json(self.board().tick(actor, input)?),
             "need" => json(self.board().add_need(actor, input)?),
             "report" => json(self.board().report(actor, input)?),
+            "reply" => json(self.board().want_reply(actor, input)?),
             "met" => json(self.board().meet_need(actor, input)?),
             "roles" => json(self.board().roles()?),
             "role_make" => json(self.board().make_role(actor, input)?),
@@ -739,7 +740,20 @@ impl Hub {
                 json(gone)
             }
             "role_rule" => json(self.board().set_role_rule(actor, input)?),
-            "request" => json(self.board().decide_request(actor, input)?),
+            "request" => {
+                let decided = self.board().decide_request(actor, input)?;
+                let send = &decided["send"];
+                if send.is_null() {
+                    return json(decided);
+                }
+                let (link, seat) = (send.words("link"), send.words("seat"));
+                let sent = unseal(&send.words("key")).and_then(|key| crate::github::send_reply(&crate::http::post, &link, &send.words("text"), &seat, &key));
+                self.board().sent_reply(send["id"].as_i64().unwrap_or(0), &seat, &link, sent.is_ok())?;
+                match sent {
+                    Ok(()) => json(json!({})),
+                    Err(error) => refuse!("It was not sent, and still waits for you. {error}"),
+                }
+            }
             "key_save" => {
                 let sealed = seal(&key_value(&input.string("kind"), &input.string("value"))?)?;
                 let mut key = json!({ "sealed": sealed });
@@ -1275,8 +1289,8 @@ impl Hub {
 /// What a proxy adds to a call.
 const FORWARDED: [&str; 5] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "tailscale-funnel-request"];
 const SIGN_IN: &str = "Sign in with a code from the PC of the board.";
-const AGENT_ACTIONS: [&str; 41] = [
-    "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "met",
+const AGENT_ACTIONS: [&str; 42] = [
+    "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "reply", "met",
     "roles", "role_make", "projects", "project_save", "project_text", "files", "file_read", "file_save", "file_move", "file_delete", "attach", "channel", "duty", "new_vm", "check", "restart", "seat",
 ];
 enum Answer {

@@ -1,9 +1,9 @@
 //! How a pull request or an issue on GitHub stands: src/github.ts.
 
 use crate::error::{Error, Res};
-use crate::http::Load;
+use crate::http::{Load, Post};
 use crate::js::{Fields, trim, truthy};
-use crate::outside::{Deed, Said, Voice, clean, is_signed, one_line};
+use crate::outside::{Deed, Said, Voice, clean, is_signed, one_line, signed};
 use crate::re;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -49,6 +49,18 @@ const FAILED: [&str; 4] = ["failure", "timed_out", "startup_failure", "action_re
 pub fn place(link: &str) -> Option<Place> {
     let found = re!(r"(?i)^https://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d{1,10})(?:[/?#]\S*)?$").captures(trim(link))?;
     Some(Place { repo: found[1].to_string(), number: found[2].parse().ok()? })
+}
+
+/// Sends an answer that the leader approved, signed, so that nobody takes it for the leader's own words.
+pub fn send_reply(post: &Post, link: &str, text: &str, name: &str, key: &str) -> Res<()> {
+    let Some(Place { repo, number }) = place(link) else { return Err(Error::Other("It is no link of an issue or a pull request.".into())) };
+    let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
+    let body = json!({ "body": signed(text, name) }).to_string();
+    let answer = post(&format!("https://api.github.com/repos/{repo}/issues/{number}/comments"), &headers, body.as_bytes(), Duration::from_secs(20)).map_err(Error::Other)?;
+    if !answer.ok() {
+        return Err(Error::Other(format!("GitHub answered {}.", answer.status)));
+    }
+    Ok(())
 }
 
 /// Asks GitHub. It remembers the last answers, because an unchanged one costs nothing of what GitHub allows for each hour.

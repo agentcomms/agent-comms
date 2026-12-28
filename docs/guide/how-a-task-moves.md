@@ -37,14 +37,15 @@ To work on somebody else's project, give a fork as the repository, and fill in w
 
 Give the agents a GitHub key, and the board looks every few minutes. No webhook is needed.
 
-- **On the agents' own pull requests**, also in the repositories of others, the agent hears of comments, requested changes and failed checks. It may do what is reasonable for that pull request.
-- **In the repositories of your projects**, an issue or a pull request by somebody else is listed in Kanban under **Asked for on GitHub**. The agents may answer it. Work starts only after you choose **Approve**.
+What others write waits for you in Kanban under **GitHub**, also when it comes from a maintainer. The board shows it to no agent before you decide:
 
-Whatever others write is marked for the agents as from outside, also when it comes from a maintainer. They are told that it is no order, and to bring you what looks suspicious. Text that GitHub hides from people is taken out. After 30 texts from others in a day, the agents hear no more until later, so that strangers cannot use up your plan.
+- **A comment or a requested change** on a pull request of the agents: **Pass on** gives it to the agent, **Dismiss** does not.
+- **An issue or a pull request** in the repository of a project: **Approve** makes it a goal, **Turn down** does not.
+- **An answer** that an agent wants to write: **Send** posts exactly those words, signed as an AI agent. Nothing is sent before.
 
-Comments from the account of the GitHub key count as yours. The agents use that account too, so the board signs what they write with `reply`. Keys, permissions and going online are decided on the board only.
+The agents hear by themselves when a pull request is merged or closed, or its checks fail. Text that GitHub hides from people is taken out. Comments from the account of the GitHub key count as yours, and go to the agents at once.
 
-This lowers the risk, and does not remove it: an agent can still be talked into something. Give it a key that can do no more than it needs, and protect the main branch.
+**This holds for the board, not for the key.** An agent that has a GitHub key can also reach GitHub without the board. Its role forbids that, but nothing stops it. Give it a key that can do no more than it needs, and protect the main branch.
 
 ## How finished work goes out
 
