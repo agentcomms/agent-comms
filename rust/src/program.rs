@@ -112,7 +112,7 @@ pub struct SignIn {
     pub ways: &'static [Way],
 }
 pub struct Program {
-    /// The shell command that starts it in the VM, in ~/src. No key goes in here. GH_TOKEN and PATH are set.
+    /// The shell command that starts it in the VM, in ~/src. No key goes in here. PATH is set.
     pub command: fn(&Start) -> String,
     pub talk: fn(Box<dyn Write + Send>, Start, OnUpdate) -> std::sync::Arc<dyn Talk>,
     /// A shell script that installs it in the VM of an agent that uses it, as the user "agent". It runs at every connection, so it does nothing when all is there. Vibe is in every VM.

@@ -463,6 +463,12 @@ CREATE TABLE heard (link TEXT PRIMARY KEY) STRICT;
 CREATE TABLE heard_until (place TEXT PRIMARY KEY, until TEXT NOT NULL) STRICT;
 CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER REFERENCES projects (id), kind TEXT NOT NULL, maintainer INTEGER NOT NULL DEFAULT 0, seat TEXT, link TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL) STRICT;
 "#,
+    r#"
+-- The repositories that the leader chose. Agents push there without asking, and nowhere else.
+CREATE TABLE repos (repo TEXT PRIMARY KEY) STRICT;
+INSERT OR IGNORE INTO repos SELECT target_repo FROM projects WHERE target_repo IS NOT NULL;
+INSERT OR IGNORE INTO repos SELECT target_repo FROM tasks WHERE target_repo IS NOT NULL;
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

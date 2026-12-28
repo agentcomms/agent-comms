@@ -53,7 +53,7 @@ The [guide](docs/guide/index.md) explains each step, with pictures. Only want to
 
 ## What it does not protect you from
 
-Agents write and run code without asking. Their VMs keep that away from your PC, but an agent can read the keys that you give its VM, and can reach the internet. Give it a GitHub token for one repository only. Read [SECURITY.md](SECURITY.md) first.
+Agents write and run code without asking. Their VMs keep that away from your PC, but an agent can read the Mistral key and the logins in its VM, and can reach the internet. The GitHub token stays with the board. Still, use one for one repository only. Read [SECURITY.md](SECURITY.md) first.
 
 ## Take part
 

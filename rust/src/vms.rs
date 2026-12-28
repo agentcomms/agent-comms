@@ -238,7 +238,8 @@ pub fn place_commands() -> String {
     format!(
         "set -e\nmkdir -p /opt/agent-comms/src\necho '{{\"type\":\"module\"}}' > /opt/agent-comms/package.json\nbase64 -d > /opt/agent-comms/src/look.ts <<'END'\n{}\nEND\n\
          cat > /usr/local/bin/board.new <<'END'\n#!/bin/sh\nAGENT_COMMS_HOME=\"$HOME/.agent-comms\" exec /opt/agent-comms/agent-comms \"$@\"\nEND\n\
-         chmod 755 /usr/local/bin/board.new\nmv -f /usr/local/bin/board.new /usr/local/bin/board\n",
+         cat > /usr/local/bin/gh.new <<'END'\n#!/bin/sh\nAGENT_COMMS_HOME=\"$HOME/.agent-comms\" exec /opt/agent-comms/agent-comms gh \"$@\"\nEND\n\
+         chmod 755 /usr/local/bin/board.new /usr/local/bin/gh.new\nmv -f /usr/local/bin/board.new /usr/local/bin/board\nmv -f /usr/local/bin/gh.new /usr/local/bin/gh\n",
         base64::Engine::encode(&base64::prelude::BASE64_STANDARD, LOOK)
     )
 }
@@ -434,12 +435,14 @@ fn deliver(board: &Shared, vm: &Vm, sent: &str) -> Res<String> {
             None => (None, None, None, Map::new()),
         }
     };
+    // Another GitHub key changes nothing there.
+    let github = github.is_some_and(|key| !key.is_empty());
     let wanted = digest(&json!([member, github, mistral, files]).to_string());
     if wanted == sent {
         return Ok(wanted);
     }
     let open = |sealed: Option<String>| sealed.filter(|sealed| !sealed.is_empty()).map(|sealed| unseal(&sealed)).transpose();
-    let delivery = Delivery { member, github: open(github)?, mistral: open(mistral)?, files };
+    let delivery = Delivery { member, github, mistral: open(mistral)?, files };
     quiet(vm, "/opt/agent-comms/agent-comms vm-keys", json!(delivery).to_string().as_str(), 30)?;
     Ok(wanted)
 }
@@ -455,11 +458,11 @@ pub struct VmOptions {
 }
 
 const PATHS: &str = r#"PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH""#;
-/// The shell command that connects to the holder of the agent in a VM, which starts and keeps its program (hold.rs). Tools other than git and gh look for the GitHub key in these variables.
+/// The shell command that connects to the holder of the agent in a VM, which starts and keeps its program (hold.rs).
 pub fn agent_command(program: ProgramId) -> String {
     let id = program.id();
     format!(
-        r#"key="$HOME/.agent-comms/github"; if [ -s "$key" ]; then GH_TOKEN="$(cat "$key")"; GITHUB_TOKEN="$GH_TOKEN"; export GH_TOKEN GITHUB_TOKEN; fi; cd ~/src && export {PATHS} AGENT_COMMS_THREAD={id} AGENT_COMMS_PROGRAM={id} && exec /opt/agent-comms/agent-comms attach ~/.agent-comms/hold/agent"#
+        r#"unset GH_TOKEN GITHUB_TOKEN; cd ~/src && export {PATHS} AGENT_COMMS_THREAD={id} AGENT_COMMS_PROGRAM={id} && exec /opt/agent-comms/agent-comms attach ~/.agent-comms/hold/agent"#
     )
 }
 /// Connects to the agent in a VM. The board talks to it over this process's input and output.
@@ -728,7 +731,19 @@ pub fn run_tool(args: &[String]) -> Option<i32> {
     let done = match args.first()?.as_str() {
         // In a VM. The board has a command `attach` too, for a file and a task: attach T-3 PATH.
         what @ ("attach" | "hold") if args.len() == 2 && Path::new(&args[1]).is_absolute() => if what == "hold" { hold(Place::new(&args[1])) } else { attach(Place::new(&args[1])) },
-        "vm-keys" => read().and_then(|keys| apply_keys(&serde_json::from_value(keys)?, &user_home())),
+        "vm-keys" => read().and_then(|keys| apply_keys(&serde_json::from_value(keys)?, &user_home())).inspect(|()| {
+            // vm/setup.sh wrote these ways, which lead past the board. The new ones are in the board's own file.
+            let mut git = exec::command("git");
+            git.args(["config", "--global", "--unset-all", "url.https://github.com/.insteadOf"]);
+            let _ = exec::run(git, None, Duration::from_secs(20));
+        }),
+        "git-login" => crate::gh::git_login(),
+        "gh" => {
+            return Some(crate::gh::gh(&args[1..]).unwrap_or_else(|error| {
+                eprintln!("{error}");
+                1
+            }));
+        }
         "mcp-check" => read().and_then(|wanted| {
             println!("{}", mcp_check::check(&serde_json::from_value(wanted)?, &user_home()));
             Ok(())

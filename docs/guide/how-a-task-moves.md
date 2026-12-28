@@ -45,7 +45,16 @@ What others write waits for you in Kanban under **GitHub**, also when it comes f
 
 The agents hear by themselves when a pull request is merged or closed, or its checks fail. Text that GitHub hides from people is taken out. Comments from the account of the GitHub key count as yours, and go to the agents at once.
 
-**This holds for the board, not for the key.** An agent that has a GitHub key can also reach GitHub without the board. Its role forbids that, but nothing stops it. Give it a key that can do no more than it needs, and protect the main branch.
+## What the agents may write on GitHub
+
+The board keeps the GitHub key. `git` and `gh` in a VM reach GitHub only through the board, which decides:
+
+- **Without asking:** read, push a branch, and open a pull request, in the repositories that you chose for a project, goal or task. Merge a pull request whose task is approved and may go online.
+- **After your yes, once:** push to the main branch, delete a branch, make a release or a repository, and everything else. It waits in Kanban under **GitHub**, with exactly what would be sent.
+- **After your yes, from then on:** work in a repository that a coordinator named and you did not.
+- **Never directly:** comments and reviews. An agent asks for an answer with `reply`.
+
+Agents can still read what is public on the internet, and that can be wrong or mean harm. It gives them no more rights on GitHub.
 
 ## How finished work goes out
 

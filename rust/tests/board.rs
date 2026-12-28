@@ -937,14 +937,19 @@ fn keys_land_in_the_vms_own_files_and_leave_them_again() {
     let apply = |delivery: Value| apply_keys(&serde_json::from_value(delivery).unwrap(), &home).unwrap();
     fs::create_dir(home.join(".vibe")).unwrap();
     fs::write(home.join(".vibe/.env"), "OTHER=1\nMISTRAL_API_KEY=old\n").unwrap();
-    apply(json!({ "member": "dev-a", "github": "g", "mistral": "m", "files": { "AGENTS.md": "Hello", "projects/shop/project.md": "Cars" } }));
+    fs::create_dir(home.join(".agent-comms")).unwrap();
+    fs::write(home.join(".agent-comms/server.json"), r#"{"port":47620}"#).unwrap();
+    fs::write(home.join(".agent-comms/github"), "an old key").unwrap();
+    apply(json!({ "member": "dev-a", "github": true, "mistral": "m", "files": { "AGENTS.md": "Hello", "projects/shop/project.md": "Cars" } }));
     eq!([read("src/AGENTS.md"), read("src/projects/shop/project.md")], ["Hello", "Cars"]);
-    eq!(read(".agent-comms/github"), "g");
+    assert!(!home.join(".agent-comms/github").exists(), "no key is there");
+    assert!(home.join(".agent-comms/github-door").exists());
+    matches(&read(".agent-comms/gitconfig"), r#"127\.0\.0\.1:47620/github/"\]\n\tinsteadOf = https://github\.com/"#);
     eq!(read(".vibe/.env"), "OTHER=1\nMISTRAL_API_KEY=m\n");
     matches(&read(".agent-comms/gitconfig"), r"name = dev-a\n\temail = dev-a@agents\.invalid[\s\S]*proactiveAuth");
-    apply(json!({ "member": null, "github": null, "mistral": null }));
+    apply(json!({ "member": null, "github": false, "mistral": null }));
     eq!(read(".vibe/.env"), "OTHER=1\n");
-    assert!(!home.join(".agent-comms/github").exists());
+    assert!(!home.join(".agent-comms/github-door").exists());
     lacks(&read(".agent-comms/gitconfig"), "name|proactiveAuth");
 }
 

@@ -6,6 +6,8 @@ use crate::changes::changes;
 use crate::error::{Error, Res};
 use crate::js::{Fields, number, slice, string, trim, truthy};
 use crate::leaks::LeakCheck;
+use crate::door::{Call, GITHUB, Places, Reply, no_json};
+use crate::http::Flow;
 use crate::mcp::{Followed, McpUpdates, commands, from_repository, get, read, repository};
 use crate::picture::{github_picture, gravatar_picture};
 use crate::release::{self, Release};
@@ -21,7 +23,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -161,6 +163,8 @@ pub struct ServerOptions {
     pub leaks: Option<Box<LooksForLeaks>>,
     pub results: Option<Box<OpensResults>>,
     pub leave: Option<Arc<dyn Leave>>,
+    /// Another GitHub, for a test.
+    pub github: Option<Places>,
 }
 
 macro_rules! pages {
@@ -1268,8 +1272,62 @@ impl Hub {
         }
         Ok((200, body, vec![]))
     }
+    /// An agent wants to reach GitHub. Only the board has its key.
+    fn to_github(self: &Arc<Self>, mut request: Request, path: &str, vm: &str) {
+        let (door, path) = path.split_once('/').unwrap_or((path, ""));
+        if door.is_empty() && field(&request, "authorization").is_none() {
+            // An older git sends its login only when it is asked for it.
+            let _ = io::copy(request.as_reader(), &mut io::sink());
+            let _ = request.respond(Response::from_string("Who are you?").with_status_code(401).with_header(header("www-authenticate", "Basic realm=\"board\"")));
+            return;
+        }
+        let mut answer = || -> Res<Reply> {
+            if field(&request, "origin").is_some_and(|origin| !origin.is_empty()) {
+                refuse!("Not found.");
+            }
+            let login = field(&request, "authorization").unwrap_or_default();
+            let token = match login.split_once(' ') {
+                Some(("Basic", both)) => base64::Engine::decode(&base64::prelude::BASE64_STANDARD, both).ok().and_then(|both| String::from_utf8(both).ok()).and_then(|both| both.split_once(':').map(|(_, token)| token.to_string())),
+                Some(("Bearer" | "token", token)) => Some(token.to_string()),
+                _ => None,
+            };
+            let (actor, sealed) = {
+                let board = self.board();
+                let actor = board.login(&token.unwrap_or_default(), Some(vm))?;
+                let sealed = board.sealed_key(&actor.name, "github")?;
+                (actor, sealed)
+            };
+            let Some(sealed) = sealed.filter(|key| !key.is_empty()) else { refuse!("You have no GitHub key.") };
+            let headers = PASSED.iter().filter_map(|name| Some((*name, field(&request, name)?))).collect();
+            let call = Call { github: self.options.github.as_ref().unwrap_or(&GITHUB), board: &self.board, actor, key: unseal(&sealed)?, method: request.method().to_string(), path: path.into(), headers };
+            match door {
+                "" => call.git(request.as_reader()),
+                "-api" => call.api(false, request.as_reader()),
+                "-uploads" => call.api(true, request.as_reader()),
+                _ => refuse!("Not found."),
+            }
+        };
+        let words = match answer() {
+            Ok(Reply::Flow(flow)) => return flow_back(request, flow),
+            Ok(Reply::Git(said)) => {
+                let _ = request.respond(Response::from_data(said).with_header(header("content-type", "application/x-git-receive-pack-result")).with_header(header("cache-control", "no-cache")));
+                return;
+            }
+            Ok(Reply::No(words)) => words,
+            Err(error) => error.to_string(),
+        };
+        let _ = io::copy(request.as_reader(), &mut io::sink());
+        if door.is_empty() {
+            let _ = request.respond(Response::from_string(words).with_status_code(403));
+        } else {
+            send(request, (403, no_json(&words), vec![]));
+        }
+    }
     /// What a VM sees of the board: the agents' actions, and nothing of the leader's.
     fn handle_vm(self: &Arc<Self>, mut request: Request, vm: &str) {
+        if let Some(path) = request.url().strip_prefix("/github").map(String::from) {
+            return self.to_github(request, &path, vm);
+        }
         let mut answer = || -> Res<Said> {
             let url = request.url().to_string();
             let mut parts = url.split('/').skip(1);
@@ -1311,6 +1369,15 @@ fn is_empty(words: &Option<String>) -> bool {
 }
 fn field(request: &Request, name: &'static str) -> Option<String> {
     request.headers().iter().find(|header| header.field.equiv(name)).map(|header| header.value.to_string())
+}
+/// What may go along to GitHub.
+pub const PASSED: [&str; 9] = ["accept", "content-type", "content-encoding", "git-protocol", "x-github-api-version", "if-none-match", "if-modified-since", "range", "graphql-features"];
+/// Hands an answer on while it still comes.
+pub fn flow_back(request: Request, flow: Flow) {
+    let left_out = ["connection", "transfer-encoding", "content-length", "content-encoding", "set-cookie", "keep-alive"];
+    let headers = flow.headers.iter().filter(|(name, _)| !left_out.contains(&name.to_lowercase().as_str())).filter_map(|(name, value)| tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).ok()).collect();
+    let length = flow.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-length")).and_then(|(_, value)| value.parse().ok());
+    let _ = request.respond(Response::new(flow.status.into(), headers, flow.body, length, None));
 }
 /// The JSON object in a request, or None when it is too long.
 fn read_input(request: &mut Request, action: &str) -> Res<Option<Value>> {

@@ -1008,13 +1008,15 @@ function decideRequest(request) {
   const project = state.projects.find((p) => p.id === request.project);
   const who = `${request.author}${request.maintainer ? ", a maintainer," : ""}`;
   const [lead, yes, no, done, hint] = request.kind === "reply" ? [`${request.author} wants to send this answer from the GitHub account of its key.`, "Send", "Do not send", "Sent.", `If you do not send it, ${request.author} gets this.`]
+    : request.kind === "repo" ? [`${request.author} wants to work in this repository. If you allow it, the team can push branches there, open pull requests and merge approved work.`, "Allow", "Refuse", "Allowed.", `${request.author} gets this.`]
+    : request.kind === "write" ? [`${request.author} wants to do this on GitHub. Your yes counts once.`, "Allow once", "Refuse", "Allowed.", `${request.author} gets this.`]
     : ["comment", "changes"].includes(request.kind) ? [`${who} wrote this. No agent has seen it.`, "Pass on", "Dismiss", "Passed on.", "If you pass it on, the agent gets this with it."]
     : [`${who} asks for this in ${project?.name ?? "a project"}. No agent has seen it.`, "Approve", "Turn down", "It is a goal now.", "If you approve it, the team gets this with it."];
   const note = el("textarea", { rows: 2 });
   const decide = (agreed) => act(async () => { await call("request", { id: request.id, yes: agreed, note: note.value }); node.close(); say(agreed ? done : "Decided."); await refresh(); });
   const node = dialog("", el("h1", { textContent: requestTitle(request) }), el("div", { className: "stack" },
     el("p", { className: "muted" }, `${lead} ${time(request.at)}. `, web(request.link, "Open it on GitHub")),
-    el("blockquote", { className: "from-outside", textContent: request.text || "No text" }),
+    request.kind === "repo" ? null : el("blockquote", { className: "from-outside", textContent: request.text || "No text" }),
     label("Your note (optional)", note, hint),
     el("div", { className: "row" }, el("button", { type: "button", className: "main", textContent: yes, onclick: decide(true) }),
       el("button", { type: "button", textContent: no, onclick: decide(false) }), el("button", { type: "button", textContent: "Later", onclick: () => node.close() }))));
@@ -1722,7 +1724,7 @@ const deleteAgent = (seat) => act(async () => {
 function keysPage() {
   const table = (kind) => el("section", { className: "panel" },
     el("div", { className: "row spread" }, el("h2", { textContent: `${KINDS[kind]} keys` }), el("button", { className: keysOf(kind).length ? "" : "main", textContent: "Add key", onclick: () => keyForm(kind) })),
-    el("p", { className: "muted", textContent: kind === "github" ? "Lets a member clone, push and open pull requests." : "Lets the agent use Mistral. To use your Mistral plan, make the key at chat.mistral.ai under Code, Extensions, Vibe CLI." }),
+    el("p", { className: "muted", textContent: kind === "github" ? "Lets a member clone, push and open pull requests. The key stays with the board." : "Lets the agent use Mistral. To use your Mistral plan, make the key at chat.mistral.ai under Code, Extensions, Vibe CLI." }),
     ...keysOf(kind).map((k) => el("div", { className: "row spread key" },
       el("div", {}, el("strong", { textContent: k.name }), el("p", { className: "muted", textContent: `${whoHas(k.id).length ? `For ${whoHas(k.id).join(", ")}` : "Nobody has it yet"}. Saved ${time(k.changed_at)}` })),
       el("div", { className: "row" }, el("button", { textContent: "Replace", onclick: () => keyForm(kind, k) }),
@@ -2920,7 +2922,7 @@ function githubGuide() {
   const node = dialog("guide-dialog",
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Give agents access to GitHub" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
-    words("An agent does not use your own GitHub login. It needs a key to clone, push and open pull requests. The key is a token for https links, so an agent has no SSH key."),
+    words("An agent does not use your own GitHub login. The board uses a key that you make for it, and keeps it: no agent sees the key. What an agent may do with it is decided by the board, and the rest waits for your yes in Kanban."),
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
       row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "Coordinator", "Fine-grained, **Public repositories**. It only reads, so it needs no permissions. For a private repository: only that one, with **Contents: Read-only**"),
@@ -2947,7 +2949,7 @@ function githubGuide() {
       "**Never paste a key into the chat, a task or a shared file.** Every agent can read those.",
       "A classic key is not limited to one repository. It can change everything your account can write to, or everything public with only public_repo.",
       "A separate GitHub account for the agents is safer. It can own the fork, it cannot touch your other repositories, and pull requests show its name.",
-      "A key that can write can also push to the main branch. Only a branch protection rule on GitHub blocks that.",
+      "The board asks you before an agent pushes to the main branch. A branch protection rule on GitHub is a second lock.",
       "Opening a pull request does not include merging it. That needs write access to the original repository.",
     ].map((line) => el("li", {}, ...bold(line))))));
 }

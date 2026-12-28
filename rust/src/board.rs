@@ -259,6 +259,13 @@ const FLOOD: usize = 3;
 /// So long the board does not tell a coordinator again that reviews pile up.
 const REVIEWS_AGAIN: i64 = 20 * 60_000;
 pub const SILENT: &str = "it does not react to wake-ups";
+/// What became of a wish to write on GitHub.
+pub enum Asking {
+    Yes,
+    Waits,
+    No,
+    TooMany,
+}
 const KEY_KINDS: [&str; 2] = ["github", "mistral"];
 
 fn is_name(name: &str) -> bool {
@@ -2636,7 +2643,7 @@ impl Board {
     /// Tells a member whether it can use GitHub, and how.
     pub fn github_note(&self, name: &str) -> Res<String> {
         Ok(if self.sealed_key(name, "github")?.is_some_and(|key| !key.is_empty()) {
-            "You have a GitHub key. git and gh use it by themselves. Other tools find it in GITHUB_TOKEN and GH_TOKEN. Never print it. It is a token for https, not an SSH key, so do not look for one in ~/.ssh and do not test with ssh. Check it with: gh auth status, or git ls-remote and the https link. What it may do depends on the key. To look something up, use GitHub's REST or GraphQL API through gh, not git: they allow far more requests. gh pr list and gh issue view use them for you. REST gets one thing: gh api repos/OWNER/NAME/commits/main --jq .sha for the newest commit, or gh api repos/OWNER/NAME/contents/PATH for one file. GraphQL gets many things in one request, such as pull requests with their reviews and checks: gh api graphql -f query='{ repository(owner: \"OWNER\", name: \"NAME\") { pullRequests(first: 20, states: OPEN) { nodes { number title reviewDecision } } } }'. Agents with keys of one account share the limit of 5000 an hour for each API, and searches have a much lower one, so do not ask in a loop. Use git to clone, fetch and push, and to read many files. When GitHub answers 429, git waits and tries again by itself, so let it run."
+            "You can use GitHub, and the board has the key: git and gh go there through the board, with https links. There is no token in this VM, so do not look for one, do not run gh auth login, and do not call api.github.com in another way than with gh. You may read, push your own branches and open pull requests in the repositories of the projects. push, submit and merge do that for you. gh refuses GraphQL that changes something, so gh pr create, gh pr merge and gh release create do not work: use the board's commands, or gh api -X POST with REST. What needs the leader's yes says so, and the board tells you when you may do it again. To look something up, use gh, not git, because it may ask far more often. REST gets one thing: gh api repos/OWNER/NAME/commits/main --jq .sha for the newest commit, or gh api repos/OWNER/NAME/contents/PATH for one file. GraphQL gets many things in one request: gh api graphql -f query='{ repository(owner: \"OWNER\", name: \"NAME\") { pullRequests(first: 20, states: OPEN) { nodes { number title reviewDecision } } } }'. Agents with keys of one account share the limit of 5000 an hour for each API, and searches have a much lower one, so do not ask in a loop. Use git to clone, fetch and push, and to read many files. When GitHub answers 429, git waits and tries again by itself, so let it run."
         } else {
             "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, in your settings in Chat. Do not run gh auth login, and do not use SSH links."
         }
@@ -3924,6 +3931,9 @@ impl Board {
             }
             for field in ["target", "upstream"] {
                 if input.has(field) {
+                    if field == "target" {
+                        self.chosen(actor, input.at(field))?;
+                    }
                     next.extend(self.link_fields(input.at(field), field)?);
                 }
             }
@@ -4667,6 +4677,7 @@ impl Board {
                 params![title, body, json!(paths).to_string(), json!(depends).to_string(), *input.at("allow_overlap") == true, actor.name, self.now(), kind, goal, optional(input.at("checks"), "checks")?.unwrap_or_default(), project, about],
             )?;
             self.not_only_asked(actor, &[&title, &about, &body])?;
+            self.chosen(actor, input.at("target"))?;
             let mut more = self.link_fields(input.at("target"), "target")?;
             more.extend(self.link_fields(input.at("upstream"), "upstream")?);
             if is_goal {
@@ -5319,6 +5330,9 @@ impl Board {
             }
             for field in ["target", "upstream"] {
                 if input.has(field) {
+                    if field == "target" {
+                        self.chosen(actor, input.at(field))?;
+                    }
                     next.extend(self.link_fields(input.at(field), field)?);
                 }
             }
@@ -5765,7 +5779,70 @@ impl Board {
             Ok(json!("It waits for the leader, and is not sent yet. Do not send it in another way. Go on with your work, and you hear what the leader decides."))
         })
     }
-    /// What waits for the leader's yes: what others wrote on GitHub, and what the agents want to answer.
+    // ---- what agents write on GitHub, asked by door.rs ----
+
+    /// The leader chose this repository, so the team works in it. A coordinator can name one too, and that is not enough.
+    fn chosen(&self, actor: &Actor, target: &Value) -> Res<()> {
+        if actor.is("leader")
+            && let Some(target) = target.as_str().filter(|target| !target.is_empty()).map(parse_target).transpose()?
+        {
+            self.run("INSERT OR IGNORE INTO repos (repo) VALUES (?)", [&target.repo])?;
+        }
+        Ok(())
+    }
+    pub fn is_chosen(&self, repo: &str) -> Res<bool> {
+        Ok(self.column::<String>("SELECT repo FROM repos", [])?.iter().filter_map(|known| on_github(known)).any(|known| known.eq_ignore_ascii_case(repo)))
+    }
+    /// Whether several tasks go into this branch, so that work comes there with a pull request.
+    pub fn is_shared(&self, repo: &str, branch: &str) -> Res<bool> {
+        let all: Vec<String> = self.column("SELECT target_repo FROM tasks WHERE target_branch = ?1 AND target_repo IS NOT NULL UNION SELECT target_repo FROM projects WHERE target_branch = ?1 AND target_repo IS NOT NULL", [branch])?;
+        Ok(all.iter().filter_map(|known| on_github(known)).any(|known| known.eq_ignore_ascii_case(repo)))
+    }
+    /// Whether a task handed this pull request in.
+    pub fn is_ours(&self, pull: &Place) -> Res<bool> {
+        let links: Vec<String> = self.column("SELECT link FROM tasks WHERE link IS NOT NULL", [])?;
+        Ok(links.iter().filter_map(|link| place(link)).any(|one| one.number == pull.number && one.repo.eq_ignore_ascii_case(&pull.repo)))
+    }
+    /// Whether its task is approved and may go online. A task without a link is known by its branch.
+    pub fn may_merge(&self, link: &str, repo: &str, branch: &str) -> Res<bool> {
+        let Some(pull) = place(link) else { return Ok(false) };
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'approved'", [])? {
+            let same = match task.link.as_deref().and_then(place) {
+                Some(one) => one.number == pull.number && one.repo.eq_ignore_ascii_case(&pull.repo),
+                None => !branch.is_empty() && task.branch.as_deref() == Some(branch) && self.target(&task)?.and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(repo)),
+            };
+            if same {
+                return Ok(!self.held(&task)?);
+            }
+        }
+        Ok(false)
+    }
+    /// An agent wants to change something on GitHub that needs the leader's yes. A yes counts once, or for a whole repository when it is about that.
+    pub fn ask_write(&self, seat: &str, kind: &str, repo: &str, title: &str, text: &str) -> Res<Asking> {
+        let all_in = kind == "repo";
+        let known: Option<Asked> = self.get("SELECT * FROM requests WHERE kind = ?1 AND (?2 OR seat = ?3) AND title = ?4 AND text = ?5 AND state <> 'used' ORDER BY id DESC LIMIT 1", params![kind, all_in, seat, title, text])?;
+        if let Some(known) = known {
+            return Ok(match known.state.as_str() {
+                "approved" => {
+                    self.change(|| self.run("UPDATE requests SET state = 'used' WHERE id = ?", [known.id]))?;
+                    Asking::Yes
+                }
+                "declined" => Asking::No,
+                _ => Asking::Waits,
+            });
+        }
+        if self.count("SELECT count(*) n FROM requests WHERE seat = ? AND state = 'new'", [seat])? >= 20 {
+            return Ok(Asking::TooMany);
+        }
+        self.change(|| {
+            let link = if repo.is_empty() { "https://github.com".into() } else { format!("https://github.com/{repo}") };
+            self.run("INSERT INTO requests (kind, seat, link, title, text, author, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?2, ?6)", params![kind, seat, link, title, text, self.now()])?;
+            self.log(seat, "request.write", &json!({ "link": link }))?;
+            self.store(&BOARD, "#alerts", &format!("{seat} asks for your yes to change something on GitHub. It waits for you in Kanban, and nothing was done."), vec!["leader".into()], Extra::default())?;
+            Ok(Asking::Waits)
+        })
+    }
+    /// What waits for the leader's yes: what others wrote on GitHub, and what the agents want to do there.
     pub fn requests(&self) -> Res<Vec<Value>> {
         let all: Vec<Asked> = self.all("SELECT * FROM requests WHERE state = 'new' ORDER BY id", [])?;
         Ok(all
@@ -5787,8 +5864,19 @@ impl Board {
             return self.change(|| {
                 decided("declined")?;
                 if let Some(seat) = &one.seat {
-                    self.told(seat, &format!("The leader does not want your answer on {} to be sent.{added}", one.link))?;
+                    let what = if one.kind == "reply" { format!("The leader does not want your answer on {} to be sent.", one.link) } else { format!("The leader said no to this on GitHub: {}.", one.title) };
+                    self.told(seat, &format!("{what}{added}"))?;
                 }
+                Ok(json!({}))
+            });
+        }
+        if let Some(seat) = one.seat.as_ref().filter(|_| one.kind != "reply") {
+            return self.change(|| {
+                decided("approved")?;
+                if one.kind == "repo" {
+                    self.run("INSERT OR IGNORE INTO repos (repo) VALUES (?)", [&one.link])?;
+                }
+                self.told(seat, &format!("The leader allows this on GitHub{}: {}. Do it again now.{added}", if one.kind == "repo" { "" } else { ", once" }, one.title))?;
                 Ok(json!({}))
             });
         }
@@ -5833,7 +5921,7 @@ impl Board {
             return Ok(());
         }
         let words = words.join("\n").to_lowercase();
-        for one in self.all::<Asked>("SELECT * FROM requests WHERE state <> 'approved' AND kind <> 'reply'", [])? {
+        for one in self.all::<Asked>("SELECT * FROM requests WHERE state <> 'approved' AND seat IS NULL", [])? {
             let link = one.link.to_lowercase();
             if words.match_indices(&link).any(|(at, _)| !words[at + link.len()..].starts_with(|c: char| c.is_ascii_digit())) {
                 refuse!("{} is from outside, and the leader has {}. Plan nothing for it.", one.link, if one.state == "new" { "not decided about it yet" } else { "turned it down" });

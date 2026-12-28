@@ -168,9 +168,10 @@ fn login_file() -> PathBuf {
     let owner = std::env::var("AGENT_COMMS_THREAD").unwrap_or_else(|_| format!("folder:{}", std::env::current_dir().unwrap_or_default().to_string_lossy()));
     home().join("logins").join(format!("{}.json", hex(&Sha256::digest(owner))))
 }
-/// Of the member that runs this command.
-fn my_name() -> Res<String> {
-    Ok(act("me", json!({}))?["result"].words("seat"))
+/// The port of the board, and the login of the agent in this VM.
+pub fn agent_login() -> Res<(u16, String)> {
+    let known: Value = fs::read_to_string(login_file()).ok().and_then(|words| serde_json::from_str(&words).ok()).unwrap_or_default();
+    Ok((server()?.0, known.words("token")))
 }
 fn act(action: &str, input: Value) -> Res<Value> {
     let known: Value = fs::read_to_string(login_file()).ok().and_then(|words| serde_json::from_str(&words).ok()).unwrap_or_default();
@@ -407,15 +408,7 @@ impl Cli {
                 count_looks(first_words, true, &looks())?;
                 Ok(claimed)
             }
-            "release" | "block" | "unblock" | "done" | "assign" | "reclaim" | "cancel" | "close" | "reopen" => change(command),
-            "reject" => {
-                let answer = change(command)?;
-                let (task, _) = self.task(&id())?;
-                if let (true, Some(note)) = (task.truthy("link"), self.read(self.flag("note").filter(|note| !note.is_empty()))) {
-                    repo::say_on_pull(&task.words("link"), false, note, &my_name()?);
-                }
-                Ok(answer)
-            }
+            "release" | "block" | "unblock" | "done" | "assign" | "reclaim" | "cancel" | "close" | "reopen" | "reject" => change(command),
             "merge" => {
                 let (task, _) = self.task(&id())?;
                 if task["status"] != "approved" {
@@ -442,7 +435,7 @@ impl Cli {
                 if command == "approve" {
                     let (task, _) = self.task(&id())?;
                     if task.truthy("link") {
-                        repo::say_on_pull(&task.words("link"), true, self.read(self.flag("note")).unwrap_or(""), &my_name()?);
+                        repo::approve_pull(&task.words("link"));
                     }
                 }
                 Ok(answer)

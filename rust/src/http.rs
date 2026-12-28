@@ -1,5 +1,6 @@
 //! Asking other servers. The TypeScript passes `fetch` along, so that a test can answer in its place, and so does this.
 
+use std::io::Read;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -45,6 +46,32 @@ pub fn post(url: &str, headers: &Headers, body: &[u8], timeout: Duration) -> Res
         ask = ask.header(*key, value);
     }
     answer(ask.send(body))
+}
+/// An answer that is still on its way.
+pub struct Flow {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Box<dyn Read + Send>,
+}
+/// Passes a call on, of any size, and leaves it to the asker to follow a new address: the key belongs to this one only.
+pub fn pass(method: &str, url: &str, headers: &Headers, body: Option<&mut dyn Read>) -> Result<Flow, String> {
+    let mut ask = ureq::http::Request::builder().method(method).uri(url);
+    for (key, value) in headers {
+        ask = ask.header(*key, value);
+    }
+    let wrong = |error: ureq::http::Error| error.to_string();
+    let (redirects, connect) = (0, Some(Duration::from_secs(20)));
+    let got = match body {
+        Some(mut body) => {
+            let ask = ask.body(ureq::SendBody::from_reader(&mut body)).map_err(wrong)?;
+            AGENT.run(AGENT.configure_request(ask).max_redirects(redirects).max_redirects_will_error(false).timeout_connect(connect).allow_non_standard_methods(true).build())
+        }
+        None => AGENT.run(AGENT.configure_request(ask.body(()).map_err(wrong)?).max_redirects(redirects).max_redirects_will_error(false).timeout_connect(connect).allow_non_standard_methods(true).build()),
+    };
+    let got = got.map_err(|error| error.to_string())?;
+    let status = got.status().as_u16();
+    let headers = got.headers().iter().map(|(key, value)| (key.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned())).collect();
+    Ok(Flow { status, headers, body: Box::new(got.into_body().into_reader()) })
 }
 /// `encodeURIComponent`
 pub fn encode(words: &str) -> String {

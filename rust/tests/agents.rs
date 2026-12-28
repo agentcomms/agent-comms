@@ -339,7 +339,7 @@ fn an_agent_hears_about_its_github_key_once_and_again_when_it_changed() {
     let key = v(team.board.lock().save_key(&LEADER, &json!({ "name": "g", "kind": "github", "sealed": "x" })))["id"].clone();
     v(team.board.lock().use_key(&LEADER, &json!({ "scope": "everyone", "kind": "github", "key": key })));
     team.agents.keys_changed("agent-1");
-    matches(&team.ask("access?"), "not an SSH key(?s:.*)GraphQL");
+    matches(&team.ask("access?"), "gh go there through the board(?s:.*)GraphQL");
 }
 #[test]
 fn many_commands_do_not_push_out_what_was_said() {

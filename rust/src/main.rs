@@ -437,6 +437,7 @@ fn start() -> Res<()> {
                 }
             })),
             leave: Some(end),
+            github: None,
         },
     );
     let server = match server {
