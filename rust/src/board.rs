@@ -501,6 +501,11 @@ fn hash(value: &str) -> String {
 pub const PROGRAMS: [(&str, &str); 3] = [("vibe", "Mistral Vibe"), ("claude", "Claude Code"), ("codex", "Codex")];
 const REVIEWS: &str = "reviews";
 const HARD: &str = "hard tasks";
+/// How long the code for a new device works, and how many wrong ones it takes.
+const CODE_MS: i64 = 5 * 60_000;
+const CODE_TRIES: i64 = 5;
+/// A device that was not used for so long has to sign in again.
+const DEVICE_MS: i64 = 60 * 24 * 3_600_000;
 /// Who may give members another role: only the leader, also the coordinator, or also the board by itself.
 fn known_role_rule(rule: &str) -> Res<()> {
     if !["leader", "coordinator", "board"].contains(&rule) {
@@ -1855,6 +1860,102 @@ impl Board {
         self.must_come_from(&name, from)?;
         self.run("UPDATE seats SET last_seen = ?, silent_wakes = 0, alert = NULL WHERE name = ?", params![self.now(), name])?;
         Ok(Actor { role: self.role_of(&name)?, name })
+    }
+
+    // ---- the leader's other devices ----
+
+    /// The private address that the leader opens the board at from elsewhere, such as `pc.tail1234.ts.net`. Empty: only this PC.
+    pub fn remote_address(&self) -> Res<String> {
+        self.setting("remote")
+    }
+    /// Only the server calls these for the leader on this PC. A device cannot let others in.
+    pub fn set_remote(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let said = input.words("address").to_lowercase();
+        let address = said.strip_prefix("https://").unwrap_or(&said).trim_end_matches('/').to_string();
+        // Names of Tailscale lead to nobody outside the private network, and its proxy says where a call came from.
+        if !address.is_empty() && (address.len() > 200 || !re!(r"^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.){2,}ts\.net(:\d{1,5})?$").is_match(&address)) {
+            refuse!("Paste the address that Tailscale shows, such as https://my-pc.tail1234.ts.net.");
+        }
+        let address = address.strip_suffix(":443").unwrap_or(&address).to_string();
+        self.change(|| {
+            self.run("DELETE FROM settings WHERE key = 'device-code'", [])?;
+            self.run("INSERT INTO settings VALUES ('remote', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [&address])?;
+            self.log(&actor.name, "remote.set", &json!({ "on": !address.is_empty() }))?;
+            Ok(json!({ "address": address }))
+        })
+    }
+    pub fn devices(&self) -> Res<Vec<Value>> {
+        self.map("SELECT id, name, added_at, seen_at FROM devices WHERE seen_at > ? ORDER BY name, id", [self.now() - DEVICE_MS], |row| {
+            Ok(json!({ "id": row.get::<_, i64>(0)?, "name": row.get::<_, String>(1)?, "added": row.get::<_, i64>(2)?, "seen": row.get::<_, i64>(3)? }))
+        })
+    }
+    /// A code that signs in one device. A new one replaces the one before.
+    pub fn device_code(&self, actor: &Actor) -> Res<Value> {
+        self.leader(actor)?;
+        if self.remote_address()?.is_empty() {
+            refuse!("Turn on remote access first.");
+        }
+        let code: String = random::<10>()?.iter().map(|byte| char::from(b"abcdefghijkmnpqrstuvwxyz23456789"[usize::from(byte % 32)])).collect();
+        let until = self.now() + CODE_MS;
+        self.change(|| {
+            self.keep_code(&json!({ "hash": hash(&code), "until": until, "tries": CODE_TRIES }))?;
+            Ok(json!({ "code": format!("{}-{}", &code[..5], &code[5..]), "until": until }))
+        })
+    }
+    fn keep_code(&self, code: &Value) -> Res<()> {
+        self.run("INSERT INTO settings VALUES ('device-code', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [code.to_string()]).map(drop)
+    }
+    /// Gives the login of a new device for a code. Nobody is signed in yet, so a wrong code uses up a try, and after some the code is gone.
+    pub fn add_device(&self, input: &Value) -> Res<String> {
+        let said: String = input.words("code").to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect();
+        let name = or(slice(trim(&input.words("name")), 0, 40), "Device").to_string();
+        let mut code = Value::Object(object(&self.setting("device-code")?));
+        let tries = code["tries"].as_i64().unwrap_or(0);
+        if tries < 1 || code["until"].as_i64().unwrap_or(0) < self.now() {
+            refuse!("This code is over. Make a new one on the PC of the board.");
+        }
+        if code["hash"].as_str() != Some(hash(&said).as_str()) {
+            code["tries"] = json!(tries - 1);
+            self.change(|| self.keep_code(&code))?;
+            refuse!("This code is wrong.");
+        }
+        let token = URL_SAFE_NO_PAD.encode(random::<32>()?);
+        self.change(|| {
+            self.run("DELETE FROM settings WHERE key = 'device-code'", [])?;
+            self.run("DELETE FROM devices WHERE seen_at <= ?", [self.now() - DEVICE_MS])?;
+            self.run("INSERT INTO devices (name, token_hash, added_at, seen_at) VALUES (?1, ?2, ?3, ?3)", params![name, hash(&token), self.now()])?;
+            self.log("leader", "device.added", &json!({ "name": name }))
+        })?;
+        Ok(token)
+    }
+    /// The device that a login belongs to: its id and its name.
+    pub fn device(&self, token: &str) -> Res<Option<(i64, String)>> {
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let now = self.now();
+        let found = self.map("SELECT id, name, seen_at FROM devices WHERE token_hash = ? AND seen_at > ?", params![hash(token), now - DEVICE_MS], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?.pop();
+        Ok(match found {
+            Some((id, name, seen)) => {
+                // Not on every call: the page makes many.
+                if now - seen > 5 * 60_000 {
+                    self.run("UPDATE devices SET seen_at = ? WHERE id = ?", [now, id])?;
+                }
+                Some((id, name))
+            }
+            None => None,
+        })
+    }
+    pub fn delete_device(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let id = input.number("id") as i64;
+        let Some(name) = self.value::<String>("SELECT name FROM devices WHERE id = ?", [id])? else { refuse!("This device is not signed in any more.") };
+        self.change(|| {
+            self.run("DELETE FROM devices WHERE id = ?", [id])?;
+            self.log(&actor.name, "device.removed", &json!({ "name": name }))?;
+            Ok(json!({ "deleted": id }))
+        })
     }
 
     // ---- VMs ----

@@ -453,6 +453,10 @@ ALTER TABLE projects ADD COLUMN checkout TEXT NOT NULL DEFAULT '';
 -- Who may give members another role in this project: leader, coordinator or board. Empty: as for the whole board.
 ALTER TABLE projects ADD COLUMN role_rule TEXT NOT NULL DEFAULT '';
 "#,
+    r#"
+-- A phone or another computer of the leader, with a login of its own. The board keeps only the hash of it.
+CREATE TABLE devices (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, added_at INTEGER NOT NULL, seen_at INTEGER NOT NULL) STRICT;
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

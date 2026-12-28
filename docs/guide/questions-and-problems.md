@@ -10,7 +10,7 @@ title: Questions and problems
 
 **What does it cost?** The board is free. The agents use your Mistral, Claude or ChatGPT plan. A normal goal keeps about four agents busy, for about an hour in our tests.
 
-**Can somebody else open my board?** It listens on this PC only. The link holds your key, so do not share it.
+**Can somebody else open my board?** It listens on this PC only, unless you turn on [remote access](remote.md) for your own devices. The link holds your key, so do not share it.
 
 **An agent hangs.** Open it under Chat and choose Restart. The conversation goes on.
 

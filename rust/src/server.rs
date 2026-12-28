@@ -167,7 +167,7 @@ macro_rules! pages {
     ($($path:literal => $file:literal, $kind:literal;)*) => { [$(($path, include_bytes!(concat!("../../web/", $file)) as &[u8], $kind)),*] };
 }
 /// The page is a part of this program.
-const PAGES: [(&str, &[u8], &str); 16] = pages! {
+const PAGES: [(&str, &[u8], &str); 17] = pages! {
     "/" => "index.html", "text/html";
     "/app.js" => "app.js", "text/javascript";
     "/commands.js" => "commands.js", "text/javascript";
@@ -177,6 +177,7 @@ const PAGES: [(&str, &[u8], &str); 16] = pages! {
     "/layout.js" => "layout.js", "text/javascript";
     "/markdown.js" => "markdown.js", "text/javascript";
     "/icon.svg" => "icon.svg", "image/svg+xml";
+    "/qr.js" => "qr.js", "text/javascript";
     "/screen.js" => "screen.js", "text/javascript";
     "/device.js" => "device.js", "text/javascript";
     "/codex.svg" => "codex.svg", "image/svg+xml";
@@ -216,30 +217,50 @@ fn seat_in(input: &Value, key: &str) -> String {
     name.strip_prefix('@').unwrap_or(&name).into()
 }
 
+/// Who uses the page: the leader on the PC of the board, or one of the leader's other devices.
+#[derive(Clone, Debug, PartialEq)]
+enum Who {
+    Here,
+    Device(i64, String),
+}
+/// What a device cannot do. Nobody who finds a phone should let others in, turn off a board that nobody can start from there, or sign an agent in. The others open something on the PC itself.
+const ONLY_HERE: [&str; 9] = ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"];
 /// The pages that listen. Each has a thread of its own, so a slow one keeps nobody waiting.
 #[derive(Default)]
-struct Streams(Mutex<Vec<Sender<Arc<str>>>>);
+struct Streams(Mutex<Vec<(Who, Sender<Arc<str>>)>>);
 impl Streams {
     fn send(&self, words: &str) {
         let words: Arc<str> = words.into();
-        self.0.lock().retain(|stream| stream.send(words.clone()).is_ok());
+        self.0.lock().retain(|(_, stream)| stream.send(words.clone()).is_ok());
     }
     fn changed(&self) {
         self.send(CHANGED);
+    }
+    /// Ends the pages of a device, or of all of them.
+    fn end(&self, device: Option<i64>) {
+        self.0.lock().retain(|(who, _)| !matches!(who, Who::Device(id, _) if device.is_none_or(|device| device == *id)));
     }
 }
 const CHANGED: &str = "data: changed\n\n";
 fn stream(request: Request, words: Receiver<Arc<str>>) {
     let mut to = BufWriter::new(request.into_writer());
-    let mut write = |words: &str| to.write_all(words.as_bytes()).and_then(|()| to.flush()).is_ok();
-    if !write("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\nconnection: close\r\n\r\ndata: changed\n\n") {
+    let mut raw = |words: &str| to.write_all(words.as_bytes()).and_then(|()| to.flush()).is_ok();
+    if !raw("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n") {
+        return;
+    }
+    // In pieces with a last one, because the connection itself can stay open after the end.
+    let mut write = |words: &str| raw(&format!("{:x}\r\n{words}\r\n", words.len()));
+    if !write(CHANGED) {
         return;
     }
     loop {
         let more = match words.recv_timeout(Duration::from_secs(25)) {
             Ok(words) => write(&words),
             Err(RecvTimeoutError::Timeout) => write(": still here\n\n"),
-            Err(RecvTimeoutError::Disconnected) => false,
+            Err(RecvTimeoutError::Disconnected) => {
+                raw("0\r\n\r\n");
+                return;
+            }
         };
         if !more {
             return;
@@ -706,6 +727,17 @@ impl Hub {
             "agent_events" => json(self.board().events_of(input, 80)?),
             "vm" => self.vm(input),
             "vm_rule" => json(self.board().set_vm_rule(actor, input)?),
+            "remote_set" => {
+                let set = self.board().set_remote(actor, input)?;
+                self.streams.end(None);
+                json(set)
+            }
+            "device_code" => json(self.board().device_code(actor)?),
+            "device_delete" => {
+                let gone = self.board().delete_device(actor, input)?;
+                self.streams.end(gone["deleted"].as_i64());
+                json(gone)
+            }
             "role_rule" => json(self.board().set_role_rule(actor, input)?),
             "key_save" => {
                 let sealed = seal(&key_value(&input.string("kind"), &input.string("value"))?)?;
@@ -1002,6 +1034,7 @@ impl Hub {
                 "vm_helper_old": outdated,
                 "vm_rule": board.vm_rule()?,
                 "role_rule": board.role_rule()?,
+                "remote": { "address": board.remote_address()?, "port": self.port.get(), "devices": board.devices()? },
                 "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },
                 "events": board.events(100)?,
             }))
@@ -1029,9 +1062,13 @@ impl Hub {
                 let _ = request.respond(answer);
                 return;
             }
-            Ok(Answer::Stream) => {
+            Ok(Answer::Stream(who)) => {
                 let (to, words) = channel();
-                self.streams.0.lock().push(to);
+                self.streams.0.lock().push((who.clone(), to));
+                // It may have been removed just before it was in the list.
+                if self.is_gone(&who) {
+                    self.streams.end(None);
+                }
                 return stream(request, words);
             }
             Ok(Answer::Terminal(opened)) => {
@@ -1047,9 +1084,15 @@ impl Hub {
     fn answer(self: &Arc<Self>, request: &mut Request) -> Res<Answer> {
         let said = |said: Said| Ok(Answer::Said(said));
         let port = self.port.get().copied().unwrap_or(0);
+        let host = field(request, "host").unwrap_or_default().to_lowercase();
+        let remote = self.board().remote_address()?;
+        // Whoever comes through Tailscale can write any host, also the one of this PC. Its proxy marks each call, and nobody on this PC does.
+        if FORWARDED.iter().any(|name| field(request, name).is_some()) || (!remote.is_empty() && host == remote) {
+            return self.answer_device(request, &host, &remote, port);
+        }
         let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
         // Other websites open in the user's browser must not be able to use the board.
-        if !field(request, "host").is_some_and(|host| hosts.contains(&host)) {
+        if !hosts.contains(&host) {
             return said(no(403, "Wrong host."));
         }
         if field(request, "origin").is_some_and(|origin| !origin.is_empty() && !hosts.iter().any(|host| origin == format!("http://{host}"))) {
@@ -1068,7 +1111,7 @@ impl Hub {
                 return Ok(Answer::Page(body, kind));
             }
             if path == "/leader/events" {
-                return if is_leader { Ok(Answer::Stream) } else { said(no(401, "Not found.")) };
+                return if is_leader { Ok(Answer::Stream(Who::Here)) } else { said(no(401, "Not found.")) };
             }
             return said(no(404, "Not found."));
         }
@@ -1098,6 +1141,74 @@ impl Hub {
             "agent" => said(self.for_agent(action, &input, request, None)?),
             _ => said(no(404, "Not found.")),
         }
+    }
+    /// A call from another device of the leader, through Tailscale. Only its own login counts there, never the key of the leader, and agents cannot come this way.
+    fn answer_device(self: &Arc<Self>, request: &mut Request, host: &str, remote: &str, port: u16) -> Res<Answer> {
+        let said = |said: Said| Ok(Answer::Said(said));
+        // Funnel would put the board on the internet.
+        if remote.is_empty() || host != remote || field(request, "x-forwarded-proto").as_deref() != Some("https") || field(request, "tailscale-funnel-request").is_some() {
+            return said(no(403, "Wrong host."));
+        }
+        let origin = field(request, "origin").filter(|origin| !origin.is_empty());
+        if origin.as_ref().is_some_and(|origin| origin.to_lowercase() != format!("https://{remote}")) {
+            return said(no(403, "Wrong origin."));
+        }
+        let path = request.url().split(['?', '#']).next().unwrap_or("").to_string();
+        // Browsers take a cookie with this name only over https, for this very address and all of it.
+        let cookie = format!("__Host-board-{port}");
+        let who = || -> Res<Option<Who>> {
+            let cookies = field(request, "cookie").unwrap_or_default();
+            let token = cookies.split("; ").filter_map(|one| one.split_once('=')).find(|(name, _)| *name == cookie).map_or("", |(_, value)| value);
+            Ok(self.board().device(token)?.map(|(id, name)| Who::Device(id, name)))
+        };
+        if *request.method() == Method::Get {
+            if let Some((_, body, kind)) = PAGES.iter().find(|(known, ..)| *known == path) {
+                return Ok(Answer::Page(body, kind));
+            }
+            return match (path.as_str(), who()?) {
+                ("/leader/events", Some(who)) => Ok(Answer::Stream(who)),
+                ("/leader/events", None) => said(no(401, SIGN_IN)),
+                _ => said(no(404, "Not found.")),
+            };
+        }
+        if *request.method() != Method::Post {
+            return said(no(405, "Use POST."));
+        }
+        if origin.is_none() {
+            return said(no(403, "Wrong origin."));
+        }
+        let Some(action) = path.strip_prefix("/leader/") else { return said(no(404, "Not found.")) };
+        let who = who()?;
+        if action == "device_login" {
+            let Some(input) = read_input(request, action)? else { return said(no(413, "Too long.")) };
+            let token = self.board().add_device(&input)?;
+            let cookie = format!("{cookie}={token}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
+            return said((200, json!({ "ok": true }), vec![("set-cookie", cookie)]));
+        }
+        // Before anything of the body is read.
+        let Some(Who::Device(_, name)) = who else { return said(no(401, SIGN_IN)) };
+        if ONLY_HERE.contains(&action) {
+            return said(no(403, "This works only on the PC of the board."));
+        }
+        let Some(input) = read_input(request, action)? else { return said(no(413, "Too long.")) };
+        let done = if action == "state" {
+            let mut now = self.state()?;
+            now["remote"] = json!({ "device": name });
+            now["opens"] = false.into();
+            Some(if input.truthy("have") { changes(now, input.at("have")) } else { now })
+        } else {
+            self.leader(action, &input)?
+        };
+        said(match done {
+            None => no(404, "Unknown action."),
+            Some(Value::Null) => (200, json!({}), vec![]),
+            Some(done) => (200, done, vec![]),
+        })
+    }
+    fn is_gone(&self, who: &Who) -> bool {
+        let Who::Device(id, _) = who else { return false };
+        let board = self.board();
+        board.remote_address().is_ok_and(|address| address.is_empty()) || board.devices().is_ok_and(|all| !all.iter().any(|one| one["id"] == *id))
     }
     /// `from` is the VM the call came from, or None for this PC.
     fn for_agent(self: &Arc<Self>, action: &str, input: &Value, request: &Request, from: Option<&str>) -> Res<Said> {
@@ -1159,6 +1270,9 @@ impl Hub {
         send(request, said);
     }
 }
+/// What a proxy adds to a call.
+const FORWARDED: [&str; 5] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "tailscale-funnel-request"];
+const SIGN_IN: &str = "Sign in with a code from the PC of the board.";
 const AGENT_ACTIONS: [&str; 41] = [
     "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "met",
     "roles", "role_make", "projects", "project_save", "project_text", "files", "file_read", "file_save", "file_move", "file_delete", "attach", "channel", "duty", "new_vm", "check", "restart", "seat",
@@ -1166,7 +1280,7 @@ const AGENT_ACTIONS: [&str; 41] = [
 enum Answer {
     Said(Said),
     Page(&'static [u8], &'static str),
-    Stream,
+    Stream(Who),
     Terminal(Terminal),
 }
 /// What the agents and the sign-ins say of a member, for the page.

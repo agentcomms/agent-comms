@@ -4,6 +4,7 @@ import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
+import { qr } from "./qr.js";
 import { terminal } from "./terminal.js";
 import { deviceCode, lastWords } from "./device.js";
 
@@ -305,8 +306,8 @@ function pauseWindow() {
       paused?.updating ? el("p", { className: "muted", textContent: `Version ${paused.updating} comes when the last one has stopped. The board starts again by itself, and everyone goes on.` })
         : paused?.leaving ? el("p", { className: "muted", textContent: "The board shuts down when the last one has stopped. Start it again as usual, then press Continue work." })
         : paused ? "" : el("p", { className: "muted", textContent: "To go on, press Continue work here, also after a shutdown." }),
-      el("div", { className: "row" }, ...(!paused ? [button("Pause", "pause", {}, "main"), button("Pause, then shut down", "shut_down")]
-        : [button("Continue work", "continue", {}, "main"), paused.leaving ? null : button("Shut down", "shut_down"), busy.length && !paused.updating ? button("Shut down at once", "shut_down", { now: true }, "plain") : null].filter(Boolean))));
+      el("div", { className: "row" }, ...(!paused ? [button("Pause", "pause", {}, "main"), state.remote?.device ? null : button("Pause, then shut down", "shut_down")]
+        : [button("Continue work", "continue", {}, "main"), paused.leaving || state.remote?.device ? null : button("Shut down", "shut_down"), busy.length && !paused.updating && !state.remote?.device ? button("Shut down at once", "shut_down", { now: true }, "plain") : null]).filter(Boolean)));
   };
   const timer = setInterval(draw, 500);
   draw();
@@ -318,11 +319,19 @@ function releaseButton() {
   const words = last?.failed ? "Update failed" : last ? `Updated to ${last.to}` : "New version";
   return el("button", { id: "release", className: last?.failed ? "bad" : "", title: last ? "How the update went" : `Version ${newer[0].version} is out. See what is new`, textContent: words, onclick: setupPage("version") });
 }
+/** On a phone the list of a view covers it, until something in it is chosen. */
+function listing(on) {
+  document.body.classList.toggle("listing", on);
+  $("lists")?.setAttribute("aria-expanded", String(on));
+}
+document.addEventListener("click", ({ target }) => { if (target.closest?.(".side .item, .side .makers button, .side .tool, .views button")) listing(false); });
+document.addEventListener("keydown", ({ key }) => { if (key === "Escape") listing(false); });
 function drawBar() {
   const shown = space.shown();
   const unread = state.notifications.filter((n) => n.unread).length;
   document.title = unread ? `(${unread}) agent-comms` : "agent-comms";
   redraw($("bar"), "bar", () => [
+    alone || !VIEWS[shown[0]]?.side ? null : el("button", { id: "lists", "aria-label": "Open the list", "aria-expanded": document.body.classList.contains("listing"), onclick: () => listing(!document.body.classList.contains("listing")) }, icon("menu")),
     el("div", { className: "brand" }, el("img", { src: "/icon.svg", alt: "" }), el("span", { textContent: "agent-comms" })),
     alone ? null : el("nav", { className: "views", "aria-label": "Views" }, ...Object.entries(VIEWS).map(([view, { title, icon: picture }]) => el("span", { className: `tab ${shown.includes(view) ? "open" : ""}` },
       el("button", {
@@ -1571,7 +1580,7 @@ const membersWho = (word) => state.seats.filter((seat) => condition(seat).word =
 function overview() {
   return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
     .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", AT_WORK.includes(word)),
-      `${seats.length} ${word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase()}`));
+      String(seats.length), el("span", { className: "words", textContent: word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase() })));
 }
 function historyWindow() {
   const node = dialog("",
@@ -2547,7 +2556,7 @@ function setupSide() {
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
     group("Roles", [...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
-    group("This board", [page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
+    group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
@@ -2781,8 +2790,64 @@ function versionPage() {
       }) }), check.at ? el("span", { className: "muted", textContent: `Looked ${time(check.at)}` }) : null)),
     el("section", { className: "panel stack" }, el("h2", { textContent: "Changes" }), formatted(news.text)))];
 }
+/** A code to scan, drawn as one shape. */
+function drawing2d(text) {
+  const rows = qr(text);
+  if (!rows) return null;
+  const size = rows.length + 8;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  svg.setAttribute("class", "qr");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "A code to scan with the camera of the phone");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", rows.flatMap((row, y) => row.map((dark, x) => (dark ? `M${x + 4} ${y + 4}h1v1h-1z` : ""))).join(""));
+  svg.append(path);
+  return svg;
+}
+async function addDevice() {
+  const { code } = await call("device_code");
+  const link = `https://${state.remote.address}/#pair=${code}`;
+  const picture = drawing2d(link);
+  const node = dialog("", el("h1", { textContent: "Add a device" }),
+    picture ? el("p", { textContent: "Scan this with your phone. Tailscale must be on there." }) : null, picture,
+    el("p", { textContent: picture ? "Or open this address on the other device and type the code:" : "Open this address on the other device and type the code:" }),
+    el("p", {}, el("strong", { className: "wrap", textContent: `https://${state.remote.address}` })), el("p", { className: "code", textContent: code }),
+    el("p", { className: "muted", textContent: "It works once, for 5 minutes. Whoever has it can sign in, so do not share it." }),
+    el("div", { className: "row" }, el("button", { type: "button", textContent: "Close", onclick: () => node.close() })));
+  const before = new Set(state.remote.devices.map((d) => d.id));
+  // It closes when the device is in.
+  const look = setInterval(() => {
+    const added = state.remote.devices?.find((d) => !before.has(d.id));
+    if (added && node.open) { node.close(); say(`${added.name} is signed in.`); }
+  }, 500);
+  node.addEventListener("close", () => clearInterval(look));
+}
+function devicesPage() {
+  const { address, port, devices, device } = state.remote;
+  if (device) return [heading("Phone and other PCs", `You are signed in as ${device}`), el("div", { className: "body stack" }, el("p", { textContent: "Devices are added and removed on the PC of the board. Signing agents in, Playtest and shutting down work only there too." }))];
+  const save = (to) => act(async () => { await call("remote_set", { address: to() }); clear("d-address"); await refresh(); });
+  const command = `tailscale serve --bg ${port}`;
+  return [heading("Phone and other PCs", "Open this board from elsewhere, over your own private network"), el("div", { className: "body stack", "data-scroll": "setup" },
+    address ? el("section", { className: "panel stack" }, el("h2", { textContent: "Devices" }),
+      ...(devices.length ? devices.map((d) => el("div", { className: "row spread" }, el("span", {}, el("strong", { textContent: d.name }), el("span", { className: "muted", textContent: ` Last used ${time(d.seen)}` })),
+        el("button", { className: "plain", textContent: "Remove", onclick: act(async () => { if (!(await sure(`Remove ${d.name}? It is signed out at once.`))) return; await call("device_delete", { id: d.id }); await refresh(); }) }))) : [el("p", { className: "muted", textContent: "None yet." })]),
+      el("div", { className: "row" }, el("button", { className: "main", textContent: "Add a device", onclick: act(addDevice) }))) : null,
+    address ? el("section", { className: "panel stack" }, el("h2", { textContent: "Address" }), el("p", { className: "wrap", textContent: `https://${address}` }),
+      el("p", { className: "muted", textContent: "Only devices in your Tailscale network can reach it, and they must be signed in here too." }),
+      el("div", { className: "row" }, el("button", { textContent: "Turn off", onclick: act(async () => { if (!(await sure("Turn off remote access? Devices cannot reach the board until you turn it on again."))) return; await save(() => "")(); }) })))
+      : el("form", { className: "panel stack", onsubmit: save(() => $("d-address").value) }, el("h2", { textContent: "Turn it on" }),
+        el("ol", {},
+          el("li", {}, "Install ", el("a", { href: "https://tailscale.com/download", target: "_blank", rel: "noreferrer", textContent: "Tailscale" }), " on this PC and on your phone, and sign in with the same account. It is free for personal use."),
+          el("li", {}, "Run this on this PC: ", el("code", { textContent: command })),
+          el("li", {}, "Paste the address that it shows.")),
+        label("Address", field("input", "d-address", "", { required: true, placeholder: "https://my-pc.tail1234.ts.net" })),
+        el("p", { className: "muted", textContent: "The board still listens on this PC only. Do not use Tailscale Funnel: that is the open internet, and the board refuses it." }),
+        el("div", { className: "row" }, el("button", { className: "main", textContent: "Turn on" }))))];
+}
 function setupMain() {
   if (team.page === "version" && state.release) return versionPage();
+  if (team.page === "devices" && state.remote) return devicesPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (team.page === "role rule" && state.role_rule) return roleRulePage();
   if (role) return rolePage(role);
@@ -3088,7 +3153,26 @@ let timer;
 let drawing = null;
 /** Refreshes for a change from elsewhere. A message such as "Saved." stays. */
 document.addEventListener("stale", () => update());
-const update = () => refresh().catch((error) => say(news.updating ? "The new version starts now. This page comes back by itself." : error.message));
+const elsewhere = () => !["localhost", "127.0.0.1"].includes(location.hostname);
+/** What a phone or another computer shows until it is signed in. */
+function signInHere(code = "") {
+  if ($("sign-in")) return;
+  const kind = [[/iPad/, "iPad"], [/iPhone/, "iPhone"], [/Android/, "Android phone"], [/Windows/, "Windows PC"], [/Mac/, "Mac"], [/Linux/, "Linux PC"]].find(([known]) => known.test(navigator.userAgent))?.[1] ?? "Device";
+  const input = el("input", { id: "sign-in", required: true, value: code, placeholder: "abcde-fghij", autocapitalize: "none", spellcheck: false });
+  const name = el("input", { required: true, maxLength: 40, value: kind });
+  document.querySelectorAll("dialog[open]").forEach((node) => node.close());
+  document.body.classList.add("signed-out");
+  $("bar").replaceChildren();
+  $("space").replaceChildren(el("form", { className: "stack panel", onsubmit: act(async () => {
+    await call("device_login", { code: input.value, name: name.value });
+    location.replace("/");
+  }) }, el("h1", { textContent: "Sign in this device" }),
+    code ? null : el("p", { textContent: "On the PC of the board, open Settings, Phone and other PCs, and press Add a device." }),
+    label("Code", input), label("Name", name, "So that you know which device this is."),
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Sign in" }))));
+}
+const signedOut = (error) => error.status === 401 && elsewhere();
+const update = () => refresh().catch((error) => signedOut(error) ? location.replace("/") : say(news.updating ? "The new version starts now. This page comes back by itself." : error.message));
 function listen() {
   const events = new EventSource("/leader/events");
   events.onmessage = () => {
@@ -3109,11 +3193,20 @@ function listen() {
       render();
     }, 200);
   });
-  events.onerror = () => say(news.updating ? "The new version starts now. This page comes back by itself." : "Lost the connection to the board. Trying again.");
+  events.onerror = () => {
+    // It ends for good when this device was removed.
+    if (elsewhere() && events.readyState === EventSource.CLOSED) return void update();
+    say(news.updating ? "The new version starts now. This page comes back by itself." : "Lost the connection to the board. Trying again.");
+  };
 }
 document.addEventListener("visibilitychange", () => { if (state && document.visibilityState === "visible") update(); });
 
 act(async () => {
+  const pair = /^#pair=([\w-]+)$/.exec(location.hash)?.[1];
+  if (pair) {
+    window.history.replaceState(null, "", location.pathname);
+    return signInHere(pair);
+  }
   if (location.hash.length > 1) {
     const key = location.hash.slice(1);
     // Take the key out of the address bar and the browser history.
@@ -3122,6 +3215,11 @@ act(async () => {
   }
   // The panes go on the page first: what is not shown cannot be scrolled to its end.
   space.draw();
-  await refresh();
+  try {
+    await refresh();
+  } catch (error) {
+    if (signedOut(error)) return signInHere();
+    throw error;
+  }
   listen();
 })();

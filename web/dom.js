@@ -39,6 +39,7 @@ const ICONS = {
   now: "M9.500 7.500l7.500 4.500-7.500 4.500z",
   todo: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0",
   vm: "M3 5h18v11H3zM8 20h8M12 16v4",
+  menu: "M4 6h16M4 12h16M4 18h16",
   plus: "M12 5v14M5 12h14",
   send: "M12 19V5M6 11l6-6 6 6",
   stop: "M6 6h12v12H6z",
@@ -82,7 +83,7 @@ export async function call(action, input = {}) {
     body: JSON.stringify(input),
   }).catch(() => { throw new Error(`The board is not running. ${/Win/.test(navigator.userAgent) ? "Double-click \"Start board\" to start it." : "Start it again."}`); });
   const answer = await response.json();
-  if (!response.ok) throw new Error(answer.error);
+  if (!response.ok) throw Object.assign(new Error(answer.error), { status: response.status });
   return answer;
 }
 /** The page keeps the state that it has, and the board sends only the parts that are different now. A tag says which version of a part the page has. */
