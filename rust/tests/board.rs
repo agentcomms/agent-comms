@@ -3007,3 +3007,29 @@ fn the_leader_chooses_who_may_change_roles_and_a_project_goes_first() {
     v(board.place_seat(&LEADER, &json!({ "name": "dev-a", "role": "dev" })));
     eq!(v(board.projects())[0]["role_rule"], "leader");
 }
+
+#[test]
+fn a_code_for_a_device_ends_after_minutes_and_a_device_that_nobody_uses_after_weeks() {
+    let team = housed();
+    let board = team.board();
+    throws(board.set_remote(&team.lead, &json!({ "address": "" })), "leader");
+    throws(board.device_code(&team.lead), "leader");
+    v(board.set_remote(&LEADER, &json!({ "address": "pc.tail1.ts.net" })));
+    let code = || v(board.device_code(&LEADER))["code"].clone();
+    let old = code();
+    team.pass(6);
+    throws(board.add_device(&json!({ "code": old })), "This code is over");
+    let replaced = code();
+    let new = code();
+    throws(board.add_device(&json!({ "code": replaced })), "wrong");
+    let token = board.add_device(&json!({ "code": s(&new).replace('-', " ").to_uppercase(), "name": "" })).unwrap();
+    eq!(board.device(&token).unwrap().unwrap().1, "Device");
+    team.pass(59 * 24 * 60);
+    assert!(board.device(&token).unwrap().is_some(), "used in time");
+    team.pass(59 * 24 * 60);
+    assert!(board.device(&token).unwrap().is_some(), "each use counts");
+    team.pass(61 * 24 * 60);
+    assert!(board.device(&token).unwrap().is_none());
+    eq!(v(board.devices()), json!([]));
+    assert!(board.device("").unwrap().is_none());
+}

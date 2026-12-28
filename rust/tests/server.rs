@@ -730,3 +730,117 @@ fn a_start_is_paused_without_autostart_and_a_restart_leaves_that_as_it_was() {
     it.start();
     assert!(!paused(&it));
 }
+
+const ADDRESS: &str = "my-pc.tail1234.ts.net";
+/// What Tailscale Serve sends on, with the host that the caller wrote.
+fn through(host: &str, more: &[(&'static str, &str)]) -> Headers {
+    let mut all: Headers = vec![("host", host.into()), ("x-forwarded-for", "100.64.0.7".into()), ("x-forwarded-host", host.into()), ("x-forwarded-proto", "https".into()), ("origin", format!("https://{ADDRESS}"))];
+    for (key, value) in more {
+        all.retain(|(known, _)| known != key);
+        all.push((key, value.to_string()));
+    }
+    all.retain(|(_, value)| !value.is_empty());
+    all
+}
+
+#[test]
+fn another_device_gets_in_only_through_tailscale_with_a_login_of_its_own() {
+    let board = board();
+    let running = serve(&board, ServerOptions::default());
+    let base = format!("http://127.0.0.1:{}", running.port);
+    let local = format!("127.0.0.1:{}", running.port);
+    let ask = |action: &str, body: Value, headers: Headers| send(&format!("{base}/leader/{action}"), &body, headers);
+    let here = || -> Headers { vec![("cookie", "board=k".into())] };
+    let status = |action: &str, headers: Headers| ask(action, json!({}), headers).status;
+
+    // Off after an install, and only for names that lead nowhere else.
+    assert_eq!(status("state", through(ADDRESS, &[])), 403);
+    assert_eq!(status("device_code", here()), 400);
+    for bad in ["https://board.example.com", "http://my-pc.tail1234.ts.net", "ts.net", "a.ts.net", "https://my-pc.tail1234.ts.net/x", "my-pc.tail1234.ts.net.evil.com", "my-pc.tail1234.ts.net:47600x"] {
+        assert_eq!(ask("remote_set", json!({ "address": bad }), here()).status, 400, "{bad}");
+    }
+    assert_eq!(told(&ask("remote_set", json!({ "address": format!("https://{}/", ADDRESS.to_uppercase()) }), here()))["address"], ADDRESS);
+
+    // The page is there, but nothing of the board, and the key of the leader does not count.
+    assert_eq!(load(&format!("{base}/"), &through(ADDRESS, &[]), LONG).unwrap().status, 200);
+    assert_eq!(load(&format!("{base}/leader/events"), &through(ADDRESS, &[]), LONG).unwrap().status, 401);
+    let key = format!("board=k; board-{0}=k; __Host-board-{0}=k", running.port);
+    assert_eq!(status("state", through(ADDRESS, &[("cookie", &key)])), 401);
+    assert_ne!(ask("login", json!({ "key": "k" }), through(ADDRESS, &[])).status, 200);
+    assert_eq!(send(&format!("{base}/agent/join"), &json!({}), through(ADDRESS, &[])).status, 404);
+    // Somebody in the network who writes the host of this PC is still not on it.
+    assert_eq!(status("state", through(&local, &[("cookie", "board=k"), ("origin", "")])), 403);
+    assert_eq!(ask("login", json!({ "key": "k" }), through(&local, &[("origin", "")])).status, 403);
+    for mark in ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded"] {
+        assert_eq!(status("state", [here(), vec![(mark, "x".into())]].concat()), 403, "{mark}");
+    }
+
+    // A code works once, and wrong ones use it up.
+    let code = || told(&ask("device_code", json!({}), here()))["code"].clone();
+    let sign_in = |code: &Value| ask("device_login", json!({ "code": code, "name": "Pixel" }), through(ADDRESS, &[]));
+    let first = code();
+    assert_eq!(sign_in(&json!("aaaaa-aaaaa")).status, 400);
+    assert_eq!(ask("device_login", json!({ "code": first }), through(ADDRESS, &[("tailscale-funnel-request", "?1")])).status, 403);
+    assert_eq!(ask("device_login", json!({ "code": first }), through(ADDRESS, &[("origin", "https://evil.test")])).status, 403);
+    assert_eq!(ask("device_login", json!({ "code": first }), through(ADDRESS, &[("origin", "")])).status, 403);
+    assert_eq!(ask("device_login", json!({ "code": first }), through(ADDRESS, &[("x-forwarded-proto", "http")])).status, 403);
+    let done = sign_in(&first);
+    let cookie = done.header("set-cookie").unwrap().to_string();
+    matches(&cookie, "^__Host-board-\\d+=[\\w-]{43}; Secure; HttpOnly; SameSite=Strict; Path=/;");
+    assert!(!done.text().contains(cookie.split(['=', ';']).nth(1).unwrap()));
+    assert_eq!(sign_in(&first).status, 400, "it was used");
+    let used_up = code();
+    for _ in 0..5 {
+        assert_eq!(sign_in(&json!("aaaaa-aaaaa")).status, 400);
+    }
+    matches(&sign_in(&used_up).text(), "This code is over");
+
+    // The device can work, but let nobody in and turn nothing off.
+    let own = cookie.split(';').next().unwrap();
+    let device = |more: &[(&'static str, &str)]| through(ADDRESS, &[&[("cookie", own)], more].concat());
+    let state = told(&ask("state", json!({}), device(&[])));
+    eq!(state["remote"], json!({ "device": "Pixel" }));
+    assert_eq!(ask("channel", json!({ "name": "phone" }), device(&[])).status, 200);
+    for action in ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"] {
+        assert_eq!(status(action, device(&[])), 403, "{action}");
+    }
+    assert_eq!(status("state", device(&[("origin", "https://evil.test")])), 403);
+    assert_eq!(status("state", device(&[("tailscale-funnel-request", "?1")])), 403);
+    // Its login is worth nothing on the PC itself.
+    assert_eq!(status("state", vec![("cookie", own.into())]), 401);
+
+    // Removed: what it has open ends at once, and its login is over. The page on the PC stays open.
+    let seen = told(&ask("state", json!({}), here()))["remote"]["devices"].clone();
+    eq!(seen[0]["name"], "Pixel");
+    let token = own.split('=').nth(1).unwrap();
+    let kept: String = board.lock().db.query_row("SELECT token_hash FROM devices", [], |row| row.get(0)).unwrap();
+    assert!(kept != token && kept.len() == 64);
+    let open = |headers: Headers| {
+        let mut page = TcpStream::connect(("127.0.0.1", running.port)).unwrap();
+        page.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let lines: String = headers.iter().map(|(key, value)| format!("{key}: {value}\r\n")).collect();
+        write!(page, "GET /leader/events HTTP/1.1\r\n{lines}\r\n").unwrap();
+        let mut start = [0; 12];
+        page.read_exact(&mut start).unwrap();
+        assert_eq!(&start, b"HTTP/1.1 200");
+        page
+    };
+    let mut away = open(device(&[]));
+    let mut at_home = open(vec![("host", local.clone()), ("cookie", "board=k".into())]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(ask("device_delete", json!({ "id": seen[0]["id"] }), here()).status, 200);
+    let (mut got, mut one) = (Vec::new(), [0]);
+    while !got.ends_with(b"\r\n0\r\n\r\n") {
+        away.read_exact(&mut one).expect("it ends");
+        got.push(one[0]);
+    }
+    at_home.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    assert!(at_home.read_to_end(&mut Vec::new()).is_err(), "it goes on");
+    assert_eq!(status("state", device(&[])), 401);
+
+    // Turned off, nobody gets in.
+    let last = code();
+    ask("remote_set", json!({ "address": "" }), here());
+    assert_eq!(sign_in(&last).status, 403);
+    running.close();
+}

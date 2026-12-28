@@ -82,7 +82,7 @@ export async function call(action, input = {}) {
     body: JSON.stringify(input),
   }).catch(() => { throw new Error(`The board is not running. ${/Win/.test(navigator.userAgent) ? "Double-click \"Start board\" to start it." : "Start it again."}`); });
   const answer = await response.json();
-  if (!response.ok) throw new Error(answer.error);
+  if (!response.ok) throw Object.assign(new Error(answer.error), { status: response.status });
   return answer;
 }
 /** The page keeps the state that it has, and the board sends only the parts that are different now. A tag says which version of a part the page has. */

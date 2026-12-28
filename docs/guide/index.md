@@ -22,6 +22,7 @@ agent-comms runs a team of coding agents on your own PC. You write a brief. They
 - [Codex](codex.md): agents that use your ChatGPT plan
 - [Tools](tools.md): MCP servers, and anything else that agents should have
 - [3D pages](3d-pages.md): a VM with a graphics card
+- [Phone and other PCs](remote.md): open your board from elsewhere
 - [Second board](second-board.md): try things out apart from your own
 - [Questions and problems](questions-and-problems.md)
 
