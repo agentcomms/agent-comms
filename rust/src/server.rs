@@ -706,6 +706,7 @@ impl Hub {
             "agent_events" => json(self.board().events_of(input, 80)?),
             "vm" => self.vm(input),
             "vm_rule" => json(self.board().set_vm_rule(actor, input)?),
+            "role_rule" => json(self.board().set_role_rule(actor, input)?),
             "key_save" => {
                 let sealed = seal(&key_value(&input.string("kind"), &input.string("value"))?)?;
                 let mut key = json!({ "sealed": sealed });
@@ -1000,6 +1001,7 @@ impl Hub {
                 "vm_helper": installed,
                 "vm_helper_old": outdated,
                 "vm_rule": board.vm_rule()?,
+                "role_rule": board.role_rule()?,
                 "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },
                 "events": board.events(100)?,
             }))

@@ -2964,3 +2964,46 @@ fn the_leader_says_how_a_repository_is_checked_out_and_why() {
     fs::create_dir_all(home.join("src").join("game").join(".git")).unwrap();
     eq!(v(own_checkout(&target, &home, "game", how))["already_there"], true);
 }
+
+/// Without the board, and with only the leader, roles stay as they are. A project goes before the whole board.
+#[test]
+fn the_leader_chooses_who_may_change_roles_and_a_project_goes_first() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "One" })));
+    v(board.save_project(&LEADER, &json!({ "name": "Two" })));
+    throws(board.set_role_rule(lead, &json!({ "may": "board" })), "leader");
+    throws(board.set_role_rule(&LEADER, &json!({ "may": "all" })), "Choose");
+    throws(board.save_project(lead, &json!({ "id": "P-1", "role_rule": "board" })), "leader");
+    throws(board.save_project(&LEADER, &json!({ "id": "P-1", "role_rule": "all" })), "Choose");
+    eq!(board.role_rule().unwrap(), "board");
+    let work = |who: &Actor, project: &str, n: i32| {
+        let id = v(board.create_task(lead, &json!({ "summary": "s", "title": format!("For {} {n}", who.name), "body": "x", "project": project, "assignee": who.name, "allow_overlap": true })))["id"].clone();
+        v(board.update(who, &json!({ "id": id, "action": "claim" })));
+        v(board.save(who, &json!({ "id": id, "done": "all", "next": "hand in" })));
+        v(board.update(who, &json!({ "id": id, "action": "submit", "note": "ran it", "branch": format!("b-{}", js::string(&id)) })));
+        team.pass(1);
+    };
+    let change = |name: &str, role: &str| board.place_seat(lead, &json!({ "name": name, "role": role }));
+    // The board alone: dev-b has no project yet, so the rule of the whole board counts.
+    board.set_role_rule(&LEADER, &json!({ "may": "coordinator" })).unwrap();
+    for n in 0..4 {
+        work(a, "One", n);
+    }
+    board.offer_tasks().unwrap();
+    eq!(count(&filter(&v(board.seats()), |s| s["role"] == "pr")), 0, "the board leaves it to the coordinator");
+    v(change("dev-b", "pr"));
+    v(change("dev-b", "dev"));
+    board.set_role_rule(&LEADER, &json!({ "may": "leader" })).unwrap();
+    throws(change("dev-b", "pr"), "Only the leader changes roles, so dev-b stays Dev");
+    // dev-a worked on One, and One goes before the whole board.
+    v(board.save_project(&LEADER, &json!({ "id": "P-1", "role_rule": "board" })));
+    board.offer_tasks().unwrap();
+    eq!(v(board.seat("dev-a"))["role"], "pr", "its project lets the board do it");
+    eq!(v(board.seat("dev-b"))["role"], "dev");
+    v(board.save_project(&LEADER, &json!({ "id": "P-1", "role_rule": "leader" })));
+    board.set_role_rule(&LEADER, &json!({ "may": "board" })).unwrap();
+    throws(change("dev-a", "dev"), "Only the leader changes roles in One");
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-a", "role": "dev" })));
+    eq!(v(board.projects())[0]["role_rule"], "leader");
+}

@@ -34,7 +34,7 @@ You describe what you want in your own words. A coordinator asks what your brief
 - A [Mistral](https://chat.mistral.ai) key for agents on [Mistral Vibe](https://github.com/mistralai/mistral-vibe), or a Claude account for agents on [Claude Code](https://code.claude.com/docs), or a ChatGPT account for agents on [Codex](https://github.com/openai/codex). A plan works, you do not have to pay for each call
 - A GitHub token for the repository that they work in
 
-You choose the program of each agent: [Agent programs](docs/guide/agent-programs.md). Codex is planned.
+You choose the program of each agent: [Agent programs](docs/guide/agent-programs.md).
 
 ## Start
 

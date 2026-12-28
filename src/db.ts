@@ -445,6 +445,10 @@ ALTER TABLE tasks ADD COLUMN work_why TEXT NOT NULL DEFAULT '';
 -- How the agents get the repository when the usual clone is wrong for it, and why. In the leader's words. Empty: the usual clone.
 ALTER TABLE projects ADD COLUMN checkout TEXT NOT NULL DEFAULT '';
 `,
+  `
+-- Who may give members another role in this project: leader, coordinator or board. Empty: as for the whole board.
+ALTER TABLE projects ADD COLUMN role_rule TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

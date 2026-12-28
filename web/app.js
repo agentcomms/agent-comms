@@ -930,10 +930,12 @@ const projectHere = () => {
   return (projectOf(board.filter) ?? projectOf(taskOf(board.filter)?.project?.id))?.id ?? (open.length === 1 ? open[0].id : "");
 };
 const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((p) => !p.closed || p.id === chosen).map((p) => p.id)], { "": "None", ...Object.fromEntries(state.projects.map((p) => [p.id, p.name])) }, chosen);
+/** Who may give an agent another role. */
+const ROLE_RULES = { leader: "Only me", coordinator: "The coordinator and me", board: "The coordinator, the board and me" };
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...($("j-roles") ? { role_rule: $("j-roles").value } : {}), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
     say("Saved.");
     await show(saved.id)();
@@ -983,6 +985,7 @@ function projectPage(project) {
       el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Publishing" }),
         label("How finished work goes out", ways, "Nothing goes online before your yes when you choose the second or the third."),
         yours),
+      state.role_rule ? label("Who may change roles", select("j-roles", ["", ...Object.keys(ROLE_RULES)], { "": `As the whole board: ${ROLE_RULES[state.role_rule]}`, ...ROLE_RULES }, project?.role_rule ?? ""), "Counts for an agent whose last task or review was in this project.") : null,
       project ? el("section", { className: "stack" }, el("h2", { textContent: "Shared files" }),
         el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
         ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
@@ -2542,7 +2545,7 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null })), ["New role", () => newRole()]),
+    group("Roles", [...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
@@ -2615,6 +2618,13 @@ function defaultPicks(role, prefix = "r", none = "As the agent starts", program 
     level.value = efforts(model.value).some((v) => v.value === now) ? now : "";
   };
   return [model, level];
+}
+function roleRulePage() {
+  const choice = select("role-may", Object.keys(ROLE_RULES), ROLE_RULES, state.role_rule);
+  choice.onchange = act(async () => { await call("role_rule", { may: choice.value }); say("Saved."); await refresh(); });
+  return [heading("Who may change roles", "For the whole board. A project can have its own choice, which goes first"),
+    el("div", { className: "body stack" }, label("Who may change roles", choice),
+      el("p", { className: "muted", textContent: "The board makes a free developer a reviewer when reviews pile up, and a reviewer with nothing to do a developer when a task waits. Without that, you or the coordinator do it." }))];
 }
 function rolePage(role) {
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
@@ -2774,6 +2784,7 @@ function versionPage() {
 function setupMain() {
   if (team.page === "version" && state.release) return versionPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
+  if (team.page === "role rule" && state.role_rule) return roleRulePage();
   if (role) return rolePage(role);
   if (team.page.startsWith("role ")) team.page = "project";
   if (team.page === "tools") return toolsPage();

@@ -86,7 +86,7 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
     }
     /// Its status is open, claimed, blocked, submitted, approved, done or cancelled.
@@ -188,6 +188,9 @@ pub struct Project {
     /// How to get the repository instead of the usual clone, and why.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub checkout: String,
+    /// Who may give members another role in it. Empty: as for the whole board.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub role_rule: String,
 }
 /// `may` is yes, ask or no.
 #[derive(Debug, Serialize, serde::Deserialize)]
@@ -498,6 +501,13 @@ fn hash(value: &str) -> String {
 pub const PROGRAMS: [(&str, &str); 3] = [("vibe", "Mistral Vibe"), ("claude", "Claude Code"), ("codex", "Codex")];
 const REVIEWS: &str = "reviews";
 const HARD: &str = "hard tasks";
+/// Who may give members another role: only the leader, also the coordinator, or also the board by itself.
+fn known_role_rule(rule: &str) -> Res<()> {
+    if !["leader", "coordinator", "board"].contains(&rule) {
+        refuse!("Choose leader, coordinator or board.");
+    }
+    Ok(())
+}
 fn used_for(seat: &Seat) -> Vec<String> {
     words_of(&seat.use_for)
 }
@@ -1475,6 +1485,13 @@ impl Board {
                 if input.has("reports_to") || role.kind == "coordinator" || seat.role == "coordinator" {
                     refuse!("Only the leader decides who coordinates, and who reports to whom.");
                 }
+                if role.id != seat.role_id {
+                    let project = self.last_project(&seat.name)?;
+                    if self.role_rule_in(project.as_ref())? == "leader" {
+                        let place = project.filter(|project| !project.role_rule.is_empty()).map_or(String::new(), |project| format!(" in {}", project.name));
+                        refuse!("Only the leader changes roles{place}, so {} stays {}. Plan with the roles as they are.", seat.name, seat.role_name);
+                    }
+                }
                 let used = used_for(&seat);
                 if role.kind != seat.role && !used.is_empty() {
                     refuse!("The leader keeps {} for {}, so its role stays.", seat.name, used.join(" and "));
@@ -1914,6 +1931,37 @@ impl Board {
             self.run("INSERT INTO settings (key, value) VALUES ('vm-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [rule.to_string()])?;
             self.log(&actor.name, "vm.rule", &rule)
         })
+    }
+    /// Who may give members another role, where the project does not say it.
+    pub fn role_rule(&self) -> Res<String> {
+        Ok(or(&self.setting("role-rule")?, "board").to_string())
+    }
+    pub fn set_role_rule(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let rule = input.string("may");
+        known_role_rule(&rule)?;
+        self.change(|| {
+            self.run("INSERT INTO settings (key, value) VALUES ('role-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [&rule])?;
+            self.log(&actor.name, "role.rule", &json!({ "may": rule }))
+        })
+    }
+    /// The project that a member worked on or reviewed last. Members belong to no project otherwise.
+    fn last_project(&self, name: &str) -> Res<Option<ProjectRow>> {
+        match self.get("SELECT * FROM tasks WHERE kind = 'task' AND (owner = ?1 OR reviewer = ?1) ORDER BY updated_at DESC, id DESC LIMIT 1", [name])? {
+            Some(last) => Ok(self.project_of(&last)?.filter(|project| project.closed_at.is_none())),
+            None => Ok(None),
+        }
+    }
+    /// The rule of the project goes before that of the whole board.
+    fn role_rule_in(&self, project: Option<&ProjectRow>) -> Res<String> {
+        match project {
+            Some(project) if !project.role_rule.is_empty() => Ok(project.role_rule.clone()),
+            _ => self.role_rule(),
+        }
+    }
+    /// Whether the board may give this member another role by itself.
+    fn board_may_place(&self, name: &str) -> Res<bool> {
+        Ok(self.role_rule_in(self.last_project(name)?.as_ref())? == "board")
     }
     /// Notes what a VM is made of. Its programs are installed, or tried again, after this.
     pub fn set_design(&self, actor: &Actor, name: &str, next: &Design) -> Res<()> {
@@ -3684,6 +3732,7 @@ impl Board {
             preview: p.preview,
             publish: p.publish,
             checkout: p.checkout,
+            role_rule: p.role_rule,
         }
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
@@ -3734,7 +3783,7 @@ impl Board {
     pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
         let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
-        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout"].iter().any(|key| input.has(key)) {
+        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule"].iter().any(|key| input.has(key)) {
             self.leader(actor)?;
         }
         self.change(|| {
@@ -3779,6 +3828,13 @@ impl Board {
             }
             if input.has("checkout") {
                 next.extend(change! { checkout: words("checkout")? });
+            }
+            if input.has("role_rule") {
+                let rule = input.string("role_rule");
+                if !rule.is_empty() {
+                    known_role_rule(&rule)?;
+                }
+                next.extend(change! { role_rule: rule });
             }
             if input.has("publish") {
                 next.extend(change! { publish: words("publish")? });
@@ -4030,7 +4086,7 @@ impl Board {
             return Ok(None);
         }
         let mut found: Option<(i64, String)> = None;
-        for s in keep(free, |s| Ok(self.role_by(s.role_id)?.builtin && used_for(s).is_empty()))? {
+        for s in keep(free, |s| Ok(self.role_by(s.role_id)?.builtin && used_for(s).is_empty() && self.board_may_place(&s.name)?))? {
             let since = self.count("SELECT max(seq) seq FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ?", [&s.name])?;
             if found.as_ref().is_none_or(|(last, _)| since > *last) {
                 found = Some((since, s.name));
@@ -4236,7 +4292,7 @@ impl Board {
             let mut helps: Option<(i64, String)> = None;
             for s in free.iter().filter(|s| s.vm.is_some()) {
                 let own = self.count("SELECT count(*) n FROM tasks WHERE status = 'submitted' AND owner = ?", [&s.name])?;
-                if self.role_by(s.role_id)?.builtin && used_for(s).is_empty() && helps.as_ref().is_none_or(|(least, _)| own < *least) {
+                if self.role_by(s.role_id)?.builtin && used_for(s).is_empty() && self.board_may_place(&s.name)? && helps.as_ref().is_none_or(|(least, _)| own < *least) {
                     helps = Some((own, s.name.clone()));
                 }
             }
@@ -4262,7 +4318,9 @@ impl Board {
                 if !self.kept_for(&task.work)?.is_empty() {
                     continue;
                 }
-                if let Some(idle) = self.idle_reviewer(maker)? {
+                if self.role_rule_in(self.project_of(&task)?.as_ref())? == "board"
+                    && let Some(idle) = self.idle_reviewer(maker)?
+                {
                     self.change(|| {
                         self.becomes(&idle, "dev")?;
                         let bosses = self.leaders_of(&task, None)?;
