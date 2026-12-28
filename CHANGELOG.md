@@ -40,11 +40,17 @@
 
 - One download, and nothing else to install. It needs no Node and no Git.
 - Several agents can work in one VM, each in a place of its own.
-
 - Your own coding agent can install agent-comms for you.
 - **Settings, Version** says which version you have, what is new, and when a newer one is out. One press updates the board. If the new version does not start, the old one comes back with its data.
 - On Linux, `bin/agent-comms service on` starts the board with the PC.
 - A 3D machine can be added from the VMs page, on Windows and Linux.
+
+**You stay in charge**
+
+- The board starts paused. No VM starts before you continue, and a VM that you shut down stays off.
+- You can pause one goal while the others go on.
+- A project can say how its repository is checked out, and why.
+- You choose who may change roles: only you, also the coordinator, or also the board. For the whole board, and for a project.
 
 ## 0.1.0
 
