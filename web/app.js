@@ -914,9 +914,11 @@ const ENDS = { already_done: "Already done", not_possible: "Not possible", not_n
 const column = (t) => (t.closed ? "done" : t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
 /** The team waits for the leader's answers, and nobody has started. */
 const asks = (t) => t.status === "open" && !!t.questions && !t.questions.answered;
+/** The goal of a task, when it is paused. */
+const onPause = (t) => !closed(t) && taskOf(t.goal)?.status === "blocked";
 const statusName = (t) => (asks(t) && !t.questions.meanwhile ? "Waits for your answers" : t.kind === "goal"
-  ? { open: "Being worked on", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
-  : t.closed ? ENDS[t.closed.as] : t.to_publish ? "Ready for you to try" : t.blocked ? blockName(t) : waitsFor(t).length ? "Waiting" : COLUMNS[column(t)] ?? "Cancelled");
+  ? { open: "Being worked on", blocked: "Paused", submitted: "Ready for you to check", done: "Done", cancelled: "Cancelled" }[t.status]
+  : t.closed ? ENDS[t.closed.as] : t.to_publish ? "Ready for you to try" : t.blocked ? blockName(t) : onPause(t) ? "Paused" : waitsFor(t).length ? "Waiting" : COLUMNS[column(t)] ?? "Cancelled");
 const closed = (t) => ["done", "cancelled"].includes(t.status);
 const goals = () => state.tasks.filter((t) => t.kind === "goal").reverse();
 const inGoal = (id) => state.tasks.filter((t) => t.goal === id && t.status !== "cancelled");
@@ -1003,11 +1005,20 @@ function tasksSide() {
       return item(g.title, board.filter === g.id, show(g.id), {
         strong: g.status === "submitted" || asks(g),
         after: g.status === "submitted" || asks(g) ? el("span", { className: "count hot", textContent: asks(g) ? "Answer" : "Check" })
-          : el("span", { className: "count", textContent: g.status === "done" ? "Done" : `${parts.filter((t) => t.status === "done").length}/${parts.length}` }),
+          : el("span", { className: "count", textContent: g.status === "done" ? "Done" : g.status === "blocked" ? "Paused" : `${parts.filter((t) => t.status === "done").length}/${parts.length}` }),
  });
     }), null, sorter("goals")),
     group("Archived", state.projects.filter((p) => p.closed).map((p) => item(p.name, board.filter === p.id, show(p.id, true)))));
 }
+/** Stops one goal, and lets it go on. The other goals go on meanwhile. */
+const pauseGoal = (t) => (!["open", "blocked"].includes(t.status) ? null : el("button", {
+  className: t.status === "blocked" ? "main" : "", textContent: t.status === "blocked" ? "Resume goal" : "Pause goal",
+  onclick: act(async () => {
+    await call("task_update", { id: t.id, action: t.status === "blocked" ? "resume" : "pause" });
+    await refresh();
+    if (openTask) { await loadLog(); drawTask(); }
+  }),
+}));
 function tasksMain() {
   const { filter } = board;
   const goal = taskOf(filter);
@@ -1022,7 +1033,7 @@ function tasksMain() {
   whose.setAttribute("aria-label", "Whose tasks");
   whose.onchange = () => { whose.dataset.original = board.who = whose.value; render(); };
   return [
-    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, opener(goal), el("button", { className: goal.status === "submitted" || asks(goal) ? "main" : "", textContent: asks(goal) ? "Answer the questions" : goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
+    goal ? heading(goal.title, `${goal.id}, ${statusName(goal)}`, whose, opener(goal), pauseGoal(goal), el("button", { className: goal.status === "submitted" || asks(goal) ? "main" : "", textContent: asks(goal) ? "Answer the questions" : goal.status === "submitted" ? "Check this goal" : "Open goal", onclick: () => showTask(goal.id) }))
       : project ? heading(project.name, project.repo ? project.repo.replace(/^https:\/\//, "") : "No repository yet", whose, newest ? opener(newest) : null, el("button", { className: "with-icon", onclick: show(project.id, true) }, icon("sliders"), "Settings"))
       : heading("All tasks", "", state.seats.length ? whose : null),
     all.length
@@ -1058,6 +1069,7 @@ function card(t) {
     t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${named(t.blocked.why)}` }) : null,
     t.closed ? el("span", { className: `tag ${t.closed.as === "already_done" ? "good" : "plain"}`, textContent: ENDS[t.closed.as] }) : null,
     t.closed?.why ? el("span", { className: "why", title: t.closed.why, textContent: `${you(t.closed.by)}: ${named(t.closed.why)}` }) : null,
+    onPause(t) ? el("span", { className: "tag plain", textContent: "Paused" }) : null,
     waitsFor(t).length ? el("span", { className: "tag plain", textContent: "Waiting" }) : null,
     waitsFor(t).length ? el("span", { className: "why", textContent: `For ${waitsFor(t).map((one) => taskOf(one)?.title ?? one).join(", ")}` }) : null,
     t.steps.length ? el("span", { className: "row muted" }, el("progress", { max: t.steps.length, value: ticked, "aria-label": "Steps done" }), `${ticked}/${t.steps.length}`) : null,
@@ -1267,7 +1279,7 @@ function drawTask() {
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
   asked: "asked what is open", leaves: "leaves out or limits:", raised: "left this open:", clear: "understood it like this:", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
-  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", cancel: "closed it", close: "closed it", reopen: "opened it again",
+  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", pause: "paused it", resume: "let it go on", cancel: "closed it", close: "closed it", reopen: "opened it again",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
 /** Closes a task that nobody has to work on. What is in the note becomes the reason. */
@@ -1464,6 +1476,7 @@ function taskParts(t) {
         } }),
         el("div", { className: "row spread nowrap" }, el("span", { className: "muted", textContent: "Shift+Enter for a new line" }), el("button", { className: "main", textContent: "Send" }))),
       el("div", { className: "row" },
+        goal ? pauseGoal(t) : null,
         goal && !isClosed ? move("done", "Close goal", t.status === "submitted") : null,
         t.to_publish ? move("publish", "Publish", true) : null,
         t.status === "submitted" && !goal ? move("approve", "Approve", true) : null,

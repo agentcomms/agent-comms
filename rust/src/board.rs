@@ -460,6 +460,8 @@ macro_rules! change {
     ($($column:ident: $value:expr),* $(,)?) => { vec![$((stringify!($column), sql(&$value))),*] as Change };
 }
 const NOBODY: Option<String> = None;
+/// Tasks whose goal the leader has not paused. A paused goal has the status `blocked`.
+const GOES_ON: &str = "coalesce(goal_id, 0) NOT IN (SELECT id FROM tasks WHERE kind = 'goal' AND status = 'blocked')";
 fn free() -> Change {
     change! { blocked_by: NOBODY, blocked_why: "", blocked_as: "" }
 }
@@ -2566,7 +2568,7 @@ impl Board {
         brief(actor, Some(&why), BRIEF.comment)?;
         let looked = optional(input.at("looked"), "looked")?;
         brief(actor, looked.as_deref(), BRIEF.comment)?;
-        let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id", [])?;
+        let tasks: Vec<TaskRow> = self.all(&format!("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND {GOES_ON} ORDER BY id"), [])?;
         if how == "complete" {
             let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id", [])?;
             if !goals.is_empty() {
@@ -2791,7 +2793,7 @@ impl Board {
             return Ok(());
         }
         let seats: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none()).collect();
-        let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id", [])?;
+        let tasks: Vec<TaskRow> = self.all(&format!("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND {GOES_ON} ORDER BY id"), [])?;
         let ready = self.can_start(&tasks)?;
         for Seat { name, .. } in keep(seats.clone(), |s| Ok(s.role == "coordinator" && self.waiting(&s.name)? == 0))? {
             // It may be planning right now. Thinking about a plan can take minutes.
@@ -3766,8 +3768,9 @@ impl Board {
             None => refuse!("There is no task {}.", task_ref(id)),
         }
     }
+    /// What it is at. Work of a paused goal stays with it, but it can do something else meanwhile.
     pub fn current(&self, name: &str) -> Res<Option<TaskRow>> {
-        self.get("SELECT * FROM tasks WHERE owner = ? AND status IN ('claimed', 'blocked') ORDER BY id LIMIT 1", [name])
+        self.get(&format!("SELECT * FROM tasks WHERE owner = ? AND status IN ('claimed', 'blocked') AND {GOES_ON} ORDER BY id LIMIT 1"), [name])
     }
     /// Work this seat could start now.
     pub fn ready(&self, name: &str) -> Res<Option<TaskRow>> {
@@ -4126,7 +4129,7 @@ impl Board {
     }
     /// What is approved, and this member has to merge.
     fn to_merge(&self, name: &str) -> Res<Vec<TaskRow>> {
-        keep(self.all("SELECT * FROM tasks WHERE status = 'approved' AND (link IS NOT NULL OR branch IS NOT NULL) ORDER BY id", [])?, |t: &TaskRow| {
+        keep(self.all(&format!("SELECT * FROM tasks WHERE status = 'approved' AND (link IS NOT NULL OR branch IS NOT NULL) AND {GOES_ON} ORDER BY id"), [])?, |t: &TaskRow| {
             Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)?)
         })
     }
@@ -4424,6 +4427,9 @@ impl Board {
             let goal = if is_goal { None } else { self.goal_for(input.at("goal"))? };
             let project = if !is_goal && input.truthy("goal") { None } else { self.project_for(input.at("project"))? };
             if let Some(goal) = goal.filter(|_| !actor.is("leader")) {
+                if self.task(goal)?.status == "blocked" {
+                    refuse!("The leader paused {}. End your turn: the board wakes you when it goes on.", task_ref(goal));
+                }
                 self.must_be_answered(goal)?;
             }
             if !is_goal && !actor.is("leader") && *input.at("anyway") != true {
@@ -5251,6 +5257,11 @@ impl Board {
     /// What a task still waits for. Nobody did anything wrong, and nobody has to decide anything.
     pub fn waits_for(&self, task: &TaskRow) -> Res<Vec<String>> {
         let mut found = Vec::new();
+        if let Some(goal) = task.goal_id
+            && self.task(goal)?.status == "blocked"
+        {
+            found.push(format!("the leader paused its goal {}", task_ref(goal)));
+        }
         for id in numbers(&task.depends_on) {
             let t = self.task(id)?;
             if t.status != "done" {
@@ -6109,8 +6120,31 @@ impl Board {
             Ok(())
         };
         match action {
+            "pause" | "resume" => {
+                self.leader(actor)?;
+                let pause = action == "pause";
+                if goal.status != if pause { "open" } else { "blocked" } {
+                    refuse!("{name} is {}.", if goal.status == "blocked" { "paused already" } else if pause { "handed in, so nobody works on it" } else { "not paused" });
+                }
+                // Whoever holds a task of it, and the coordinator.
+                let mut hear = self.top()?;
+                hear.extend(self.column::<String>("SELECT DISTINCT owner FROM tasks WHERE goal_id = ? AND status IN ('claimed', 'blocked') AND owner IS NOT NULL", [goal.id])?);
+                hear.extend(self.column::<String>("SELECT DISTINCT reviewer FROM tasks WHERE goal_id = ? AND status IN ('submitted', 'approved') AND reviewer IS NOT NULL", [goal.id])?);
+                let said = note.map_or(String::new(), |note| format!(" {note}"));
+                let words = if pause {
+                    self.set(goal.id, "blocked", change! { blocked_by: actor.name, blocked_why: note.unwrap_or(""), blocked_as: "paused" })?;
+                    format!("The goal {name} is paused.{said} Who works on a task of it: save your progress and stop. It stays yours, and the board tells you when it goes on. Other goals go on.")
+                } else {
+                    self.set(goal.id, "open", free())?;
+                    format!("The goal {name} goes on.{said} Go on where you were.")
+                };
+                self.tell(actor, goal.id, &words, all_of(unique(hear)), vec![])
+            }
             "submit" => {
                 self.lead(actor)?;
+                if goal.status == "blocked" {
+                    refuse!("The leader paused {name}. End your turn: the board wakes you when it goes on.");
+                }
                 if actor.is("coordinator")
                     && let Some(boss) = self.seat(&actor.name)?.reports_to
                 {
@@ -6445,7 +6479,7 @@ impl Board {
     }
     /// Claimed work with no saved progress for a long time: an agent at work is told to save, and only for a silent one the coordinator and the leader hear of it.
     pub fn raise_quiet_tasks(&self) -> Res<()> {
-        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'claimed' AND quiet_alert = 0 AND max(claimed_at, coalesce(saved_at, 0)) < ?", [self.now() - QUIET_MS])? {
+        for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE status = 'claimed' AND quiet_alert = 0 AND max(claimed_at, coalesce(saved_at, 0)) < ? AND {GOES_ON}"), [self.now() - QUIET_MS])? {
             let owner = task.owner.as_deref().unwrap_or("null");
             // Whoever goes on step by step is not stuck. Only much too long is still a reason to look.
             let working = task.owner.is_some() && self.now() - self.last_output(owner)? < WORKING_MS;

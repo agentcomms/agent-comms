@@ -21,6 +21,10 @@ title: How a task moves
 
 A **blocked** task is broken or needs a decision, often yours. The bell tells you. A task that **waits** goes on by itself, for example when a pull request is merged. The board watches it on GitHub.
 
+## Pause a goal
+
+Open the goal under Kanban and press **Pause goal**. Nobody starts, reviews or merges its tasks until you press **Resume goal**. Who works on one saves and stops, and keeps it. Other goals go on. To stop everything, use **Pause work** at the top instead.
+
 ## Forks
 
 To work on somebody else's project, give a fork as the repository, and fill in where pull requests go. Branches stay in your fork, and the owners of the other project decide about the pull request.

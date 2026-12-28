@@ -2910,3 +2910,30 @@ fn what_waits_for_an_agent_is_kept_for_each_vm_and_each_program_has_its_own_menu
     eq!(v(board.agent_menu("claude")), json!({ "models": models, "levels": { "opus": models } }));
     eq!(v(board.agent_menu("vibe")), json!({ "models": [], "levels": {} }));
 }
+
+#[test]
+fn a_paused_goal_stops_its_tasks_and_no_others() {
+    let team = setup();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    let goal = |title: &str| v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": title, "body": "x" })))["id"].clone();
+    let task = |goal: &Value, title: &str, to: &str| v(board.create_task(lead, &json!({ "goal": goal, "title": title, "summary": "s", "body": "x", "assignee": to })))["id"].clone();
+    let (game, site) = (goal("Game"), goal("Site"));
+    let (car, road, page) = (task(&game, "Car", "dev-a"), task(&game, "Road", "dev-b"), task(&site, "Page", "dev-a"));
+    v(board.update(a, &json!({ "id": car, "action": "claim" })));
+    throws(board.update(lead, &json!({ "id": game, "action": "pause" })), "leader");
+    throws(board.update(&LEADER, &json!({ "id": game, "action": "resume" })), "not paused");
+    eq!(v(board.update(&LEADER, &json!({ "id": game, "action": "pause" })))["status"], "blocked");
+    throws(board.update(&LEADER, &json!({ "id": game, "action": "pause" })), "paused already");
+    matches(&join(&texts(&v(board.inbox(a))["messages"]), ","), "is paused.*save your progress");
+    throws(board.update(b, &json!({ "id": road, "action": "claim" })), "paused its goal T-1");
+    assert!(board.ready("dev-b").unwrap().is_none());
+    throws(board.create_task(lead, &json!({ "goal": game, "title": "Tree", "summary": "s", "body": "x" })), "paused T-1");
+    // It can save, keeps the task, and does something else meanwhile.
+    v(board.save(a, &json!({ "id": car, "done": "wheels", "next": "doors" })));
+    assert!(board.current("dev-a").unwrap().is_none());
+    v(board.update(a, &json!({ "id": page, "action": "claim" })));
+    eq!(v(board.update(&LEADER, &json!({ "id": game, "action": "resume" })))["status"], "open");
+    matches(&join(&texts(&v(board.inbox(a))["messages"]), ","), "goes on");
+    eq!(v(board.show_task(number(&car), false))["owner"], "dev-a");
+    v(board.update(b, &json!({ "id": road, "action": "claim" })));
+}
