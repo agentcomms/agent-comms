@@ -2152,6 +2152,31 @@ test("the task of a developer who is off duty goes to somebody who works", () =>
   assert.match(board.history("task:1").map((m) => m.text).join(" "), /dev-a is off duty, so T-1 is free.*pushed is on the branch/);
 });
 
+test("work that is sent back to somebody who only reviews now goes to a developer", () => {
+  const { board, pass } = housed();
+  const [a, b] = [{ name: "dev-a", role: "dev" as const }, { name: "dev-b", role: "dev" as const }];
+  for (const title of ["Road", "Sky"]) board.createTask(LEADER, { title, body: "x", assignee: "dev-a" });
+  board.update(a, { id: "T-1", action: "claim" });
+  board.save(a, { id: "T-1", done: "all", next: "review" });
+  board.update(a, { id: "T-1", action: "submit", note: "It is done and works.", branch: "t-1", commit: "abcdef1", pushed: true });
+  board.useFor(LEADER, { seat: "dev-a", use: ["reviews"] });
+  board.update(LEADER, { id: "T-1", action: "reject", note: "The road ends in the grass." });
+  assert.equal(board.current("dev-a")?.id, 1);
+  board.passOnWork();
+  assert.equal(board.current("dev-a"), undefined);
+  const said = () => board.history("task:1").map((m) => m.text).join(" ");
+  assert.match(said(), /dev-a only reviews now, so T-1 is free.*pushed is on the branch/);
+  assert.doesNotMatch(said(), /so mark it/);
+  pass(1);
+  board.offerTasks();
+  board.update(b, { id: "T-1", action: "claim" });
+  // A change of the role alone does the same. Developers who are kept for something need the mark.
+  board.useFor(LEADER, { seat: "dev-a", use: ["development"] });
+  board.placeSeat(LEADER, { name: "dev-b", role: "pr" });
+  board.passOnWork();
+  assert.equal(board.current("dev-b"), undefined);
+  assert.match(said(), /dev-b only reviews now, so T-1 is free.*edit T-1 --for "development" --why/);
+});
 test("an agent that the leader keeps for hard tasks gets only those, and they wait for it", () => {
   const { board, pass } = housed();
   const [lead, a, b] = [{ name: "lead", role: "coordinator" as const }, { name: "dev-a", role: "dev" as const }, { name: "dev-b", role: "dev" as const }];

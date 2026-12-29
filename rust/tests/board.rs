@@ -2451,6 +2451,37 @@ fn the_task_of_a_developer_who_is_off_duty_goes_to_somebody_who_works() {
 }
 
 #[test]
+fn work_that_is_sent_back_to_somebody_who_only_reviews_now_goes_to_a_developer() {
+    let team = housed();
+    let board = team.board();
+    let (a, b) = (Actor::new("dev-a", "dev"), Actor::new("dev-b", "dev"));
+    for title in ["Road", "Sky"] {
+        v(board.create_task(&LEADER, &json!({ "title": title, "body": "x", "assignee": "dev-a" })));
+    }
+    v(board.update(&a, &json!({ "id": "T-1", "action": "claim" })));
+    v(board.save(&a, &json!({ "id": "T-1", "done": "all", "next": "review" })));
+    v(board.update(&a, &json!({ "id": "T-1", "action": "submit", "note": "It is done and works.", "branch": "t-1", "commit": "abcdef1", "pushed": true })));
+    v(board.use_for(&LEADER, &json!({ "seat": "dev-a", "use": ["reviews"] })));
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "reject", "note": "The road ends in the grass." })));
+    eq!(v(board.current("dev-a"))["id"], 1);
+    board.pass_on_work().unwrap();
+    eq!(v(board.current("dev-a")), Value::Null);
+    let said = || join(&texts(&v(board.history("task:1", None, 30))), " ");
+    matches(&said(), r"dev-a only reviews now, so T-1 is free[^\n]*pushed is on the branch");
+    lacks(&said(), "so mark it");
+    team.pass(1);
+    board.offer_tasks().unwrap();
+    v(board.update(&b, &json!({ "id": "T-1", "action": "claim" })));
+
+    // A change of the role alone does the same. Developers who are kept for something need the mark.
+    v(board.use_for(&LEADER, &json!({ "seat": "dev-a", "use": ["development"] })));
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-b", "role": "pr" })));
+    board.pass_on_work().unwrap();
+    eq!(v(board.current("dev-b")), Value::Null);
+    matches(&said(), "dev-b only reviews now, so T-1 is free[^\n]*edit T-1 --for \"development\" --why");
+}
+
+#[test]
 fn an_agent_that_the_leader_keeps_for_hard_tasks_gets_only_those_and_they_wait_for_it() {
     let team = housed();
     let board = team.board();
