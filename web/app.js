@@ -2729,11 +2729,16 @@ function mcpForm(old) {
   const env = area(old?.names.map((n) => `${n}=`).join("\n"), 2, { placeholder: "API_KEY=..." });
   let install = old?.install ?? "";
   const program = el("p", { className: "muted" });
-  const showProgram = () => { program.textContent = install ? `Every VM installs ${programWords(install)} first.` : ""; program.hidden = !install; };
+  // freeCG has a command that tells Vibe how to call it.
+  const vibe = el("input", { type: "checkbox" });
+  const forVibe = el("div", { className: "stack" }, el("label", { className: "choice" }, vibe, "Set it up for Mistral Vibe"),
+    el("p", { className: "muted", textContent: "Without it, agents on Vibe hardly use freeCG. Works with versions after 3.0.2." }));
+  const isFreecg = () => Boolean(install) && JSON.parse(install).repo === "getfreecg/freeCG";
+  const showProgram = () => { program.textContent = install ? `Every VM installs ${programWords(install)} first.` : ""; program.hidden = !install; forVibe.hidden = !isFreecg(); vibe.checked = !isFreecg() || JSON.parse(install).vibe !== false; };
   const rule = area(old?.rule, 2, { placeholder: "To find or read code, ask it before you open files." });
   const rest = el("div", { className: "stack", hidden: !old }, label("Name", name), label("Command or address", run),
     label("When should agents use it?", rule, "Goes into their instructions. Without it, some agents hardly use a new server."),
-    label("Keys", env, old?.names.length ? "Leave a value empty to keep it as it is." : "Only when it needs any, one per line. They are encrypted, but agents can read them."), program);
+    label("Keys", env, old?.names.length ? "Leave a value empty to keep it as it is." : "Only when it needs any, one per line. They are encrypted, but agents can read them."), forVibe, program);
   const told = el("p", { className: "muted", role: "status" });
   const box = area("", 3, { placeholder: '{"mcpServers": {...}}\nhttps://github.com/...\nnpx -y some-server' });
   showProgram();
@@ -2758,6 +2763,7 @@ function mcpForm(old) {
   const own = el("button", { type: "button", className: "link", textContent: "Fill it in myself", onclick: () => { open(); name.focus(); } });
   form(old ? `Edit ${old.name}` : "Add an MCP server", old ? "Save" : "Add", async () => {
     if (rest.hidden) throw new Error(box.value.trim() ? "It is not filled in yet." : "Paste something first, or fill it in yourself.");
+    if (isFreecg()) install = JSON.stringify({ ...JSON.parse(install), vibe: vibe.checked });
     await call("mcp_save", { ...(old ? { id: old.id } : {}), name: name.value, run: run.value, env: env.value, install, rule: rule.value });
     say("Saved. Every VM tries it now, and its agent gets it when it works.");
   }, ...(old ? [] : [label("Paste a link, its settings or its command", box, "From GitHub or the page of the server, as it stands there for any agent."), told, own]), rest);

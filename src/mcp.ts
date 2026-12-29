@@ -127,7 +127,7 @@ export async function fromRepository(repo: string, load: Get = get): Promise<Mcp
   return found;
 }
 /** A program from the releases of a repository. The page shows its name, version and source, and the board does the installing. */
-type Release = { program: string; version: string; repo: string; url: string; sum: string };
+type Release = { program: string; version: string; repo: string; url: string; sum: string; /** Whether the leader wants it set up for Vibe. Yes, as long as nothing was said. */ vibe?: boolean };
 async function release(repo: string, run: string, load: Get): Promise<string> {
   const program = split(run)[0]!;
   if (isAddress(run) || /[/\\]/.test(program) || /^(npx|uvx|bunx|pnpx|node|python3?|docker|deno|bun)$/.test(program)) return "";
@@ -145,8 +145,8 @@ export async function newer({ run, install }: { run: string; install: string }, 
   if (install) {
     const now = JSON.parse(install) as Release;
     const found = await release(now.repo, run, load);
-    const { version = "" } = found ? JSON.parse(found) as Release : {};
-    return above(version, now.version) ? { version, run, install: found } : null;
+    const next = { ...(found ? JSON.parse(found) as Release : { version: "" }), ...("vibe" in now ? { vibe: now.vibe } : {}) };
+    return above(next.version, now.version) ? { version: next.version, run, install: JSON.stringify(next) } : null;
   }
   const [, name, now] = NPM.exec(run) ?? [];
   if (!name || !now) return null;
@@ -189,8 +189,8 @@ export class McpUpdates {
  */
 export function setUpFor(install: string, agent: string): string {
   if (!install) return "";
-  const { repo, version } = JSON.parse(install) as Release;
-  return repo === "getfreecg/freeCG" && agent === "vibe" && above(version, "3.0.2") ? "freecg setup vibe" : "";
+  const { repo, version, vibe } = JSON.parse(install) as Release;
+  return repo === "getfreecg/freeCG" && agent === "vibe" && vibe !== false && above(version, "3.0.2") ? "freecg setup vibe" : "";
 }
 /** How to install such a release. It comes back from the page, so every part of it is checked. */
 export function commands(install: string): string {
