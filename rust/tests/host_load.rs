@@ -33,8 +33,11 @@ fn libvirt_says_the_same_about_running_vms() {
 }
 
 #[test]
-fn this_pc_is_measured_while_somebody_looks() {
+fn this_pc_is_measured_also_while_nobody_looks() {
     let load = Arc::new(HostLoad::default());
+    load.start();
+    std::thread::sleep(Duration::from_secs(14));
+    assert!(load.look(0.0)["samples"].as_array().unwrap().len() >= 2);
     let end = Instant::now() + Duration::from_secs(40);
     loop {
         let said = load.look(0.0);
@@ -42,7 +45,7 @@ fn this_pc_is_measured_while_somebody_looks() {
             let read = |key: &str| one[key].as_f64().unwrap();
             assert!(read("total") > GB && (0.0..=100.0).contains(&read("cpu")), "{said}");
             assert!((read("free") + read("given") + read("other") - read("total")).abs() < 1.0, "{said}");
-            assert!(load.look(read("at"))["samples"].as_array().unwrap().len() <= 1);
+            assert!(load.look(read("at"))["samples"].as_array().unwrap().iter().all(|later| later["at"].as_f64() > one["at"].as_f64()));
             return;
         }
         assert!(Instant::now() < end, "nothing was measured");

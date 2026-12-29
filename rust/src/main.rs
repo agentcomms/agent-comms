@@ -436,6 +436,7 @@ fn start() -> Res<()> {
                     results.open(id, repo, branch, &|| opened("github"), product)
                 }
             })),
+            measure: true,
             leave: Some(end),
         },
     );

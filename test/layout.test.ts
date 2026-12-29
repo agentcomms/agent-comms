@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { fit, place, resized, restored, swap, usable, viewsIn, without, zone } from "../web/layout.js";
+import { area as shape, fit, place, resized, restored, swap, usable, viewsIn, without, zone } from "../web/layout.js";
 
 const known = ["chat", "tasks", "team"];
 test("panes move without getting lost or doubled", () => {
@@ -47,4 +47,10 @@ test("a stored arrangement never shows a view twice", () => {
   assert.deepEqual(restored({ tree: { dir: "row", at: 0.5, a: "gone", b: "chat" } }, known)!.tree, "chat");
   assert.equal(restored({ tree: null, floats: [{ view: "chat", ...box }] }, known).floats.length, 1);
   for (const bad of [null, {}, { tree: "nope" }, { tree: null, floats: "x" }]) assert.equal(restored(bad, known), null);
+});
+
+test("a graph has a gap only where nothing was measured for a while", () => {
+  const runs = (...seconds: number[]) => shape(seconds.map((at) => ({ at: at * 1000 })), 3_600_000, 3_600_000, () => 0, () => 1).split("M").length - 1;
+  assert.equal(runs(0, 5, 10, 25), 1);
+  assert.equal(runs(0, 5, 600, 605), 2);
 });

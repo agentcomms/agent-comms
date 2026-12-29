@@ -147,6 +147,8 @@ pub type LooksForLeaks = dyn Fn(&str, Option<&str>, &str) -> Res<LeakCheck> + Se
 pub type OpensResults = dyn Fn(&str, &str, Option<&str>, &str) -> Res<String> + Send + Sync;
 #[derive(Default)]
 pub struct ServerOptions {
+    /// Measures what this PC does for as long as the board runs.
+    pub measure: bool,
     pub port: u16,
     pub leader_key: String,
     pub cli: String,
@@ -1402,6 +1404,9 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
     }
     let port = options.port;
     let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default(), load: Arc::default() });
+    if hub.options.measure {
+        hub.load.start();
+    }
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
         agents.on_output(Box::new(move |seat| {

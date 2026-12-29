@@ -2055,12 +2055,12 @@ async function drawLoad() {
   hostLoad.busy = true;
   try {
     const { now, samples } = await call("load", { after: hostLoad.samples.at(-1)?.at ?? 0 });
-    hostLoad.samples = [...hostLoad.samples, ...samples].slice(-150);
+    hostLoad.samples = [...hostLoad.samples, ...samples].slice(-720);
     // Whoever reads a value off a graph keeps it.
     if (!hostLoad.node.querySelector(".load-plot:hover")) hostLoad.node.replaceChildren(...loadPanel(hostLoad.samples, now, state.vms, vmTitle).filter(Boolean));
   } catch { /* The next round asks again. */ } finally { hostLoad.busy = false; }
 }
-setInterval(drawLoad, 2000);
+setInterval(drawLoad, 5000);
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => ["add", "share"].includes(job.action) && !state.vms.some((vm) => vm.name === job.name));
