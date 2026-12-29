@@ -633,6 +633,9 @@ impl Agents {
         self.set(seat, |status| status.options = options);
         let (model, thinking) = (self.option_of(seat, "model"), self.option_of(seat, "thinking"));
         let board = self.board();
+        if let Some(now) = model.as_ref().and_then(|one| one["value"].as_str()) {
+            noted(board.note_model(seat, now));
+        }
         noted(board.seat(seat).and_then(|known| board.note_menu(model.as_ref().map(|one| (one["value"].as_str().unwrap_or_default(), &one["values"])), thinking.as_ref().map(|one| &one["values"]), &known.program)));
     }
 

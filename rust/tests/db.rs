@@ -66,3 +66,23 @@ fn a_database_of_a_newer_board_is_refused() {
     assert!(open_database(file.to_str().unwrap()).unwrap_err().to_string().contains("written by a newer agent-comms (schema 999)"));
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn what_members_were_kept_for_turns_into_ticks() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    let last = UPGRADES.iter().position(|sql| sql.contains("CREATE TABLE work_kinds")).unwrap();
+    for sql in &UPGRADES[..last] {
+        db.execute_batch(sql).unwrap();
+    }
+    db.execute_batch(
+        r#"INSERT INTO seats (name, role, role_id, use_for, created_at) VALUES ('lead', 'coordinator', 1, '[]', 0), ('any', 'dev', 2, '[]', 0), ('coder', 'dev', 2, '["development"]', 0),
+             ('hard', 'dev', 2, '["hard tasks", "Sound"]', 0), ('rev', 'pr', 3, '["reviews"]', 0);
+           INSERT INTO tasks (title, body, created_by, created_at, updated_at, work, work_why) VALUES ('a', '', 'lead', 0, 0, 'development', 'x'), ('b', '', 'lead', 0, 0, 'hard tasks', 'x'), ('c', '', 'lead', 0, 0, 'Sound', 'x'), ('d', '', 'lead', 0, 0, 'gone', 'x'), ('e', '', 'lead', 0, 0, '', '');"#,
+    ).unwrap();
+    db.execute_batch(UPGRADES[last]).unwrap();
+    let all = |sql: &str| -> Vec<String> { db.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect() };
+    assert_eq!(all("SELECT name || coalesce(works, '-') FROM seats ORDER BY rowid"), ["lead-", "any-", "coder[1]", "hard[4,7]", "rev[2,6]"]);
+    assert_eq!(all("SELECT title || work FROM tasks ORDER BY id"), ["a", "bHard tasks", "cSound", "d", "e"]);
+    assert_eq!(all("SELECT name || coalesce(works, '-') FROM roles ORDER BY id"), ["Coordinator-", "Dev[1,2,5,6]", "Reviewer[1,2,5,6]"]);
+    assert_eq!(all("SELECT name FROM work_kinds ORDER BY id"), ["Coder", "Reviewer", "Coordinator", "Hard tasks", "3D tasks", "Upstream pull requests", "Sound"]);
+}

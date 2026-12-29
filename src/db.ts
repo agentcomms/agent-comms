@@ -453,6 +453,36 @@ ALTER TABLE projects ADD COLUMN role_rule TEXT NOT NULL DEFAULT '';
 -- A phone or another computer of the leader, with a login of its own. The board keeps only the hash of it.
 CREATE TABLE devices (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, added_at INTEGER NOT NULL, seen_at INTEGER NOT NULL) STRICT;
 `,
+  `
+-- The kinds of work that a member can do, with what it is told about each. The first three are its place in the team, the sixth is something that it may do. Their numbers stay.
+CREATE TABLE work_kinds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, builtin INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL DEFAULT '') STRICT;
+INSERT INTO work_kinds (id, name, builtin, text) VALUES
+  (1, 'Coder', 1, ''),
+  (2, 'Reviewer', 1, ''),
+  (3, 'Coordinator', 1, ''),
+  (4, 'Hard tasks', 1, 'Find out first what makes the task hard, and decide how you will do it before you change anything. Test that part the most.'),
+  (5, '3D tasks', 1, 'Judge by pictures, not by numbers. Look at a model from all sides, from close by and from where a person stands, in the place where it is used, and look at the frames a second.'),
+  (6, 'Upstream pull requests', 1, 'You may open pull requests in the repository of somebody else, from the fork of the team. Read first what they ask of contributors, keep to one change, and write as a guest.');
+-- What is ticked, as a JSON list of those numbers: the choice of the member goes first, then that of its model, then that of its role. NULL: not chosen here.
+ALTER TABLE seats ADD COLUMN works TEXT;
+ALTER TABLE roles ADD COLUMN works TEXT;
+CREATE TABLE model_works (program TEXT NOT NULL, model TEXT NOT NULL, works TEXT NOT NULL, PRIMARY KEY (program, model)) STRICT;
+-- The role that it was given, while the board has it in another one for a time. And the model that it ran on last.
+ALTER TABLE seats ADD COLUMN home_role INTEGER REFERENCES roles (id);
+ALTER TABLE seats ADD COLUMN runs_model TEXT NOT NULL DEFAULT '';
+-- What members were kept for before turns into ticks. Ordinary coding needs no mark any more.
+INSERT OR IGNORE INTO work_kinds (name) SELECT trim(value) FROM seats, json_each(seats.use_for) WHERE lower(trim(value)) NOT IN ('reviews', 'hard', 'hard tasks', '3d', '3d tasks', 'development', 'developer', 'coding', 'code');
+UPDATE tasks SET work = '', work_why = '' WHERE lower(work) IN ('development', 'developer', 'coding', 'code', 'coder') OR lower(work) NOT IN (SELECT lower(value) FROM seats, json_each(seats.use_for));
+UPDATE tasks SET work = CASE lower(work) WHEN 'hard tasks' THEN 'Hard tasks' ELSE '3D tasks' END WHERE lower(work) IN ('hard tasks', '3d', '3d tasks');
+UPDATE seats SET works = (SELECT json_group_array(id) FROM (SELECT DISTINCT w.id FROM json_each(seats.use_for) u JOIN work_kinds w ON w.name = CASE lower(trim(u.value))
+  WHEN 'reviews' THEN 'Reviewer' WHEN 'hard' THEN 'Hard tasks' WHEN '3d' THEN '3D tasks' WHEN 'development' THEN 'Coder' WHEN 'developer' THEN 'Coder' WHEN 'coding' THEN 'Coder' WHEN 'code' THEN 'Coder' ELSE trim(u.value) END ORDER BY w.id))
+  WHERE use_for <> '[]' AND role <> 'coordinator';
+-- Reviewers opened the pull requests in repositories of others.
+UPDATE seats SET works = '[2,6]' WHERE works = '[2]';
+-- Hard tasks waited for whoever was kept for them, so the others do not get them now.
+UPDATE roles SET works = CASE WHEN builtin = 1 THEN '[1,2,5,6]' WHEN kind = 'dev' THEN '[1,5]' ELSE '[2,6]' END WHERE kind <> 'coordinator' AND EXISTS (SELECT 1 FROM seats, json_each(seats.use_for) WHERE value = 'hard tasks');
+ALTER TABLE seats DROP COLUMN use_for;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

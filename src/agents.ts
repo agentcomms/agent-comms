@@ -284,6 +284,8 @@ export class Agents {
         .map((o) => ({ id: o.id, name: o.name, value: o.currentValue, values: o.options.map(({ value, name }) => ({ value, name })) })),
     });
     const of = (id: string) => this.of(seat).options.find((o) => o.id === id);
+    const model = of("model")?.value;
+    if (model) this.board.noteModel(seat, model);
     this.board.noteMenu(of("model"), of("thinking")?.values, this.board.seat(seat).program);
   }
 
