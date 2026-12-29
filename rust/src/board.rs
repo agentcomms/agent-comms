@@ -2568,6 +2568,7 @@ impl Board {
                 }
                 self.run("UPDATE keys SET sealed = ?, changed_at = ? WHERE id = ?", params![sealed, now, key.id])?;
                 self.log(&actor.name, "key.replaced", &json!({ "key": key.name }))?;
+                self.tell_new_keys()?;
                 return Ok(json!({ "id": key.id }));
             }
             let name = text(input.at("name"), "name", 60)?;
@@ -2619,8 +2620,43 @@ impl Board {
                 self.run("INSERT INTO key_uses VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET key_id = excluded.key_id", params![scope, target, kind, key.as_ref().map(|key| key.id)])?;
             }
             self.log(&actor.name, "key.given", &json!({ "to": to, "kind": kind, "key": key.map_or_else(|| or(&choice, "default").to_string(), |key| key.name) }))?;
+            self.tell_new_keys()?;
             Ok(json!({ "saved": true }))
         })
+    }
+    /// GitHub did not let a member do something with its key. Said once for each key, so that nobody works around it unseen.
+    pub fn key_refused(&self, name: &str, repo: &str, what: &str, said: &str) -> Res<()> {
+        let Some(key) = self.key_for(&self.seat(name)?, "github")? else { return Ok(()) };
+        // A key that was replaced keeps its number.
+        let mark = format!("{}/{}", key.id, key.changed_at);
+        if self.exists("SELECT 1 FROM events WHERE kind = 'key.refused' AND actor = ?1 AND json_extract(detail, '$.mark') = ?2 AND json_extract(detail, '$.repo') = ?3 AND json_extract(detail, '$.what') = ?4", [name, &mark, repo, what])? {
+            return Ok(());
+        }
+        self.change(|| {
+            self.log(name, "key.refused", &json!({ "mark": mark, "key": key.name, "repo": repo, "what": what }))?;
+            let place = if repo.is_empty() { String::new() } else { format!(" in {repo}") };
+            let words = format!("GitHub did not let {name} {what}{place} with the key \"{}\". It said: {said}\n\nLeader: choose a key for {name} that may do this, in Settings under Keys. Until then this work waits.\n\n{name}: the leader knows it now. Do not hand this to somebody with another key. Go on with other work, and the board tells you when you have another key.", key.name);
+            self.store(&BOARD, "#alerts", &words, vec!["leader".into(), name.into()], Extra::default()).map(drop)
+        })
+    }
+    /// Those whose key was refused, and who have another one now.
+    fn tell_new_keys(&self) -> Res<()> {
+        for seat in self.seats()? {
+            let last: Vec<(String, String)> = self.map("SELECT kind, json_extract(detail, '$.mark') FROM events WHERE actor = ? AND kind IN ('key.refused', 'key.renewed') ORDER BY seq DESC LIMIT 1", [&seat.name], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let Some((_, old)) = last.into_iter().next().filter(|(kind, _)| kind == "key.refused") else { continue };
+            let Some(key) = self.key_for(&seat, "github")?.filter(|key| format!("{}/{}", key.id, key.changed_at) != old) else { continue };
+            self.log(&seat.name, "key.renewed", &json!({ "mark": format!("{}/{}", key.id, key.changed_at) }))?;
+            self.store(&BOARD, "#alerts", &format!("{}, you have another GitHub key now. Do again what GitHub refused.", seat.name), vec![seat.name.clone()], Extra::default())?;
+        }
+        Ok(())
+    }
+    fn key_for(&self, seat: &Seat, kind: &str) -> Res<Option<KeyRow>> {
+        for (scope, target) in [("seat", seat.name.clone()), ("role", seat.role_id.to_string()), ("everyone", String::new())] {
+            if let Some(used) = self.get::<KeyUse>("SELECT * FROM key_uses WHERE scope = ? AND target = ? AND kind = ?", [scope, &target, kind])? {
+                return used.key_id.map(|id| self.key(&json!(id))).transpose();
+            }
+        }
+        Ok(None)
     }
     /// The encrypted key of a member. Only the part of the board that fills the VMs may call this.
     pub fn sealed_key(&self, name: &str, kind: &str) -> Res<Option<String>> {
@@ -2629,15 +2665,7 @@ impl Board {
         if kind == "mistral" && seat.program != "vibe" {
             return Ok(None);
         }
-        for (scope, target) in [("seat", seat.name), ("role", seat.role_id.to_string()), ("everyone", String::new())] {
-            if let Some(used) = self.get::<KeyUse>("SELECT * FROM key_uses WHERE scope = ? AND target = ? AND kind = ?", [scope, &target, kind])? {
-                return Ok(match used.key_id {
-                    Some(id) => Some(self.key(&json!(id))?.sealed),
-                    None => None,
-                });
-            }
-        }
-        Ok(None)
+        Ok(self.key_for(&seat, kind)?.map(|key| key.sealed))
     }
 
     /// Tells a member whether it can use GitHub, and how.

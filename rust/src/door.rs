@@ -5,7 +5,8 @@ use crate::board::{Actor, Asking};
 use crate::error::{Error, Res};
 use crate::github::place;
 use crate::http::{Flow, Headers, decode, pass};
-use crate::js::Fields;
+use crate::js::{Fields, cut};
+use crate::outside::clean;
 use crate::picture::hex;
 use crate::re;
 use crate::waker::Shared;
@@ -80,6 +81,31 @@ impl Call<'_> {
         self.headers.iter().filter(|(name, _)| names.contains(name)).cloned().collect()
     }
 
+    /// Whether GitHub refused the key itself. The leader hears that, and the answer goes on as it came.
+    fn heed(&self, mut flow: Flow, repo: &str, what: &str, writes: bool) -> Res<Reply> {
+        let limited = flow.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("retry-after") || name.eq_ignore_ascii_case("x-ratelimit-remaining") && value == "0");
+        // GitHub says "not found" for what a key may not write to. A push is answered with 200, and why it was refused stands inside.
+        let refused = flow.status == 401 || writes && !limited && (flow.status == 403 || flow.status == 404 && self.board.lock().is_chosen(repo)?);
+        if !refused && !(writes && flow.status == 200 && what == "push") {
+            return Ok(Reply::Flow(flow));
+        }
+        let mut start = vec![];
+        flow.body.by_ref().take(64 << 10).read_to_end(&mut start)?;
+        let words = String::from_utf8_lossy(&start).into_owned();
+        let said = if refused {
+            serde_json::from_str::<Value>(&words).ok().map(|said| said.words("message")).filter(|said| !said.is_empty()).unwrap_or(words)
+        } else {
+            re!(r"refusing to allow [^\n\x00-\x1f)]*").find(&words).map_or(String::new(), |found| found.as_str().into())
+        };
+        flow.body = Box::new(Cursor::new(start).chain(flow.body));
+        if (refused || !said.is_empty()) && !said.to_lowercase().contains("rate limit") {
+            let said = clean(&said).split_whitespace().collect::<Vec<_>>().join(" ");
+            let what = if flow.status == 401 { "in" } else { what };
+            self.board.lock().key_refused(&self.actor.name, if flow.status == 401 { "" } else { repo }, what, if said.is_empty() { "nothing more" } else { cut(&said, 300) })?;
+        }
+        Ok(Reply::Flow(flow))
+    }
+
     // ---- git ----
 
     pub fn git(&self, body: &mut dyn Read) -> Res<Reply> {
@@ -102,8 +128,12 @@ impl Call<'_> {
         headers.extend([("user-agent", "git/2.43.0 (agent-comms)".to_string()), ("accept-encoding", "identity".into()), ("authorization", format!("Basic {login}"))]);
         let url = format!("{}/{repo}.git/{what}{}{question}", self.github.git, if question.is_empty() { "" } else { "?" });
         let send = |body: Option<&mut dyn Read>| -> Res<Reply> { Ok(Reply::Flow(pass(&self.method, &url, &headers, body).map_err(Error::Other)?)) };
+        let heed = |reply: Res<Reply>, writes: bool| match reply? {
+            Reply::Flow(flow) => self.heed(flow, &repo, "push", writes),
+            other => Ok(other),
+        };
         match what.as_str() {
-            "info/refs" => send(None),
+            "info/refs" => heed(send(None), question.ends_with("receive-pack")),
             "git-upload-pack" => send(Some(body)),
             "info/lfs/objects/batch" => {
                 let mut all = vec![];
@@ -129,7 +159,7 @@ impl Call<'_> {
                     std::io::copy(body, &mut std::io::sink())?;
                     return Ok(Reply::Git(push.refused(&no)));
                 }
-                send(Some(&mut Cursor::new(push.raw).chain(body)))
+                heed(send(Some(&mut Cursor::new(push.raw).chain(body))), true)
             }
         }
     }
@@ -199,7 +229,16 @@ impl Call<'_> {
         let headers = [self.passed(&["accept", "x-github-api-version", "if-none-match", "if-modified-since", "range", "graphql-features"]), kind, self.own()].concat();
         let url = format!("{}/{raw}{}{question}", if uploads { &self.github.uploads } else { &self.github.api }, if question.is_empty() { "" } else { "?" });
         let mut all = Cursor::new(all);
-        Ok(Reply::Flow(pass(&self.method, &url, &headers, if reads { None } else { Some(&mut all) }).map_err(Error::Other)?))
+        let flow = pass(&self.method, &url, &headers, if reads { None } else { Some(&mut all) }).map_err(Error::Other)?;
+        let (repo, what) = re!(r"^repos/([\w.-]+/[\w.-]+)(?:/(.+))?$").captures(&path).map_or((String::new(), String::new()), |found| (found[1].into(), found.get(2).map_or(String::new(), |what| what.as_str().to_lowercase())));
+        let does = match (self.method.as_str(), what.as_str()) {
+            ("POST", "pulls") => "open a pull request".to_string(),
+            ("PUT", what) if what.ends_with("/merge") => "merge a pull request".into(),
+            ("POST", "merge-upstream") => "bring the fork up to date".into(),
+            ("POST", "git/refs") => "make a branch".into(),
+            (method, what) => format!("do {method} /{}", re!(r"\d+").replace_all(what, "N")),
+        };
+        self.heed(flow, &repo, &does, !reads && !repo.is_empty())
     }
     fn may_change(&self, path: &str, question: &str, read: Option<&Value>, body: &[u8]) -> Res<Verdict> {
         let found = re!(r"^repos/([\w.-]+/[\w.-]+)(?:/(.+))?$").captures(path);

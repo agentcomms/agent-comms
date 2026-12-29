@@ -30,7 +30,16 @@ fn github() -> Fake {
                 "/api/repos/me/game/pulls/5" => json!({ "head": { "ref": "dev-a/boat", "repo": { "full_name": "me/game" } } }),
                 _ => json!({ "fine": true }),
             };
-            request.respond(tiny_http::Response::from_string(said.to_string())).unwrap();
+            let (status, said) = match url.as_str() {
+                "/api/repos/me/game/pulls" => (403, json!({ "message": "Resource not accessible by personal access token" }).to_string()),
+                "/api/repos/me/game/merge-upstream" => (403, json!({ "message": "You have exceeded a secondary rate limit" }).to_string()),
+                "/api/repos/me/game/git/refs" => (404, json!({ "message": "Not Found" }).to_string()),
+                "/api/repos/me/old" => (401, json!({ "message": "Bad credentials" }).to_string()),
+                "/api/repos/me/none" => (404, json!({ "message": "Not Found" }).to_string()),
+                "/git/me/flow.git/git-receive-pack" => (200, "0030ng refs/heads/x refusing to allow a Personal Access Token to create or update workflow `.github/workflows/a.yml` without `workflow` scope\n0000".into()),
+                _ => (200, said.to_string()),
+            };
+            request.respond(tiny_http::Response::from_string(said).with_status_code(status)).unwrap();
         }
     });
     Fake { places: Places { git: format!("{url}/git"), api: format!("{url}/api"), uploads: format!("{url}/uploads") }, seen }
@@ -109,6 +118,47 @@ fn a_push_goes_to_a_branch_of_a_chosen_repository_with_the_key_of_the_board() {
     throws(read_push(&mut &b"0032not a push"[..]).map(|_| ()), "");
     let whole = push(&[(A, B, "refs/heads/x")]);
     assert_eq!(read_push(&mut &whole[..]).unwrap().moves, [Move { old: A.into(), new: B.into(), name: "refs/heads/x".into() }]);
+}
+
+#[test]
+fn the_leader_hears_once_that_github_refused_a_key_and_the_agent_when_there_is_another() {
+    let world = World::new();
+    let board = || world.team.board();
+    v(board().save_project(&LEADER, &json!({ "name": "Flow", "target": "https://github.com/me/flow" })));
+    let add = |name: &str| v(board().save_key(&LEADER, &json!({ "name": name, "kind": "github", "sealed": "x" })))["id"].clone();
+    let give = |id: &Value| v(board().use_key(&LEADER, &json!({ "scope": "seat", "target": "dev-a", "kind": "github", "key": id.to_string() })));
+    let (small, big) = (add("small"), add("big"));
+    give(&small);
+    let told = || -> Vec<String> { texts(&v(board().history("#alerts", None, 30))).as_array().unwrap().iter().map(|one| s(one).into()).collect() };
+
+    // Reading what is not there, and too many questions, say nothing about the key.
+    world.api("GET", "repos/me/none", "").unwrap();
+    world.api("POST", "repos/me/game/merge-upstream", "{}").unwrap();
+    assert_eq!(told().len(), 0);
+
+    // The agent still gets the answer of GitHub itself.
+    for _ in 0..2 {
+        matches(&world.api("POST", "repos/me/game/pulls", "{}").unwrap(), "not accessible");
+    }
+    assert_eq!(told().len(), 1);
+    matches(&told()[0], "did not let dev-a open a pull request in me/game with the key \"small\". It said: Resource not accessible(.|\n)*Do not hand this to somebody with another key");
+    world.api("POST", "repos/me/game/git/refs", "{\"ref\":\"refs/heads/x\"}").unwrap();
+    matches(&told().join(" "), "make a branch in me/game");
+    matches(&world.push("me/flow", &[(A, B, "refs/heads/x")]).unwrap(), "^0030ng refs/heads/x refusing(.|\n)*0000$");
+    matches(&told().join(" "), "let dev-a push in me/flow (.|\n)*without `workflow` scope");
+    world.api("GET", "repos/me/old", "").unwrap();
+    matches(&told().join(" "), "let dev-a in with the key \"small\". It said: Bad credentials");
+    assert_eq!(told().len(), 4);
+
+    // The same key again is no other one.
+    give(&small);
+    assert_eq!(told().len(), 4);
+    give(&big);
+    matches(&told().join(" "), "dev-a, you have another GitHub key now");
+    give(&big);
+    assert_eq!(told().len(), 5);
+    world.api("POST", "repos/me/game/pulls", "{}").unwrap();
+    assert_eq!(told().len(), 6, "the other one is refused too");
 }
 
 #[test]
