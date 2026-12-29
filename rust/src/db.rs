@@ -469,11 +469,6 @@ CREATE TABLE repos (repo TEXT PRIMARY KEY) STRICT;
 INSERT OR IGNORE INTO repos SELECT target_repo FROM projects WHERE target_repo IS NOT NULL;
 INSERT OR IGNORE INTO repos SELECT target_repo FROM tasks WHERE target_repo IS NOT NULL;
 "#,
-    r#"
--- A command that runs in a VM after installing a server, for the agents on one program or for all of them.
-ALTER TABLE mcp_servers ADD COLUMN after TEXT NOT NULL DEFAULT '';
-ALTER TABLE mcp_servers ADD COLUMN after_for TEXT NOT NULL DEFAULT '';
-"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

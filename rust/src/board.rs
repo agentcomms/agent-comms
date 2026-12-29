@@ -122,7 +122,7 @@ rows! {
     Attachment { task_id: i64, path: String }
     SetupRow { id: i64, name: String, text: String, rule: String, version: i64 }
     VmSetupRow { vm: String, state: String, note: String, at: i64 }
-    McpRow { id: i64, name: String, run: String, install: String, rule: String, names: String, sealed: String, version: i64, after: String, after_for: String }
+    McpRow { id: i64, name: String, run: String, install: String, rule: String, names: String, sealed: String, version: i64 }
     VmMcpRow { vm: String, state: String, note: String }
     Event { seq: i64, at: i64, actor: String, kind: String, detail: String }
 }
@@ -2422,8 +2422,8 @@ impl Board {
         }
         self.change(|| {
             self.run("UPDATE seats SET program = ?, choices = '{}', session_id = NULL, sessions = '{}' WHERE name = ?", [&program, &seat.name])?;
-            // Its servers may have a command for this program.
-            self.run("DELETE FROM vm_mcp WHERE vm = ? AND server_id IN (SELECT id FROM mcp_servers WHERE after <> '' AND after_for = ?)", params![seat.vm, program])?;
+            // A server may need something else for this program, so the VM tries them again.
+            self.run("DELETE FROM vm_mcp WHERE vm = ?", [&seat.vm])?;
             self.log(&actor.name, "seat.program", &json!({ "seat": seat.name, "program": PROGRAMS.iter().find(|(id, _)| *id == program).map(|(_, name)| name) }))?;
             Ok(true)
         })
@@ -3231,7 +3231,7 @@ impl Board {
                     let row = rows.iter().find(|r| r.vm == vm.name);
                     json!({ "vm": vm.name, "seat": vm.seat, "state": row.map_or("waits", |r| &r.state), "note": row.map_or("", |r| &r.note) })
                 }).collect();
-                Ok(json!({ "id": format!("U-{}", s.id), "name": s.name, "run": s.run, "install": s.install, "rule": s.rule, "after": s.after, "after_for": s.after_for, "names": words_of(&s.names), "vms": each }))
+                Ok(json!({ "id": format!("U-{}", s.id), "name": s.name, "run": s.run, "install": s.install, "rule": s.rule, "names": words_of(&s.names), "vms": each }))
             })
             .collect()
     }
@@ -3260,7 +3260,6 @@ impl Board {
         }
         let install = optional(input.at("install"), "install")?.unwrap_or_default();
         let rule = optional(input.at("rule"), "rule")?.unwrap_or_default();
-        let after_for = program_from(input.at("after_for"), "")?;
         self.change(|| {
             let old = if input.truthy("id") { Some(self.mcp_server(input.at("id"))?) } else { None };
             if self.mcp_rows()?.iter().any(|s| s.name == name && Some(s.id) != old.as_ref().map(|old| old.id)) {
@@ -3273,17 +3272,9 @@ impl Board {
             let kept = |new: &Value, old: Option<&String>, none: &str| if new.is_null() { old.map_or(none, String::as_str).to_string() } else { string(new) };
             let sealed = kept(input.at("sealed"), old.as_ref().map(|old| &old.sealed), "");
             let names = if input.at("names").is_null() { kept(&Value::Null, old.as_ref().map(|old| &old.names), "[]") } else { input["names"].to_string() };
-            // An update of the server says nothing about it, so it stays.
-            let (after, after_for) = match (&old, input.at("after").is_null()) {
-                (Some(old), true) => (old.after.clone(), old.after_for.clone()),
-                _ => (optional(input.at("after"), "command after installing")?.unwrap_or_default(), after_for),
-            };
-            if after.contains('\n') {
-                refuse!("The command after installing is one line.");
-            }
             // Another rule needs no new start.
-            let again = old.as_ref().is_none_or(|old| old.name != name || old.run != run || old.install != install || old.sealed != sealed || old.after != after || old.after_for != after_for);
-            self.run("UPDATE mcp_servers SET name = ?, run = ?, install = ?, rule = ?, names = ?, sealed = ?, after = ?, after_for = ?, version = version + ? WHERE id = ?", params![name, run, install, rule, names, sealed, after, after_for, again, id])?;
+            let again = old.as_ref().is_none_or(|old| old.name != name || old.run != run || old.install != install || old.sealed != sealed);
+            self.run("UPDATE mcp_servers SET name = ?, run = ?, install = ?, rule = ?, names = ?, sealed = ?, version = version + ? WHERE id = ?", params![name, run, install, rule, names, sealed, again, id])?;
             self.log(&actor.name, if old.is_some() { "mcp.changed" } else { "mcp.added" }, &json!({ "id": format!("U-{id}"), "title": name }))?;
             Ok(json!({ "id": format!("U-{id}") }))
         })
@@ -3305,14 +3296,13 @@ impl Board {
     pub fn mcp_for(&self, vm: &str) -> Res<Vec<McpRow>> {
         keep(self.mcp_rows()?, |s| Ok(self.vm_mcp(s)?.iter().any(|r| r.vm == vm && r.state == "ready")))
     }
-    /// The next server that this VM has to install and try. Its `after` is empty when that is for another program than the agent's.
+    /// The next server that this VM has to install and try.
     pub fn start_mcp(&self, vm: &str) -> Res<Option<McpRow>> {
-        let Some(member) = self.member_in(vm)? else { return Ok(None) };
-        let Some(mut next) = keep(self.mcp_rows()?, |s| Ok(!self.vm_mcp(s)?.iter().any(|r| r.vm == vm)))?.into_iter().next() else { return Ok(None) };
-        self.change(|| self.run("INSERT INTO vm_mcp VALUES (?1, ?2, ?3, 'busy', '') ON CONFLICT DO UPDATE SET version = ?3, state = 'busy', note = ''", params![next.id, vm, next.version]))?;
-        if !next.after_for.is_empty() && next.after_for != self.seat(&member)?.program {
-            next.after.clear();
+        if self.member_in(vm)?.is_none() {
+            return Ok(None);
         }
+        let Some(next) = keep(self.mcp_rows()?, |s| Ok(!self.vm_mcp(s)?.iter().any(|r| r.vm == vm)))?.into_iter().next() else { return Ok(None) };
+        self.change(|| self.run("INSERT INTO vm_mcp VALUES (?1, ?2, ?3, 'busy', '') ON CONFLICT DO UPDATE SET version = ?3, state = 'busy', note = ''", params![next.id, vm, next.version]))?;
         Ok(Some(next))
     }
     /// How that went: whether it is ready, and a note. Without a result, such as after a lost connection, it is tried again.
