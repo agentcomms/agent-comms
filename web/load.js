@@ -2,7 +2,7 @@
 import { el } from "./dom.js";
 import { area } from "./layout.js";
 
-const SPAN = 5 * 60_000;
+const SPAN = 60 * 60_000;
 const gigabytes = (bytes) => `${(bytes / 2 ** 30).toFixed(bytes < 10 * 2 ** 30 ? 1 : 0)} GB`;
 const percent = (value) => `${Math.round(value)}%`;
 
@@ -39,7 +39,7 @@ function graph(name, parts, samples, top, tell) {
     tip.replaceChildren(el("span", { className: "muted", textContent: new Date(one.at).toLocaleTimeString() }), ...tell(one).map(([value, words]) => el("span", {}, el("b", { textContent: value }), ` ${words}`)));
   };
   plot.onpointerleave = () => { hair.hidden = tip.hidden = true; };
-  return el("figure", { className: "load-graph" }, el("figcaption", {}, el("h3", { textContent: name }), el("span", { className: "muted", textContent: top })), plot, el("div", { className: "row spread muted" }, el("span", { textContent: "5 minutes ago" }), el("span", { textContent: "Now" })));
+  return el("figure", { className: "load-graph" }, el("figcaption", {}, el("h3", { textContent: name }), el("span", { className: "muted", textContent: top })), plot, el("div", { className: "row spread muted" }, el("span", { textContent: "1 hour ago" }), el("span", { textContent: "Now" })));
 }
 const memoryOf = (s) => [[gigabytes(s.total), "in this PC", ""], [gigabytes(s.free), "free", "free"], [gigabytes(s.given), "given to the VMs", "spare"], [gigabytes(s.used), "used by the VMs now", "used"], [gigabytes(s.other), "everything else", "other"]];
 const meter = (part, key) => el("span", { className: "load-meter" }, el("i", { className: `load-${key}`, style: `width:${Math.min(100, part * 100)}%` }));

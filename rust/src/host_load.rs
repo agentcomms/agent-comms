@@ -1,4 +1,4 @@
-//! What the VMs and everything else take of this PC. It is measured only while a page shows it, and needs no rights.
+//! What the VMs and everything else take of this PC. It is measured for as long as the board runs, and needs no rights.
 
 use crate::error::{Error, Res};
 use crate::exec;
@@ -8,16 +8,14 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::System;
 
-const PAUSE: Duration = Duration::from_secs(2);
-/// It stops when no page asked for this long.
-const UNSEEN: Duration = Duration::from_secs(12);
-/// Five minutes.
-const KEPT: usize = 150;
+const PAUSE: Duration = Duration::from_secs(5);
+/// One hour.
+const KEPT: usize = 720;
 
 /// What was counted since a VM or this PC started. `took` of `of`, both in the same unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -129,7 +127,7 @@ pub fn read_linux(said: &str, clock: f64) -> Counts {
     Counts { cpu: None, vms }
 }
 
-/// The program that Windows is asked with. It runs for as long as somebody looks.
+/// The program that Windows is asked with. It runs for as long as the board.
 struct Asker(Child, ChildStdin, BufReader<ChildStdout>);
 impl Asker {
     fn new() -> Res<Self> {
@@ -165,7 +163,6 @@ fn ask_linux(since: Instant) -> Res<Counts> {
 
 #[derive(Default)]
 struct Inner {
-    asked: Option<Instant>,
     running: bool,
     samples: VecDeque<Value>,
     latest: Value,
@@ -173,30 +170,26 @@ struct Inner {
 #[derive(Default)]
 pub struct HostLoad(Mutex<Inner>);
 impl HostLoad {
-    /// What was measured after this time, and how it is now. The first question starts it.
-    pub fn look(self: &Arc<Self>, after: f64) -> Value {
-        let mut inner = self.0.lock();
-        inner.asked = Some(Instant::now());
-        if !inner.running {
-            inner.running = true;
-            let me = self.clone();
-            thread::spawn(move || me.measure());
+    /// Goes on by itself until the board ends.
+    pub fn start(self: &Arc<Self>) {
+        if !std::mem::replace(&mut self.0.lock().running, true) {
+            let me = Arc::downgrade(self);
+            thread::spawn(move || Self::measure(&me));
         }
+    }
+    /// What was measured after this time, and how it is now.
+    pub fn look(self: &Arc<Self>, after: f64) -> Value {
+        self.start();
+        let inner = self.0.lock();
         let samples: Vec<&Value> = inner.samples.iter().filter(|one| number(&one["at"]) > after).collect();
         json!({ "now": inner.latest, "samples": samples })
     }
-    fn measure(&self) {
+    fn measure(board: &Weak<Self>) {
         let (since, processors) = (Instant::now(), thread::available_parallelism().map_or(1, |n| n.get()));
         let mut system = System::new().ok();
         let (mut asker, mut before) = (None, None::<Counts>);
         loop {
-            {
-                let mut inner = self.0.lock();
-                if inner.asked.is_none_or(|asked| asked.elapsed() > UNSEEN) {
-                    inner.running = false;
-                    return;
-                }
-            }
+            let Some(me) = board.upgrade() else { return };
             let began = Instant::now();
             // A PC without VMs still shows its own numbers.
             let counts = if cfg!(windows) {
@@ -222,11 +215,14 @@ impl HostLoad {
                 let (all, parts) = percents(&counts, before.as_ref().unwrap_or(&Counts::default()), processors);
                 if before.is_some() {
                     let own = f64::from(system.global_cpu_usage());
-                    self.note(&counts, all.unwrap_or(own), &parts, system.total_memory() as f64, system.available_memory() as f64, known);
+                    me.note(&counts, all.unwrap_or(own), &parts, system.total_memory() as f64, system.available_memory() as f64, known);
                 }
             }
+            // The first one only starts the count, so the page has something soon.
+            let pause = if before.is_none() { Duration::from_secs(1) } else { PAUSE };
             before = Some(counts);
-            thread::sleep(PAUSE.saturating_sub(began.elapsed()).max(Duration::from_millis(500)));
+            drop(me);
+            thread::sleep(pause.saturating_sub(began.elapsed()).max(Duration::from_millis(500)));
         }
     }
     fn note(&self, counts: &Counts, cpu: f64, parts: &[Option<f64>], total: f64, free: f64, known: bool) {
