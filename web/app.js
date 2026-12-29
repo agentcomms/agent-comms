@@ -255,8 +255,8 @@ function lasts(ms) {
 function paceLine(w, day) {
   const pace = paceOf(w, Date.now());
   if (!pace || w.percent >= 100) return null;
-  const then = pace.out ? `At this rate it runs out ${day(pace.out)}` : pace.end === null ? null : `At this rate ${percent(pace.end)} at the end`;
-  return el("p", { className: `pace ${pace.word}` }, el("strong", { textContent: PACE[pace.word] }), then ? `. ${then}` : "");
+  const then = pace.out ? `At this rate it runs out ${day(pace.out)}` : !pace.end ? null : `At this rate ${percent(pace.end)} is used by then`;
+  return el("p", { className: `muted pace ${pace.word === "ahead" ? "ahead" : ""}` }, el("strong", { textContent: PACE[pace.word] }), then ? `. ${then}` : "");
 }
 /** `gone` marks how much would be used by now at an even pace. */
 const meter = ({ percent: used }, gone) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }), gone ? el("b", { style: `left: ${gone * 100}%` }) : null);
@@ -276,7 +276,7 @@ function usageCard({ currentTarget: button }) {
   const close = open || usageWasOpen;
   usageWasOpen = false;
   if (close) return;
-  const day = (at) => new Date(at).toLocaleString([], { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  const day = (at) => new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const card = el("div", { className: "menu usage-card", popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
     ...[...Map.groupBy(state.usage, (plan) => plan.provider)].map(([provider, plans]) => {
       const tag = (plan) => (plan.plan ? el("span", { className: "tag", textContent: plan.plan }) : null);
