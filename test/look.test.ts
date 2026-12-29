@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, freshEyes, localFile, oneMore, serve } from "../src/look.ts";
+import { countLooks, endLooks, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -56,4 +56,9 @@ test("fresh eyes come from the program of the agent, and can only read", () => {
   const codex = freshEyes("codex", "/tmp/x", "-look");
   assert.deepEqual([codex[0], codex[1].slice(-2)], ["codex", ["--", "-look"]]);
   assert.equal(codex[1][codex[1].indexOf("--sandbox") + 1], "read-only");
+});
+
+test("a page that is slow on a strong graphics card is said to be too slow", () => {
+  assert.equal(smoothness(58), "Frames a second: 58. That machine draws at most 60.");
+  assert.match(smoothness(37), /^Frames a second: 37\..*Too slow:.*send it back when you review it.*tell the coordinator/);
 });
