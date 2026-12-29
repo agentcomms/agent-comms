@@ -40,6 +40,7 @@ const ICONS = {
   todo: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0",
   vm: "M3 5h18v11H3zM8 20h8M12 16v4",
   menu: "M4 6h16M4 12h16M4 18h16",
+  pencil: "M4 20l1-4L16 5l3 3L8 19zM13.500 7.500l3 3",
   plus: "M12 5v14M5 12h14",
   send: "M12 19V5M6 11l6-6 6 6",
   stop: "M6 6h12v12H6z",

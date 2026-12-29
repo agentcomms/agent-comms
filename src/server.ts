@@ -466,7 +466,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
-      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), does: board.does(seat), does_from: board.worksFrom(seat).from, model: board.modelOf(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session && !agents?.chooses?.(seat.name), own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
+      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), does: board.does(seat), works_from: board.worksFrom(seat), model: board.modelOf(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session && !agents?.chooses?.(seat.name), own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }).map(light),
       channels: board.channels(),
       places: board.places(),

@@ -25,9 +25,11 @@ export type Role = Kind;
 export type Actor = { name: string; role: Role | "leader" };
 export const LEADER: Actor = { name: "leader", role: "leader" };
 
+/** What an agent or a model does differently from its role, by the number of the kind of work. Whoever does it first gets such tasks before the others. */
+type Exceptions = Record<string, "yes" | "no" | "first">;
 /** What a saved setup holds. */
-type TeamAgent = { seat: string; role: number; reports_to: string | null; duty: "on" | "off"; program: ProgramId; choices: Record<string, string>; works: number[] | null };
-type Team = { agents: TeamAgent[]; roles: { id: number; works: number[] | null; program: ProgramId; choices: Record<string, string> }[]; models: { program: ProgramId; model: string; works: number[] }[] };
+type TeamAgent = { seat: string; role: number; reports_to: string | null; duty: "on" | "off"; program: ProgramId; choices: Record<string, string>; works: Exceptions | null };
+type Team = { agents: TeamAgent[]; roles: { id: number; works: number[] | null; program: ProgramId; choices: Record<string, string> }[]; models: { program: ProgramId; model: string; works: Exceptions }[] };
 type LineupRow = { id: number; name: string; team: string; saved_at: number };
 export type Seat = {
   name: string;
@@ -38,7 +40,7 @@ export type Seat = {
   reports_to: string | null;
   /** The agent program that it runs on. */
   program: ProgramId;
-  /** What was ticked for this member alone, as a JSON list of the numbers of kinds of work. Null: as for its model or role. */
+  /** Its own exceptions, as JSON. */
   works: string | null;
   /** The role that it was given, while the board has it in another one. */
   home_role: number | null;
@@ -245,9 +247,11 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const [CODER, REVIEWER, COORDINATOR, HARD, THREE_D, UPSTREAM] = [1, 2, 3, 4, 5, 6];
 /** Those that no task is marked for. */
 const NO_MARK = [CODER, REVIEWER, COORDINATOR, UPSTREAM];
+/** Those that are no tasks, so nobody gets them first. */
+const NO_TASK = [REVIEWER, COORDINATOR, UPSTREAM];
 /** Whether somebody who does this work can have a role of this kind. */
-const suits = (works: number[], kind: Kind) => kind === "pr" ? works.includes(REVIEWER) : kind === "dev" ? works.some((one) => ![REVIEWER, COORDINATOR, UPSTREAM].includes(one)) : works.includes(COORDINATOR);
-/** What a role is ticked for until the leader chooses. The board moves members with a built-in role between coding and reviewing. */
+const suits = (works: number[], kind: Kind) => kind === "pr" ? works.includes(REVIEWER) : kind === "dev" ? works.some((one) => !NO_TASK.includes(one)) : works.includes(COORDINATOR);
+/** What a role does until the leader chooses. The board moves members with a built-in role between coding and reviewing. */
 const usualWorks = (kind: Kind, builtin: boolean) => kind === "coordinator" ? [COORDINATOR, UPSTREAM] : builtin ? [CODER, REVIEWER, HARD, THREE_D, UPSTREAM] : kind === "pr" ? [REVIEWER, UPSTREAM] : [CODER, HARD, THREE_D];
 /** How a command names a kind of work. */
 const mark = (kind: WorkKind) => kind.id === HARD ? "hard" : kind.id === THREE_D ? "3d" : `"${kind.name}"`;
@@ -765,7 +769,7 @@ export class Board {
         this.mustDirect(actor, seat.name);
         if (input.reports_to !== undefined || role.kind === "coordinator" || seat.role === "coordinator") throw new BoardError("Only the leader decides who coordinates, and who reports to whom.");
         const does = this.does(seat);
-        if (role.kind !== seat.role && !suits(does, role.kind) && !suits(this.worksFrom(seat, role.id).works, role.kind)) throw new BoardError(`The leader decides what ${seat.name} does, which is: ${and(this.workNames(does))}. So its role stays.`);
+        if (!this.mayBecome(seat, role)) throw new BoardError(`The leader decides what ${seat.name} does, which is: ${and(this.workNames(does))}. So its role stays.`);
         const held = this.current(seat.name);
         if (held) throw new BoardError(`${seat.name} still works on ${taskRef(held.id)}. Give it another role when that is handed in, or reclaim the task first.`);
       }
@@ -773,14 +777,15 @@ export class Board {
       if (role.kind === "pr" && seat.role !== "pr") this.run("UPDATE tasks SET assignee = NULL WHERE assignee = ? AND status = 'open'", seat.name);
       if (role.kind !== "coordinator" && this.under(seat.name).length) throw new BoardError(`${this.under(seat.name).join(", ")} still reports to ${seat.name}.`);
       const boss = input.reports_to === undefined ? seat.reports_to : this.bossFor(input.reports_to, seat.name);
-      // A coordinator that moves it between coding and reviewing does so for a time: it stays ticked for what it was.
+      // A coordinator that moves it between coding and reviewing does so for a time: it still does what its own role does.
       const given = seat.home_role ?? seat.role_id;
       const home = actor.role !== "leader" && role.builtin && role.id !== given && suits(this.does(seat), role.kind) ? given : null;
       this.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ?, home_role = ? WHERE name = ?", role.kind, role.id, boss, home, seat.name);
-      // The leader gives it other work than was ticked for it.
+      // With another role the leader gives it other work, so its exceptions say nothing any more.
       if (role.kind !== seat.role && actor.role === "leader") {
         this.run("UPDATE seats SET works = NULL WHERE name = ?", seat.name);
-        if (!suits(this.does(this.seat(seat.name)), role.kind)) this.run("UPDATE seats SET works = ? WHERE name = ?", JSON.stringify(role.works), seat.name);
+        // Its model may not do that, but this one may.
+        if (!suits(this.does(this.seat(seat.name)), role.kind)) this.run("UPDATE seats SET works = ? WHERE name = ?", JSON.stringify(Object.fromEntries(role.works.map((one) => [one, "yes"]))), seat.name);
       }
       if (role.id !== seat.role_id || boss !== seat.reports_to) {
         this.tellChange(actor, [...new Set([seat.name, seat.reports_to, boss])].filter((n) => n !== null));
@@ -808,47 +813,68 @@ export class Board {
   modelOf(name: string): string {
     return this.agentOf(name).choices.model || this.seat(name).runs_model;
   }
-  /** What a member is ticked for, and where: its own choice goes first, then that of its model, then that of its role. */
-  worksFrom(seat: Seat, roleId = seat.home_role ?? seat.role_id): { works: number[]; from: "agent" | "model" | "role" } {
+  /** What a member does with each kind of work, and what says so: an exception of its own goes first, then one of its model, then its role. */
+  worksFrom(seat: Seat, roleId = seat.home_role ?? seat.role_id): { id: number; value: "yes" | "no" | "first"; from: "agent" | "model" | "role" }[] {
     const role = this.role(roleId);
-    const own = seat.works === null ? null : JSON.parse(seat.works) as number[];
-    if (own && (role.kind === "coordinator") === own.includes(COORDINATOR)) return { works: own, from: "agent" };
-    const model = role.kind === "coordinator" ? undefined : this.get<{ works: string }>("SELECT works FROM model_works WHERE program = ? AND model = ?", seat.program, this.modelOf(seat.name));
-    return model ? { works: JSON.parse(model.works) as number[], from: "model" } : { works: role.works, from: "role" };
+    const model = this.get<{ works: string }>("SELECT works FROM model_works WHERE program = ? AND model = ?", seat.program, this.modelOf(seat.name));
+    const [own, its] = [seat.works, model?.works].map((works) => JSON.parse(works ?? "{}") as Exceptions);
+    return this.workKinds().map(({ id }) => {
+      // Who coordinates is a matter of the role alone, and a coordinator does no tasks and no reviews.
+      const fixed = id === COORDINATOR || (role.kind === "coordinator" && id !== UPSTREAM);
+      if (!fixed && own![id]) return { id, value: own![id], from: "agent" };
+      if (!fixed && its![id]) return { id, value: its![id], from: "model" };
+      return { id, value: role.works.includes(id) ? "yes" : "no", from: "role" };
+    });
   }
-  does(seat: Seat): number[] {
-    return this.worksFrom(seat).works;
+  does(seat: Seat, roleId?: number): number[] {
+    return this.worksFrom(seat, roleId).filter((one) => one.value !== "no").map((one) => one.id);
   }
-  /** Ticks what a role, a model or a member does. `works` holds the numbers of the kinds, or null: as it is without a choice here. */
+  /** What a member does, in words. */
+  private doing(seat: Seat): string {
+    const all = this.worksFrom(seat);
+    return and(this.workKinds().flatMap(({ id, name }) => { const { value } = all.find((one) => one.id === id)!; return value === "no" ? [] : [value === "first" ? `${name} (first)` : name]; })) || "nothing";
+  }
+  /** Whether it can have this role with what the leader chose for it. A role that the leader changed is a choice too. */
+  private mayBecome(seat: Seat, role: { id: number; kind: Kind }): boolean {
+    return role.kind === seat.role || suits(this.does(seat), role.kind) || (!this.role(seat.home_role ?? seat.role_id).ticked && suits(this.does(seat, role.id), role.kind));
+  }
+  /** Says what a role does, with the numbers of the kinds of work. Or how a model or a member differs from it, with "yes", "no" or "first" by kind. Null: nothing is chosen here. */
   setWorks(actor: Actor, input: { scope?: unknown; target?: unknown; program?: unknown; works?: unknown }): Record<string, never> {
     this.leader(actor);
-    const wanted = input.works ?? null;
-    const works = wanted === null ? null : this.workKinds().map((one) => one.id).filter((id) => Array.isArray(wanted) && wanted.includes(id));
-    if (works && !works.length) throw new BoardError("Tick at least one.");
-    const coordinates = !!works?.includes(COORDINATOR);
-    // A coordinator does no tasks and no reviews, so that nobody checks their own plan.
-    if (coordinates && works!.some((one) => ![COORDINATOR, UPSTREAM].includes(one))) throw new BoardError("A coordinator does no other work. Take the other ticks away.");
-    if (works?.length === 1 && works[0] === UPSTREAM) throw new BoardError("Tick what it works on too.");
-    const stored = works && JSON.stringify(works);
-    if (input.scope === "agent") {
-      const seat = this.seat(String(input.target ?? ""));
-      if (coordinates && seat.role !== "coordinator") this.placeSeat(actor, { name: seat.name, role: this.role("coordinator").id });
-      if (works && !coordinates && seat.role === "coordinator") this.placeSeat(actor, { name: seat.name, role: this.role(suits(works, "dev") ? "dev" : "pr").id });
-      this.changingWorks(actor, () => this.run("UPDATE seats SET works = ? WHERE name = ?", stored, seat.name));
-    } else if (input.scope === "model") {
-      const [program, model] = [programFrom(input.program, "" as ProgramId), text(input.target, "target", 200)];
-      if (coordinates) throw new BoardError("Choose the coordinator among the agents.");
-      this.changingWorks(actor, () => {
-        this.run("DELETE FROM model_works WHERE program = ? AND model = ?", program, model);
-        if (stored) this.run("INSERT INTO model_works VALUES (?, ?, ?)", program, model, stored);
-      });
-    } else if (input.scope === "role") {
+    const wanted = input.works ?? null, kinds = this.workKinds();
+    if (input.scope === "role") {
       const role = this.role(input.target);
-      if (works && (role.kind === "coordinator") !== coordinates) throw new BoardError(coordinates ? `${role.name} is no role for coordinators. Copy the role Coordinator for that.` : `${role.name} is a role for coordinators, so leave that ticked.`);
-      if (works && !suits(works, role.kind)) throw new BoardError(`${role.name} is a role for ${role.kind === "pr" ? "reviewing" : "doing tasks"}, so tick ${role.kind === "pr" ? "Reviewer" : "Coder or another kind of task"} too.`);
-      this.changingWorks(actor, () => this.run("UPDATE roles SET works = ? WHERE id = ?", stored, role.id));
-    } else throw new BoardError("`scope` is role, model or agent.");
-    this.log(actor.name, "works.ticked", { scope: input.scope, target: input.target, works: this.workNames(works ?? []) });
+      const works = wanted === null ? null : kinds.map((one) => one.id).filter((id) => Array.isArray(wanted) && wanted.includes(id));
+      // A coordinator does no tasks and no reviews, so that nobody checks their own plan.
+      if (works && (role.kind === "coordinator" ? works.some((one) => ![COORDINATOR, UPSTREAM].includes(one)) || !works.includes(COORDINATOR) : works.includes(COORDINATOR))) throw new BoardError(role.kind === "coordinator" ? `${role.name} plans, and does no tasks and no reviews.` : `${role.name} does not plan. Copy the role Coordinator for that.`);
+      if (works && !suits(works, role.kind)) throw new BoardError(`${role.name} is a role for ${role.kind === "pr" ? "reviewing, so leave Reviews" : "tasks, so leave Coding or another kind of task"} on.`);
+      this.changingWorks(actor, () => this.run("UPDATE roles SET works = ? WHERE id = ?", works && JSON.stringify(works), role.id));
+      this.log(actor.name, "works.role", { target: String(role.id), works: this.workNames(works ?? this.role(role.id).works) });
+      return {};
+    }
+    if (input.scope !== "agent" && input.scope !== "model") throw new BoardError("`scope` is role, model or agent.");
+    const seat = input.scope === "agent" ? this.seat(String(input.target ?? "")) : null;
+    const works: Exceptions = {};
+    for (const [id, value] of Object.entries(typeof wanted === "object" && !Array.isArray(wanted) ? wanted ?? {} : { 0: "" })) {
+      const kind = this.workKind(Number(id));
+      if (value !== "yes" && value !== "no" && value !== "first") throw new BoardError("An exception is yes, no or first.");
+      if (value === "first" && NO_TASK.includes(kind.id)) throw new BoardError(`${kind.name} is no kind of task, so nobody gets it first.`);
+      if (kind.id === COORDINATOR) throw new BoardError("Who plans is a matter of the role. Give it the role Coordinator.");
+      if (seat?.role === "coordinator" && kind.id !== UPSTREAM) throw new BoardError("A coordinator does no tasks and no reviews, so that nobody checks their own plan.");
+      works[id] = value;
+    }
+    const stored = Object.keys(works).length ? JSON.stringify(works) : null;
+    const program = seat ? seat.program : programFrom(input.program, "" as ProgramId), target = seat ? seat.name : text(input.target, "target", 200);
+    this.changingWorks(actor, () => {
+      if (seat) this.run("UPDATE seats SET works = ? WHERE name = ?", stored, target);
+      else {
+        this.run("DELETE FROM model_works WHERE program = ? AND model = ?", program, target);
+        if (stored) this.run("INSERT INTO model_works VALUES (?, ?, ?)", program, target, stored);
+      }
+      const idle = this.seats().filter((s) => (seat ? s.name === target : s.program === program && this.modelOf(s.name) === target) && !suits(this.does(s), "dev") && !suits(this.does(s), "pr") && s.role !== "coordinator").map((s) => s.name);
+      if (idle.length) throw new BoardError(`Then nothing is left that ${and(idle)} can do. Leave tasks or reviews on.`);
+    });
+    this.log(actor.name, "works.exception", { scope: input.scope, target, works: kinds.filter((one) => works[one.id]).map((one) => `${one.name}: ${works[one.id]}`) });
     return {};
   }
   /** Adds a kind of work, or changes its name or text. */
@@ -878,12 +904,14 @@ export class Board {
   deleteWorkKind(actor: Actor, input: { id?: unknown }): { deleted: string } {
     this.leader(actor);
     const kind = this.workKind(input.id);
-    if (kind.builtin) throw new BoardError(`${kind.name} stays. Take its ticks away if nobody does it.`);
+    if (kind.builtin) throw new BoardError(`${kind.name} stays. Turn it off for every role if nobody does it.`);
     const marked = this.all<TaskRow>("SELECT * FROM tasks WHERE work = ? AND status NOT IN ('done', 'cancelled') ORDER BY id", kind.name);
     if (marked.length) throw new BoardError(`${marked.map((t) => taskRef(t.id)).join(", ")} ${marked.length === 1 ? "is" : "are"} marked for ${kind.name}. Take that mark away first.`);
     this.changingWorks(actor, () => {
-      for (const [table, none] of [["seats", "NULL"], ["roles", "NULL"], ["model_works", "'[]'"]]) this.run(`UPDATE ${table} SET works = coalesce((SELECT nullif(json_group_array(value), '[]') FROM json_each(${table}.works) WHERE value <> ?1), ${none}) WHERE works IS NOT NULL`, kind.id);
-      this.run("DELETE FROM model_works WHERE works = '[]'");
+      this.run("UPDATE roles SET works = (SELECT nullif(json_group_array(value), '[]') FROM json_each(roles.works) WHERE value <> ?) WHERE works IS NOT NULL", kind.id);
+      for (const table of ["seats", "model_works"]) this.run(`UPDATE ${table} SET works = json_remove(works, ?) WHERE works IS NOT NULL`, `$."${kind.id}"`);
+      this.run("UPDATE seats SET works = NULL WHERE works = '{}'");
+      this.run("DELETE FROM model_works WHERE works = '{}'");
       this.run("DELETE FROM work_kinds WHERE id = ?", kind.id);
     });
     this.log(actor.name, "work.deleted", { work: kind.name });
@@ -892,24 +920,24 @@ export class Board {
   /** Does something that can change what members do. Their roles and tasks follow, and who has to know it is told. */
   private changingWorks<T>(actor: Actor, change: () => T): T {
     return this.change(() => {
-      const now = () => new Map(this.seats().map((s) => [s.name, this.does(s)]));
+      const now = () => new Map(this.seats().map((s) => [s.name, this.doing(s)]));
       const before = now();
       const done = change();
-      const changed = [...now()].filter(([name, does]) => JSON.stringify(does) !== JSON.stringify(before.get(name)));
+      const changed = [...now()].filter(([name, does]) => does !== before.get(name));
       if (!changed.length) return done;
       for (const [name] of changed) this.followWorks(name);
       this.tellChange(actor, changed.map(([name]) => name));
       const hear = [...new Set(changed.flatMap(([name]) => this.bosses(name)))].filter((name) => this.seat(name).role === "coordinator");
-      const kinds = this.workKinds().filter((one) => !NO_MARK.includes(one.id) && changed.some(([, does]) => does.includes(one.id))).map(mark);
+      const kinds = this.workKinds().filter((one) => !NO_MARK.includes(one.id) && changed.some(([name]) => this.does(this.seat(name)).includes(one.id))).map(mark);
       const marks = kinds.length ? `\n\nLook through the open tasks and mark those that are of such a kind, and only those: edit T-3 --for ${kinds.join(" or ")} --why "why, in one line". New ones the same way: task ... --for ${kinds[0]} --why "...".` : "";
-      this.store(BOARD, NEWS, `The leader changed what these do:\n${changed.map(([name, does]) => `- ${name}: ${and(this.workNames(does))}`).join("\n")}${marks}`, hear);
+      this.store(BOARD, NEWS, `The leader changed what these do:\n${changed.map(([name, does]) => `- ${name}: ${does}`).join("\n")}${marks}`, hear);
       return done;
     });
   }
-  /** Its role becomes one that it is ticked for, and what it was given and did not begin goes to somebody who does it. */
+  /** Its role becomes one that fits what it does, and what it was given and did not begin goes to somebody who does it. */
   private followWorks(name: string): void {
-    const { role } = this.seat(name);
-    if (role !== "coordinator" && !suits(this.does(this.seat(name)), role)) this.becomes(name, role === "pr" ? "dev" : "pr");
+    const { role } = this.seat(name), does = this.does(this.seat(name)), other = role === "pr" ? "dev" : "pr";
+    if (role !== "coordinator" && !suits(does, role) && suits(does, other)) this.becomes(name, other);
     const seat = this.seat(name);
     for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND kind = 'task' AND assignee = ?", name)) if (seat.role === "pr" || this.unfit(seat, task)) this.set(task.id, "open", { assignee: null });
   }
@@ -917,7 +945,7 @@ export class Board {
   private canDo(kind: number): Seat[] {
     return this.seats().filter((s) => s.role !== "coordinator" && s.duty === "on" && s.vm && s.thread_id && !s.alert && this.does(s).includes(kind));
   }
-  /** Who opens the pull request of a task in somebody else's repository: whoever approves it, or else a reviewer near its author, or else anybody who is ticked for it. */
+  /** Who opens the pull request of a task in somebody else's repository: whoever approves it, or else a reviewer near its author, or else anybody who may. */
   private opensUpstream(task: TaskRow, actor: Actor): string[] {
     const may = this.seats().filter((s) => s.duty === "on" && !s.alert && this.does(s).includes(UPSTREAM));
     const near = this.prFor(task.owner);
@@ -937,6 +965,11 @@ export class Board {
     }
     return `${id} is marked for ${task.work}, so it waits for ${this.canDo(need).map((s) => s.name).join(" or ") || "somebody who does that"}.`;
   }
+  /** Those who get such a task before the others. */
+  private first(seats: Seat[], task: TaskRow): Seat[] {
+    const need = this.needs(task.work);
+    return seats.filter((s) => this.worksFrom(s).some((one) => one.id === need && one.value === "first"));
+  }
   /** Says once that a task can start and nobody who is there does such work. */
   private tellNobody(task: TaskRow): void {
     const id = taskRef(task.id);
@@ -945,7 +978,7 @@ export class Board {
     this.change(() => {
       this.log("board", "work.nobody", { id, work: task.work });
       const hear = [...new Set([...this.leadersOf(task), "leader"])];
-      this.tell(BOARD, task.id, `${id} waits: nobody who is on duty is ticked for ${task.work || "Coder"}. The leader ticks it for an agent, its model or its role, ${task.work ? "or the coordinator takes the mark away" : "or the coordinator marks it for what somebody does"}: edit ${id} --for ${task.work ? "none" : 'KIND --why "why"'}`, hear, hear);
+      this.tell(BOARD, task.id, `${id} waits: nobody who is on duty does ${task.work || "Coding"}. The leader turns it on for a role, a model or an agent under Permissions, ${task.work ? "or the coordinator takes the mark away" : "or the coordinator marks it for what somebody does"}: edit ${id} --for ${task.work ? "none" : 'KIND --why "why"'}`, hear, hear);
     });
   }
   /** The mark of a task: a kind of work. Ordinary coding has none. */
@@ -1424,20 +1457,20 @@ export class Board {
 
   /** What everybody has now. What an agent changes to when its turn is over counts already. */
   private team(): Team {
-    const list = (works: string | null) => (works === null ? null : JSON.parse(works) as number[]);
     return {
       agents: this.seats().map((s) => {
         const next = s.next === null ? { program: s.program, choices: this.agentOf(s.name).own } : JSON.parse(s.next) as Pick<TeamAgent, "program" | "choices">;
-        return { seat: s.name, role: s.home_role ?? s.role_id, reports_to: s.reports_to, duty: s.duty, program: next.program, choices: next.choices, works: list(s.works) };
+        return { seat: s.name, role: s.home_role ?? s.role_id, reports_to: s.reports_to, duty: s.duty, program: next.program, choices: next.choices, works: s.works === null ? null : JSON.parse(s.works) as Exceptions };
       }),
       roles: this.roles().map((r) => ({ id: r.id, works: r.ticked ? r.works : null, program: r.program, choices: r.choices })),
-      models: this.modelWorks().map((one) => ({ ...one, works: list(one.works)! })),
+      models: this.modelWorks().map((one) => ({ ...one, works: JSON.parse(one.works) as Exceptions })),
     };
   }
   /** What the team becomes with a saved setup. Whoever joined later stays as it is, and what is gone since is left out. */
   private teamWith(saved: Team, now: Team): Team {
     const kinds = this.workKinds().map((one) => one.id), roles = this.roles();
-    const known = (works: number[] | null) => { const left = works?.filter((id) => kinds.includes(id)); return left?.length ? left : null; };
+    const listed = (works: number[] | null) => { const left = works?.filter((id) => kinds.includes(id)); return left?.length ? left : null; };
+    const known = (works: Exceptions | null) => { const left = Object.entries(works ?? {}).filter(([id]) => kinds.includes(Number(id))); return left.length ? Object.fromEntries(left) : null; };
     const agents = now.agents.map((is) => {
       const was = saved.agents.find((one) => one.seat === is.seat);
       return was ? { ...was, role: roles.some((r) => r.id === was.role) ? was.role : is.role, works: known(was.works) } : is;
@@ -1445,7 +1478,7 @@ export class Board {
     const coordinates = (name: string) => { const one = agents.find((a) => a.seat === name); return !!one && roles.find((r) => r.id === one.role)?.kind === "coordinator"; };
     return {
       agents: agents.map((one) => (one.reports_to && !coordinates(one.reports_to) ? { ...one, reports_to: null } : one)),
-      roles: now.roles.map((is) => { const was = saved.roles.find((one) => one.id === is.id); return was ? { ...was, works: known(was.works) } : is; }),
+      roles: now.roles.map((is) => { const was = saved.roles.find((one) => one.id === is.id); return was ? { ...was, works: listed(was.works) } : is; }),
       models: saved.models.flatMap((one) => { const works = known(one.works); return works ? [{ ...one, works }] : []; }),
     };
   }
@@ -1514,7 +1547,7 @@ export class Board {
     this.leader(actor);
     const row = this.lineup(input), now = this.team(), then = this.teamWith(JSON.parse(row.team) as Team, now);
     this.changingWorks(actor, () => {
-      const did = new Map(this.seats().map((s) => [s.name, JSON.stringify(this.does(s))])), placed: string[] = [];
+      const did = new Map(this.seats().map((s) => [s.name, this.doing(s)])), placed: string[] = [];
       for (const role of then.roles) this.run("UPDATE roles SET works = ?, program = ?, choices = ? WHERE id = ?", role.works && JSON.stringify(role.works), role.program, JSON.stringify(role.choices), role.id);
       this.run("DELETE FROM model_works");
       for (const one of then.models) this.run("INSERT INTO model_works VALUES (?, ?, ?)", one.program, one.model, JSON.stringify(one.works));
@@ -1534,7 +1567,7 @@ export class Board {
         else this.run("UPDATE seats SET next = NULL, choices = ? WHERE name = ?", JSON.stringify(to.choices), seat.name);
       }
       // Whoever does other work now hears of that anyway.
-      this.tellChange(actor, placed.filter((name) => JSON.stringify(this.does(this.seat(name))) === did.get(name)));
+      this.tellChange(actor, placed.filter((name) => this.doing(this.seat(name)) === did.get(name)));
       this.log(actor.name, "lineup.used", { name: row.name });
     });
     const turned = then.agents.filter((to) => to.duty !== now.agents.find((one) => one.seat === to.seat)!.duty);
@@ -1766,7 +1799,12 @@ export class Board {
     const [kinds, does] = [this.workKinds(), this.does(seat)];
     const own = kinds.filter((one) => does.includes(one.id) && one.text).map((one) => `\n\n## ${one.name}\n\n${one.text}`).join("");
     if (seat.role !== "coordinator") return own;
-    const lines = kinds.filter((one) => !NO_MARK.includes(one.id)).map((one) => `- --for ${mark(one)}: ${and(this.seats().filter((s) => s.role !== "coordinator" && this.does(s).includes(one.id)).map((s) => s.name)) || "nobody does this now"}`);
+    const team = this.seats().filter((s) => s.role !== "coordinator").map((s) => ({ name: s.name, works: this.worksFrom(s) }));
+    const who = (id: number, value: string) => and(team.filter((s) => s.works.some((one) => one.id === id && one.value === value)).map((s) => s.name));
+    const lines = kinds.filter((one) => !NO_MARK.includes(one.id)).map((one) => {
+      const [first, others] = [who(one.id, "first"), who(one.id, "yes")];
+      return `- --for ${mark(one)}: ${first ? `${first} first${others ? `, then ${others}` : ""}` : others || "nobody does this now"}`;
+    });
     return `${own}\n\n## Kinds of work\n\nA task is ordinary coding, unless you mark it with --for KIND --why "why, in one line", with task or edit. Mark only what really is of that kind: only these get it then.\n\n${lines.join("\n")}`;
   }
   /** The text of a member's role, as that member gets it. */
@@ -1957,7 +1995,7 @@ export class Board {
       const list = (which: TaskRow[]) => which.map((t) => taskRef(t.id)).join(", ");
       const later = tasks.filter((t) => t.status === "open" && this.obstacles(t).length);
       // One of the reviewers stays one.
-      const resting = !later.length ? [] : seats.filter((s) => s.role === "pr" && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.toReview(s.name).length).map((s) => s.name).slice(1);
+      const resting = !later.length ? [] : seats.filter((s) => s.role === "pr" && this.bosses(s.name).includes(name) && !this.current(s.name) && !this.toReview(s.name).length).slice(1).filter((s) => this.mayBecome(s, this.role("dev"))).map((s) => s.name);
       const [over, blocked] = [tasks.filter((t) => t.status === "approved" && !t.branch && !t.commit_id && !t.link), tasks.filter((t) => t.blocked_by === name)];
       this.change(() => {
         this.log("board", "work.wanted", { seat: name, free: free.length });
@@ -2236,7 +2274,7 @@ export class Board {
       your_memory: this.memoryOf(name),
       github: this.githubNote(name),
       your_history: this.fileRows().filter((f) => within(f.path, historyFolder(name))).map((f) => f.path),
-      team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty${s.role !== "coordinator" && JSON.stringify(this.does(s)) !== JSON.stringify(this.role(s.home_role ?? s.role_id).works) ? `, does ${and(this.workNames(this.does(s)))}` : ""})`),
+      team: this.seats().map((s) => `${s.name} (${s.role_name}, ${s.reports_to ? `reports to ${s.reports_to}, ` : ""}${s.duty} duty${s.role !== "coordinator" && JSON.stringify(this.does(s)) !== JSON.stringify(this.role(s.home_role ?? s.role_id).works) ? `, does ${this.doing(s)}` : ""})`),
       current_task: task ? this.showTask(task.id, true) : null,
       // Otherwise it starts on a goal by itself, and asks the leader for work.
       ...(!task && seat.role !== "coordinator" && !this.ready(name) ? { now: "You have no task yet. End your turn: the board wakes you when there is one. Do not start on a goal, and ask nobody for work." } : {}),
@@ -2842,7 +2880,7 @@ export class Board {
   }
   private becomes(name: string, kind: "dev" | "pr"): void {
     const seat = this.seat(name);
-    // It stays ticked for what its own role is ticked for, and gets that role back.
+    // It goes on doing what its own role does, and gets that role back.
     const home = this.role(seat.home_role ?? seat.role_id);
     const role = home.kind === kind ? home : this.role(kind);
     this.run("UPDATE seats SET role = ?, role_id = ?, home_role = ? WHERE name = ?", role.kind, role.id, role.id === home.id ? null : home.id, name);
@@ -2909,7 +2947,8 @@ export class Board {
         const last = this.get<TaskRow>("SELECT * FROM tasks WHERE owner = ? ORDER BY updated_at DESC LIMIT 1", name);
         return !!last && !!project && this.projectOf(last)?.id === project;
       };
-      const seat = can.find((s) => knows(s.name)) ?? can[0]!;
+      const best = this.first(can, task), among = best.length ? best : can;
+      const seat = among.find((s) => knows(s.name)) ?? among[0]!;
       this.change(() => this.giveTo(BOARD, task.id, seat.name));
       free.splice(free.indexOf(seat), 1);
     }
@@ -3954,11 +3993,11 @@ export class Board {
           this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())], good && !authors.includes(task.owner ?? "") ? [task.owner] : []);
           // Only for those who do it. Others would look into it as well.
           if (pr) this.tell(BOARD, id, pr, authors);
-          else if (code) this.tell(BOARD, id, `${name} is approved, but nobody who is on duty is ticked for Upstream pull requests, so nobody opens it. Tick that for an agent, its model or its role.`, ["leader"]);
+          else if (code) this.tell(BOARD, id, `${name} is approved, but nobody who is on duty may open Upstream pull requests, so nobody opens it. Turn that on for a role, a model or an agent under Permissions.`, ["leader"]);
           break;
         }
         case "pr": {
-          if (!this.mayOpen(actor, task)) throw new BoardError(`You are not ticked for Upstream pull requests, so you do not open one in the repository of somebody else.${this.passes(actor, task) ? ` If it is good: approve ${name} --note "what you did with it, and the worst you found". The board tells who opens it.` : ""}`);
+          if (!this.mayOpen(actor, task)) throw new BoardError(`You may not open pull requests in the repository of somebody else.${this.passes(actor, task) ? ` If it is good: approve ${name} --note "what you did with it, and the worst you found". The board tells who opens it.` : ""}`);
           if (actor.role === "dev" && !(this.target(task)?.upstream && task.status === "approved")) throw new BoardError("The reviewer, the coordinator or the leader adds the pull request.");
           if (actor.role === "pr" && this.authorMerges(task)) throw new BoardError(`${task.owner} opens the pull request of ${name} and merges it. If it is good: approve ${name} --note "what you did with it, and the worst you found".`);
           const passed = this.passes(actor, task);

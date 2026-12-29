@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { area as shape, fit, paceOf, place, resized, restored, swap, tickDiff, ticksAfter, usable, viewsIn, without, zone } from "../web/layout.js";
+import { area as shape, differs, exceptionWords, fit, paceOf, permissionLayers, place, resized, restored, roleWords, swap, usable, viewsIn, without, zone } from "../web/layout.js";
 
 const known = ["chat", "tasks", "team"];
 test("panes move without getting lost or doubled", () => {
@@ -67,12 +67,28 @@ test("a limit says whether it is used faster than its time goes, and where that 
   // Without a known length or end, or when it is over, there is nothing to say.
   for (const one of [{ name: "plan", resets_at: week.resets_at }, { name: "week", resets_at: null }, { name: "week", resets_at: "2027-01-01T00:00:00Z" }]) assert.equal(paceOf({ ...one, percent: 5 }, at("2027-01-04T12:00:00Z")), null);
 });
-test("an override shows what it adds and takes away, and a coordinator does no other work", () => {
-  assert.deepEqual(tickDiff([1, 2, 5], [1, 4]), { more: [4], less: [2, 5] });
-  assert.deepEqual(tickDiff([1, 2], [1, 2]), { more: [], less: [] });
-  assert.deepEqual(ticksAfter([1, 4], 2, true), [1, 2, 4]);
-  assert.deepEqual(ticksAfter([1, 2, 4], 2, false), [1, 4]);
-  assert.deepEqual(ticksAfter([1, 2, 6], 3, true), [3, 6]);
-  assert.deepEqual(ticksAfter([3, 6], 1, true), [1, 6]);
-  assert.deepEqual(ticksAfter([3], 6, true), [3, 6]);
+const KINDS = [[1, "Coding"], [2, "Reviews"], [3, "Planning"], [4, "Hard tasks"], [5, "3D tasks"], [6, "Upstream pull requests"]].map(([id, name]) => ({ id, name }));
+test("what a role does is said in words", () => {
+  assert.equal(roleWords(KINDS, [1, 4, 5]), "All coding, including hard tasks and 3D tasks");
+  assert.equal(roleWords(KINDS, [1, 2, 4, 5]), "All coding, including hard tasks and 3D tasks; reviews");
+  assert.equal(roleWords(KINDS, [1, 5]), "Coding, 3D tasks");
+  assert.equal(roleWords(KINDS, [2, 6]), "Reviews, upstream pull requests");
+  assert.equal(roleWords(KINDS, [3, 6]), "Plans and hands out work, upstream pull requests");
+  assert.deepEqual(["first", "no", "yes"].map((value) => exceptionWords("3D tasks", value)), ["gets 3D tasks first", "no 3D tasks", "also 3D tasks"]);
+});
+
+test("the page shows why an agent does something, and what another level changed", () => {
+  const does = (all: Record<number, [string, string]>) => KINDS.map(({ id }) => ({ id, value: all[id as number]?.[0] ?? "no", from: all[id as number]?.[1] ?? "role" }));
+  // The model gets no 3D tasks, but this agent gets them first.
+  const result = does({ 1: ["yes", "role"], 4: ["yes", "role"], 5: ["first", "agent"] });
+  const why = permissionLayers(result, [1, 4, 5], { 5: "no" }, { 5: "first" });
+  assert.deepEqual(why.role.map((one: { id: number }) => one.id), [1, 4, 5, 2, 6], "tasks go first, and planning only for who plans");
+  assert.deepEqual(why.role[2], { id: 5, value: "yes", by: "agent" });
+  assert.deepEqual([why.model, why.agent], [[{ id: 5, value: "no", by: "agent" }], [{ id: 5, value: "first", by: null }]]);
+  assert.deepEqual(differs(result, [1, 4, 5]).map((one: { id: number }) => one.id), [5]);
+  assert.deepEqual(differs(does({ 1: ["yes", "agent"] }), [1]), [], "an exception that says the same as the role changes nothing");
+  // A coordinator does no tasks, whatever its model does.
+  const lead = permissionLayers(does({ 3: ["yes", "role"], 6: ["no", "model"] }), [3, 6], { 5: "first", 6: "no" }, {});
+  assert.deepEqual(lead.model, [{ id: 6, value: "no", by: null }]);
+  assert.deepEqual(lead.role.at(-1), { id: 6, value: "yes", by: "model" });
 });
