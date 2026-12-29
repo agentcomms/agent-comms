@@ -20,8 +20,8 @@ fn windows_counts_say_what_each_vm_takes() {
     // Half of one processor, of four.
     assert_eq!(percents(&now, &before, 4), (Some(50.0), vec![Some(0.0), Some(12.5), Some(0.0)]));
     assert_eq!(percents(&now, &Counts::default(), 4), (None, vec![None, None, None]));
-    let all = sample(&now, 1, 50.0, 64.0 * GB, 40.0 * GB);
-    assert_eq!([&all["given"], &all["used"], &all["other"]].map(|bytes| bytes.as_f64().unwrap() / GB), [12.0, 11.5, 12.0]);
+    let all = sample(&now, &[("dev-a".to_string(), 6.0 * GB), ("off".to_string(), 6.0 * GB)].into(), 1, 50.0, 64.0 * GB, 40.0 * GB);
+    assert_eq!([&all["given"], &all["used"], &all["other"], &all["allocated"]].map(|bytes| bytes.as_f64().unwrap() / GB), [12.0, 11.5, 12.0, 16.0]);
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn libvirt_says_the_same_about_running_vms() {
 #[test]
 fn this_pc_is_measured_also_while_nobody_looks() {
     let load = Arc::new(HostLoad::default());
-    load.start();
+    load.start(Default::default);
     std::thread::sleep(Duration::from_secs(14));
     assert!(load.look(0.0)["samples"].as_array().unwrap().len() >= 2);
     let end = Instant::now() + Duration::from_secs(40);

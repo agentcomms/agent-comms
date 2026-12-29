@@ -171,20 +171,20 @@ struct Inner {
 pub struct HostLoad(Mutex<Inner>);
 impl HostLoad {
     /// Goes on by itself until the board ends.
-    pub fn start(self: &Arc<Self>) {
+    /// `limits` says how much memory each VM of the board may take, by its name.
+    pub fn start(self: &Arc<Self>, limits: impl Fn() -> HashMap<String, f64> + Send + 'static) {
         if !std::mem::replace(&mut self.0.lock().running, true) {
             let me = Arc::downgrade(self);
-            thread::spawn(move || Self::measure(&me));
+            thread::spawn(move || Self::measure(&me, &limits));
         }
     }
     /// What was measured after this time, and how it is now.
-    pub fn look(self: &Arc<Self>, after: f64) -> Value {
-        self.start();
+    pub fn look(&self, after: f64) -> Value {
         let inner = self.0.lock();
         let samples: Vec<&Value> = inner.samples.iter().filter(|one| number(&one["at"]) > after).collect();
         json!({ "now": inner.latest, "samples": samples })
     }
-    fn measure(board: &Weak<Self>) {
+    fn measure(board: &Weak<Self>, limits: &dyn Fn() -> HashMap<String, f64>) {
         let (since, processors) = (Instant::now(), thread::available_parallelism().map_or(1, |n| n.get()));
         let mut system = System::new().ok();
         let (mut asker, mut before) = (None, None::<Counts>);
@@ -215,7 +215,7 @@ impl HostLoad {
                 let (all, parts) = percents(&counts, before.as_ref().unwrap_or(&Counts::default()), processors);
                 if before.is_some() {
                     let own = f64::from(system.global_cpu_usage());
-                    me.note(&counts, all.unwrap_or(own), &parts, system.total_memory() as f64, system.available_memory() as f64, known);
+                    me.note(&counts, all.unwrap_or(own), &parts, &limits(), system.total_memory() as f64, system.available_memory() as f64, known);
                 }
             }
             // The first one only starts the count, so the page has something soon.
@@ -225,9 +225,9 @@ impl HostLoad {
             thread::sleep(pause.saturating_sub(began.elapsed()).max(Duration::from_millis(500)));
         }
     }
-    fn note(&self, counts: &Counts, cpu: f64, parts: &[Option<f64>], total: f64, free: f64, known: bool) {
+    fn note(&self, counts: &Counts, cpu: f64, parts: &[Option<f64>], limits: &HashMap<String, f64>, total: f64, free: f64, known: bool) {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        let sample = sample(counts, at, cpu, total, free);
+        let sample = sample(counts, limits, at, cpu, total, free);
         let vms: Vec<Value> = counts.vms.iter().zip(parts).map(|(vm, cpu)| json!({ "name": vm.name, "cpu": cpu, "given": vm.given, "used": vm.used })).collect();
         let mut inner = self.0.lock();
         inner.latest = json!({ "vms": vms, "known": known });
@@ -238,9 +238,11 @@ impl HostLoad {
     }
 }
 /// How the memory of this PC is divided. The parts and what is free make up all of it.
-pub fn sample(counts: &Counts, at: u64, cpu: f64, total: f64, free: f64) -> Value {
+pub fn sample(counts: &Counts, limits: &HashMap<String, f64>, at: u64, cpu: f64, total: f64, free: f64) -> Value {
     let given = counts.vms.iter().map(|vm| vm.given).sum::<f64>().min(total - free);
     // A VM that does not say what it uses counts whole.
     let used = counts.vms.iter().map(|vm| vm.used.unwrap_or(vm.given)).sum::<f64>().min(given);
-    json!({ "at": at, "cpu": cpu, "total": total, "free": free, "given": given, "used": used, "other": total - free - given })
+    // What the VMs that run now may take together. A VM that is not of the board counts as what it has.
+    let allocated = counts.vms.iter().map(|vm| limits.get(&vm.name).copied().unwrap_or(0.0).max(vm.given)).sum::<f64>();
+    json!({ "at": at, "cpu": cpu, "total": total, "free": free, "given": given, "used": used, "allocated": allocated, "other": total - free - given })
 }
