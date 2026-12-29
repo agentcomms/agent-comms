@@ -4394,15 +4394,15 @@ impl Board {
             if since.is_none_or(|since| self.now() - since < AWAY_MS) {
                 continue;
             }
-            self.pass_on(name, "is off duty", &devs)?;
+            self.free_tasks_of(name, "is off duty", &devs)?;
         }
         // Also what came back to it with a review.
         for seat in keep(others, |s| self.only_reviews(s))? {
-            self.pass_on(&seat.name, "only reviews now", &devs)?;
+            self.free_tasks_of(&seat.name, "only reviews now", &devs)?;
         }
         Ok(())
     }
-    fn pass_on(&self, name: &str, why: &str, devs: &[Seat]) -> Res<()> {
+    fn free_tasks_of(&self, name: &str, why: &str, devs: &[Seat]) -> Res<()> {
         for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", [name])? {
             self.change(|| {
                 let id = task_ref(task.id);
