@@ -217,6 +217,23 @@ fn what_is_written_over_the_api_is_what_the_work_needs() {
 }
 
 #[test]
+fn only_who_is_ticked_for_it_opens_a_pull_request_in_the_repository_of_somebody_else() {
+    let world = World::new();
+    let board = || world.team.board();
+    v(board().save_project(&LEADER, &json!({ "name": "Fork", "target": "https://github.com/me/fork", "upstream": "https://github.com/them/tool" })));
+    let open = |repo: &str| world.api("POST", &format!("repos/{repo}/pulls"), r#"{"title":"Fix","head":"me:x","base":"main"}"#);
+    v(board().set_works(&LEADER, &json!({ "scope": "agent", "target": "dev-a", "works": [1] })));
+    no(open("Them/Tool"), "the repository of somebody else, and you do not open");
+    eq!(v(board().requests()), json!([]), "the leader is not asked for that");
+    open("me/fork").unwrap();
+    v(board().set_works(&LEADER, &json!({ "scope": "agent", "target": "dev-a", "works": [1, 6] })));
+    // It is still a repository that the leader has to choose.
+    no(open("them/tool"), "The leader has to allow this first");
+    world.decide(true);
+    open("them/tool").unwrap();
+}
+
+#[test]
 fn a_pull_request_is_merged_only_when_its_task_is_approved() {
     let world = World::new();
     let team = &world.team;

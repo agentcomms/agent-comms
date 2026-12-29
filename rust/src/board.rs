@@ -6140,6 +6140,13 @@ impl Board {
     pub fn is_chosen(&self, repo: &str) -> Res<bool> {
         Ok(self.column::<String>("SELECT repo FROM repos", [])?.iter().filter_map(|known| on_github(known)).any(|known| known.eq_ignore_ascii_case(repo)))
     }
+    /// Whether this member may open a pull request in this repository: in that of somebody else only who is ticked for it.
+    pub fn may_open_in(&self, name: &str, repo: &str) -> Res<bool> {
+        let is = |all: Vec<String>| all.iter().filter_map(|known| on_github(known)).any(|known| known.eq_ignore_ascii_case(repo));
+        let of_others = is(self.column("SELECT upstream_repo FROM tasks WHERE upstream_repo IS NOT NULL UNION SELECT upstream_repo FROM projects WHERE upstream_repo IS NOT NULL", [])?);
+        let own = is(self.column("SELECT target_repo FROM tasks WHERE target_repo IS NOT NULL UNION SELECT target_repo FROM projects WHERE target_repo IS NOT NULL", [])?);
+        Ok(!of_others || own || self.does(&self.seat(name)?)?.contains(&UPSTREAM))
+    }
     /// Whether several tasks go into this branch, so that work comes there with a pull request.
     pub fn is_shared(&self, repo: &str, branch: &str) -> Res<bool> {
         let all: Vec<String> = self.column("SELECT target_repo FROM tasks WHERE target_branch = ?1 AND target_repo IS NOT NULL UNION SELECT target_repo FROM projects WHERE target_branch = ?1 AND target_repo IS NOT NULL", [branch])?;

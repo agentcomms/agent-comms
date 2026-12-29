@@ -271,6 +271,9 @@ impl Call<'_> {
             },
             _ => false,
         };
+        if (method, what) == ("POST", "pulls") && !self.board.lock().may_open_in(&self.actor.name, repo)? {
+            return Ok(Some(format!("Not done. {repo} is the repository of somebody else, and you do not open pull requests there. Hand your task in with submit: after its review the board says who opens it.")));
+        }
         if own {
             return self.may_write(repo);
         }
