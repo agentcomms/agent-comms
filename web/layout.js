@@ -396,3 +396,13 @@ export function workspace(root, { known, start, pane, changed, key, onresize = (
     },
   };
 }
+
+// ---- ticks: what an agent does. The numbers are those in the database: 1 to 3 are its place in the team, 6 is something that it may do. ----
+const [COORDINATOR, UPSTREAM] = [3, 6];
+/** What an override adds to what stands above it, and what it takes away. */
+export const tickDiff = (above, own) => ({ more: own.filter((id) => !above.includes(id)), less: above.filter((id) => !own.includes(id)) });
+/** The ticks after one of them was changed. A coordinator does no other work, so one takes the other away. */
+export function ticksAfter(ticks, id, on) {
+  const rest = ticks.filter((one) => one !== id && !(on && id !== UPSTREAM && (id === COORDINATOR ? one !== UPSTREAM : one === COORDINATOR)));
+  return (on ? [...rest, id] : rest).sort((a, b) => a - b);
+}

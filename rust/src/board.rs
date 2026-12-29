@@ -173,6 +173,8 @@ pub struct Role {
     pub choices: Map<String, Value>,
     /// The kinds of work that are ticked for it.
     pub works: Vec<i64>,
+    /// Whether the leader chose them.
+    pub ticked: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Channel {
@@ -1367,7 +1369,7 @@ impl Board {
         let rows: Vec<RoleRow> = self.all("SELECT * FROM roles ORDER BY builtin DESC, id", [])?;
         Ok(rows
             .into_iter()
-            .map(|r| Role { works: r.works.as_deref().map_or_else(|| usual_works(&r.kind, r.builtin == 1), numbers), id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), name: r.name, kind: r.kind })
+            .map(|r| Role { ticked: r.works.is_some(), works: r.works.as_deref().map_or_else(|| usual_works(&r.kind, r.builtin == 1), numbers), id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), name: r.name, kind: r.kind })
             .collect())
     }
     /// Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones.

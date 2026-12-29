@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { fit, place, resized, restored, swap, usable, viewsIn, without, zone } from "../web/layout.js";
+import { fit, place, resized, restored, swap, tickDiff, ticksAfter, usable, viewsIn, without, zone } from "../web/layout.js";
 
 const known = ["chat", "tasks", "team"];
 test("panes move without getting lost or doubled", () => {
@@ -47,4 +47,14 @@ test("a stored arrangement never shows a view twice", () => {
   assert.deepEqual(restored({ tree: { dir: "row", at: 0.5, a: "gone", b: "chat" } }, known)!.tree, "chat");
   assert.equal(restored({ tree: null, floats: [{ view: "chat", ...box }] }, known).floats.length, 1);
   for (const bad of [null, {}, { tree: "nope" }, { tree: null, floats: "x" }]) assert.equal(restored(bad, known), null);
+});
+
+test("an override shows what it adds and takes away, and a coordinator does no other work", () => {
+  assert.deepEqual(tickDiff([1, 2, 5], [1, 4]), { more: [4], less: [2, 5] });
+  assert.deepEqual(tickDiff([1, 2], [1, 2]), { more: [], less: [] });
+  assert.deepEqual(ticksAfter([1, 4], 2, true), [1, 2, 4]);
+  assert.deepEqual(ticksAfter([1, 2, 4], 2, false), [1, 4]);
+  assert.deepEqual(ticksAfter([1, 2, 6], 3, true), [3, 6]);
+  assert.deepEqual(ticksAfter([3, 6], 1, true), [1, 6]);
+  assert.deepEqual(ticksAfter([3], 6, true), [3, 6]);
 });

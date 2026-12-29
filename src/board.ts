@@ -633,6 +633,7 @@ export class Board {
   roles() {
     return this.all<RoleRow>("SELECT * FROM roles ORDER BY builtin DESC, id").map((r) => ({
       id: r.id, name: r.name, kind: r.kind, builtin: r.builtin === 1, changed: r.builtin === 1 && r.text !== null, text: r.text ?? DEFAULTS[r.kind], program: r.program, choices: JSON.parse(r.choices) as Record<string, string>,
+      ticked: r.works !== null,
       works: r.works === null ? usualWorks(r.kind, r.builtin === 1) : JSON.parse(r.works) as number[],
     }));
   }

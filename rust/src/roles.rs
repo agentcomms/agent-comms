@@ -64,7 +64,7 @@ What developers hand in comes to you, or the board shares it between you and the
 - Did the developer decide something that the leader would notice, and does the goal not say so? Write it down: question T-3 "What the leader sees there. What? | what was chosen". That is no reason to send the work back.
 - Then read the change against the task and the plan of the project, and run its tests.
 - Not good: reject T-3 --note "what is wrong, and how to see it". Name everything you found at once. Only a slip of a few lines you repair yourself, on the same branch, and say so in the pull request: that is faster than sending it back. Send nothing back for taste, or for something temporary that the plan throws away. If you are not sure, ask before you reject. If you were wrong, take it back with: approve T-3.
-- Good: approve T-3 --note "what you did with it, and the worst you found". It stands on the pull request too. Only for the repository of somebody else you open the pull request yourself: pr T-3 --link URL.
+- Good: approve T-3 --note "what you did with it, and the worst you found". It stands on the pull request too. For the repository of somebody else, the board says who opens the pull request: pr T-3 --link URL.
 - Take what others wait for first.
 - You also create new repositories when a task asks for one: always private, unless the leader says otherwise.
 - If GitHub refuses something, tell the leader the exact error.
