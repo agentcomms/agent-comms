@@ -48,21 +48,22 @@ const meter = (part, key) => el("span", { className: "load-meter" }, el("i", { c
 export function loadPanel(samples, now, vms, title) {
   if (!samples.length) return [el("h2", { textContent: "This PC" }), el("p", { className: "muted" }, el("span", { className: "spinner" }), " Measuring")];
   const s = samples.at(-1);
-  const most = Math.max(...now.vms.map((vm) => vm.given), 1);
-  const rows = now.vms.map((vm) => ({ ...vm, own: vms.find((one) => one.name === vm.name) })).sort((a, b) => Number(Boolean(b.own)) - Number(Boolean(a.own)) || a.name.localeCompare(b.name));
+  // What a VM of somebody else may take is not known, so it counts as what it has.
+  const rows = now.vms.map((vm) => { const own = vms.find((one) => one.name === vm.name); return { ...vm, own, most: Math.max(own ? own.memory * 2 ** 30 : 0, vm.given, 1) }; }).sort((a, b) => Number(Boolean(b.own)) - Number(Boolean(a.own)) || a.name.localeCompare(b.name));
   return [
     el("h2", { textContent: "This PC" }),
     el("div", { className: "load-graphs" },
       graph("Processor", CPU, samples, `${percent(s.cpu)} now`, (one) => [[percent(one.cpu), "of this PC"]]),
       graph("Memory", PARTS, samples, `Top of the graph: ${gigabytes(s.total)}`, memoryOf)),
-    el("div", { className: "load-key" }, ...memoryOf(s).map(([value, words, key]) => el("span", {}, key ? el("i", { className: `load-${key}` }) : null, el("b", { textContent: value }), ` ${words}`))),
+    el("div", { className: "load-key" }, ...memoryOf(s).map(([value, words, key]) => el("span", {}, key ? el("i", { className: `load-${key}` }) : null, el("b", { textContent: value }), ` ${words}`)),
+      rows.length ? el("span", { title: "All of it together, if every VM that runs takes its most" }, el("b", { textContent: gigabytes(rows.reduce((sum, vm) => sum + vm.most, 0)) }), " allocated to the VMs at most") : null),
     now.known ? null : el("p", { className: "muted", textContent: "This PC does not say what its VMs take, so they count as everything else." }),
     rows.length ? el("div", { className: "wide" }, el("table", { className: "load-table" },
       el("thead", {}, el("tr", {}, ...["VM", "Processor", "Memory"].map((textContent) => el("th", { textContent })))),
       el("tbody", {}, ...rows.map((vm) => el("tr", {},
         el("td", {}, vm.own ? title(vm.name) : vm.name, vm.own ? null : el("span", { className: "muted", textContent: " not of the board" })),
         el("td", {}, meter((vm.cpu ?? 0) / 100, "cpu"), vm.cpu === null ? "-" : `${vm.cpu.toFixed(1)}%`),
-        el("td", {}, el("span", { className: "load-meter" }, el("i", { className: "load-used", style: `width:${((vm.used ?? vm.given) / most) * 100}%` }), el("i", { className: "load-spare", style: `width:${((vm.given - (vm.used ?? vm.given)) / most) * 100}%` })),
-          vm.used === null ? gigabytes(vm.given) : `${gigabytes(vm.used)} used of ${gigabytes(vm.given)} given`, vm.own?.dynamic ? el("span", { className: "muted", textContent: `, up to ${vm.own.memory} GB` }) : null)))))) : null,
+        el("td", {}, el("span", { className: "load-meter" }, el("i", { className: "load-used", style: `width:${((vm.used ?? vm.given) / vm.most) * 100}%` }), el("i", { className: "load-spare", style: `width:${((vm.given - (vm.used ?? vm.given)) / vm.most) * 100}%` })),
+          [vm.used === null ? null : `${gigabytes(vm.used)} used`, `${gigabytes(vm.given)} given`, vm.own ? `${vm.own.memory} GB allocated` : null].filter(Boolean).join(", "))))))) : null,
   ];
 }
