@@ -2,6 +2,7 @@
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
 import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
+import { attachedPath, splitFiles, withFiles } from "./markdown.js";
 import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
 import { qr } from "./qr.js";
@@ -72,7 +73,7 @@ document.addEventListener("dblclick", (event) => {
   showWidth(name);
 });
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
-const chat = { place: "#general", history: [], /** What the message in the box is about: whole messages, or parts of them. */ cites: [], panel: "" };
+const chat = { place: "#general", history: [], /** What the message in the box is about: whole messages, or parts of them. */ cites: [], /** What goes along with it. */ files: [], panel: "" };
 const board = { filter: "all", who: "", edit: false };
 /** The open page of Agents: "all", "seat dev-a" or "role 2". */
 /** The open page of Settings, and its file. */
@@ -729,7 +730,7 @@ const openPlace = (next) => act(async () => {
   if (chat.place !== next && !(await mayLeave($("agent-settings")))) return;
   if (chat.place !== next && $("message")) clear("message");
   chat.place = next;
-  chat.cites = [];
+  Object.assign(chat, { cites: [], files: [] });
   space.reveal("chat");
   await refresh();
 });
@@ -838,29 +839,81 @@ function dropCite(cited) {
   render();
   $("message").focus();
 }
+const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
+/** Puts files beside the message in the box. They are sent with it. */
+function addFiles(list) {
+  for (const file of list) {
+    if (file.size > 5_000_000) { say(`${file.name} is over 5 MB. Put it somewhere else and paste the link.`); continue; }
+    chat.files.push({ name: file.name || "file", file, url: PICTURE.test(file.name) ? URL.createObjectURL(file) : null });
+  }
+  render();
+  $("message")?.focus();
+}
+const dropFile = (one) => { if (one.url) URL.revokeObjectURL(one.url); chat.files = chat.files.filter((f) => f !== one); render(); $("message").focus(); };
+/** The pictures of messages that were loaded already, by path. */
+const loaded = new Map();
+const pictureOf = (path) => loaded.get(path) ?? loaded.set(path, call("file_read", { path }).then((file) => URL.createObjectURL(new Blob([bytes(file.base64)])))).get(path);
+/** What came with a message: pictures as they are, everything else as a link. */
+const attached = (paths) => (paths.length ? el("div", { className: "attached" }, ...paths.map((path) => {
+  const name = path.split("/").at(-1).replace(/^\d{6}-/, "");
+  const node = el("button", { type: "button", className: PICTURE.test(path) ? "plain" : "with-icon", title: `Open ${name}`, onclick: openFile(path) }, PICTURE.test(path) ? "" : icon("clip"), name);
+  if (PICTURE.test(path)) pictureOf(path).then(async (src) => {
+    const picture = el("img", { src, alt: name });
+    await picture.decode();
+    // Whoever read the newest message still sees it when a picture makes the ones above it longer.
+    const list = node.closest("[data-scroll]"), end = list && list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    node.replaceChildren(picture);
+    if (end) list.scrollTop = list.scrollHeight;
+  }).catch(() => { loaded.delete(path); node.textContent = `${name} is not there any more`; });
+  return node;
+})) : null);
+/** The words of a message with its files. */
+const withAttached = (text) => { const { text: words, paths } = splitFiles(text); return [words ? formatted(words, links) : null, attached(paths)]; };
+/** What a reply quotes. */
+const wordsOf = (text) => { const { text: words, paths } = splitFiles(text); return words || paths.map((path) => path.split("/").at(-1)).join(", "); };
 /** The box to write in. `tools` are the choices at its left, `extra` goes beside Send. */
 function composer(hint, deliver, tools = [], extra = null) {
-  const { cites } = chat;
+  const { cites, files: along } = chat;
   const send = act(async () => {
     const text = $("message").value.trim();
-    if (!text) return;
+    if ((!text && !along.length) || chat.sending) return;
+    chat.sending = true;
+    try {
+      // What was sent already is not sent again when something after it goes wrong.
+      for (const one of along) if (!one.path) {
+        const path = attachedPath(one.name, Date.now(), [...state.files.map((f) => f.path), ...along.map((f) => f.path)]);
+        await call("file_save", { path, base64: await base64(one.file) });
+        one.path = path;
+      }
+      await deliverAll(text);
+    } finally { chat.sending = false; }
+  });
+  const deliverAll = async (text) => {
     // An answer goes to the message it is about, if that has a number. The rest is quoted.
     const id = cites.find((c) => c.id)?.id;
     const quotes = cites.filter((c) => !c.whole || c.id !== id).map((c) => (c.whole ? short(c.text, 300) : c.text).split("\n").map((line) => `> ${line}`).join("\n"));
-    await deliver([...quotes, text].join("\n\n"), id);
+    await deliver(withFiles([...quotes, text].filter(Boolean).join("\n\n"), along.map((one) => one.path)), id);
     clear("message");
-    chat.cites = [];
+    for (const one of along) if (one.url) URL.revokeObjectURL(one.url);
+    Object.assign(chat, { cites: [], files: [] });
     await refresh();
-  });
+  };
+  const pick = el("input", { type: "file", multiple: true, hidden: true, onchange: (event) => { const list = [...event.target.files]; event.target.value = ""; addFiles(list); } });
   return el("form", { className: "write", onsubmit: send },
     ...cites.map((c) => el("div", { className: "cited" }, el("div", { className: "grow" }, c.name ? el("strong", { textContent: `${c.whole ? "Reply to " : ""}${you(c.name)}` }) : null, el("p", { textContent: c.whole ? short(c.text) : c.text })),
       el("button", { type: "button", className: "tool", title: "Remove", "aria-label": "Remove this citation", onclick: () => dropCite(c) }, icon("close")))),
-    field("textarea", "message", "", { rows: 2, "aria-label": "Message", placeholder: hint, onkeydown: (event) => {
+    along.length ? el("div", { className: "along" }, ...along.map((one) => el("span", { title: one.name }, one.url ? el("img", { src: one.url, alt: "" }) : icon("clip"), el("span", { className: "cut", textContent: one.name }),
+      el("button", { type: "button", className: "tool", title: "Remove", "aria-label": `Remove ${one.name}`, onclick: () => dropFile(one) }, icon("close"))))) : null,
+    field("textarea", "message", "", { rows: 2, "aria-label": "Message", placeholder: hint, onpaste: (event) => {
+      const list = [...event.clipboardData.files];
+      // Copied text can bring a picture of itself along.
+      if (list.length && !event.clipboardData.getData("text/plain")) { event.preventDefault(); addFiles(list); }
+    }, onkeydown: (event) => {
       const { selectionStart: start, selectionEnd: end } = event.target;
       if (event.key === "Backspace" && !event.repeat && !start && !end && chat.cites.length) { event.preventDefault(); return dropCite(chat.cites.at(-1)); }
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     } }),
-    el("div", { className: "row spread nowrap" }, el("div", { className: "row picks" }, ...tools),
+    el("div", { className: "row spread nowrap" }, el("div", { className: "row picks" }, el("button", { type: "button", className: "tool", title: "Attach files", "aria-label": "Attach files", onclick: () => pick.click() }, icon("clip")), pick, ...tools),
       el("div", { className: "row nowrap" }, extra, el("button", { className: "main round", title: "Send (Enter)", "aria-label": "Send" }, icon("send")))));
 }
 /** The start of a message on one line. */
@@ -906,7 +959,7 @@ const message = (m, first) => said(m.from, { id: m.id, first },
   el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
     m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
     m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
-    formatted(m.text, links)), underIt(m.from, m.at, m.text, m.id));
+    ...withAttached(m.text)), underIt(m.from, m.at, wordsOf(m.text), m.id));
 
 // ---- kanban ----
 
@@ -1623,6 +1676,14 @@ const setupPage = (page) => act(async () => {
   space.reveal("setup");
   await refresh();
 });
+/** Files can be dropped anywhere on the chat. */
+const brings = (event) => event.dataTransfer?.types.includes("Files") && !!panes.chat.main.querySelector(".write");
+panes.chat.root.addEventListener("dragover", (event) => { if (brings(event)) { event.preventDefault(); panes.chat.root.classList.add("dropping"); } });
+panes.chat.root.addEventListener("dragleave", (event) => { if (!panes.chat.root.contains(event.relatedTarget)) panes.chat.root.classList.remove("dropping"); });
+panes.chat.root.addEventListener("drop", (event) => {
+  panes.chat.root.classList.remove("dropping");
+  if (brings(event)) { event.preventDefault(); addFiles(event.dataTransfer.files); }
+});
 /** Opens the settings of an agent, beside its conversation. */
 const agentSet = (name) => agentPanel(name, "agent");
 /** Opens the conversation with an agent, with a panel beside it. */
@@ -1696,7 +1757,7 @@ const deleteAgent = (seat) => act(async () => {
   const work = state.tasks.filter((t) => t.owner === seat.name && ["claimed", "blocked"].includes(t.status)).map((t) => t.id);
   if (!(await sure(`Delete ${seat.name}? It stops, and the record of its work in its chat is gone for good. Its messages and shared files stay.${work.length ? ` ${work.join(", ")} goes back to To do.` : ""}${seat.vm ? ` The VM ${vmTitle(seat.vm)} stays, free for another agent.` : ""}`))) return;
   await call("seat_delete", { name: seat.name });
-  if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", cites: [] });
+  if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", cites: [], files: [] });
   say(`${seat.name} is deleted.`);
   await refresh();
 });
@@ -2138,7 +2199,7 @@ function outputRow(row, seat = null, atIt = false) {
   if (row.kind === "compacted") return el("details", { id: `o-${row.id}`, className: "thinking" },
     el("summary", {}, mark(STATUSES.Compacting[0]), el("span", { className: "at-work", textContent: row.worked ? "Compacted" : "Could not compact" })),
     el("div", { className: "steps-in" }, el("p", { textContent: row.worked ? "Its conversation was full, so a summary took the place of the older part. You can still read all of it here." : "Its conversation is full, and making it shorter did not work." })));
-  if (row.kind === "you") return said("leader", { rows: String(row.id) }, formatted(row.text, links), underIt("leader", row.at, row.text));
+  if (row.kind === "you") return said("leader", { rows: String(row.id) }, ...withAttached(row.text), underIt("leader", row.at, wordsOf(row.text)));
   if (row.kind === "plan") {
     // One step can have more than one line.
     const steps = row.text.split(/\n(?=\[[x> ]\] )/).map((line) => ({ state: { x: "done", ">": "now" }[line[1]] ?? "todo", words: line.slice(4) }));
@@ -2398,14 +2459,15 @@ function agentPage(seat) {
   // An agent reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
-    talk.push(said("leader", { kind: "unread" }, el("p", { className: "muted", textContent: "Not read yet" }), formatted(text, links),
+    talk.push(said("leader", { kind: "unread" }, el("p", { className: "muted", textContent: "Not read yet" }), ...withAttached(text),
       el("div", { className: "row" },
         agent.state === "busy" ? el("button", { className: "main", textContent: "Send now", title: "Interrupts what it does, so it reads this at once and then goes on", onclick: act(async () => { await call("agent_send_now", { seat: seat.name, id }); await refresh(); }) }) : null,
         el("button", { textContent: "Edit", title: "Puts it back in the message box", onclick: act(async () => {
           await call("agent_unsend", { seat: seat.name, id });
           const box = $("message");
           // Its citations become blocks again.
-          const parts = text.split("\n\n");
+          const { text: written, paths } = splitFiles(text), parts = written.split("\n\n");
+          chat.files.push(...paths.map((path) => ({ path, name: path.split("/").at(-1).replace(/^\d{6}-/, "") })));
           const words = parts.findIndex((part) => !part.split("\n").every((line) => line.startsWith("> ")));
           chat.cites.push(...parts.slice(0, Math.max(words, 0)).map((part) => ({ id: null, name: "", text: part.replace(/^> /gm, "") })));
           box.value = [box.value.trim(), parts.slice(Math.max(words, 0)).join("\n\n")].filter(Boolean).join("\n\n");

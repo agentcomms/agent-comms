@@ -257,6 +257,14 @@ button.to-questions + .to-questions { margin-top: 0; }
 .avatar.board { background: var(--muted); color: var(--bg); }
 .text.for-you { border-left: 3px solid var(--accent); padding-left: 9px; }
 .write { margin: 0 12px 12px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.dropping .write { border: 2px dashed var(--accent); }
+.along, .attached { display: flex; flex-wrap: wrap; gap: 8px; }
+.along { padding: 4px 6px 6px; }
+.along > span { display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 13px; }
+.along img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
+.attached { margin-top: 6px; align-items: flex-start; }
+.attached button { max-width: 100%; overflow-wrap: anywhere; } .attached .plain { padding: 0; }
+.attached img { display: block; max-width: min(100%, 360px); max-height: 280px; border-radius: 8px; }
 .write:focus-within { border-color: var(--accent); }
 .write textarea { border: 0; background: none; outline: none; min-height: 44px; max-height: 40vh; resize: none; field-sizing: content; padding: 4px 8px; }
 .write .row { justify-content: space-between; padding: 0 4px 0 8px; }

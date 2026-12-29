@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { inline, parse, table, tidy, write, writeInline } from "../web/markdown.js";
+import { attachedPath, inline, parse, splitFiles, table, tidy, withFiles, write, writeInline } from "../web/markdown.js";
 
 type Block = { from?: number; to?: number; c?: unknown; items?: { c: Block[] }[] };
 const plain = (blocks: Block[]): unknown => blocks.map(({ from, to, ...b }) => ({
@@ -51,4 +51,18 @@ test("a table is read into cells, and other text is not", () => {
   assert.deepEqual(found, { align: ["", "right"], head: [["Draft"], ["N"]], rows: [[[{ t: "code", v: "T-1" }], ["a | b"]], [[{ t: "strong", c: ["x"] }], []]] });
   assert.equal(table("a | b\nc | d"), null);
   assert.equal(table("<div>"), null);
+});
+
+test("the files of a message stand at its end, and the page takes them off again", () => {
+  const now = Date.UTC(2026, 11, 29, 22, 41, 5);
+  const first = attachedPath("My car (new).png", now, []);
+  assert.equal(first, "messages/2026-12-29/224105-My-car-new-.png");
+  assert.equal(attachedPath("My car (new).png", now, [first]), "messages/2026-12-29/224105-2-My-car-new-.png");
+  assert.equal(attachedPath("../..", now, []), "messages/2026-12-29/224105-file");
+  assert.equal(withFiles("Look", []), "Look");
+  assert.deepEqual(splitFiles(withFiles("Look\n\n- at this", [first])), { text: "Look\n\n- at this", paths: [first] });
+  assert.deepEqual(splitFiles(withFiles("", [first])), { text: "", paths: [first] });
+  // Words that only look like it stay words.
+  const own = withFiles("Look", ["messages/a"]) + "\nand more";
+  assert.deepEqual(splitFiles(own), { text: own, paths: [] });
 });
