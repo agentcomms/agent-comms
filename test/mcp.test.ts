@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commands, McpUpdates, newer, fromRepository, read, repository, wire } from "../src/mcp.ts";
+import { commands, McpUpdates, newer, fromRepository, read, repository, setUpFor, wire } from "../src/mcp.ts";
 
 const short = (text: string) => { const { name, run, env } = read(text); return [name, run, env]; };
 test("an MCP server is read from whatever its page offers", () => {
@@ -51,6 +51,11 @@ test("a link to a repository is enough when it has a plugin or a README that say
   const readme = async (url: string) => (url.endsWith("README.md") ? 'Add it:\n```json\n{"mcpServers": {"memo": {"command": "npx", "args": ["-y", "memo"]}}}\n```\n' : null);
   assert.deepEqual([(await fromRepository("some/memo", readme)).run, (await fromRepository("some/memo", readme)).install], ["npx -y memo", ""]);
   await assert.rejects(fromRepository("some/none", async () => null), /does not say how/);
+});
+test("freeCG is set up for Vibe, from the version that can", () => {
+  const install = (version: string, repo = "getfreecg/freeCG") => JSON.stringify({ program: "freecg", version, repo, url: "", sum: "" });
+  assert.equal(setUpFor(install("3.0.3"), "vibe"), "freecg setup vibe");
+  for (const [of, agent] of [[install("3.0.2"), "vibe"], [install("3.1.0"), "claude"], [install("4.0.0", "some/graph"), "vibe"], ["", "vibe"]]) assert.equal(setUpFor(of!, agent!), "");
 });
 test("a newer version is found at GitHub or npm, and waits for the leader", async () => {
   const at = (version: string) => async (url: string) => url === "https://api.github.com/repos/some/graph/releases/latest"

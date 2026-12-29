@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Board, Vm } from "./board.ts";
 import { HOME } from "./home.ts";
-import { commands, wire } from "./mcp.ts";
+import { commands, setUpFor, wire } from "./mcp.ts";
 import type { ProgramId, Start } from "./program.ts";
 import { programs } from "./programs.ts";
 import { unseal } from "./secret.ts";
@@ -108,7 +108,9 @@ async function tryMcp(board: Board, vm: Vm, changed: () => void): Promise<void> 
   if (!server) return;
   try {
     const env = server.sealed ? JSON.parse(await unseal(server.sealed)) as Record<string, string> : {};
-    const said = await inVm(vm, 'PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" node /opt/agent-comms/src/mcp-check.ts', JSON.stringify({ ...wire({ ...server, env }), install: [commands(server.install), server.after].filter(Boolean).join("\n") }), 1500);
+    const member = board.memberIn(vm.name);
+    const install = `${commands(server.install)}\n${setUpFor(server.install, member ? board.seat(member).program : "")}`.trim();
+    const said = await inVm(vm, 'PATH="$HOME/.python/bin:$HOME/.local/bin:$PATH" node /opt/agent-comms/src/mcp-check.ts', JSON.stringify({ ...wire({ ...server, env }), install }), 1500);
     const { tools, version, error } = JSON.parse(said.trim().split("\n").at(-1)!) as { tools?: string[]; version?: string; error?: string };
     board.endMcp(server, vm.name, error ? { ready: false, note: error } : { ready: true, note: `${version ? `Version ${version}, ` : ""}${tools!.length} tool${tools!.length === 1 ? "" : "s"}` });
     if (!error) changed();

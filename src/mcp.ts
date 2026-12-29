@@ -139,9 +139,9 @@ async function release(repo: string, run: string, load: Get): Promise<string> {
 }
 export type Update = { version: string; run: string; install: string };
 const NPM = /^(?:npx|bunx|pnpx)\s.*?((?:@[\w.-]+\/)?[\w.-]+)@(\d[\w.-]*)(?=\s|$)/;
+const above = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true }) > 0;
 /** A newer version of a server, from the releases of its repository or from npm. One without a fixed version is always the newest already. */
 export async function newer({ run, install }: { run: string; install: string }, load: Get = get): Promise<Update | null> {
-  const above = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true }) > 0;
   if (install) {
     const now = JSON.parse(install) as Release;
     const found = await release(now.repo, run, load);
@@ -182,6 +182,15 @@ export class McpUpdates {
     const timers = [setTimeout(() => void this.check(), 60_000), setInterval(() => void this.check(), 24 * 60 * 60_000)];
     return () => timers.forEach((timer) => clearTimeout(timer));
   }
+}
+/**
+ * What a program still needs after installing it, for an agent on `agent`: freeCG writes how to call it into the instructions of Vibe,
+ * which hardly uses it otherwise. The versions up to 3.0.2 cannot do that.
+ */
+export function setUpFor(install: string, agent: string): string {
+  if (!install) return "";
+  const { repo, version } = JSON.parse(install) as Release;
+  return repo === "getfreecg/freeCG" && agent === "vibe" && above(version, "3.0.2") ? "freecg setup vibe" : "";
 }
 /** How to install such a release. It comes back from the page, so every part of it is checked. */
 export function commands(install: string): string {

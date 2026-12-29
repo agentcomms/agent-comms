@@ -225,7 +225,7 @@ type SetupRow = { id: number; name: string; text: string; rule: string; version:
 type VmSetupRow = { setup_id: number; vm: string; state: "asked" | "done" | "failed"; note: string; at: number };
 /** How long an agent may take to set something up before the board takes it as failed. */
 const SETUP_TIME = 45 * 60_000;
-type McpRow = { id: number; name: string; run: string; install: string; rule: string; names: string; sealed: string; version: number; after: string; after_for: string };
+type McpRow = { id: number; name: string; run: string; install: string; rule: string; names: string; sealed: string; version: number };
 type VmMcpRow = { server_id: number; vm: string; state: "busy" | "ready" | "failed"; note: string };
 const RESERVED = new Set(["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -1246,8 +1246,8 @@ export class Board {
     if (program === seat.program) return false;
     return this.change(() => {
       this.run("UPDATE seats SET program = ?, choices = '{}', session_id = NULL, sessions = '{}' WHERE name = ?", program, seat.name);
-      // Its servers may have a command for this program.
-      this.run("DELETE FROM vm_mcp WHERE vm = ? AND server_id IN (SELECT id FROM mcp_servers WHERE after <> '' AND after_for = ?)", seat.vm, program);
+      // A server may need something else for this program, so the VM tries them again.
+      this.run("DELETE FROM vm_mcp WHERE vm = ?", seat.vm);
       this.log(actor.name, "seat.program", { seat: seat.name, program: PROGRAMS[program] });
       return true;
     });
@@ -1773,7 +1773,7 @@ export class Board {
     const vms = this.vms().filter((vm) => vm.seat);
     return this.mcpRows().map((s) => {
       const rows = this.vmMcp(s);
-      return { id: `U-${s.id}`, name: s.name, run: s.run, install: s.install, rule: s.rule, after: s.after, after_for: s.after_for, names: JSON.parse(s.names) as string[],
+      return { id: `U-${s.id}`, name: s.name, run: s.run, install: s.install, rule: s.rule, names: JSON.parse(s.names) as string[],
         vms: vms.map((vm) => { const row = rows.find((r) => r.vm === vm.name); return { vm: vm.name, seat: vm.seat, state: row?.state ?? "waits", note: row?.note ?? "" }; }) };
     });
   }
@@ -1789,25 +1789,21 @@ export class Board {
     return row;
   }
   /** `sealed` holds its keys and settings, and `names` how they are called. */
-  saveMcp(actor: Actor, input: { id?: unknown; name?: unknown; run?: unknown; install?: unknown; rule?: unknown; after?: unknown; after_for?: unknown; names?: string[]; sealed?: string }) {
+  saveMcp(actor: Actor, input: { id?: unknown; name?: unknown; run?: unknown; install?: unknown; rule?: unknown; names?: string[]; sealed?: string }) {
     this.leader(actor);
     const [name, run] = [text(input.name, "name", 40), text(input.run, "command or address", 2000)];
     if (!/^[a-z0-9_-]+$/.test(name)) throw new BoardError("The name can have small letters, digits, - and _.");
     if (run.includes("\n")) throw new BoardError("The command is one line. What has to be installed first is something for Add instructions.");
     const install = optional(input.install, "install") ?? "";
     const rule = optional(input.rule, "rule") ?? "";
-    const wanted = { after: optional(input.after, "command after installing") ?? "", after_for: input.after_for ? programFrom(input.after_for, "vibe") : "" };
-    if (wanted.after.includes("\n")) throw new BoardError("The command after installing is one line.");
     return this.change(() => {
       const old = input.id ? this.mcpServer(input.id) : null;
       if (this.mcpRows().some((s) => s.name === name && s.id !== old?.id)) throw new BoardError(`There is a server named ${name} already.`);
       const { id } = old ?? this.get<{ id: number }>("INSERT INTO mcp_servers (name, run, install, rule, names, sealed) VALUES (?, '', '', '', '[]', '') RETURNING id", name)!;
       const sealed = input.sealed ?? old?.sealed ?? "";
-      // An update of the server says nothing about it, so it stays.
-      const { after, after_for } = old && (input.after ?? null) === null ? old : wanted;
       // Another rule needs no new start.
-      const again = !old || old.name !== name || old.run !== run || old.install !== install || old.sealed !== sealed || old.after !== after || old.after_for !== after_for;
-      this.run("UPDATE mcp_servers SET name = ?, run = ?, install = ?, rule = ?, names = ?, sealed = ?, after = ?, after_for = ?, version = version + ? WHERE id = ?", name, run, install, rule, input.names ? JSON.stringify(input.names) : old?.names ?? "[]", sealed, after, after_for, Number(again), id);
+      const again = !old || old.name !== name || old.run !== run || old.install !== install || old.sealed !== sealed;
+      this.run("UPDATE mcp_servers SET name = ?, run = ?, install = ?, rule = ?, names = ?, sealed = ?, version = version + ? WHERE id = ?", name, run, install, rule, input.names ? JSON.stringify(input.names) : old?.names ?? "[]", sealed, Number(again), id);
       this.log(actor.name, old ? "mcp.changed" : "mcp.added", { id: `U-${id}`, title: name });
       return { id: `U-${id}` };
     });
@@ -1829,13 +1825,12 @@ export class Board {
   mcpFor(vm: string): McpRow[] {
     return this.mcpRows().filter((s) => this.vmMcp(s).some((r) => r.vm === vm && r.state === "ready"));
   }
-  /** The next server that this VM has to install and try. Its `after` is empty when that is for another program than the agent's. */
+  /** The next server that this VM has to install and try. */
   startMcp(vm: string): McpRow | null {
-    const member = this.memberIn(vm);
-    const next = member ? this.mcpRows().find((s) => !this.vmMcp(s).some((r) => r.vm === vm)) : undefined;
+    const next = this.memberIn(vm) ? this.mcpRows().find((s) => !this.vmMcp(s).some((r) => r.vm === vm)) : undefined;
     if (!next) return null;
     this.change(() => this.run("INSERT INTO vm_mcp VALUES (?1, ?2, ?3, 'busy', '') ON CONFLICT DO UPDATE SET version = ?3, state = 'busy', note = ''", next.id, vm, next.version));
-    return next.after_for && next.after_for !== this.seat(member!).program ? { ...next, after: "" } : next;
+    return next;
   }
   /** How that went. Without a result, such as after a lost connection, it is tried again. */
   endMcp({ id, version }: Pick<McpRow, "id" | "version">, vm: string, result: { ready: boolean; note: string } | null): void {

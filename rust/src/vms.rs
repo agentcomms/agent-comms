@@ -8,7 +8,7 @@ use crate::error::{Error, Res};
 use crate::hold::{Way, attach, hold};
 use crate::home::{home, user_home};
 use crate::js::{cut, len, number_words, slice, trim, truthy};
-use crate::mcp::{commands, wire};
+use crate::mcp::{commands, set_up_for, wire};
 use crate::picture::hex;
 use crate::program::ProgramId;
 use crate::secret::unseal;
@@ -556,8 +556,11 @@ impl Inner {
         let ask = || -> Res<(bool, String)> {
             let env: Map<String, Value> = if server.sealed.is_empty() { Map::new() } else { serde_json::from_str(&unseal(&server.sealed)?)? };
             let mut wanted = wire(&server.name, &server.run, &env);
-            // What comes after installing belongs to it: an update does both again, and what it says when it fails is shown.
-            wanted["install"] = json!([commands(&server.install)?, server.after.clone()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"));
+            let program = {
+                let board = self.board.lock();
+                board.member_in(&vm.name)?.map(|member| board.seat(&member)).transpose()?.map(|seat| seat.program).unwrap_or_default()
+            };
+            wanted["install"] = json!(format!("{}\n{}", commands(&server.install)?, set_up_for(&server.install, &program)).trim());
             mcp_result(&quiet(vm, &format!("{PATHS} /opt/agent-comms/agent-comms mcp-check"), wanted.to_string().as_str(), 1500)?)
         };
         // After a lost connection it is tried again.

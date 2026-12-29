@@ -465,11 +465,6 @@ CREATE TABLE repos (repo TEXT PRIMARY KEY) STRICT;
 INSERT OR IGNORE INTO repos SELECT target_repo FROM projects WHERE target_repo IS NOT NULL;
 INSERT OR IGNORE INTO repos SELECT target_repo FROM tasks WHERE target_repo IS NOT NULL;
 `,
-  `
--- A command that runs in a VM after installing a server, for the agents on one program or for all of them.
-ALTER TABLE mcp_servers ADD COLUMN after TEXT NOT NULL DEFAULT '';
-ALTER TABLE mcp_servers ADD COLUMN after_for TEXT NOT NULL DEFAULT '';
-`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
