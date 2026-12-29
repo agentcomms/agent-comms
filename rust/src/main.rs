@@ -10,6 +10,7 @@ use agent_comms::home::{DEFAULT_PORT, home, server_file};
 use agent_comms::js::Fields;
 use agent_comms::launch::{self, AGAIN};
 use agent_comms::leaks::check_branch;
+use agent_comms::looked::Looked;
 use agent_comms::machines::{Machines, VmHost, vm_host};
 use agent_comms::mcp::{self, Followed, McpUpdates};
 use agent_comms::refuse;
@@ -302,6 +303,14 @@ fn start() -> Res<()> {
                 }
             }),
             access: sign_ins.clone(),
+            look: Box::new({
+                let board = board.clone();
+                move |vm, path| {
+                    let vm = vm_of(&board, vm)?;
+                    vms::read_picture(&vm, path)
+                }
+            }),
+            looked: Looked::new(home().join("looked"), 500, 200_000_000),
             quiet: QUIET,
             grace: GRACE,
         },

@@ -344,6 +344,7 @@ export async function startServer(board: Board, options: ServerOptions) {
     terminal_keys: (_, input) => options.signIns?.type(String(input.id), String(input.keys ?? "")),
     agent_configure: (_, input) => running().configure(board.seat(String(input.seat)).name, String(input.id), String(input.value)),
     agent_output: (_, input) => ({ rows: board.output(input), agent: agents ? { ...agents.of(board.seat(String(input.seat)).name), unread: agents.unread(board.seat(String(input.seat)).name) } : null }),
+    agent_looked: (_, input) => running().looked(String(input.name)),
     agent_events: (_, input) => board.eventsOf(input),
     async vm(actor, input) {
       if (!options.machines) throw new BoardError("This board cannot manage VMs.");

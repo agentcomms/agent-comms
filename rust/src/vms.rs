@@ -8,6 +8,7 @@ use crate::error::{Error, Res};
 use crate::hold::{Way, attach, hold};
 use crate::home::{home, user_home};
 use crate::js::{cut, len, number_words, slice, trim, truthy};
+use crate::looked::LARGEST;
 use crate::mcp::{commands, set_up_for, wire};
 use crate::picture::hex;
 use crate::program::ProgramId;
@@ -19,6 +20,7 @@ use crate::vm_keeper::GETTING_READY;
 use crate::vm_keys::{Delivery, apply_keys};
 use crate::waker::Shared;
 use crate::{base_disk, exec, kvm, mcp_check, re};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -200,6 +202,15 @@ pub fn talk(name: &str, mut child: Child, input: Input, seconds: u64, on_output:
 }
 fn quiet(vm: &Vm, command: &str, input: impl Into<Input>, seconds: u64) -> Res<String> {
     in_vm(&vm.name, &vm.address, command, input.into(), seconds, &mut |_| {})
+}
+/// A picture that an agent looked at.
+pub fn read_picture(vm: &Vm, path: &str) -> Res<Vec<u8>> {
+    let said = quiet(vm, &picture_command(), format!("{path}\n").as_str(), 30)?;
+    BASE64_STANDARD.decode(trim(&said)).map_err(|error| Error::Other(error.to_string()))
+}
+/// The path comes through stdin, so nothing in it is a command.
+pub fn picture_command() -> String {
+    format!("IFS= read -r path && test -f \"$path\" && head -c {} -- \"$path\" | base64 -w0", LARGEST + 1)
 }
 
 fn digest(value: &str) -> String {

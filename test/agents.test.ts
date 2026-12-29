@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { Agents } from "../src/agents.ts";
 import { Board, LEADER } from "../src/board.ts";
 import { openDatabase } from "../src/db.ts";
+import { Looked } from "../src/looked.ts";
 
 function setup() {
   const board = new Board(openDatabase(":memory:"));
@@ -12,8 +15,11 @@ function setup() {
   board.openSeat(LEADER, { name: "dev-a" });
   const { code } = board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" }) as { code: string };
   const { id } = board.saveKey(LEADER, { name: "m", kind: "mistral", sealed: "x" });
+  const folder = mkdtempSync(join(tmpdir(), "looked-"));
+  after(() => rmSync(folder, { recursive: true, force: true }));
+  const pictures = { looked: new Looked(folder), look: async (_: string, path: string) => Buffer.from(`\x89PNG${path}`, "latin1") };
   let started = 0;
-  const agents = new Agents(board, () => (started++, spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300, undefined, 100);
+  const agents = new Agents(board, () => (started++, spawn(process.execPath, [join(import.meta.dirname, "fake-vibe.mjs")], { stdio: "pipe" })), undefined, 300, undefined, 100, undefined, pictures);
   const ready = () => {
     board.noteVm("agent-1", "ready");
     board.useKey(LEADER, { scope: "everyone", kind: "mistral", key: id });
@@ -52,6 +58,25 @@ test("an agent runs with full access, its words are joined, and a printed key is
     await agents.send("dev-a", you("ask"));
     await idle();
     assert.equal(said().at(-1), "picked yes");
+  } finally {
+    agents.closeAll();
+  }
+});
+
+test("the page shows what an agent looked at, and no JSON", async () => {
+  const { board, agents, ready, idle, until } = setup();
+  ready();
+  const step = (title: string) => board.output({ seat: "dev-a" }).find((row) => row.title === title)!.text;
+  const picture = (text: string) => text.split("[picture ")[1]!.slice(0, -1);
+  try {
+    await agents.send("dev-a", you("look"));
+    await idle();
+    await until(() => step("Reading /tmp/b.png").includes("[picture "));
+    assert.match(step("Read: /tmp/a.png"), /^Here:\n\[picture /);
+    assert.match(step("Reading /tmp/b.png"), /^Image file \(image\/png, 70 bytes\)\.\n\[picture /);
+    assert.equal(agents.looked(picture(step("Reading /tmp/b.png"))).base64, Buffer.from("\x89PNG/tmp/b.png", "latin1").toString("base64"));
+    assert.equal(step("Writing 6 todos"), "Updated 6 todos");
+    assert.equal(step("Searching x"), "limit: 5\npattern: x");
   } finally {
     agents.closeAll();
   }

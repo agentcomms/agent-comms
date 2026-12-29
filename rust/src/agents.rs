@@ -9,6 +9,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use parking_lot::{Condvar, Mutex, ReentrantMutexGuard};
 use serde_json::{Map, Value, json};
 
@@ -16,9 +17,10 @@ use crate::board::{Actor, Board, CHOICES, Piece, account_at};
 use crate::error::{Error, Res};
 use crate::hold::{CLOSED, Link, Way};
 use crate::js::{Fields, len, slice, string, trim, truthy};
+use crate::looked::Looked;
 use crate::program::{ProgramId, Wrong};
 use crate::programs::program;
-use crate::refuse;
+use crate::{re, refuse};
 use crate::timer::later;
 use crate::waker::{Runner, Shared, State as Seen};
 
@@ -56,6 +58,9 @@ pub struct Needs {
     /// The MCP servers for the agent in a VM.
     pub servers: Box<dyn Fn(&str) -> Res<Value> + Send + Sync>,
     pub access: Arc<dyn Access>,
+    /// Reads a picture in a VM, by its path there.
+    pub look: Box<dyn Fn(&str, &str) -> Res<Vec<u8>> + Send + Sync>,
+    pub looked: Looked,
     pub quiet: Duration,
     pub grace: Duration,
 }
@@ -219,12 +224,39 @@ fn cut(text: &str, max: usize) -> String {
     let all = len(text);
     if all > max { format!("{}\n[Shortened here: {} more characters. The agent got all of them.]", slice(text, 0, max), all - max) } else { text.into() }
 }
-/// Vibe reports a command's result as JSON. People want what it printed.
+/// What a step was asked to do, without what its title says already.
+fn asked(input: &Value) -> String {
+    match input {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Object(all) if all.contains_key("command") => String::new(),
+        Value::Object(all) => all.iter().filter(|(name, _)| !["path", "file_path"].contains(&name.as_str())).map(|(name, value)| format!("{name}: {}", string(value))).collect::<Vec<_>>().join("\n"),
+        other => other.to_string(),
+    }
+}
+/// The picture that a finished step looked at, when only its path is known.
+fn seen(title: &str, result: &str) -> Option<String> {
+    let path = serde_json::Deserializer::from_str(result).into_iter::<Value>().next().and_then(Result::ok).filter(|all| all["content"].as_str().is_some_and(|words| words.starts_with("Image file ("))).map(|all| all.words("path"));
+    path.or_else(|| re!(r"(?i)^Looked at (/.+\.(?:png|jpe?g|gif|webp))$").captures(title).map(|found| found[1].into())).filter(|path| !path.contains('\n'))
+}
+/// Vibe reports results as JSON. People want what a command printed, what stood in a file, or what was done.
 fn printed(text: String) -> String {
     if !text.starts_with('{') {
         return text;
     }
-    let Ok(all) = serde_json::from_str::<Value>(&text) else { return text };
+    // Words can follow it.
+    let mut parts = serde_json::Deserializer::from_str(&text).into_iter::<Value>();
+    let Some(Ok(all)) = parts.next() else { return text };
+    let rest = trim(&text[parts.byte_offset()..]);
+    if let (Some(said), true) = (all["message"].as_str(), all["verb"].is_string()) {
+        return said.into();
+    }
+    if let (Some(said), true) = (all["content"].as_str(), all["path"].is_string() && !all["file_size_bytes"].is_null()) {
+        return said.into();
+    }
+    if !rest.is_empty() {
+        return text;
+    }
     let Some(out) = all["stdout"].as_str() else { return text };
     let both = [out, all["stderr"].as_str().unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
     if trim(&both).is_empty() { "No output".into() } else { trim(&both).into() }
@@ -597,11 +629,6 @@ impl Agents {
             "agent_message_chunk" => self.stream(seat, "agent", key, words(&update["content"])),
             "agent_thought_chunk" => self.stream(seat, "thought", key.map(|key| format!("thought-{key}")), words(&update["content"])),
             "tool_call" | "tool_call_update" => {
-                let input = match &update["rawInput"] {
-                    Value::Null => String::new(),
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                };
                 let mut result = words(&update["content"]);
                 if result.is_empty() && truthy(&update["rawOutput"]) {
                     result = words(&update["rawOutput"]);
@@ -609,10 +636,17 @@ impl Agents {
                         result = update["rawOutput"].to_string();
                     }
                 }
-                let text = cut(&if result.is_empty() { input } else { printed(result) }, 30_000);
+                let pictures: Vec<String> = update["content"].as_array().into_iter().flatten().filter(|one| one["content"]["type"] == "image")
+                    .filter_map(|one| BASE64_STANDARD.decode(one["content"]["data"].as_str()?).ok()).filter_map(|bytes| self.needs.looked.keep(&bytes).ok()).collect();
+                let path = if pictures.is_empty() && update["status"] == "completed" { seen(&update.words("title"), &result) } else { None };
+                let text = cut(&if result.is_empty() && pictures.is_empty() { asked(&update["rawInput"]) } else { printed(result) }, 30_000);
+                let text = std::iter::once(text).chain(pictures).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
                 let title = Some(&update["title"]).filter(|title| truthy(title)).map(|title| cut(&string(title), 4000));
                 let status = Some(&update["status"]).filter(|status| truthy(status)).map(string);
                 self.write(seat, "tool", key.as_deref(), &text, title.as_deref(), status.as_deref());
+                if let (Some(path), Some(key), Some(vm)) = (path, key, self.live(seat, |live| live.vm.clone())) {
+                    self.look(seat, key, vm, path);
+                }
             }
             "plan" => {
                 let session = self.live(seat, |live| live.session.clone()).unwrap_or_default();
@@ -623,6 +657,19 @@ impl Agents {
             "config_option_update" => self.options(seat, &update["configOptions"]),
             _ => {}
         }
+    }
+    /// Gets a picture that an agent looked at out of its VM. When it is gone there, the step stays as it is.
+    fn look(&self, seat: &str, key: String, vm: String, path: String) {
+        let seat = seat.to_string();
+        self.aside(move |me| {
+            let Ok(line) = (me.needs.look)(&vm, &path).and_then(|bytes| me.needs.looked.keep(&bytes)) else { return };
+            noted(me.board().add_output(&seat, &Piece { kind: "tool", key: Some(&key), text: &format!("\n{line}"), title: None, status: None, append: true }));
+            me.tell(&seat);
+        });
+    }
+    /// A picture that an agent looked at, for the page.
+    pub fn looked(&self, name: &str) -> Res<Value> {
+        self.needs.looked.read(name)
     }
     fn options(&self, seat: &str, found: &Value) {
         let Some(found) = found.as_array() else { return };
@@ -1588,6 +1635,9 @@ fn has(option: &Value, value: &Value) -> bool {
 }
 
 impl crate::server::Agents for Agents {
+    fn looked(&self, name: &str) -> Res<Value> {
+        self.looked(name)
+    }
     fn of(&self, seat: &str) -> Value {
         self.of(seat)
     }

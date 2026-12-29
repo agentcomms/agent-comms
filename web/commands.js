@@ -48,7 +48,7 @@ function say(piece) {
 export function describe(title) {
   // Vibe names a command that runs in the background "Starting ...", and "Starting NAME" is a helper of the agent.
   const shell = /^bash: ?([\s\S]*)$/.exec(title) ?? /^Starting (\S+\s[\s\S]*)$/.exec(title) ?? /^(board\s[\s\S]*)$/.exec(title);
-  if (!shell) return { words: title.replace(/^(\w+ing) \S+\/([^/\s]+\/[^/\s]+)$/, "$1 $2").replace(/^Reading /, "Read ").replace(/^Editing /, "Changed ").replace(/^Writing (\d+) todos?$/, "Updated its to-do list").replace(/^Writing /, "Wrote ") || "Used a tool", command: "" };
+  if (!shell) return { words: title.replace(/^(Read|Write|Edit): (?=\S)/, (_, did) => ({ Read: "Reading ", Write: "Writing ", Edit: "Editing " })[did]).replace(/^(\w+ing) \S+\/([^/\s]+\/[^/\s]+)$/, "$1 $2").replace(/^Reading /, "Read ").replace(/^Editing /, "Changed ").replace(/^Writing (\d+) todos?$/, "Updated its to-do list").replace(/^Writing /, "Wrote ") || "Used a tool", command: "" };
   const command = shell[1].trim();
   // A long text that is handed to a command says nothing about what it does.
   const bare = command.replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?(?:\n\s*\2\b|$)/g, "$3");
@@ -58,6 +58,11 @@ export function describe(title) {
   const [first, ...rest] = main.length ? main : said;
   const lower = (text) => text[0].toLowerCase() + text.slice(1);
   return { words: !first ? "Ran a script" : rest.length ? `${first}, ${rest.length > 1 ? `and ${rest.length} more things` : `then ${lower(rest[0])}`}` : first, command };
+}
+/** What a step gave: its words, and the names of the pictures that the agent looked at. */
+export function looked(text) {
+  const pictures = [];
+  return { text: text.replace(/^\[picture ([0-9a-f]{32}\.(?:png|jpg|gif|webp))\]$/gm, (_, name) => (pictures.push(name), "")).trimEnd(), pictures };
 }
 /** Vibe makes a full conversation shorter, and reports that as something the agent ran. */
 export const COMPACTS = /^(Compacting|Compacted|Compaction|Context compact)/;

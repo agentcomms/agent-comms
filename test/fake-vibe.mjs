@@ -36,6 +36,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       update(s, { sessionUpdate: "tool_call", ...step, status: "in_progress" });
       return void setTimeout(() => update(s, { sessionUpdate: "tool_call_update", ...step, status: "completed" }), 400);
     }
+    if (text === "look") {
+      const done = (toolCallId, title, content) => { update(s, { sessionUpdate: "tool_call", toolCallId, title, status: "in_progress", rawInput: { path: "/tmp/a.png", limit: 5 } }); update(s, { sessionUpdate: "tool_call_update", toolCallId, title, status: "completed", content: content.map((one) => ({ type: "content", content: one })) }); };
+      done("inside", "Read: /tmp/a.png", [{ type: "text", text: "Here:" }, { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" }]);
+      done("path", "Reading /tmp/b.png", [{ type: "text", text: `${JSON.stringify({ path: "/tmp/b.png", content: "Image file (image/png, 70 bytes).", file_size_bytes: 70 })}\nRead the image /tmp/b.png` }]);
+      done("todos", "Writing 6 todos", [{ type: "text", text: `${JSON.stringify({ verb: "Updated", todos: [], message: "Updated 6 todos" })}\nUpdated 6 todos` }]);
+      update(s, { sessionUpdate: "tool_call", toolCallId: "asked", title: "Searching x", status: "completed", rawInput: { path: "/tmp", limit: 5, pattern: "x" } });
+      turn = null;
+      return say({ id, result: { stopReason: "end_turn" } });
+    }
     if (text === "access?") {
       update(s, { sessionUpdate: "agent_message_chunk", messageId: `a-${id}-${process.pid}`, content: { type: "text", text: params.prompt[1]?.text ?? "nothing new" } });
       turn = null;
