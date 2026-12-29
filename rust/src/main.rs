@@ -437,6 +437,10 @@ fn start() -> Res<()> {
                 }
             })),
             measure: true,
+            result_files: Some(Box::new({
+                let results = results.clone();
+                move |id, path| results.file(id, path)
+            })),
             leave: Some(end),
             github: None,
         },

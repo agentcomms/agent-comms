@@ -1124,7 +1124,7 @@ const opener = (t, className = "") => (!state.opens || !t.target?.repo.startsWit
     if (!tab) throw new Error("Your browser held back the new tab. Allow pop-ups for the board.");
     tab.opener = null;
     tab.document.body.textContent = "Getting it from GitHub...";
-    try { tab.location.replace((await call("result_open", { id: t.id })).url); } catch (error) { tab.close(); throw error; }
+    try { tab.location.replace(new URL((await call("result_open", { id: t.id })).url, location.href).href); } catch (error) { tab.close(); throw error; }
   }) }, icon("out"), "Playtest it"));
 const handedIn = (t) => t.branch && t.evidence;
 function branchLink(t) {

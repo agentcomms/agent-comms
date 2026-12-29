@@ -146,6 +146,11 @@ impl Results {
         }
         Ok(server.as_ref().and_then(|server| server.server_addr().to_ip()).map_or(0, |at| at.port()))
     }
+    /// A file of what was opened, for a page of the board's own address.
+    pub fn file(&self, id: &str, path: &str) -> Shows {
+        let folder = self.shown.lock().get(id).cloned();
+        show(folder, path)
+    }
     pub fn close(&self) {
         if let Some(server) = self.server.lock().take() {
             server.unblock();
@@ -156,9 +161,16 @@ impl Results {
 fn answer(shown: &Shown, request: Request) {
     let host = request.headers().iter().find(|header| header.field.equiv("host")).map(|header| header.value.to_string()).unwrap_or_default();
     let folder = re!(r"^(t-\d+)\.localhost:\d+$").captures(&host).and_then(|found| shown.lock().get(&found[1]).cloned());
+    let (status, body, kind) = if folder.is_some() && !matches!(request.method(), Method::Get | Method::Head) { (405, b"This only shows files.".to_vec(), "text/plain; charset=utf-8".into()) } else { show(folder, request.url()) };
+    let answer = Response::from_data(body).with_status_code(status).with_header(header("content-type", &kind)).with_header(header("cache-control", "no-store")).with_header(header("x-content-type-options", "nosniff"));
+    let _ = request.respond(answer);
+}
+/// The status, the words and what kind they are.
+pub type Shows = (u16, Vec<u8>, String);
+fn show(folder: Option<PathBuf>, address: &str) -> Shows {
     let look = |folder: &Path| -> Option<(Vec<u8>, &'static str)> {
         let root = folder.canonicalize().ok()?;
-        let path = decode(url::Url::parse("http://x").ok()?.join(request.url()).ok()?.path())?;
+        let path = decode(url::Url::parse("http://x").ok()?.join(address).ok()?.path())?;
         let path = if path.ends_with('/') { format!("{path}index.html") } else { path };
         // A link in the repository may point at any file of this PC.
         let file = folder.join(path.trim_start_matches(['/', '\\'])).canonicalize().ok()?;
@@ -171,10 +183,7 @@ fn answer(shown: &Shown, request: Request) {
     let text = |status: u16, words: &str| (status, words.as_bytes().to_vec(), "text/plain");
     let (status, body, kind) = match folder {
         None => text(404, "This is not open any more. Press \"Playtest it\" on the board again."),
-        Some(_) if !matches!(request.method(), Method::Get | Method::Head) => text(405, "This only shows files."),
         Some(folder) => look(&folder).map_or_else(|| text(404, "Not found."), |(body, kind)| (200, body, kind)),
     };
-    let kind = if kind.starts_with("text/") { format!("{kind}; charset=utf-8") } else { kind.into() };
-    let answer = Response::from_data(body).with_status_code(status).with_header(header("content-type", &kind)).with_header(header("cache-control", "no-store")).with_header(header("x-content-type-options", "nosniff"));
-    let _ = request.respond(answer);
+    (status, body, if kind.starts_with("text/") { format!("{kind}; charset=utf-8") } else { kind.into() })
 }
