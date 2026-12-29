@@ -223,8 +223,9 @@ enum Who {
     Here,
     Device(i64, String),
 }
-/// What a device cannot do. Nobody who finds a phone should let others in, turn off a board that nobody can start from there, or sign an agent in. The others open something on the PC itself.
-const ONLY_HERE: [&str; 9] = ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"];
+/// What a device cannot do. Nobody who finds a phone should let others in, turn off a board that nobody can start from there, or sign an agent out. The others open something on the PC itself.
+/// Of the sign-ins, only that of Claude Code opens: see open_terminal.
+const ONLY_HERE: [&str; 7] = ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end"];
 /// The pages that listen. Each has a thread of its own, so a slow one keeps nobody waiting.
 #[derive(Default)]
 struct Streams(Mutex<Vec<(Who, Sender<Arc<str>>)>>);
@@ -1041,9 +1042,14 @@ impl Hub {
         })
     }
     /// Opens the terminal of a sign-in for the page.
-    fn open_terminal(&self, input: &Value) -> Res<Terminal> {
+    /// `afar` is a device of the leader. It can sign Claude Code in, but not put another account in the place of one that is there.
+    fn open_terminal(&self, input: &Value, afar: bool) -> Res<Terminal> {
         let seat = self.board().seat(&input.string("seat"))?;
+        if afar && seat.program != "claude" {
+            refuse!("Sign in to this program on the PC of the board.");
+        }
         match (&self.options.sign_ins, &seat.vm) {
+            (Some(sign_ins), Some(vm)) if afar && sign_ins.of(vm, &seat.program) == "ready" => refuse!("{} is signed in already.", seat.name),
             (Some(sign_ins), Some(vm)) => sign_ins.open(vm, &seat.program, &input.string("way")),
             _ => refuse!("{} has no VM to sign in in.", seat.name),
         }
@@ -1132,7 +1138,7 @@ impl Hub {
         }
         match scope {
             "leader" if !is_leader => said(no(401, "Open the board with the link that `agent-comms open` prints.")),
-            "leader" if action == "terminal" => Ok(Answer::Terminal(self.open_terminal(&input)?)),
+            "leader" if action == "terminal" => Ok(Answer::Terminal(self.open_terminal(&input, false)?)),
             "leader" => said(match self.leader(action, &input)? {
                 None => no(404, "Unknown action."),
                 Some(Value::Null) => (200, json!({}), vec![]),
@@ -1191,6 +1197,9 @@ impl Hub {
             return said(no(403, "This works only on the PC of the board."));
         }
         let Some(input) = read_input(request, action)? else { return said(no(413, "Too long.")) };
+        if action == "terminal" {
+            return Ok(Answer::Terminal(self.open_terminal(&input, true)?));
+        }
         let done = if action == "state" {
             let mut now = self.state()?;
             now["remote"] = json!({ "device": name });

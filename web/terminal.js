@@ -28,11 +28,14 @@ export function terminal(send) {
     event.stopPropagation();
     send(keys);
   };
-  node.onpaste = (event) => {
-    event.preventDefault();
-    const text = event.clipboardData.getData("text").replace(/\r?\n/g, "\r").replaceAll("\x1b", "");
+  const paste = (words) => {
+    const text = words.replace(/\r?\n/g, "\r").replaceAll("\x1b", "");
     send(screen.pastes ? `\x1b[200~${text}\x1b[201~` : text);
   };
+  node.onpaste = (event) => {
+    event.preventDefault();
+    paste(event.clipboardData.getData("text"));
+  };
   draw();
-  return { node, write(data) { screen.write(data); later(30); } };
+  return { node, paste, write(data) { screen.write(data); later(30); } };
 }

@@ -2227,10 +2227,22 @@ function signIn(name) {
       const id = answer.headers.get("x-terminal");
       // One after the other, so that no letter overtakes another.
       let last = Promise.resolve();
-      const screen = codes ? codeView(act(() => start(way))) : terminal((keys) => { last = last.then(() => call("terminal_keys", { id, keys })).catch((error) => say(error.message)); });
+      const type = (keys) => { last = last.then(() => call("terminal_keys", { id, keys })).catch((error) => say(error.message)); };
+      const screen = codes ? codeView(act(() => start(way))) : terminal(type);
       if (codes) place.replaceChildren(screen.node);
-      else place.replaceChildren(el("ol", { className: "muted" }, el("li", { textContent: "Press the link below. Sign in on the page that opens." }), el("li", { textContent: "If that page shows a code, copy it, press the black box and paste it. Then press Enter." })), screen.node);
-      if (!codes) screen.node.focus();
+      else {
+        const code = el("input", { autocomplete: "off", autocapitalize: "off", spellcheck: false, ariaLabel: "Code", placeholder: "Paste the code here" });
+        const give = el("form", { className: "row nowrap", onsubmit: act(async () => {
+          if (!code.value.trim()) return;
+          screen.paste(code.value.trim());
+          code.value = "";
+          // Enter comes by itself, or a program takes it for a part of what was pasted.
+          await wait(300);
+          type("\r");
+        }) }, code, el("button", { className: "main", textContent: "Send" }));
+        place.replaceChildren(el("ol", { className: "muted" }, el("li", { textContent: "Press the link below. Sign in on the page that opens." }), el("li", { textContent: "If that page shows a code, paste it here and press Send." })), give, screen.node);
+        screen.node.focus();
+      }
       for (const reader = answer.body.getReader(); ;) {
         const { done, value } = await reader.read();
         if (done) break;
