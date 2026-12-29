@@ -2024,7 +2024,7 @@ fn the_reviewer_checks_and_merges_what_is_handed_in_in_one_go() {
         id.clone()
     };
     let id = hand_in(&json!("Track"), &json!({ "branch": "track", "commit": "abc1234", "pushed": true }));
-    matches(s(&texts(&v(board.inbox(reviewer))["messages"])[0]), r"ready for review[\s\S]*The car sticks to walls[\s\S]*reject T-1[\s\S]*approve T-1 --note [\s\S]*dev-a then merges it");
+    matches(s(&texts(&v(board.inbox(reviewer))["messages"])[0]), r"ready for review[\s\S]*The car sticks to walls[\s\S]*reject T-1[\s\S]*approve T-1 --note [\s\S]*The board then says who merges it");
     eq!(board.waiting("lead").unwrap(), 0, "the coordinator does not review it too");
     throws(board.create_task(lead, &json!({ "title": format!("Merge {}", js::string(&id)), "summary": "s", "body": "x", "assignee": "rev" })), "No task is needed");
     throws(board.update(a, &json!({ "id": id, "action": "pr", "link": "https://github.com/me/game/pull/1" })), "The reviewer");
@@ -2068,7 +2068,7 @@ fn who_made_it_opens_the_pull_request_a_reviewer_approves_it_and_who_made_it_mer
         v(board.update(a, &json!({ "id": id, "action": "submit", "note": "drove it", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": branch, "link": link })))
     };
     eq!(hand_in()["link"], link);
-    matches(&told(rev), r"approve T-2 --note [\s\S]*do not merge it yourself");
+    matches(&told(rev), r"approve T-2 --note [\s\S]*The board then says who merges it");
     throws(board.update(a, &json!({ "id": id, "action": "done" })), "when a reviewer approved it");
     throws(board.update(a, &json!({ "id": id, "action": "approve", "note": "good" })), "(?i)author|reviewer");
     v(board.update(rev, &json!({ "id": id, "action": "reject", "note": "no lights" })));
@@ -2095,6 +2095,41 @@ fn who_made_it_opens_the_pull_request_a_reviewer_approves_it_and_who_made_it_mer
     v(board.set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
     v(board.update(rev, &json!({ "id": other, "action": "approve", "note": "It rains." })));
     matches(s(&v(board.idle("rev"))["why"]), "T-5 is approved, and it still has to merge it");
+}
+
+#[test]
+fn the_reviewer_merges_at_once_when_who_made_it_is_at_other_work_already() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let rev = &team.enter("rev", "reviewer");
+    let told = |actor: &Actor| join(&texts(&v(board.inbox(actor))["messages"]), "\n");
+    let link = "https://github.com/me/game/pull/1";
+    let make = |title: &str| v(board.create_task(lead, &json!({ "title": title, "summary": "s", "body": "x", "target": "https://github.com/me/game", "allow_overlap": true })))["id"].clone();
+    let hand_in = |id: &Value| {
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "x", "next": "y" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": id, "link": link })));
+    };
+    let (rain, horn, map) = (make("Rain"), make("Horn"), make("Map"));
+    hand_in(&rain);
+    v(board.update(a, &json!({ "id": horn, "action": "claim" })));
+    told(a);
+    told(rev);
+    eq!(v(board.update(rev, &json!({ "id": rain, "action": "approve", "note": "It rains." })))["merger"], "rev");
+    matches(&told(rev), "rev, dev-a cannot merge T-1 now, so you do it, before you go on: merge T-1");
+    assert!(!told(a).contains("merge T-1"));
+    matches(s(&v(board.idle("rev"))["why"]), "T-1 is approved, and it still has to merge it");
+    // Who made it got free meanwhile. The reviewer has merged it already, so that counts.
+    v(board.save(a, &json!({ "id": horn, "done": "x", "next": "y" })));
+    v(board.update(a, &json!({ "id": horn, "action": "release", "note": "later" })));
+    eq!(v(board.show_task(1, false))["merger"], "dev-a");
+    eq!(v(board.update(rev, &json!({ "id": rain, "action": "done", "link": link })))["status"], "done");
+    // Who has nothing else to do merges it, as before.
+    hand_in(&map);
+    told(rev);
+    eq!(v(board.update(rev, &json!({ "id": map, "action": "approve", "note": "Good." })))["merger"], "dev-a");
+    matches(&told(a), r"dev-a, rev approved T-3[\s\S]*merge T-3");
+    assert!(!told(rev).contains("you do it"));
 }
 
 #[test]

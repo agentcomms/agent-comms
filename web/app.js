@@ -1100,7 +1100,7 @@ function tasksMain() {
 /** Who has handed-in work now: the reviewers of the nearest team that has one, or the coordinator. The developer stays its owner, because it goes back to them if something is wrong. */
 function checks(t) {
   if (t.kind !== "task" || !["submitted", "approved"].includes(t.status)) return null;
-  if (t.reviewer) return { names: [t.reviewer], does: t.to_publish ? "Puts it online after you press Publish" : t.status === "approved" ? "Merges it" : "Reviews it" };
+  if (t.merger ?? t.reviewer) return { names: [t.merger ?? t.reviewer], does: t.to_publish ? "Puts it online after you press Publish" : t.status === "approved" ? "Merges it" : "Reviews it" };
   const seat = (name) => state.seats.find((s) => s.name === name);
   const reviews = state.seats.filter((s) => s.role === "pr" && s.name !== t.owner);
   let near = [];
