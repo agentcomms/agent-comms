@@ -499,6 +499,11 @@ UPDATE seats SET works = '[2,6]' WHERE works = '[2]';
 UPDATE roles SET works = CASE WHEN builtin = 1 THEN '[1,2,5,6]' WHEN kind = 'dev' THEN '[1,5]' ELSE '[2,6]' END WHERE kind <> 'coordinator' AND EXISTS (SELECT 1 FROM seats, json_each(seats.use_for) WHERE value = 'hard tasks');
 ALTER TABLE seats DROP COLUMN use_for;
 "#,
+    r#"
+-- Saved setups of the team: what every agent, role and model had, as JSON. And the program and choices that an agent changes to when its turn is over.
+CREATE TABLE lineups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, team TEXT NOT NULL, saved_at INTEGER NOT NULL) STRICT;
+ALTER TABLE seats ADD COLUMN next TEXT;
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

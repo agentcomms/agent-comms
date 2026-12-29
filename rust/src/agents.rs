@@ -1002,6 +1002,10 @@ impl Agents {
             return Ok(());
         }
         let Some(first) = self.with(|inner| inner.queue.get(seat).and_then(|all| all.front().map(|said| said.kind.clone()))) else { return Ok(()) };
+        // It changes to another program first. Only what the leader wrote to it goes before that.
+        if known.next.is_some() && first == "board" {
+            return Ok(());
+        }
         // Every turn begins here, so nothing gets past these two.
         if self.must_choose(seat) || (first == "board" && known.duty == "off") {
             return Ok(());

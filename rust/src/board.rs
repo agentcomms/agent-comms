@@ -44,6 +44,42 @@ impl Actor {
 }
 pub static LEADER: LazyLock<Actor> = LazyLock::new(|| Actor::new("leader", "leader"));
 
+/// What a saved setup holds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct TeamAgent {
+    seat: String,
+    role: i64,
+    reports_to: Option<String>,
+    duty: String,
+    program: String,
+    choices: Map<String, Value>,
+    works: Option<Vec<i64>>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct TeamRole {
+    id: i64,
+    works: Option<Vec<i64>>,
+    program: String,
+    choices: Map<String, Value>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct TeamModel {
+    program: String,
+    model: String,
+    works: Vec<i64>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Team {
+    agents: Vec<TeamAgent>,
+    roles: Vec<TeamRole>,
+    models: Vec<TeamModel>,
+}
+#[derive(Serialize, Deserialize)]
+struct NextProgram {
+    program: String,
+    choices: Map<String, Value>,
+}
+
 /// A row of a table, read by the names of its columns.
 pub trait FromRow: Sized {
     fn from_row(row: &Row) -> rusqlite::Result<Self>;
@@ -61,6 +97,12 @@ macro_rules! rows {
     )*};
 }
 rows! {
+    LineupRow {
+        id: i64,
+        name: String,
+        team: String,
+        saved_at: i64,
+    }
     Seat {
         name: String,
         /// What it may do.
@@ -76,6 +118,8 @@ rows! {
         home_role: Option<i64>,
         /// The model that it ran on last.
         runs_model: String,
+        /// The program and choices that it changes to when its turn is over, as JSON.
+        next: Option<String>,
         instructions: String,
         duty: String,
         thread_id: Option<String>,
@@ -1005,6 +1049,44 @@ impl Drop for Whole<'_> {
     }
 }
 
+/// What is different between two setups, one by one.
+fn team_changes(from: &Team, to: &Team) -> Vec<Value> {
+    let mut all = Vec::new();
+    let mut note = |scope: &str, who: &str, field: &str, a: Value, b: Value| {
+        if a != b {
+            all.push(json!({ "scope": scope, "who": who, "field": field, "from": a, "to": b }));
+        }
+    };
+    let chosen = |choices: &Map<String, Value>, field: &str| choices.get(field).cloned().unwrap_or_default();
+    for one in &to.agents {
+        let Some(was) = from.agents.iter().find(|a| a.seat == one.seat) else { continue };
+        note("agent", &one.seat, "role", json!(was.role), json!(one.role));
+        note("agent", &one.seat, "reports_to", json!(was.reports_to), json!(one.reports_to));
+        note("agent", &one.seat, "duty", json!(was.duty), json!(one.duty));
+        note("agent", &one.seat, "program", json!(was.program), json!(one.program));
+        for field in ["model", "thinking"] {
+            note("agent", &one.seat, field, chosen(&was.choices, field), chosen(&one.choices, field));
+        }
+        note("agent", &one.seat, "works", json!(was.works), json!(one.works));
+    }
+    for one in &to.roles {
+        let Some(was) = from.roles.iter().find(|r| r.id == one.id) else { continue };
+        let id = one.id.to_string();
+        note("role", &id, "program", json!(was.program), json!(one.program));
+        for field in ["model", "thinking"] {
+            note("role", &id, field, chosen(&was.choices, field), chosen(&one.choices, field));
+        }
+        note("role", &id, "works", json!(was.works), json!(one.works));
+    }
+    let find = |all: &[TeamModel], one: &TeamModel| all.iter().find(|a| a.program == one.program && a.model == one.model).map(|a| a.works.clone());
+    for one in &to.models {
+        note("model", &one.model, "works", json!(find(&from.models, one)), json!(one.works));
+    }
+    for one in from.models.iter().filter(|one| find(&to.models, one).is_none()) {
+        note("model", &one.model, "works", json!(one.works), Value::Null);
+    }
+    all
+}
 impl Board {
     pub fn new(db: Connection) -> Self {
         Self::with_clock(db, || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |past| past.as_millis() as i64))
@@ -1121,7 +1203,7 @@ impl Board {
     }
     pub fn seat(&self, name: &str) -> Res<Seat> {
         let seat = self.get(
-            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.runs_model, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.runs_model, s.next, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?",
             [name],
@@ -1995,6 +2077,18 @@ impl Board {
             for a in self.attachments()?.into_iter().filter(|a| within(&a.path, &old)) {
                 self.run("UPDATE OR REPLACE attachments SET path = ? WHERE task_id = ? AND path = ?", params![format!("agents/{to}{}", &a.path[old.len()..]), a.task_id, a.path])?;
             }
+            for row in self.all::<LineupRow>("SELECT * FROM lineups", [])? {
+                let mut team: Team = serde_json::from_str(&row.team)?;
+                for one in &mut team.agents {
+                    if one.seat == name {
+                        one.seat.clone_from(&to);
+                    }
+                    if one.reports_to.as_ref() == Some(&name) {
+                        one.reports_to = Some(to.clone());
+                    }
+                }
+                self.run("UPDATE lineups SET team = ? WHERE id = ?", params![json!(team).to_string(), row.id])?;
+            }
             self.log(&actor.name, "seat.renamed", &json!({ "seat": to, "from": name }))?;
             self.store(&BOARD, &dm("leader", &to), &format!("Your name is now {to}, not {name}. Your login, tasks and memory are the same, and your folder on the board is now agents/{to}. Run: me - and go on with your work."), vec![to.clone()], Extra::default())?;
             let others = self.seats()?.into_iter().filter(|s| s.name != to && s.role == "coordinator").map(|s| s.name).collect();
@@ -2667,16 +2761,176 @@ impl Board {
         let seat = self.seat(&input.string("seat"))?;
         let program = program_from(input.at("program"), &seat.program)?;
         if program == seat.program {
+            // It stays, so what waited for the end of its turn is off.
+            if seat.next.is_some() {
+                self.change(|| self.run("UPDATE seats SET next = NULL WHERE name = ?", [&seat.name]).map(drop))?;
+            }
             return Ok(false);
         }
+        let choices = input.at("choices").as_object().cloned().unwrap_or_default();
         self.changing_works(actor, || {
             self.run("UPDATE seats SET runs_model = '' WHERE name = ?", [&seat.name])?;
-            self.run("UPDATE seats SET program = ?, choices = '{}', session_id = NULL, sessions = '{}' WHERE name = ?", [&program, &seat.name])?;
+            self.run("UPDATE seats SET program = ?, choices = ?, next = NULL, session_id = NULL, sessions = '{}' WHERE name = ?", [&program, &json!(choices).to_string(), &seat.name])?;
             // A server may need something else for this program, so the VM tries them again.
             self.run("DELETE FROM vm_mcp WHERE vm = ?", [&seat.vm])?;
             self.log(&actor.name, "seat.program", &json!({ "seat": seat.name, "program": PROGRAMS.iter().find(|(id, _)| *id == program).map(|(_, name)| name) }))?;
             Ok(true)
         })
+    }
+
+    // ---- saved setups of the team ----
+
+    /// What everybody has now. What an agent changes to when its turn is over counts already.
+    fn team(&self) -> Res<Team> {
+        let mut agents = Vec::new();
+        for s in self.seats()? {
+            let next = match &s.next {
+                Some(next) => serde_json::from_str(next)?,
+                None => NextProgram { program: s.program.clone(), choices: self.agent_of(&s.name)?.own },
+            };
+            agents.push(TeamAgent { role: s.home_role.unwrap_or(s.role_id), works: s.works.as_deref().map(numbers), seat: s.name, reports_to: s.reports_to, duty: s.duty, program: next.program, choices: next.choices });
+        }
+        Ok(Team {
+            agents,
+            roles: self.roles()?.into_iter().map(|r| TeamRole { id: r.id, works: r.ticked.then_some(r.works), program: r.program, choices: r.choices }).collect(),
+            models: self.model_works()?.into_iter().map(|one| TeamModel { works: numbers(&one.works), program: one.program, model: one.model }).collect(),
+        })
+    }
+    /// What the team becomes with a saved setup. Whoever joined later stays as it is, and what is gone since is left out.
+    fn team_with(&self, saved: Team, now: &Team) -> Res<Team> {
+        let (kinds, roles) = (self.work_kinds()?, self.roles()?);
+        let known = |works: Vec<i64>| Some(works.into_iter().filter(|id| kinds.iter().any(|one| one.id == *id)).collect::<Vec<_>>()).filter(|left| !left.is_empty());
+        let mut agents: Vec<TeamAgent> = now
+            .agents
+            .iter()
+            .map(|is| match saved.agents.iter().find(|one| one.seat == is.seat).cloned() {
+                Some(was) => TeamAgent { role: if roles.iter().any(|r| r.id == was.role) { was.role } else { is.role }, works: was.works.clone().and_then(known), ..was },
+                None => is.clone(),
+            })
+            .collect();
+        let bosses: Vec<String> = agents.iter().filter(|one| roles.iter().any(|r| r.id == one.role && r.kind == "coordinator")).map(|one| one.seat.clone()).collect();
+        for one in &mut agents {
+            one.reports_to = one.reports_to.take().filter(|boss| bosses.contains(boss));
+        }
+        Ok(Team {
+            agents,
+            roles: now
+                .roles
+                .iter()
+                .map(|is| match saved.roles.iter().find(|one| one.id == is.id).cloned() {
+                    Some(was) => TeamRole { works: was.works.clone().and_then(known), ..was },
+                    None => is.clone(),
+                })
+                .collect(),
+            models: saved.models.into_iter().filter_map(|one| known(one.works.clone()).map(|works| TeamModel { works, ..one })).collect(),
+        })
+    }
+    /// Every saved setup, with what changes when the leader switches to it.
+    pub fn lineups(&self) -> Res<Vec<Value>> {
+        let now = self.team()?;
+        let mut all = Vec::new();
+        for row in self.all::<LineupRow>("SELECT * FROM lineups ORDER BY name", [])? {
+            let saved: Team = serde_json::from_str(&row.team)?;
+            let gone: Vec<String> = saved.agents.iter().map(|one| one.seat.clone()).filter(|seat| !now.agents.iter().any(|one| one.seat == *seat)).collect();
+            let joined: Vec<String> = now.agents.iter().map(|one| one.seat.clone()).filter(|seat| !saved.agents.iter().any(|one| one.seat == *seat)).collect();
+            all.push(json!({ "id": row.id, "name": row.name, "saved_at": row.saved_at, "changes": team_changes(&now, &self.team_with(saved, &now)?), "gone": gone, "joined": joined }));
+        }
+        Ok(all)
+    }
+    fn lineup(&self, input: &Value) -> Res<LineupRow> {
+        match self.get("SELECT * FROM lineups WHERE id = ?", [input.at("id").as_i64().unwrap_or(0)])? {
+            Some(row) => Ok(row),
+            None => refuse!("There is no such setup."),
+        }
+    }
+    /// Saves the team as it is under a name. With an `id` it renames that setup, and with `now` too it holds the team as it is now.
+    pub fn save_lineup(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let old = if input.at("id").is_null() { None } else { Some(self.lineup(input)?) };
+        let name = match &old {
+            Some(old) if input.at("name").is_null() => old.name.clone(),
+            _ => text(input.at("name"), "name", 40)?,
+        };
+        if self.exists("SELECT 1 FROM lineups WHERE name = ? AND id IS NOT ?", params![name, old.as_ref().map(|old| old.id)])? {
+            refuse!("Another setup has this name. Pick a different one.");
+        }
+        self.change(|| {
+            let id = match &old {
+                Some(old) if !input.truthy("now") => {
+                    self.run("UPDATE lineups SET name = ? WHERE id = ?", params![name, old.id])?;
+                    old.id
+                }
+                Some(old) => {
+                    self.run("UPDATE lineups SET name = ?, team = ?, saved_at = ? WHERE id = ?", params![name, json!(self.team()?).to_string(), self.now(), old.id])?;
+                    old.id
+                }
+                None => self.insert("INSERT INTO lineups (name, team, saved_at) VALUES (?, ?, ?) RETURNING id", params![name, json!(self.team()?).to_string(), self.now()])?,
+            };
+            self.log(&actor.name, "lineup.saved", &json!({ "name": name }))?;
+            Ok(json!({ "id": id }))
+        })
+    }
+    pub fn delete_lineup(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let LineupRow { id, name, .. } = self.lineup(input)?;
+        self.change(|| {
+            self.run("DELETE FROM lineups WHERE id = ?", [id])?;
+            self.log(&actor.name, "lineup.deleted", &json!({ "name": name }))?;
+            Ok(json!({ "deleted": name }))
+        })
+    }
+    /// Gives everybody what a saved setup says. An agent gets another program when its turn is over, because its conversation ends with that. Says who goes on duty.
+    pub fn use_lineup(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let (row, now) = (self.lineup(input)?, self.team()?);
+        let then = self.team_with(serde_json::from_str(&row.team)?, &now)?;
+        let was = |seat: &str| now.agents.iter().find(|one| one.seat == seat);
+        let list = |works: &Option<Vec<i64>>| works.as_ref().map(|works| json!(works).to_string());
+        self.changing_works(actor, || {
+            let did: Vec<(String, Vec<i64>)> = self.seats()?.iter().map(|s| Ok((s.name.clone(), self.does(s)?))).collect::<Res<_>>()?;
+            let mut placed = Vec::new();
+            for role in &then.roles {
+                self.run("UPDATE roles SET works = ?, program = ?, choices = ? WHERE id = ?", params![list(&role.works), role.program, json!(role.choices).to_string(), role.id])?;
+            }
+            self.run("DELETE FROM model_works", [])?;
+            for one in &then.models {
+                self.run("INSERT INTO model_works VALUES (?, ?, ?)", params![one.program, one.model, json!(one.works).to_string()])?;
+            }
+            for to in &then.agents {
+                let (Some(is), seat, role) = (was(&to.seat), self.seat(&to.seat)?, self.role_by(to.role)?) else { continue };
+                if to.role != is.role {
+                    // A reviewer does no tasks, so what waited for it is for somebody else.
+                    if role.kind == "pr" && seat.role != "pr" {
+                        self.run("UPDATE tasks SET assignee = NULL WHERE assignee = ? AND status = 'open'", [&seat.name])?;
+                    }
+                    self.run("UPDATE seats SET role = ?, role_id = ?, home_role = NULL WHERE name = ?", params![role.kind, role.id, seat.name])?;
+                }
+                if to.role != is.role || to.reports_to != is.reports_to {
+                    placed.push(seat.name.clone());
+                    self.log(&actor.name, "seat.placed", &json!({ "seat": seat.name, "role": role.name, "reports_to": to.reports_to.as_deref().unwrap_or("leader") }))?;
+                }
+                self.run("UPDATE seats SET reports_to = ?, works = ? WHERE name = ?", params![to.reports_to, list(&to.works), seat.name])?;
+                if to.program == seat.program {
+                    self.run("UPDATE seats SET next = NULL, choices = ? WHERE name = ?", params![json!(to.choices).to_string(), seat.name])?;
+                } else {
+                    let next = json!(NextProgram { program: to.program.clone(), choices: to.choices.clone() }).to_string();
+                    self.run("UPDATE seats SET next = ? WHERE name = ?", params![next, seat.name])?;
+                }
+            }
+            // Whoever does other work now hears of that anyway.
+            let hear = keep(placed, |name| Ok(did.contains(&(name.clone(), self.does(&self.seat(name)?)?))))?;
+            self.tell_change(actor, &hear, &[])?;
+            self.log(&actor.name, "lineup.used", &json!({ "name": row.name }))
+        })?;
+        let turned: Vec<&TeamAgent> = then.agents.iter().filter(|to| was(&to.seat).is_some_and(|is| is.duty != to.duty)).collect();
+        for one in &turned {
+            self.set_duty(actor, &json!({ "seat": one.seat, "duty": one.duty }))?;
+        }
+        Ok(json!({ "on": turned.iter().filter(|one| one.duty == "on").map(|one| &one.seat).collect::<Vec<_>>() }))
+    }
+    /// Tells the leader that an agent could not go on with the program that it changed to.
+    pub fn next_failed(&self, name: &str, why: &str) -> Res<()> {
+        self.change(|| self.store(&BOARD, "#alerts", &format!("{name} could not start with its saved setup: {why}"), vec!["leader".into()], Extra::default()).map(drop))
     }
     /// Notes that a turn began or ended. A turn that never ended was cut off, also by a restart of the board.
     pub fn note_turn(&self, session: &str, going: bool) -> Res<()> {

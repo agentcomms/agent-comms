@@ -781,7 +781,7 @@ function chatSide() {
       node.title = [condition(s).more, runs].filter(Boolean).join("\n");
       node.classList.add(`deep-${Math.min(depth, 4)}`);
       return node;
-    }), ["Add an agent", () => addMember(!state.seats.length)]),
+    }).concat(state.lineups.length ? item("Switch setup", false, setupPage("lineups"), { after: el("span", { className: "muted cut", textContent: state.lineups.find((one) => !one.changes.length)?.name ?? "" }) }) : []), ["Add an agent", () => addMember(!state.seats.length)]),
     group("Channels", [...state.channels.map((c) => talk(`#${c.name}`, `# ${c.name}`)),
       ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])], ["New channel", newChannel]),
     ...folded.map(([id, title, hint, places]) => (places.length ? el("details", { id, className: `others ${places.some(unreadIn) ? "new" : ""}`, open: id !== "others" || places.includes(chat.place) },
@@ -2550,6 +2550,7 @@ function agentSettings(seat) {
       el("section", { className: "sizes" }, nameForm(seat), label("Role", role, seat.role === "coordinator" ? "" : "The coordinator changes this as the work needs."), label("Reports to", boss), placeForm(seat),
         useField(seat),
         label("Program", el("span", { className: "row" }, programPick(seat, "m-pick"))),
+        seat.next ? el("p", { className: "muted" }, `Changes to ${state.programs[JSON.parse(seat.next).program].name} when its turn is over. `, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: act(async () => { await call("agent_program", { seat: seat.name, program: seat.program }); await refresh(); }) })) : null,
         label("Model", picks.length ? el("span", { className: "row" }, ...picks, !roleChooses ? null : Object.keys(seat.own_choices ?? {}).length
           ? el("button", { type: "button", className: "link", textContent: `Same as role ${seat.role_name}`, onclick: act(async () => { for (const id of Object.keys(seat.own_choices)) await call("agent_configure", { seat: seat.name, id, value: "" }); await refresh(); }) })
           : el("span", { className: "muted", textContent: `From role ${seat.role_name}` })) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
@@ -2643,6 +2644,69 @@ function workPage() {
         el("p", { className: "muted", textContent: "An agent is told the text of everything that is ticked for it. The coordinator marks tasks with the kind of work." }),
         ...state.work_kinds.map((one) => row(`kind ${one.id}`, one.name, null, [state.seats.filter((s) => s.does.includes(one.id)).map((s) => s.name).join(", ") || "Nobody"], () => workForm(one)))))];
 }
+
+// ---- saved setups of the team ----
+
+const FIELDS = { role: "Role", reports_to: "Reports to", duty: "Duty", program: "Program", model: "Model", thinking: "Effort", works: "Does" };
+/** One side of a change, in words. */
+function setupValue({ scope, field }, value) {
+  if (value === null) return field === "reports_to" ? "You" : field === "works" ? (scope === "role" ? "Default" : "As its role") : scope === "role" ? "As the agent starts" : "As its role";
+  const menus = Object.values(state.programs).map((p) => p.menu);
+  const named = (all) => all.find((one) => one.value === value)?.name ?? value;
+  return { role: () => state.roles.find((r) => r.id === value)?.name ?? "", reports_to: () => value, duty: () => (value === "on" ? "On" : "Off"), program: () => state.programs[value]?.name ?? value,
+    model: () => plainModel(named(menus.flatMap((m) => m.models))), thinking: () => named(menus.flatMap((m) => Object.values(m.levels).flat())), works: () => workNames(value).join(", ") }[field]();
+}
+/** What a setup changes, under the name of whoever it is about. */
+function setupChanges(one) {
+  const about = new Map();
+  for (const change of one.changes) {
+    const who = change.scope === "agent" ? change.who : change.scope === "role" ? `Role ${state.roles.find((r) => String(r.id) === change.who)?.name ?? ""}` : `Model ${setupValue({ field: "model" }, change.who)}`;
+    about.set(who, [...(about.get(who) ?? []), change]);
+  }
+  const others = [one.joined.length ? `${one.joined.join(", ")} joined later and ${one.joined.length === 1 ? "stays as it is" : "stay as they are"}.` : "", one.gone.length ? `${one.gone.join(", ")} left the team.` : ""].filter(Boolean).join(" ");
+  return el("div", { className: "stack setup-changes" }, about.size ? el("dl", {}, ...[...about].flatMap(([who, all]) => [el("dt", { textContent: who }),
+    el("dd", {}, ...all.map((c) => el("div", {}, el("span", { className: "muted", textContent: `${FIELDS[c.field]} ` }), `${setupValue(c, c.from)} \u2192 `, el("strong", { textContent: setupValue(c, c.to) }))))])) : el("p", { className: "muted", textContent: "The team is like this now." }),
+    others ? el("p", { className: "muted", textContent: others }) : null);
+}
+function switchSetup(one) {
+  const anew = one.changes.filter((c) => c.scope === "agent" && c.field === "program").map((c) => c.who);
+  form(`Switch to ${one.name}?`, "Switch", async () => {
+    const { waits } = await call("lineup_use", { id: one.id });
+    say(`Switched to ${one.name}.${waits.length ? ` ${waits.join(", ")} ${waits.length === 1 ? "changes" : "change"} program when the turn is over.` : ""}`);
+  }, setupChanges(one), el("p", { className: "muted", textContent: `Nobody is interrupted.${anew.length ? ` ${anew.join(", ")} ${anew.length === 1 ? "begins a new conversation" : "begin new conversations"} from the last save, on the other program.` : ""}` }));
+}
+function saveSetup(one) {
+  const name = el("input", { required: true, maxLength: 40, value: one?.name ?? "", placeholder: "Quick fixes" });
+  form(one ? "Rename" : "Save this setup", one ? "Rename" : "Save", () => call("lineup_save", { id: one?.id, name: name.value.trim() }), label("Name", name),
+    one ? "" : el("p", { className: "muted", textContent: "It keeps what every agent, role and model has now: role, boss, ticks, program, model, effort and duty." }));
+}
+function lineupsPage() {
+  const waits = state.seats.filter((s) => s.next);
+  return [heading("Saved setups", "Switch the whole team at once", el("button", { type: "button", className: "main", textContent: "Save this setup", onclick: () => saveSetup() })),
+    el("div", { className: "body stack agent works", "data-scroll": "setup" },
+      waits.length ? el("p", { className: "notice", textContent: `${waits.map((s) => `${s.name} changes to ${state.programs[JSON.parse(s.next).program].name}`).join(", ")} when the turn is over.` }) : null,
+      state.lineups.length ? null : empty("No saved setups", "Arrange the team as you like it, then save it here under a name. Later you switch back to it at once."),
+      ...state.lineups.map((one) => {
+        const key = `setup ${one.id}`, open = ticks.open === key, same = !one.changes.length;
+        return el("div", { className: "work-row" },
+          el("div", { className: "row nowrap" },
+            el("button", { type: "button", className: "work-head", ariaExpanded: String(open), onclick: () => { ticks.open = open ? null : key; render(); } }, el("strong", { textContent: one.name }),
+              same ? el("span", { className: "tag good", textContent: "In use" }) : el("span", { className: "what", textContent: `${one.changes.length} ${one.changes.length === 1 ? "change" : "changes"}` })),
+            same ? null : el("button", { type: "button", textContent: "Switch", onclick: () => switchSetup(one) })),
+          open ? el("div", { className: "stack" }, setupChanges(one), el("div", { className: "row" },
+            same ? null : el("button", { type: "button", textContent: "Replace with the team now", onclick: act(async () => {
+              if (!(await sure(`Replace ${one.name}? It then holds the team as it is now.`))) return;
+              await call("lineup_save", { id: one.id, now: true });
+              await refresh();
+            }) }),
+            el("button", { type: "button", textContent: "Rename", onclick: () => saveSetup(one) }),
+            el("button", { type: "button", className: "danger", textContent: "Delete", onclick: act(async () => {
+              if (!(await sure(`Delete ${one.name}? The team stays as it is.`))) return;
+              await call("lineup_delete", { id: one.id });
+              await refresh();
+            }) }))) : null);
+      }))];
+}
 function workForm(one) {
   const name = one.builtin ? null : field("input", `w-name-${one.id}`, one.name, { required: true, maxLength: 40 });
   const words = field("textarea", `w-text-${one.id}`, one.text, { rows: 4, "aria-label": "What an agent is told", placeholder: one.id < 4 ? "More for whoever does this. The role has a text of its own." : "What an agent has to know for this work" });
@@ -2699,7 +2763,7 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", [page("work", "Who does what"), ...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
+    group("Roles", [page("work", "Who does what"), page("lineups", "Saved setups"), ...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
@@ -3012,6 +3076,7 @@ function setupMain() {
   if (team.page === "version" && state.release) return versionPage();
   if (team.page === "devices" && state.remote) return devicesPage();
   if (team.page === "work") return workPage();
+  if (team.page === "lineups") return lineupsPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (team.page === "role rule" && state.role_rule) return roleRulePage();
   if (role) return rolePage(role);
@@ -3244,6 +3309,9 @@ const HAPPENED = {
   "work.nobody": (d) => `found nobody for ${d.id}`,
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
   "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
+  "lineup.saved": (d) => `saved the setup ${d.name}`,
+  "lineup.deleted": (d) => `deleted the setup ${d.name}`,
+  "lineup.used": (d) => `switched to the setup ${d.name}`,
   "seat.program": (d) => `put ${d.seat} on ${d.program}`,
   "seat.duty": (d) => `put ${d.seat} ${d.duty} duty`,
   "project.created": (d) => `made the project ${d.name}`,

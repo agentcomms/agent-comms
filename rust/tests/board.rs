@@ -2609,6 +2609,68 @@ fn a_task_goes_only_to_who_is_ticked_for_its_kind_of_work() {
 }
 
 #[test]
+fn a_saved_setup_gives_everybody_back_what_they_had() {
+    let team = housed();
+    let board = team.board();
+    let row = |name: &str| {
+        let s = board.seat(name).unwrap();
+        (s.role_name, s.reports_to, s.duty, s.program, board.agent_of(name).unwrap().own, s.works)
+    };
+    let changes = |n: usize| -> Vec<String> { board.lineups().unwrap()[n]["changes"].as_array().unwrap().iter().map(|c| format!("{} {}", c["who"].as_str().unwrap(), c["field"].as_str().unwrap())).collect() };
+    let works = |scope: &str, target: &str, works: Value| v(board.set_works(&LEADER, &json!({ "scope": scope, "target": target, "program": "vibe", "works": works })));
+    let save = |input: Value| board.save_lineup(&LEADER, &input);
+    let switch = |id: &Value| board.use_lineup(&LEADER, &json!({ "id": id }));
+    board.set_choice("dev-a", "model", "large").unwrap();
+    works("agent", "dev-a", json!([1, 4]));
+    works("model", "large", json!([1]));
+    let id = v(save(json!({ "name": "Builders" })))["id"].clone();
+    assert_eq!(changes(0), Vec::<String>::new());
+    throws(save(json!({ "name": "builders" })), "has this name");
+    throws(board.save_lineup(&Actor::new("lead", "coordinator"), &json!({ "name": "x" })), "Only the leader");
+    let before = (row("dev-a"), row("dev-b"));
+    // Another team: dev-a reviews on another program, dev-b is off, and both roles and models are ticked differently.
+    v(board.set_program(&LEADER, &json!({ "seat": "dev-a", "program": "claude", "choices": { "model": "opus" } })));
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-a", "role": "reviewer" })));
+    v(board.set_duty(&LEADER, &json!({ "seat": "dev-b", "duty": "off" })));
+    works("role", "dev", json!([1]));
+    works("model", "large", Value::Null);
+    let other = v(save(json!({ "name": "Reviews" })))["id"].clone();
+    assert_eq!(changes(0), ["dev-a role", "dev-a program", "dev-a model", "dev-a works", "dev-b duty", "2 works", "large works"]);
+    board.set_session("dev-a", "s-1", "").unwrap();
+    assert_eq!(switch(&id).unwrap(), json!({ "on": ["dev-b"] }));
+    // Its program changes later, when its turn is over. That counts as done already.
+    assert_eq!(changes(0), Vec::<String>::new());
+    eq!((board.seat("dev-a").unwrap().program, board.agent_of("dev-a").unwrap().session), ("claude".to_string(), Some("s-1".to_string())));
+    let mut next: Value = serde_json::from_str(&board.seat("dev-a").unwrap().next.unwrap()).unwrap();
+    assert_eq!(next, json!({ "program": "vibe", "choices": { "model": "large" } }));
+    next["seat"] = json!("dev-a");
+    v(board.set_program(&LEADER, &next));
+    eq!((board.seat("dev-a").unwrap().next, board.agent_of("dev-a").unwrap().session), (None::<String>, None::<String>));
+    assert_eq!((row("dev-a"), row("dev-b")), before);
+    // Staying on the program takes the change back.
+    v(switch(&other));
+    assert!(!board.set_program(&LEADER, &json!({ "seat": "dev-a", "program": "vibe" })).unwrap());
+    eq!(board.seat("dev-a").unwrap().next, None::<String>);
+    v(switch(&id));
+    // A new name goes along. Who joined later stays, also when its boss is no coordinator any more, and who left is left out.
+    v(board.rename_seat(&LEADER, &json!({ "name": "dev-b", "to": "robin" })));
+    assert_eq!(changes(0), Vec::<String>::new());
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-a", "role": "coordinator" })));
+    v(board.open_seat(&LEADER, &json!({ "name": "late", "reports_to": "dev-a" })));
+    v(board.remove_seat(&LEADER, &json!({ "name": "robin" })));
+    let saved = board.lineups().unwrap().remove(0);
+    assert_eq!((&saved["gone"], &saved["joined"]), (&json!(["robin"]), &json!(["late"])));
+    v(switch(&id));
+    eq!((board.seat("dev-a").unwrap().role, board.seat("late").unwrap().reports_to), ("dev".to_string(), None::<String>));
+    v(save(json!({ "id": id, "now": true })));
+    v(save(json!({ "id": id, "name": "Makers" })));
+    let saved = board.lineups().unwrap().remove(0);
+    assert_eq!((&saved["name"], &saved["gone"]), (&json!("Makers"), &json!([])));
+    v(board.delete_lineup(&LEADER, &json!({ "id": id })));
+    throws(switch(&id), "no such setup");
+}
+
+#[test]
 fn the_ticks_of_an_agent_go_before_those_of_its_model_and_its_role() {
     let team = housed();
     let board = team.board();

@@ -431,6 +431,8 @@ export class Agents {
     if (live.closed || this.board.paused || this.of(seat).state !== "idle") return;
     // Its VM restarts first, with a new size.
     if (this.board.vmLater()[this.board.seat(seat).vm ?? ""]) return;
+    // It changes to another program first. Only what the leader wrote to it goes before that.
+    if (this.queue.get(seat)?.[0]?.kind === "board" && this.board.seat(seat).next) return;
     // Every turn begins here, so nothing gets past these two.
     if (this.queue.get(seat)?.length && this.mustChoose(seat)) return;
     if (this.queue.get(seat)?.[0]?.kind === "board" && this.board.seat(seat).duty === "off") return;

@@ -2255,6 +2255,60 @@ test("a task goes only to who is ticked for its kind of work", () => {
   assert.equal(given()["T-2"], null);
 });
 
+test("a saved setup gives everybody back what they had", () => {
+  const { board, db } = housed();
+  const row = (name: string) => { const s = board.seat(name); return [s.role_name, s.reports_to, s.duty, s.program, board.agentOf(name).own, s.works]; };
+  const changes = (n = 0) => board.lineups()[n]!.changes.map((c) => `${c.who} ${c.field}`);
+  board.setChoice("dev-a", "model", "large");
+  board.setWorks(LEADER, { scope: "agent", target: "dev-a", works: [1, 4] });
+  board.setWorks(LEADER, { scope: "model", target: "large", program: "vibe", works: [1] });
+  const { id } = board.saveLineup(LEADER, { name: "Builders" });
+  assert.deepEqual(changes(), []);
+  assert.throws(() => board.saveLineup(LEADER, { name: "builders" }), /has this name/);
+  assert.throws(() => board.saveLineup({ name: "lead", role: "coordinator" }, { name: "x" }), /Only the leader/);
+  const before = ["dev-a", "dev-b"].map(row);
+  // Another team: dev-a reviews on another program, dev-b is off, and both roles and models are ticked differently.
+  board.setProgram(LEADER, { seat: "dev-a", program: "claude", choices: { model: "opus" } });
+  board.placeSeat(LEADER, { name: "dev-a", role: "reviewer", reports_to: "lead" });
+  board.setDuty(LEADER, { seat: "dev-b", duty: "off" });
+  board.setWorks(LEADER, { scope: "role", target: "dev", works: [1] });
+  board.setWorks(LEADER, { scope: "model", target: "large", program: "vibe", works: null });
+  const other = board.saveLineup(LEADER, { name: "Reviews" }).id;
+  assert.deepEqual(changes(), ["dev-a role", ...(before[0]![1] === "lead" ? [] : ["dev-a reports_to"]), "dev-a program", "dev-a model", "dev-a works", "dev-b duty", "2 works", "large works"]);
+  board.setSession("dev-a", "s-1");
+  assert.deepEqual(board.useLineup(LEADER, { id }), { on: ["dev-b"] });
+  // Its program changes later, when its turn is over. That counts as done already.
+  assert.deepEqual([changes(), board.seat("dev-a").program, board.agentOf("dev-a").session], [[], "claude", "s-1"]);
+  const next = JSON.parse(board.seat("dev-a").next!) as { program: string; choices: object };
+  assert.deepEqual(next, { program: "vibe", choices: { model: "large" } });
+  board.setProgram(LEADER, { seat: "dev-a", ...next });
+  assert.deepEqual([board.seat("dev-a").next, board.agentOf("dev-a").session], [null, null]);
+  assert.deepEqual(["dev-a", "dev-b"].map(row), before);
+  // Staying on the program takes the change back.
+  board.useLineup(LEADER, { id: other });
+  assert.equal(board.setProgram(LEADER, { seat: "dev-a", program: "vibe" }), false);
+  assert.equal(board.seat("dev-a").next, null);
+  board.useLineup(LEADER, { id });
+  // A new name goes along. Who joined later stays, also when its boss is no coordinator any more, and who left is left out.
+  board.renameSeat(LEADER, { name: "dev-b", to: "robin" });
+  assert.deepEqual(changes(), []);
+  board.openSeat(LEADER, { name: "boss", role: "coordinator" });
+  board.openSeat(LEADER, { name: "new", reports_to: "boss" });
+  board.placeSeat(LEADER, { name: "dev-a", role: "coordinator" });
+  board.openSeat(LEADER, { name: "late", reports_to: "dev-a" });
+  board.removeSeat(LEADER, { name: "robin" });
+  const [saved] = board.lineups();
+  assert.deepEqual([saved!.gone, saved!.joined], [["robin"], ["boss", "late", "new"]]);
+  board.useLineup(LEADER, { id });
+  assert.deepEqual([board.seat("dev-a").role, board.seat("late").reports_to, board.seat("new").reports_to], ["dev", null, "boss"]);
+  board.saveLineup(LEADER, { id, now: true });
+  board.saveLineup(LEADER, { id, name: "Makers" });
+  assert.deepEqual([board.lineups()[0]!.name, board.lineups()[0]!.gone], ["Makers", []]);
+  board.deleteLineup(LEADER, { id });
+  assert.throws(() => board.useLineup(LEADER, { id }), /no such setup/);
+  assert.equal(db.prepare("SELECT count(*) n FROM lineups").get()!.n, 1);
+});
+
 test("the ticks of an agent go before those of its model and its role", () => {
   const { board } = housed();
   const lead = { name: "lead", role: "coordinator" as const };
