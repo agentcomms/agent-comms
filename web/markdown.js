@@ -261,3 +261,22 @@ export function writeBlock(block) {
   }
 }
 export const write = (blocks) => blocks.map(writeBlock).filter(Boolean).join("\n\n");
+
+/** The files of a message stand at its end, so that agents read there how to get them, and the page shows them as pictures and links. */
+const FILES = "Attached. `board pull PATH` puts a file in ~/src/.board/PATH:";
+export const withFiles = (text, paths) => (paths.length ? [text, `${FILES}\n${paths.map((path) => `- ${path}`).join("\n")}`].filter(Boolean).join("\n\n") : text);
+/** The words of a message, and the files that were attached to it. */
+export function splitFiles(text) {
+  const at = text.lastIndexOf(`${FILES}\n`);
+  const paths = at < 0 ? [] : text.slice(at + FILES.length + 1).trimEnd().split("\n");
+  return paths.length && paths.every((line) => line.startsWith("- messages/")) ? { text: text.slice(0, at).trimEnd(), paths: paths.map((line) => line.slice(2)) } : { text, paths: [] };
+}
+/** Where an attached file is kept. Agents type its path in a shell, so it has no spaces or signs in it. */
+export function attachedPath(name, now, taken) {
+  const plain = name.normalize("NFC").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[-.]+/, "").slice(-80) || "file";
+  const [day, hour] = new Date(now).toISOString().split("T");
+  for (let n = 1; ; n++) {
+    const path = `messages/${day}/${hour.slice(0, 8).replaceAll(":", "")}-${n > 1 ? `${n}-` : ""}${plain}`;
+    if (!taken.includes(path)) return path;
+  }
+}
