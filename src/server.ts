@@ -358,6 +358,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       for (const vm of board.vms()) agents?.keysChanged(vm.name);
       return saved;
     },
+    mcp_check: () => options.updates?.check(),
     /** To the version that the card offers. The page cannot name another one. */
     mcp_update(actor, input) {
       const server = board.mcp().find((s) => s.id === input.id);
@@ -454,6 +455,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       vms: board.vms().map((vm) => ({ ...vm, fresh: board.isFresh(vm) })),
       setups: board.setups(),
       mcp: board.mcp().map((s) => ({ ...s, newer: options.updates?.of(s)?.version ?? null })),
+      mcp_looked: options.updates?.looked ?? null,
       viewer: options.viewer?.state() ?? null,
       vm_jobs: options.machines?.jobs() ?? [],
       vm_later: board.vmLater(),

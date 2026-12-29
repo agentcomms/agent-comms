@@ -99,5 +99,10 @@ fn a_newer_version_is_found_at_github_or_npm_and_waits_for_the_leader() {
     let updates = McpUpdates::new(move || vec![listed.clone()], |s| newer(&s.run, &s.install, &at("2.10.0")));
     updates.check();
     assert_eq!(updates.of(&server).unwrap().version, "2.10.0");
-    assert_eq!(updates.of(&Followed { install: found.install, ..server }), None, "it is installed now");
+    assert_eq!(updates.of(&Followed { install: found.install, ..server.clone() }), None, "it is installed now");
+    eq!(updates.looked()["failed"], json!([]));
+    let away = McpUpdates::new(move || vec![server.clone()], |_| Err(agent_comms::error::Error::Other("No network.".into())));
+    assert!(away.looked().is_null());
+    away.check();
+    eq!(away.looked()["failed"], json!([{ "id": "U-1", "why": "No network." }]));
 }

@@ -2779,10 +2779,21 @@ function toolsPage() {
           await refresh();
         }) })));
   };
+  const looked = state.mcp_looked;
+  const check = el("button", { textContent: "Check for updates", onclick: act(async () => {
+    check.disabled = true;
+    check.textContent = "Checking...";
+    try { await call("mcp_check"); await refresh(); } finally { check.disabled = false; check.textContent = "Check for updates"; }
+    say(state.mcp_looked?.failed.length ? "Not every check worked." : state.mcp.some((s) => s.newer) ? "There is an update." : "No updates found.");
+  }) });
+  const checks = state.mcp?.length ? [
+    el("div", { className: "row" }, check, looked ? el("span", { className: "muted", textContent: `Last checked ${time(looked.at)}` }) : null),
+    ...(looked?.failed ?? []).map(({ id, why }) => { const s = state.mcp.find((one) => one.id === id); return s && el("p", { className: "problem" }, el("strong", { textContent: `Could not check ${s.name}: ` }), why); }),
+  ] : [];
   const cards = [...(state.mcp ?? []).map((s) => seen(s, "mcp")), ...(state.setups ?? []).map((s) => seen(s, "text"))];
   return [heading("Tools", "What every agent gets, also in new VMs", el("button", { textContent: "Add instructions", onclick: () => instructionsForm() }), el("button", { className: "main", textContent: "Add MCP server", onclick: () => mcpForm() })),
     el("div", { className: "body stack", "data-scroll": "setup" },
-      ...(cards.length ? cards : [empty("No tools yet", "Paste a link to an MCP server, or write in plain words what every agent should set up.")]))];
+      ...checks, ...(cards.length ? cards : [empty("No tools yet", "Paste a link to an MCP server, or write in plain words what every agent should set up.")]))];
 }
 function versionPage() {
   const { version, check, newer, last, updates } = state.release;

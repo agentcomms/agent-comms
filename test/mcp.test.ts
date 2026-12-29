@@ -70,4 +70,9 @@ test("a newer version is found at GitHub or npm, and waits for the leader", asyn
   assert.equal(updates.of(server)!.version, "2.10.0");
   server = { ...server, install: found!.install };
   assert.equal(updates.of(server), null, "it is installed now");
+  assert.deepEqual(updates.looked!.failed, []);
+  const away = new McpUpdates(() => [server], async () => { throw new Error("No network."); });
+  assert.equal(away.looked, null);
+  await away.check();
+  assert.deepEqual(away.looked!.failed, [{ id: "U-1", why: "No network." }]);
 });

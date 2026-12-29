@@ -805,6 +805,12 @@ impl Hub {
                 self.keys_changed()?;
                 json(saved)
             }
+            "mcp_check" => {
+                if let Some(updates) = &self.options.updates {
+                    updates.check();
+                }
+                json(())
+            }
             // To the version that the card offers. The page cannot name another one.
             "mcp_update" => {
                 let server = self.board().mcp()?.into_iter().find(|s| s["id"] == *input.at("id"));
@@ -1046,6 +1052,7 @@ impl Hub {
                 "vms": vms,
                 "setups": board.setups()?,
                 "mcp": mcp,
+                "mcp_looked": updates.as_ref().map(|updates| updates.looked()),
                 "viewer": viewer,
                 "vm_jobs": jobs,
                 "vm_later": board.vm_later()?,

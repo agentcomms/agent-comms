@@ -350,25 +350,32 @@ impl Followed {
 }
 type Servers = Box<dyn Fn() -> Vec<Followed> + Send + Sync>;
 type Look = Box<dyn Fn(&Followed) -> Res<Option<Update>> + Send + Sync>;
-/// Looks for newer versions once a day. The leader decides when agents get one, because it can work differently.
+/// Looks for newer versions once a day, and when the leader asks. The leader decides when agents get one, because it can work differently.
 pub struct McpUpdates {
     found: Mutex<HashMap<String, (Followed, Update)>>,
+    /// When it looked last, and for which servers that failed.
+    looked: Mutex<Value>,
     servers: Servers,
     look: Look,
 }
 impl McpUpdates {
     pub fn new(servers: impl Fn() -> Vec<Followed> + Send + Sync + 'static, look: impl Fn(&Followed) -> Res<Option<Update>> + Send + Sync + 'static) -> Self {
-        McpUpdates { found: Mutex::default(), servers: Box::new(servers), look: Box::new(look) }
+        McpUpdates { found: Mutex::default(), looked: Mutex::default(), servers: Box::new(servers), look: Box::new(look) }
     }
     pub fn check(&self) {
+        let mut failed = Vec::new();
         for server in (self.servers)() {
             // Without an answer from there, what was found before still counts.
             match (self.look)(&server) {
                 Ok(Some(update)) => drop(self.found.lock().insert(server.id.clone(), (server, update))),
                 Ok(None) => drop(self.found.lock().remove(&server.id)),
-                Err(_) => {}
+                Err(error) => failed.push(json!({ "id": server.id, "why": error.to_string() })),
             }
         }
+        *self.looked.lock() = json!({ "at": crate::away::now(), "failed": failed });
+    }
+    pub fn looked(&self) -> Value {
+        self.looked.lock().clone()
     }
     pub fn of(&self, server: &Followed) -> Option<Update> {
         self.found.lock().get(&server.id).filter(|(from, _)| from == server).map(|(_, update)| update.clone())
