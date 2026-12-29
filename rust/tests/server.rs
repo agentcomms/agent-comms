@@ -234,6 +234,7 @@ struct Starts {
     started: Mutex<Vec<String>>,
     left: Mutex<Vec<String>>,
     without_key: Option<&'static str>,
+    waits: AtomicBool,
 }
 impl Agents for Starts {
     fn of(&self, _: &str) -> Value {
@@ -269,9 +270,9 @@ impl Agents for Starts {
     }
     fn stop(&self, _: &str) {}
     fn go_on(&self, _: &str) {}
-    fn leave(&self, seat: &str) -> Res<()> {
+    fn leave(&self, seat: &str) -> Res<bool> {
         self.left.lock().push(seat.into());
-        Ok(())
+        Ok(self.waits.load(Ordering::SeqCst))
     }
     fn close(&self, _: &str) {}
     fn send(&self, _: &str, _: &str, _: &str) -> Res<()> {
@@ -608,6 +609,12 @@ fn a_member_goes_to_another_program_and_begins_anew_there() {
     assert_eq!(did(), (2, 1));
     assert_eq!(change("other"), 400);
     eq!(v(board.lock().seat("dev-a"))["program"], "vibe");
+    // Changed again before it started there: it starts on the last one.
+    board.lock().db.execute("UPDATE seats SET session_id = NULL, sessions = '{}', thread_id = NULL", []).unwrap();
+    agents.waits.store(true, Ordering::SeqCst);
+    let (_, started) = did();
+    assert_eq!(change("codex"), 200);
+    assert_eq!(did().1, started + 1);
     running.close();
 }
 

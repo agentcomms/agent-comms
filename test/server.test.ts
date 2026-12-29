@@ -358,7 +358,8 @@ test("a member goes to another program and begins anew there", async () => {
   board.openSeat(LEADER, { name: "dev-a" });
   board.setVm(LEADER, { seat: "dev-a", vm: "agent-1" });
   const done: string[] = [];
-  const agents = { drop() {}, onOutput() {}, of: () => ({ state: "off", since: 0, doing: "" }), leave: (seat: string) => void done.push(`leave ${seat}`), start: (seat: string) => void done.push(`start ${seat}`), mustHaveKey() {} } as unknown as Agents;
+  let waits = false;
+  const agents = { drop() {}, onOutput() {}, of: () => ({ state: "off", since: 0, doing: "" }), leave: (seat: string) => { done.push(`leave ${seat}`); return waits; }, start: (seat: string) => void done.push(`start ${seat}`), mustHaveKey() {} } as unknown as Agents;
   const running = await startServer(board, { port: 0, leaderKey: "k", cli: "cli.ts", agents });
   const change = (program: string) => fetch(`http://127.0.0.1:${running.port}/leader/agent_program`, { method: "POST", body: JSON.stringify({ seat: "dev-a", program }), headers: { cookie: "board=k" } });
   try {
@@ -371,6 +372,11 @@ test("a member goes to another program and begins anew there", async () => {
     assert.deepEqual(done.slice(1), ["leave dev-a", "start dev-a"]);
     assert.equal((await change("other")).status, 400);
     assert.equal(board.seat("dev-a").program, "vibe");
+    // Changed again before it started there: it starts on the last one.
+    board.db.exec("UPDATE seats SET session_id = NULL, sessions = '{}', thread_id = NULL");
+    waits = true;
+    assert.equal((await change("codex")).status, 200);
+    assert.deepEqual(done.slice(-2), ["leave dev-a", "start dev-a"]);
   } finally {
     await running.close();
   }

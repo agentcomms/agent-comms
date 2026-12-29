@@ -2431,6 +2431,8 @@ function agentPage(seat) {
         vmProblem(seat),
         accessNotice(seat),
         seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
+        // An empty chat has this button in its middle.
+        talk.length && now.word === "Not started" && !seat.chooses ? el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} has not started on ${programName(seat)} yet.` }), el("div", { className: "row" }, startButton(seat))) : null,
         talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
           : empty(started ? "Nothing yet" : "Not started yet", started ? "" : "Once it runs, it joins the board by itself, and you see here what it does.",
             started || !seat.vm || seat.chooses || seat.access.state === "out" ? null : startButton(seat)),
@@ -3135,7 +3137,7 @@ document.addEventListener("contextmenu", (event) => {
     choice("Settings", agentSet(seat.name)),
     choice("Activity", agentPanel(seat.name, "activity")),
     seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
-    seat.vm && !seat.chooses ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,
+    seat.vm && !seat.chooses ? choice(seat.started && seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,
     choice("Delete", deleteAgent(seat)));
   document.body.append(menu);
   menu.showPopover();
