@@ -312,6 +312,8 @@ struct Hub {
     doing: Mutex<HashSet<String>>,
     /// Held while a newer version is on its way here.
     updating: Mutex<()>,
+    /// Held while agents change to the programs of a saved setup.
+    changing: Mutex<()>,
 }
 /// A change that is being made. Its name is free again afterwards, also when it broke off.
 struct Change<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -555,6 +557,29 @@ impl Hub {
             _ => self.shared(action, actor, input),
         }
     }
+    /// Agents whose turn is over change to the program that a saved setup gave them.
+    fn next_programs(self: &Arc<Self>) -> Res<()> {
+        let Some(_one) = self.changing.try_lock() else { return Ok(()) };
+        let seats = self.board().seats()?;
+        for seat in seats {
+            let Some(next) = &seat.next else { continue };
+            // What the leader wrote to it is for the agent that is there now.
+            let busy = self.options.agents.as_ref().is_some_and(|agents| ["busy", "starting"].iter().any(|state| agents.of(&seat.name)["state"] == *state) || agents.unread(&seat.name).as_array().is_some_and(|all| !all.is_empty()));
+            if busy {
+                continue;
+            }
+            let mut wanted: Value = serde_json::from_str(next)?;
+            wanted["seat"] = json!(seat.name);
+            if let Err(error) = self.leader("agent_program", &wanted) {
+                let board = self.board();
+                // It began a turn just now, so it comes later.
+                if board.seat(&seat.name)?.next.is_none() {
+                    board.next_failed(&seat.name, &error.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn leader(self: &Arc<Self>, action: &str, input: &Value) -> Res<Option<Value>> {
         let actor = &*LEADER;
         let ServerOptions { cli, agents, machines, sign_ins, .. } = &self.options;
@@ -572,6 +597,28 @@ impl Hub {
             "work_save" => json(self.board().save_work_kind(actor, input)?),
             "work_delete" => json(self.board().delete_work_kind(actor, input)?),
             "seat_place" => json(self.board().place_seat(actor, input)?),
+            "lineup_save" => json(self.board().save_lineup(actor, input)?),
+            "lineup_delete" => json(self.board().delete_lineup(actor, input)?),
+            "lineup_use" => {
+                let used = self.board().use_lineup(actor, input)?;
+                for name in used["on"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let (seat, session) = {
+                        let board = self.board();
+                        (board.seat(name)?, board.agent_of(name)?.session)
+                    };
+                    let Some(agents) = agents.as_ref().filter(|_| seat.next.is_none() && seat.vm.is_some()) else { continue };
+                    if is_empty(&session) && !is_empty(&seat.thread_id) {
+                        if let Err(error) = self.leader("agent_start", &json!({ "seat": name })) {
+                            self.board().next_failed(name, &error.to_string())?;
+                        }
+                    } else {
+                        agents.go_on(name);
+                    }
+                }
+                self.next_programs()?;
+                let waits: Vec<String> = self.board().seats()?.into_iter().filter(|seat| seat.next.is_some()).map(|seat| seat.name).collect();
+                json(json!({ "waits": waits }))
+            }
             "seat_rename" => {
                 let (name, to) = self.board().new_name(actor, input)?;
                 if name == to {
@@ -678,7 +725,7 @@ impl Hub {
                 if let Some(agents) = agents.as_ref().filter(|_| *input.at("program") != seat.program) {
                     agents.leave(&seat.name)?;
                 }
-                if !self.board().set_program(actor, &json!({ "seat": seat.name, "program": input.at("program") }))? {
+                if !self.board().set_program(actor, &json!({ "seat": seat.name, "program": input.at("program"), "choices": input.at("choices") }))? {
                     return json(());
                 }
                 if let (Some(vm), Some(sign_ins)) = (&seat.vm, sign_ins) {
@@ -1034,6 +1081,7 @@ impl Hub {
                 "usage": usage.as_ref().map(|usage| usage.list()).unwrap_or_default(),
                 "vms": vms,
                 "setups": board.setups()?,
+                "lineups": board.lineups()?,
                 "mcp": mcp,
                 "viewer": viewer,
                 "vm_jobs": jobs,
@@ -1364,6 +1412,7 @@ pub struct Running {
     hub: Arc<Hub>,
     server: Arc<Server>,
     _heartbeat: Timer,
+    _changes: Timer,
 }
 impl Running {
     /// The door for one VM. Its port is what tells that VM's calls apart from all others.
@@ -1383,6 +1432,11 @@ impl Running {
         for (door, _) in self.hub.doors.lock().values() {
             door.unblock();
         }
+    }
+}
+fn next_programs(hub: &std::sync::Weak<Hub>) {
+    if let Some(Err(error)) = hub.upgrade().map(|hub| hub.next_programs()) {
+        eprintln!("server: {error}");
     }
 }
 pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Running, NoPort> {
@@ -1405,12 +1459,17 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
         viewer.on_change(Box::new(changed()));
     }
     let port = options.port;
-    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default() });
+    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default(), changing: Mutex::default() });
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
         agents.on_output(Box::new(move |seat| {
             let Some(agents) = weak.upgrade().and_then(|hub| hub.options.agents.clone()) else { return };
             let of = agents.of(seat);
+            // Later, so that the end of the turn is written down first.
+            if of["state"] == "idle" || of["state"] == "off" {
+                let weak = weak.clone();
+                later(Duration::from_millis(500), move || next_programs(&weak));
+            }
             streams.send(&format!("event: agent\ndata: {}\n\n", json!({ "seat": seat, "state": of["state"], "since": of["since"], "doing": of["doing"] })));
         }));
     }
@@ -1430,5 +1489,7 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
             let _ = hub.leader("vm", &json!({ "action": "again", "id": next["id"] }));
         }
     });
-    Ok(Running { port, hub, server, _heartbeat: heartbeat })
+    let weak = Arc::downgrade(&hub);
+    let changes = every(Duration::from_secs(15), Duration::from_secs(15), move || next_programs(&weak));
+    Ok(Running { port, hub, server, _heartbeat: heartbeat, _changes: changes })
 }

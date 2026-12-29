@@ -234,13 +234,15 @@ struct Starts {
     started: Mutex<Vec<String>>,
     left: Mutex<Vec<String>>,
     without_key: Option<&'static str>,
+    busy: AtomicBool,
+    unread: AtomicBool,
 }
 impl Agents for Starts {
     fn of(&self, _: &str) -> Value {
-        json!({ "state": "off", "since": 0, "doing": "" })
+        json!({ "state": if self.busy.load(Ordering::SeqCst) { "busy" } else { "off" }, "since": 0, "doing": "" })
     }
     fn unread(&self, _: &str) -> Value {
-        json!([])
+        if self.unread.load(Ordering::SeqCst) { json!([{ "id": 1, "text": "hi" }]) } else { json!([]) }
     }
     fn must_reach(&self, _: &str) -> Res<()> {
         Ok(())
@@ -608,6 +610,36 @@ fn a_member_goes_to_another_program_and_begins_anew_there() {
     assert_eq!(did(), (2, 1));
     assert_eq!(change("other"), 400);
     eq!(v(board.lock().seat("dev-a"))["program"], "vibe");
+    running.close();
+}
+
+#[test]
+fn a_saved_setup_changes_the_program_of_an_agent_when_its_turn_is_over() {
+    let board = board();
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "dev-a" })));
+    v(board.lock().set_vm(&LEADER, &json!({ "seat": "dev-a", "vm": "agent-1" })));
+    let agents = Arc::new(Starts::default());
+    let running = serve(&board, ServerOptions { agents: Some(agents.clone()), ..ServerOptions::default() });
+    let ask = |action: &str, input: Value| -> Value {
+        let said = send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &input, vec![("cookie", "board=k".into())]);
+        assert_eq!(said.status, 200, "{}", said.text());
+        serde_json::from_str(&said.text()).unwrap_or_default()
+    };
+    ask("lineup_save", json!({ "name": "Vibe" }));
+    ask("agent_program", json!({ "seat": "dev-a", "program": "claude" }));
+    board.lock().set_session("dev-a", "s-1", "").unwrap();
+    let program = || board.lock().seat("dev-a").unwrap().program;
+    agents.busy.store(true, Ordering::SeqCst);
+    assert_eq!(ask("lineup_use", json!({ "id": 1 })), json!({ "waits": ["dev-a"] }));
+    assert_eq!((program().as_str(), agents.started.lock().len()), ("claude", 0), "nobody is interrupted");
+    agents.busy.store(false, Ordering::SeqCst);
+    agents.unread.store(true, Ordering::SeqCst);
+    assert_eq!(ask("lineup_use", json!({ "id": 1 })), json!({ "waits": ["dev-a"] }), "it reads first what the leader wrote");
+    agents.unread.store(false, Ordering::SeqCst);
+    assert_eq!(ask("lineup_use", json!({ "id": 1 })), json!({ "waits": [] }));
+    assert_eq!((program().as_str(), agents.started.lock().len()), ("vibe", 1));
+    assert_eq!(ask("state", json!({}))["lineups"][0]["changes"], json!([]));
     running.close();
 }
 

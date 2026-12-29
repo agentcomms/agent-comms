@@ -25,6 +25,10 @@ export type Role = Kind;
 export type Actor = { name: string; role: Role | "leader" };
 export const LEADER: Actor = { name: "leader", role: "leader" };
 
+/** What a saved setup holds. */
+type TeamAgent = { seat: string; role: number; reports_to: string | null; duty: "on" | "off"; program: ProgramId; choices: Record<string, string>; works: number[] | null };
+type Team = { agents: TeamAgent[]; roles: { id: number; works: number[] | null; program: ProgramId; choices: Record<string, string> }[]; models: { program: ProgramId; model: string; works: number[] }[] };
+type LineupRow = { id: number; name: string; team: string; saved_at: number };
 export type Seat = {
   name: string;
   /** What it may do. */
@@ -40,6 +44,8 @@ export type Seat = {
   home_role: number | null;
   /** The model that it ran on last. */
   runs_model: string;
+  /** The program and choices that it changes to when its turn is over, as JSON. */
+  next: string | null;
   instructions: string;
   duty: "on" | "off";
   thread_id: string | null;
@@ -463,7 +469,7 @@ export class Board {
   }
   seat(name: string): Seat {
     const seat = this.get<Seat>(
-      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.runs_model, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+      `SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.runs_model, s.next, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?`,
       name,
@@ -1040,6 +1046,10 @@ export class Board {
       for (const a of this.all<{ task_id: number; path: string }>("SELECT * FROM attachments")) {
         if (within(a.path, old)) this.run("UPDATE OR REPLACE attachments SET path = ? WHERE task_id = ? AND path = ?", `agents/${to}${a.path.slice(old.length)}`, a.task_id, a.path);
       }
+      for (const { id, team } of this.all<LineupRow>("SELECT * FROM lineups")) {
+        const all = JSON.parse(team) as Team, now = (n: string | null) => (n === name ? to : n);
+        this.run("UPDATE lineups SET team = ? WHERE id = ?", JSON.stringify({ ...all, agents: all.agents.map((one) => ({ ...one, seat: now(one.seat)!, reports_to: now(one.reports_to) })) }), id);
+      }
       this.log(actor.name, "seat.renamed", { seat: to, from: name });
       this.store(BOARD, `dm:${["leader", to].sort().join("+")}`, `Your name is now ${to}, not ${name}. Your login, tasks and memory are the same, and your folder on the board is now agents/${to}. Run: me - and go on with your work.`, [to]);
       this.store(BOARD, NEWS, `${name} is now called ${to}.`, this.seats().filter((s) => s.name !== to && s.role === "coordinator").map((s) => s.name));
@@ -1391,17 +1401,147 @@ export class Board {
     return { session: session_id, program, choices: { ...(role.program === program ? role.choices : {}), ...own }, own };
   }
   /** Puts a member on another program. That one knows nothing of its conversations and models, so it begins anew. Says whether anything changed. */
-  setProgram(actor: Actor, input: { seat?: unknown; program?: unknown }): boolean {
+  setProgram(actor: Actor, input: { seat?: unknown; program?: unknown; choices?: unknown }): boolean {
     this.leader(actor);
     const seat = this.seat(String(input.seat));
     const program = programFrom(input.program, seat.program);
-    if (program === seat.program) return false;
+    if (program === seat.program) {
+      // It stays, so what waited for the end of its turn is off.
+      if (seat.next) this.change(() => this.run("UPDATE seats SET next = NULL WHERE name = ?", seat.name));
+      return false;
+    }
     return this.changingWorks(actor, () => {
       this.run("UPDATE seats SET runs_model = '' WHERE name = ?", seat.name);
-      this.run("UPDATE seats SET program = ?, choices = '{}', session_id = NULL, sessions = '{}' WHERE name = ?", program, seat.name);
+      this.run("UPDATE seats SET program = ?, choices = ?, next = NULL, session_id = NULL, sessions = '{}' WHERE name = ?", program, JSON.stringify(input.choices ?? {}), seat.name);
       this.log(actor.name, "seat.program", { seat: seat.name, program: PROGRAMS[program] });
       return true;
     });
+  }
+
+  // ---- saved setups of the team ----
+
+  /** What everybody has now. What an agent changes to when its turn is over counts already. */
+  private team(): Team {
+    const list = (works: string | null) => (works === null ? null : JSON.parse(works) as number[]);
+    return {
+      agents: this.seats().map((s) => {
+        const next = s.next === null ? { program: s.program, choices: this.agentOf(s.name).own } : JSON.parse(s.next) as Pick<TeamAgent, "program" | "choices">;
+        return { seat: s.name, role: s.home_role ?? s.role_id, reports_to: s.reports_to, duty: s.duty, program: next.program, choices: next.choices, works: list(s.works) };
+      }),
+      roles: this.roles().map((r) => ({ id: r.id, works: r.ticked ? r.works : null, program: r.program, choices: r.choices })),
+      models: this.modelWorks().map((one) => ({ ...one, works: list(one.works)! })),
+    };
+  }
+  /** What the team becomes with a saved setup. Whoever joined later stays as it is, and what is gone since is left out. */
+  private teamWith(saved: Team, now: Team): Team {
+    const kinds = this.workKinds().map((one) => one.id), roles = this.roles();
+    const known = (works: number[] | null) => { const left = works?.filter((id) => kinds.includes(id)); return left?.length ? left : null; };
+    const agents = now.agents.map((is) => {
+      const was = saved.agents.find((one) => one.seat === is.seat);
+      return was ? { ...was, role: roles.some((r) => r.id === was.role) ? was.role : is.role, works: known(was.works) } : is;
+    });
+    const coordinates = (name: string) => { const one = agents.find((a) => a.seat === name); return !!one && roles.find((r) => r.id === one.role)?.kind === "coordinator"; };
+    return {
+      agents: agents.map((one) => (one.reports_to && !coordinates(one.reports_to) ? { ...one, reports_to: null } : one)),
+      roles: now.roles.map((is) => { const was = saved.roles.find((one) => one.id === is.id); return was ? { ...was, works: known(was.works) } : is; }),
+      models: saved.models.flatMap((one) => { const works = known(one.works); return works ? [{ ...one, works }] : []; }),
+    };
+  }
+  /** What is different between two, one by one. */
+  private teamChanges(from: Team, to: Team): { scope: string; who: string; field: string; from: unknown; to: unknown }[] {
+    const all: { scope: string; who: string; field: string; from: unknown; to: unknown }[] = [];
+    const note = (scope: string, who: string, field: string, a: unknown, b: unknown) => { if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) all.push({ scope, who, field, from: a ?? null, to: b ?? null }); };
+    for (const one of to.agents) {
+      const was = from.agents.find((a) => a.seat === one.seat)!;
+      for (const field of ["role", "reports_to", "duty", "program"] as const) note("agent", one.seat, field, was[field], one[field]);
+      for (const field of ["model", "thinking"]) note("agent", one.seat, field, was.choices[field], one.choices[field]);
+      note("agent", one.seat, "works", was.works, one.works);
+    }
+    for (const one of to.roles) {
+      const was = from.roles.find((r) => r.id === one.id)!;
+      note("role", String(one.id), "program", was.program, one.program);
+      for (const field of ["model", "thinking"]) note("role", String(one.id), field, was.choices[field], one.choices[field]);
+      note("role", String(one.id), "works", was.works, one.works);
+    }
+    const same = (a: { program: string; model: string }) => (b: { program: string; model: string }) => a.program === b.program && a.model === b.model;
+    for (const one of to.models) note("model", one.model, "works", from.models.find(same(one))?.works, one.works);
+    for (const one of from.models) if (!to.models.some(same(one))) note("model", one.model, "works", one.works, null);
+    return all;
+  }
+  /** Every saved setup, with what changes when the leader switches to it. */
+  lineups() {
+    const now = this.team();
+    return this.all<LineupRow>("SELECT * FROM lineups ORDER BY name").map(({ id, name, team, saved_at }) => {
+      const saved = JSON.parse(team) as Team;
+      return { id, name, saved_at, changes: this.teamChanges(now, this.teamWith(saved, now)),
+        gone: saved.agents.map((one) => one.seat).filter((seat) => !now.agents.some((one) => one.seat === seat)),
+        joined: now.agents.map((one) => one.seat).filter((seat) => !saved.agents.some((one) => one.seat === seat)) };
+    });
+  }
+  private lineup(input: { id?: unknown }): LineupRow {
+    const row = this.get<LineupRow>("SELECT * FROM lineups WHERE id = ?", Number(input.id) || 0);
+    if (!row) throw new BoardError("There is no such setup.");
+    return row;
+  }
+  /** Saves the team as it is under a name. With an `id` it renames that setup, and with `now` too it holds the team as it is now. */
+  saveLineup(actor: Actor, input: { id?: unknown; name?: unknown; now?: unknown }): { id: number } {
+    this.leader(actor);
+    const old = input.id === undefined || input.id === null ? null : this.lineup(input);
+    const name = text(input.name ?? old?.name, "name", 40);
+    if (this.get("SELECT 1 FROM lineups WHERE name = ? AND id IS NOT ?", name, old?.id ?? null)) throw new BoardError("Another setup has this name. Pick a different one.");
+    return this.change(() => {
+      const team = old && !input.now ? old.team : JSON.stringify(this.team()), at = old && !input.now ? old.saved_at : this.now();
+      const { id } = old
+        ? this.get<{ id: number }>("UPDATE lineups SET name = ?, team = ?, saved_at = ? WHERE id = ? RETURNING id", name, team, at, old.id)!
+        : this.get<{ id: number }>("INSERT INTO lineups (name, team, saved_at) VALUES (?, ?, ?) RETURNING id", name, team, at)!;
+      this.log(actor.name, "lineup.saved", { name });
+      return { id };
+    });
+  }
+  deleteLineup(actor: Actor, input: { id?: unknown }) {
+    this.leader(actor);
+    const { id, name } = this.lineup(input);
+    return this.change(() => {
+      this.run("DELETE FROM lineups WHERE id = ?", id);
+      this.log(actor.name, "lineup.deleted", { name });
+      return { deleted: name };
+    });
+  }
+  /** Gives everybody what a saved setup says. An agent gets another program when its turn is over, because its conversation ends with that. Says who goes on duty. */
+  useLineup(actor: Actor, input: { id?: unknown }): { on: string[] } {
+    this.leader(actor);
+    const row = this.lineup(input), now = this.team(), then = this.teamWith(JSON.parse(row.team) as Team, now);
+    this.changingWorks(actor, () => {
+      const did = new Map(this.seats().map((s) => [s.name, JSON.stringify(this.does(s))])), placed: string[] = [];
+      for (const role of then.roles) this.run("UPDATE roles SET works = ?, program = ?, choices = ? WHERE id = ?", role.works && JSON.stringify(role.works), role.program, JSON.stringify(role.choices), role.id);
+      this.run("DELETE FROM model_works");
+      for (const one of then.models) this.run("INSERT INTO model_works VALUES (?, ?, ?)", one.program, one.model, JSON.stringify(one.works));
+      for (const to of then.agents) {
+        const is = now.agents.find((one) => one.seat === to.seat)!, seat = this.seat(to.seat), role = this.role(to.role);
+        if (to.role !== is.role) {
+          // A reviewer does no tasks, so what waited for it is for somebody else.
+          if (role.kind === "pr" && seat.role !== "pr") this.run("UPDATE tasks SET assignee = NULL WHERE assignee = ? AND status = 'open'", seat.name);
+          this.run("UPDATE seats SET role = ?, role_id = ?, home_role = NULL WHERE name = ?", role.kind, role.id, seat.name);
+        }
+        if (to.role !== is.role || to.reports_to !== is.reports_to) {
+          placed.push(seat.name);
+          this.log(actor.name, "seat.placed", { seat: seat.name, role: role.name, reports_to: to.reports_to ?? "leader" });
+        }
+        this.run("UPDATE seats SET reports_to = ?, works = ? WHERE name = ?", to.reports_to, to.works && JSON.stringify(to.works), seat.name);
+        if (to.program !== seat.program) this.run("UPDATE seats SET next = ? WHERE name = ?", JSON.stringify({ program: to.program, choices: to.choices }), seat.name);
+        else this.run("UPDATE seats SET next = NULL, choices = ? WHERE name = ?", JSON.stringify(to.choices), seat.name);
+      }
+      // Whoever does other work now hears of that anyway.
+      this.tellChange(actor, placed.filter((name) => JSON.stringify(this.does(this.seat(name))) === did.get(name)));
+      this.log(actor.name, "lineup.used", { name: row.name });
+    });
+    const turned = then.agents.filter((to) => to.duty !== now.agents.find((one) => one.seat === to.seat)!.duty);
+    for (const { seat, duty } of turned) this.setDuty(actor, { seat, duty });
+    return { on: turned.filter((one) => one.duty === "on").map((one) => one.seat) };
+  }
+  /** Tells the leader that an agent could not go on with the program that it changed to. */
+  nextFailed(name: string, why: string): void {
+    this.change(() => this.store(BOARD, "#alerts", `${name} could not start with its saved setup: ${why}`, ["leader"]));
   }
   /** Notes that a turn began or ended. A turn that never ended was cut off, also by a restart of the board. */
   noteTurn(session: string, going: boolean): void {

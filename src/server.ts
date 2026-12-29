@@ -222,6 +222,21 @@ export async function startServer(board: Board, options: ServerOptions) {
       return said;
     },
   };
+  let changing = false;
+  /** Agents whose turn is over change to the program that a saved setup gave them. */
+  async function nextPrograms(): Promise<void> {
+    if (changing) return;
+    changing = true;
+    try {
+      for (const seat of board.seats()) {
+        // What the leader wrote to it is for the agent that is there now.
+        if (!seat.next || (agents && (["busy", "starting"].includes(agents.of(seat.name).state) || agents.unread?.(seat.name)?.length))) continue;
+        try { await leader.agent_program!(LEADER, { ...JSON.parse(seat.next), seat: seat.name }); }
+        // It began a turn just now, so it comes later.
+        catch (error) { if (!board.seat(seat.name).next) board.nextFailed(seat.name, (error as Error).message); }
+      }
+    } finally { changing = false; }
+  }
   const leader: typeof common = {
     ...common,
     instructions: (actor, input) => board.setInstructions(actor, input),
@@ -233,6 +248,19 @@ export async function startServer(board: Board, options: ServerOptions) {
     overrule: (actor, input) => board.overrule(actor, input),
     dismiss_all: (actor, input) => board.dismissAll(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
+    lineup_save: (actor, input) => board.saveLineup(actor, input),
+    lineup_delete: (actor, input) => board.deleteLineup(actor, input),
+    async lineup_use(actor, input) {
+      for (const name of board.useLineup(actor, input).on) {
+        const seat = board.seat(name);
+        if (!agents || seat.next || !seat.vm) continue;
+        if (seat.thread_id && !board.agentOf(name).session) {
+          try { await leader.agent_start!(actor, { seat: name }); } catch (error) { board.nextFailed(name, (error as Error).message); }
+        } else agents.goOn?.(name);
+      }
+      await nextPrograms();
+      return { waits: board.seats().filter((seat) => seat.next).map((seat) => seat.name) };
+    },
     works: (actor, input) => board.setWorks(actor, input),
     work_save: (actor, input) => board.saveWorkKind(actor, input),
     work_delete: (actor, input) => board.deleteWorkKind(actor, input),
@@ -292,7 +320,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       const seat = board.seat(String(input.seat));
       const begun = !!seat.thread_id || !!board.agentOf(seat.name).session;
       if (input.program !== seat.program) agents?.leave(seat.name);
-      if (!board.setProgram(actor, { seat: seat.name, program: input.program })) return;
+      if (!board.setProgram(actor, { seat: seat.name, program: input.program, choices: input.choices })) return;
       if (seat.vm) options.signIns?.again(seat.vm);
       if (begun && seat.vm && seat.duty === "on" && agents) return leader.agent_start!(actor, { seat: seat.name });
     },
@@ -448,6 +476,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       roles: board.roles(),
       work_kinds: board.workKinds(),
       model_works: board.modelWorks(),
+      lineups: board.lineups(),
       /** What each agent program offered last, and the ways to sign in to it. */
       programs: Object.fromEntries(Object.entries(PROGRAMS).map(([id, name]) => [id, { name, menu: board.agentMenu(id as ProgramId), ways: (programs[id as ProgramId].signIn?.ways ?? []).map(({ command, ...way }) => way) }])),
       projects: board.projects(),
@@ -491,6 +520,7 @@ export async function startServer(board: Board, options: ServerOptions) {
   const stopOutput = agents?.onOutput((seat) => {
     for (const stream of streams) stream.write(`event: agent\ndata: ${JSON.stringify({ seat, ...glance(seat) })}\n\n`);
   });
+  const turnsOver = setInterval(() => void nextPrograms(), 15_000);
   const heartbeat = setInterval(() => {
     for (const stream of streams) stream.write(": still here\n\n");
     // Whoever found this PC full moves in as soon as there is room.
@@ -623,6 +653,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       stopListening();
       stopOutput?.();
       clearInterval(heartbeat);
+      clearInterval(turnsOver);
       for (const stream of streams) stream.end();
       await Promise.all([server, ...doors.values()].map((one) => {
         one.closeAllConnections();
