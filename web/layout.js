@@ -407,3 +407,27 @@ export function area(samples, end, span, low, high) {
   }
   return runs.map((run) => `M${run.map((one) => `${x(one.at)} ${y(high(one))}`).join("L")}L${run.toReversed().map((one) => `${x(one.at)} ${y(low(one))}`).join("L")}Z`).join("");
 }
+
+const HOUR = 3_600_000;
+/** When a limit began that starts again then. */
+function began(name, resets) {
+  if (name === "month") {
+    const at = new Date(resets), day = at.getUTCDate();
+    at.setUTCMonth(at.getUTCMonth() - 1);
+    // A month that is shorter ends earlier.
+    if (at.getUTCDate() !== day) at.setUTCDate(0);
+    return at.getTime();
+  }
+  const [, count, unit] = /^(\d+) (day|hour|minute)s?$/.exec(name) ?? [];
+  const long = count ? count * { day: 24 * HOUR, hour: HOUR, minute: HOUR / 60 }[unit] : name === "session" ? 5 * HOUR : name === "day" ? 24 * HOUR : /^(week$|This week, )/.test(name) ? 168 * HOUR : 0;
+  return long ? resets - long : null;
+}
+/** How the use of a limit compares with the time that has gone, and where it goes at this rate: the percent at its end, or when it runs out. */
+export function paceOf({ name, percent, resets_at }, now) {
+  const resets = Date.parse(resets_at ?? ""), start = resets && began(name, resets);
+  if (!start || now >= resets) return null;
+  const gone = Math.max(0, (now - start) / (resets - start)), gap = percent - gone * 100;
+  // Soon after the start a single message would say anything.
+  const sure = gone >= 0.05, end = sure ? percent / gone : null;
+  return { word: gap > 5 ? "ahead" : gap < -5 ? "under" : "on", gone, end: end !== null && end <= 100 ? end : null, out: end > 100 && percent < 100 ? now + ((100 - percent) / percent) * (now - start) : null };
+}
