@@ -431,3 +431,13 @@ export function paceOf({ name, percent, resets_at }, now) {
   const sure = gone >= 0.05, end = sure ? percent / gone : null;
   return { word: gap > 5 ? "ahead" : gap < -5 ? "under" : "on", gone, end: end !== null && end <= 100 ? end : null, out: end > 100 && percent < 100 ? now + ((100 - percent) / percent) * (now - start) : null };
 }
+
+// ---- ticks: what an agent does. The numbers are those in the database: 1 to 3 are its place in the team, 6 is something that it may do. ----
+const [COORDINATOR, UPSTREAM] = [3, 6];
+/** What an override adds to what stands above it, and what it takes away. */
+export const tickDiff = (above, own) => ({ more: own.filter((id) => !above.includes(id)), less: above.filter((id) => !own.includes(id)) });
+/** The ticks after one of them was changed. A coordinator does no other work, so one takes the other away. */
+export function ticksAfter(ticks, id, on) {
+  const rest = ticks.filter((one) => one !== id && !(on && id !== UPSTREAM && (id === COORDINATOR ? one !== UPSTREAM : one === COORDINATOR)));
+  return (on ? [...rest, id] : rest).sort((a, b) => a - b);
+}

@@ -70,8 +70,12 @@ rows! {
         reports_to: Option<String>,
         /// The agent program that it runs on.
         program: String,
-        /// The kinds of work that the leader keeps it for, as a JSON list. Empty: everything.
-        use_for: String,
+        /// What was ticked for this member alone, as a JSON list of the numbers of kinds of work. None: as for its model or role.
+        works: Option<String>,
+        /// The role that it was given, while the board has it in another one.
+        home_role: Option<i64>,
+        /// The model that it ran on last.
+        runs_model: String,
         instructions: String,
         duty: String,
         thread_id: Option<String>,
@@ -115,7 +119,7 @@ rows! {
     SaidRow { id: i64, seat: String, at: i64, kind: String, text: String }
     KeyRow { id: i64, name: String, kind: String, sealed: String, changed_at: i64 }
     KeyUse { scope: String, target: String, kind: String, key_id: Option<i64> }
-    RoleRow { id: i64, name: String, kind: String, builtin: i64, text: Option<String>, choices: String, program: String }
+    RoleRow { id: i64, name: String, kind: String, builtin: i64, text: Option<String>, choices: String, works: Option<String>, program: String }
     StepRow { id: i64, task_id: i64, title: String, created_by: String, done_at: Option<i64> }
     FileRow { id: i64, path: String, version: i64, saved_by: String, saved_at: i64, size: i64 }
     MessageRow { id: i64, place: String, sender: String, text: String, reply_to: Option<i64>, urgent: i64, created_at: i64 }
@@ -124,6 +128,9 @@ rows! {
     VmSetupRow { vm: String, state: String, note: String, at: i64 }
     McpRow { id: i64, name: String, run: String, install: String, rule: String, names: String, sealed: String, version: i64 }
     VmMcpRow { vm: String, state: String, note: String }
+    /// A kind of work, and what who does it is told about it.
+    WorkKind { id: i64, name: String, builtin: i64, text: String }
+    ModelWorks { program: String, model: String, works: String }
     Event { seq: i64, at: i64, actor: String, kind: String, detail: String }
 }
 /// A VM on the board, with who lives in it.
@@ -167,6 +174,10 @@ pub struct Role {
     pub text: String,
     pub program: String,
     pub choices: Map<String, Value>,
+    /// The kinds of work that are ticked for it.
+    pub works: Vec<i64>,
+    /// Whether the leader chose them.
+    pub ticked: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Channel {
@@ -509,8 +520,15 @@ fn hash(value: &str) -> String {
 }
 /// The agent programs that a member can run on, by their ids: PROGRAMS in src/program.ts.
 pub const PROGRAMS: [(&str, &str); 3] = [("vibe", "Mistral Vibe"), ("claude", "Claude Code"), ("codex", "Codex")];
-const REVIEWS: &str = "reviews";
-const HARD: &str = "hard tasks";
+/// The numbers of the kinds of work that every board has.
+const CODER: i64 = 1;
+const REVIEWER: i64 = 2;
+const COORDINATOR: i64 = 3;
+const HARD: i64 = 4;
+const THREE_D: i64 = 5;
+const UPSTREAM: i64 = 6;
+/// Those that no task is marked for.
+const NO_MARK: [i64; 4] = [CODER, REVIEWER, COORDINATOR, UPSTREAM];
 /// How long the code for a new device works, and how many wrong ones it takes.
 const CODE_MS: i64 = 5 * 60_000;
 const CODE_TRIES: i64 = 5;
@@ -523,12 +541,42 @@ fn known_role_rule(rule: &str) -> Res<()> {
     }
     Ok(())
 }
-fn used_for(seat: &Seat) -> Vec<String> {
-    words_of(&seat.use_for)
+/// Whether somebody who does this work can have a role of this kind.
+fn suits(works: &[i64], kind: &str) -> bool {
+    match kind {
+        "pr" => works.contains(&REVIEWER),
+        "dev" => works.iter().any(|one| ![REVIEWER, COORDINATOR, UPSTREAM].contains(one)),
+        _ => works.contains(&COORDINATOR),
+    }
+}
+/// What a role is ticked for until the leader chooses. The board moves members with a built-in role between coding and reviewing.
+fn usual_works(kind: &str, builtin: bool) -> Vec<i64> {
+    match kind {
+        "coordinator" => vec![COORDINATOR, UPSTREAM],
+        _ if builtin => vec![CODER, REVIEWER, HARD, THREE_D, UPSTREAM],
+        "pr" => vec![REVIEWER, UPSTREAM],
+        _ => vec![CODER, HARD, THREE_D],
+    }
+}
+/// The names of ticks, for the list of what happened.
+fn works_names(kinds: &[WorkKind], works: &Value) -> Vec<String> {
+    let ticked: Vec<i64> = works.as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+    kinds.iter().filter(|one| ticked.contains(&one.id)).map(|one| one.name.clone()).collect()
 }
 /// How a command names a kind of work.
-fn mark(work: &str) -> String {
-    if work == HARD { "hard".into() } else { format!("\"{work}\"") }
+fn mark(kind: &WorkKind) -> String {
+    match kind.id {
+        HARD => "hard".into(),
+        THREE_D => "3d".into(),
+        _ => format!("\"{}\"", kind.name),
+    }
+}
+/// Names one after the other, as in a sentence.
+fn and(names: &[String]) -> String {
+    match names {
+        [all @ .., last] if !all.is_empty() => format!("{} and {last}", all.join(", ")),
+        _ => names.join(""),
+    }
 }
 fn random<const N: usize>() -> Res<[u8; N]> {
     let mut bytes = [0; N];
@@ -1073,7 +1121,7 @@ impl Board {
     }
     pub fn seat(&self, name: &str) -> Res<Seat> {
         let seat = self.get(
-            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.use_for, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.runs_model, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?",
             [name],
@@ -1333,7 +1381,7 @@ impl Board {
         let rows: Vec<RoleRow> = self.all("SELECT * FROM roles ORDER BY builtin DESC, id", [])?;
         Ok(rows
             .into_iter()
-            .map(|r| Role { id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), name: r.name, kind: r.kind })
+            .map(|r| Role { ticked: r.works.is_some(), works: r.works.as_deref().map_or_else(|| usual_works(&r.kind, r.builtin == 1), numbers), id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), name: r.name, kind: r.kind })
             .collect())
     }
     /// Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones.
@@ -1363,6 +1411,9 @@ impl Board {
         self.change(|| {
             let from = self.role(&input.words("from"))?;
             let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, ?, ?, ?, ?) RETURNING id", params![self.role_name(input.at("name"), None)?, from.kind, from.text, from.program, json!(from.choices).to_string()])?;
+            if from.works != usual_works(&from.kind, from.builtin) {
+                self.run("UPDATE roles SET works = ? WHERE id = ?", params![json!(from.works).to_string(), id])?;
+            }
             let role = self.role_by(id)?;
             self.log(&actor.name, "role.created", &json!({ "role": id, "name": role.name, "from": from.name }))?;
             Ok(role)
@@ -1399,12 +1450,12 @@ impl Board {
         })
     }
     fn with_role(&self, id: i64) -> Res<Vec<String>> {
-        Ok(self.seats()?.into_iter().filter(|s| s.role_id == id).map(|s| s.name).collect())
+        Ok(self.seats()?.into_iter().filter(|s| s.role_id == id || s.home_role == Some(id)).map(|s| s.name).collect())
     }
     /// Changes a role's name, text, or default program, model and thinking level, or gives a built-in role its original text back.
     pub fn edit_role(&self, actor: &Actor, input: &Value) -> Res<Role> {
         self.leader(actor)?;
-        self.change(|| {
+        self.changing_works(actor, || {
             let role = self.role(&input.words("id"))?;
             let restore = *input.at("restore") == true;
             if restore && !role.builtin {
@@ -1509,9 +1560,9 @@ impl Board {
                         refuse!("Only the leader changes roles{place}, so {} stays {}. Plan with the roles as they are.", seat.name, seat.role_name);
                     }
                 }
-                let used = used_for(&seat);
-                if role.kind != seat.role && !used.is_empty() {
-                    refuse!("The leader keeps {} for {}, so its role stays.", seat.name, used.join(" and "));
+                let does = self.does(&seat)?;
+                if role.kind != seat.role && !suits(&does, &role.kind) && !suits(&self.does_as(&seat, role.id)?, &role.kind) {
+                    refuse!("The leader decides what {} does, which is: {}. So its role stays.", seat.name, and(&self.work_names(&does)?));
                 }
                 if let Some(held) = self.current(&seat.name)? {
                     refuse!("{} still works on {}. Give it another role when that is handed in, or reclaim the task first.", seat.name, task_ref(held.id));
@@ -1526,10 +1577,16 @@ impl Board {
                 refuse!("{} still reports to {}.", under.join(", "), seat.name);
             }
             let boss = if input.has("reports_to") { self.boss_for(&input.words("reports_to"), Some(&seat.name))? } else { seat.reports_to.clone() };
-            self.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ? WHERE name = ?", params![role.kind, role.id, boss, seat.name])?;
-            // The leader gives it other work than it was kept for.
-            if role.kind != seat.role {
-                self.run("UPDATE seats SET use_for = '[]' WHERE name = ?", [&seat.name])?;
+            // A coordinator that moves it between coding and reviewing does so for a time: it stays ticked for what it was.
+            let given = seat.home_role.unwrap_or(seat.role_id);
+            let home = if !actor.is("leader") && role.builtin && role.id != given && suits(&self.does(&seat)?, &role.kind) { Some(given) } else { None };
+            self.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ?, home_role = ? WHERE name = ?", params![role.kind, role.id, boss, home, seat.name])?;
+            // The leader gives it other work than was ticked for it.
+            if role.kind != seat.role && actor.is("leader") {
+                self.run("UPDATE seats SET works = NULL WHERE name = ?", [&seat.name])?;
+                if !suits(&self.does(&self.seat(&seat.name)?)?, &role.kind) {
+                    self.run("UPDATE seats SET works = ? WHERE name = ?", params![json!(role.works).to_string(), seat.name])?;
+                }
             }
             if role.id != seat.role_id || boss != seat.reports_to {
                 let hear = unique([Some(seat.name.clone()), seat.reports_to.clone(), boss.clone()].into_iter().flatten());
@@ -1540,83 +1597,275 @@ impl Board {
         })
     }
 
-    /// The leader keeps a member for certain work, such as one that runs on a plan with little room.
-    pub fn use_for(&self, actor: &Actor, input: &Value) -> Res<Seat> {
+    // ---- the kinds of work, and who does them ----
+
+    pub fn work_kinds(&self) -> Res<Vec<WorkKind>> {
+        self.all("SELECT * FROM work_kinds ORDER BY id", [])
+    }
+    pub fn model_works(&self) -> Res<Vec<ModelWorks>> {
+        self.all("SELECT * FROM model_works ORDER BY program, model", [])
+    }
+    fn work_names(&self, works: &[i64]) -> Res<Vec<String>> {
+        Ok(self.work_kinds()?.into_iter().filter(|one| works.contains(&one.id)).map(|one| one.name).collect())
+    }
+    /// The number of the kind that a task is marked for. Without a mark it is ordinary coding.
+    fn needs(&self, work: &str) -> Res<i64> {
+        Ok(self.work_kinds()?.iter().find(|one| one.name == work).map_or(CODER, |one| one.id))
+    }
+    pub fn model_of(&self, name: &str) -> Res<String> {
+        let chosen = self.agent_of(name)?.choices.get("model").map(string).unwrap_or_default();
+        Ok(if chosen.is_empty() { self.seat(name)?.runs_model } else { chosen })
+    }
+    /// What a member is ticked for, and where: its own choice goes first, then that of its model, then that of its role.
+    pub fn works_from(&self, seat: &Seat, role_id: i64) -> Res<(Vec<i64>, &'static str)> {
+        let role = self.role_by(role_id)?;
+        if let Some(own) = &seat.works
+            && (role.kind == "coordinator") == numbers(own).contains(&COORDINATOR)
+        {
+            return Ok((numbers(own), "agent"));
+        }
+        if role.kind == "coordinator" {
+            return Ok((role.works, "role"));
+        }
+        let model = self.model_of(&seat.name)?;
+        match self.value::<String>("SELECT works FROM model_works WHERE program = ? AND model = ?", [&seat.program, &model])? {
+            Some(works) => Ok((numbers(&works), "model")),
+            None => Ok((role.works, "role")),
+        }
+    }
+    fn does_as(&self, seat: &Seat, role_id: i64) -> Res<Vec<i64>> {
+        Ok(self.works_from(seat, role_id)?.0)
+    }
+    pub fn does(&self, seat: &Seat) -> Res<Vec<i64>> {
+        self.does_as(seat, seat.home_role.unwrap_or(seat.role_id))
+    }
+    /// Whether the board may move it between coding and reviewing.
+    fn both(&self, seat: &Seat) -> Res<bool> {
+        let does = self.does(seat)?;
+        Ok(suits(&does, "pr") && suits(&does, "dev"))
+    }
+    /// Ticks what a role, a model or a member does. `works` holds the numbers of the kinds, or null: as it is without a choice here.
+    pub fn set_works(&self, actor: &Actor, input: &Value) -> Res<Value> {
         self.leader(actor)?;
-        let seat = self.seat(&input.words("seat"))?;
-        let name = seat.name.as_str();
-        let mut wanted: Map<String, Value> = Map::new();
-        for one in list(input.at("use"), "use")? {
-            let one = text(&one.into(), "use", 40)?;
-            let plain = one.to_lowercase();
-            let kind = if plain == "hard" { HARD.into() } else { one };
-            wanted.insert(plain, kind.into());
+        let kinds = self.work_kinds()?;
+        let chosen = input.at("works");
+        let works: Option<Vec<i64>> = if chosen.is_null() {
+            None
+        } else {
+            let wanted: Vec<i64> = chosen.as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+            let known: Vec<i64> = kinds.iter().map(|one| one.id).filter(|id| wanted.contains(id)).collect();
+            if known.is_empty() {
+                refuse!("Tick at least one.");
+            }
+            Some(known)
+        };
+        let stored = works.as_ref().map(|works| json!(works).to_string());
+        // A coordinator does no tasks and no reviews, so that nobody checks their own plan.
+        if works.as_ref().is_some_and(|works| works.contains(&COORDINATOR) && works.iter().any(|one| ![COORDINATOR, UPSTREAM].contains(one))) {
+            refuse!("A coordinator does no other work. Take the other ticks away.");
         }
-        let wanted: Vec<String> = wanted.values().map(string).collect();
-        if seat.role == "coordinator" && !wanted.is_empty() {
-            refuse!("{name} coordinates, so it gets no tasks.");
+        if works.as_ref().is_some_and(|works| *works == [UPSTREAM]) {
+            refuse!("Tick what it works on too.");
         }
-        let reviews = wanted.iter().any(|one| one.to_lowercase() == REVIEWS);
-        if reviews && wanted.len() > 1 {
-            refuse!("One that only reviews does no other work. Choose one of them.");
+        let coordinates = works.as_ref().is_some_and(|works| works.contains(&COORDINATOR));
+        match input.string("scope").as_str() {
+            "agent" => {
+                let seat = self.seat(&input.words("target"))?;
+                if coordinates && seat.role != "coordinator" {
+                    self.place_seat(actor, &json!({ "name": seat.name, "role": self.role("coordinator")?.id }))?;
+                }
+                if let Some(works) = works.as_ref().filter(|_| !coordinates && seat.role == "coordinator") {
+                    self.place_seat(actor, &json!({ "name": seat.name, "role": self.role(if suits(works, "dev") { "dev" } else { "pr" })?.id }))?;
+                }
+                self.changing_works(actor, || self.run("UPDATE seats SET works = ? WHERE name = ?", params![stored, seat.name]).map(|_| ()))?;
+            }
+            "model" => {
+                let (program, model) = (program_from(input.at("program"), "")?, text(input.at("target"), "target", 200)?);
+                if coordinates {
+                    refuse!("Choose the coordinator among the agents.");
+                }
+                self.changing_works(actor, || {
+                    self.run("DELETE FROM model_works WHERE program = ? AND model = ?", [&program, &model])?;
+                    if let Some(stored) = &stored {
+                        self.run("INSERT INTO model_works VALUES (?, ?, ?)", [&program, &model, stored])?;
+                    }
+                    Ok(())
+                })?;
+            }
+            "role" => {
+                let role = self.role(&input.words("target"))?;
+                if works.is_some() && (role.kind == "coordinator") != coordinates {
+                    refuse!("{}", if coordinates { format!("{} is no role for coordinators. Copy the role Coordinator for that.", role.name) } else { format!("{} is a role for coordinators, so leave that ticked.", role.name) });
+                }
+                if works.as_ref().is_some_and(|works| !suits(works, &role.kind)) {
+                    refuse!("{} is a role for {}, so tick {} too.", role.name, if role.kind == "pr" { "reviewing" } else { "doing tasks" }, if role.kind == "pr" { "Reviewer" } else { "Coder or another kind of task" });
+                }
+                self.changing_works(actor, || self.run("UPDATE roles SET works = ? WHERE id = ?", params![stored, role.id]).map(|_| ()))?;
+            }
+            _ => refuse!("`scope` is role, model or agent."),
         }
-        if !wanted.is_empty() && (seat.role == "pr") != reviews {
-            self.place_seat(actor, &json!({ "name": name, "role": self.role(if reviews { "pr" } else { "dev" })?.id }))?;
+        self.log(&actor.name, "works.ticked", &json!({ "scope": input["scope"], "target": input["target"], "works": works_names(&kinds, input.at("works")) }))?;
+        Ok(json!({}))
+    }
+    /// Adds a kind of work, or changes its name or text.
+    pub fn save_work_kind(&self, actor: &Actor, input: &Value) -> Res<WorkKind> {
+        self.leader(actor)?;
+        let words = optional(input.at("text"), "text")?.unwrap_or_default();
+        let kinds = self.work_kinds()?;
+        let old = if input.at("id").is_null() { None } else { Some(self.work_kind(input)?) };
+        let name = match &old {
+            Some(old) if old.builtin == 1 => old.name.clone(),
+            _ => text(input.at("name"), "name", 40)?,
+        };
+        let plain = name.to_lowercase();
+        if ["none", "hard", "3d", "code", "coding"].contains(&plain.as_str()) || kinds.iter().any(|one| one.name.to_lowercase() == plain && Some(one.id) != old.as_ref().map(|old| old.id)) {
+            refuse!("Another kind of work has this name. Pick a different one.");
         }
         self.change(|| {
-            self.run("UPDATE seats SET use_for = ? WHERE name = ?", params![if reviews { json!([REVIEWS]) } else { json!(wanted) }.to_string(), name])?;
-            // What it was given and did not begin goes to somebody who may do it.
-            for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND assignee = ?", [name])? {
-                if self.unfit(&self.seat(name)?, &task)?.is_some() {
-                    self.set(task.id, "open", change! { assignee: NOBODY })?;
+            let id = match &old {
+                Some(old) => {
+                    self.run("UPDATE work_kinds SET name = ?, text = ? WHERE id = ?", params![name, words, old.id])?;
+                    self.run("UPDATE tasks SET work = ? WHERE work = ? AND work <> ''", [&name, &old.name])?;
+                    old.id
                 }
-            }
-            self.log(&actor.name, "seat.use", &json!({ "seat": name, "use": wanted }))?;
-            let words = match wanted.first() {
-                None => format!("{name} may get any work now."),
-                Some(_) if reviews => format!("{name} only reviews now."),
-                Some(first) => format!("The leader keeps {name} for {}. It gets only tasks with that mark, and they wait for it. Look through the open tasks and mark those that need it, and only those: edit T-3 --for {mark} --why \"why, in one line\". New ones the same way: task ... --for {mark} --why \"...\".", wanted.join(" and "), mark = mark(first)),
+                None => self.insert("INSERT INTO work_kinds (name, text) VALUES (?, ?) RETURNING id", [&name, &words])?,
             };
-            let hear = keep(self.bosses(name)?, |boss| Ok(self.role_of(boss)? == "coordinator"))?;
-            self.store(&BOARD, NEWS, &words, hear, Extra::default())?;
-            self.seat(name)
+            if old.as_ref().is_some_and(|old| old.name != name || old.text != words) {
+                let hear = keep(self.seats()?, |s| Ok(s.role == "coordinator" || self.does(s)?.contains(&id)))?;
+                self.tell_change(actor, &hear.into_iter().map(|s| s.name).collect::<Vec<_>>(), &[])?;
+            }
+            self.log(&actor.name, "work.saved", &json!({ "work": name }))?;
+            self.work_kind(&json!({ "id": id }))
         })
     }
-    /// Who the leader keeps for this kind of work, and is there to do it.
-    fn kept_for(&self, work: &str) -> Res<Vec<String>> {
-        if work.is_empty() {
-            return Ok(vec![]);
+    fn work_kind(&self, input: &Value) -> Res<WorkKind> {
+        let id = input.at("id").as_i64();
+        match self.work_kinds()?.into_iter().find(|one| Some(one.id) == id) {
+            Some(kind) => Ok(kind),
+            None => refuse!("There is no such kind of work."),
         }
-        Ok(self.seats()?.into_iter().filter(|s| s.role == "dev" && s.duty == "on" && s.vm.is_some() && s.thread_id.is_some() && s.alert.is_none() && used_for(s).iter().any(|one| one == work)).map(|s| s.name).collect())
+    }
+    pub fn delete_work_kind(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let kind = self.work_kind(input)?;
+        if kind.builtin == 1 {
+            refuse!("{} stays. Take its ticks away if nobody does it.", kind.name);
+        }
+        let marked: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE work = ? AND status NOT IN ('done', 'cancelled') ORDER BY id", [&kind.name])?;
+        if !marked.is_empty() {
+            refuse!("{} {} marked for {}. Take that mark away first.", refs(&marked), plural(marked.len(), "are", "is"), kind.name);
+        }
+        self.changing_works(actor, || {
+            for (table, field) in [("seats", "NULL"), ("roles", "NULL"), ("model_works", "'[]'")] {
+                self.run(&format!("UPDATE {table} SET works = coalesce((SELECT nullif(json_group_array(value), '[]') FROM json_each({table}.works) WHERE value <> ?1), {field}) WHERE works IS NOT NULL"), [kind.id])?;
+            }
+            self.run("DELETE FROM model_works WHERE works = '[]'", [])?;
+            self.run("DELETE FROM work_kinds WHERE id = ?", [kind.id])?;
+            Ok(())
+        })?;
+        self.log(&actor.name, "work.deleted", &json!({ "work": kind.name }))?;
+        Ok(json!({ "deleted": kind.name }))
+    }
+    /// Does something that can change what members do. Their roles and tasks follow, and who has to know it is told.
+    fn changing_works<T>(&self, actor: &Actor, change: impl FnOnce() -> Res<T>) -> Res<T> {
+        self.change(|| {
+            let now = || -> Res<Vec<(String, Vec<i64>)>> { self.seats()?.iter().map(|s| Ok((s.name.clone(), self.does(s)?))).collect() };
+            let before = now()?;
+            let done = change()?;
+            let changed: Vec<(String, Vec<i64>)> = now()?.into_iter().filter(|one| !before.contains(one)).collect();
+            if changed.is_empty() {
+                return Ok(done);
+            }
+            let names: Vec<String> = changed.iter().map(|(name, _)| name.clone()).collect();
+            for name in &names {
+                self.follow_works(name)?;
+            }
+            self.tell_change(actor, &names, &[])?;
+            let mut hear = Vec::new();
+            let mut lines = Vec::new();
+            for (name, does) in &changed {
+                hear.extend(keep(self.bosses(name)?, |boss| Ok(self.role_of(boss)? == "coordinator"))?);
+                lines.push(format!("- {name}: {}", and(&self.work_names(does)?)));
+            }
+            let kinds: Vec<String> = self.work_kinds()?.iter().filter(|one| !NO_MARK.contains(&one.id) && changed.iter().any(|(_, does)| does.contains(&one.id))).map(mark).collect();
+            let marks = if kinds.is_empty() { String::new() } else { format!("\n\nLook through the open tasks and mark those that are of such a kind, and only those: edit T-3 --for {} --why \"why, in one line\". New ones the same way: task ... --for {} --why \"...\".", kinds.join(" or "), kinds[0]) };
+            self.store(&BOARD, NEWS, &format!("The leader changed what these do:\n{}{marks}", lines.join("\n")), unique(hear), Extra::default())?;
+            Ok(done)
+        })
+    }
+    /// Its role becomes one that it is ticked for, and what it was given and did not begin goes to somebody who does it.
+    fn follow_works(&self, name: &str) -> Res<()> {
+        let seat = self.seat(name)?;
+        let does = self.does(&seat)?;
+        if seat.role != "coordinator" && !suits(&does, &seat.role) {
+            self.becomes(name, if seat.role == "pr" { "dev" } else { "pr" })?;
+        }
+        let seat = self.seat(name)?;
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND kind = 'task' AND assignee = ?", [name])? {
+            if seat.role == "pr" || self.unfit(&seat, &task)?.is_some() {
+                self.set(task.id, "open", change! { assignee: NOBODY })?;
+            }
+        }
+        Ok(())
+    }
+    /// Who is there now and does this kind of work.
+    fn can_do(&self, kind: i64) -> Res<Vec<Seat>> {
+        keep(self.seats()?, |s| Ok(s.role != "coordinator" && s.duty == "on" && s.vm.is_some() && s.thread_id.is_some() && s.alert.is_none() && self.does(s)?.contains(&kind)))
+    }
+    /// Who opens the pull request of a task in somebody else's repository: whoever approves it, or else a reviewer near its author, or else anybody who is ticked for it.
+    fn opens_upstream(&self, task: &TaskRow, actor: &Actor) -> Res<Vec<String>> {
+        let may = keep(self.seats()?, |s| Ok(s.duty == "on" && s.alert.is_none() && self.does(s)?.contains(&UPSTREAM)))?;
+        let near = self.pr_for(task.owner.as_deref())?;
+        let found = may.iter().find(|s| s.name == actor.name && actor.is("pr")).or_else(|| may.iter().find(|s| near.contains(&s.name))).or_else(|| may.first());
+        Ok(found.map(|s| s.name.clone()).into_iter().collect())
+    }
+    fn may_open(&self, actor: &Actor, task: &TaskRow) -> Res<bool> {
+        Ok(actor.is("leader") || !self.has_upstream(task)? || self.does(&self.seat(&actor.name)?)?.contains(&UPSTREAM))
     }
     /// Why a task is not for this member, or None when it is.
     fn unfit(&self, seat: &Seat, task: &TaskRow) -> Res<Option<String>> {
-        let (wanted, id) = (used_for(seat), task_ref(task.id));
-        if let Some(first) = wanted.first() {
-            return Ok(if wanted.contains(&task.work) { None } else { Some(format!("The leader keeps {} for {}, and {id} is not marked as that. If it is: edit {id} --for {} --why \"why\".", seat.name, wanted.join(" and "), mark(first))) });
+        let (does, need, id) = (self.does(seat)?, self.needs(&task.work)?, task_ref(task.id));
+        if does.contains(&need) || seat.role == "coordinator" {
+            return Ok(None);
         }
-        let kept = self.kept_for(&task.work)?;
-        Ok(if kept.is_empty() { None } else { Some(format!("{id} is marked for {}, so it waits for {}.", task.work, kept.join(" or "))) })
+        if need == CODER {
+            let kinds: Vec<WorkKind> = self.work_kinds()?.into_iter().filter(|one| does.contains(&one.id) && !NO_MARK.contains(&one.id)).collect();
+            let Some(first) = kinds.first() else { return Ok(Some(format!("{} only reviews.", seat.name))) };
+            return Ok(Some(format!("{} does only {}, and {id} is not marked as that. If it is: edit {id} --for {} --why \"why\".", seat.name, and(&kinds.iter().map(|one| one.name.clone()).collect::<Vec<_>>()), mark(first))));
+        }
+        let who: Vec<String> = self.can_do(need)?.into_iter().map(|s| s.name).collect();
+        Ok(Some(format!("{id} is marked for {}, so it waits for {}.", task.work, if who.is_empty() { "somebody who does that".into() } else { who.join(" or ") })))
     }
-    /// The mark of a task: one of the kinds of work that somebody is kept for.
+    /// Says once that a task can start and nobody who is there does such work.
+    fn tell_nobody(&self, task: &TaskRow) -> Res<()> {
+        let id = task_ref(task.id);
+        let there = self.seats()?.iter().any(|s| s.role != "coordinator" && s.duty == "on" && s.vm.is_some() && s.alert.is_none());
+        if !there || self.exists("SELECT 1 FROM events WHERE kind = 'work.nobody' AND json_extract(detail, '$.id') = ? AND json_extract(detail, '$.work') = ?", [&id, &task.work])? {
+            return Ok(());
+        }
+        self.change(|| {
+            self.log("board", "work.nobody", &json!({ "id": id, "work": task.work }))?;
+            let hear: Vec<String> = unique(self.leaders_of(task, None)?.into_iter().chain(["leader".to_string()]));
+            let (what, or_else) = if task.work.is_empty() { ("Coder", "or the coordinator marks it for what somebody does") } else { (task.work.as_str(), "or the coordinator takes the mark away") };
+            self.tell(&BOARD, task.id, &format!("{id} waits: nobody who is on duty is ticked for {what}. The leader ticks it for an agent, its model or its role, {or_else}: edit {id} --for {}", if task.work.is_empty() { "KIND --why \"why\"" } else { "none" }), all_of(hear.clone()), hear)
+        })
+    }
+    /// The mark of a task: a kind of work. Ordinary coding has none.
     fn work_of(&self, actor: &Actor, work: &Value, why: &Value) -> Res<Change> {
         let said = optional(work, "for")?.unwrap_or_default();
-        if said.is_empty() || said == "none" {
+        let lower = said.to_lowercase();
+        if ["", "none", "code", "coder", "coding"].contains(&lower.as_str()) {
             return Ok(change! { work: "", work_why: "" });
         }
-        let known: Vec<String> = unique(self.seats()?.iter().flat_map(used_for)).into_iter().filter(|one| one != REVIEWS).collect();
-        let lower = said.to_lowercase();
-        let Some(found) = known.iter().find(|one| one.to_lowercase() == lower || (*one == HARD && lower == "hard")) else {
-            if known.is_empty() {
-                refuse!("The leader keeps nobody for certain work, so leave out --for.");
-            }
-            refuse!("The leader keeps nobody for \"{said}\". There is: {}.", known.join(", "));
+        let known: Vec<WorkKind> = self.work_kinds()?.into_iter().filter(|one| !NO_MARK.contains(&one.id)).collect();
+        let Some(found) = known.iter().find(|one| one.name.to_lowercase() == lower || one.name.to_lowercase() == format!("{lower} tasks")) else {
+            refuse!("There is no kind of work \"{said}\". There is: {}.", joined(&known, ", ", |one| one.name.clone()));
         };
         let reason = optional(why, "why")?.unwrap_or_default();
         if reason.is_empty() && !actor.is("leader") {
             refuse!("Say in one line why it is that: --why \"...\".");
         }
-        Ok(change! { work: found, work_why: cut(&reason, 300) })
+        Ok(change! { work: found.name, work_why: cut(&reason, 300) })
     }
 
     /// Takes a member off the team for good. What it wrote stays, and work it had not finished is free again.
@@ -2420,7 +2669,8 @@ impl Board {
         if program == seat.program {
             return Ok(false);
         }
-        self.change(|| {
+        self.changing_works(actor, || {
+            self.run("UPDATE seats SET runs_model = '' WHERE name = ?", [&seat.name])?;
             self.run("UPDATE seats SET program = ?, choices = '{}', session_id = NULL, sessions = '{}' WHERE name = ?", [&program, &seat.name])?;
             // A server may need something else for this program, so the VM tries them again.
             self.run("DELETE FROM vm_mcp WHERE vm = ?", [&seat.vm])?;
@@ -2475,12 +2725,21 @@ impl Board {
     }
     /// Without a value it follows its role again.
     pub fn set_choice(&self, name: &str, id: &str, value: &str) -> Res<()> {
-        if value.is_empty() {
-            self.run("UPDATE seats SET choices = json_remove(choices, '$.' || ?) WHERE name = ?", [id, name])?;
-        } else {
-            self.run("UPDATE seats SET choices = json_set(choices, '$.' || ?, ?) WHERE name = ?", [id, value, name])?;
+        self.changing_works(&LEADER, || {
+            if value.is_empty() {
+                self.run("UPDATE seats SET choices = json_remove(choices, '$.' || ?) WHERE name = ?", [id, name])?;
+            } else {
+                self.run("UPDATE seats SET choices = json_set(choices, '$.' || ?, ?) WHERE name = ?", [id, value, name])?;
+            }
+            Ok(())
+        })
+    }
+    /// The model that its program says it runs on.
+    pub fn note_model(&self, name: &str, model: &str) -> Res<()> {
+        if self.seat(name)?.runs_model == model {
+            return Ok(());
         }
-        Ok(())
+        self.changing_works(&LEADER, || self.run("UPDATE seats SET runs_model = ? WHERE name = ?", [model, name]).map(|_| ()))
     }
     /// Adds a piece of an agent's output, or changes the piece with the same key.
     pub fn add_output(&self, seat: &str, piece: &Piece) -> Res<()> {
@@ -2744,6 +3003,22 @@ impl Board {
         let members: Vec<String> = self.seats()?.into_iter().filter(|s| s.reports_to.as_ref().or(only) == Some(&seat.name) && s.name != seat.name).map(|s| s.name).collect();
         Ok(Around { boss: or(&boss, "the leader").into(), team: or(&members.join(", "), "nobody yet").into(), members })
     }
+    /// What a member is told about the kinds of work that it does. The coordinator hears of all, to mark tasks with them.
+    fn works_text(&self, seat: &Seat) -> Res<String> {
+        let kinds = self.work_kinds()?;
+        if seat.role != "coordinator" {
+            let does = self.does(seat)?;
+            return Ok(kinds.iter().filter(|one| does.contains(&one.id) && !one.text.is_empty()).map(|one| format!("\n\n## {}\n\n{}", one.name, one.text)).collect());
+        }
+        let does = self.does(seat)?;
+        let own: String = kinds.iter().filter(|one| does.contains(&one.id) && !one.text.is_empty()).map(|one| format!("\n\n## {}\n\n{}", one.name, one.text)).collect();
+        let mut lines = Vec::new();
+        for one in kinds.iter().filter(|one| !NO_MARK.contains(&one.id)) {
+            let who: Vec<String> = keep(self.seats()?, |s| Ok(s.role != "coordinator" && self.does(s)?.contains(&one.id)))?.into_iter().map(|s| s.name).collect();
+            lines.push(format!("- --for {}: {}", mark(one), if who.is_empty() { "nobody does this now".into() } else { and(&who) }));
+        }
+        Ok(format!("{own}\n\n## Kinds of work\n\nA task is ordinary coding, unless you mark it with --for KIND --why \"why, in one line\", with task or edit. Mark only what really is of that kind: only these get it then.\n\n{}", lines.join("\n")))
+    }
     /// The text of a member's role, as that member gets it.
     pub fn role_text(&self, name: &str) -> Res<String> {
         let seat = self.seat(name)?;
@@ -2751,7 +3026,7 @@ impl Board {
         let role = self.role_by(seat.role_id)?;
         // A role that only adds to a built-in one follows that one when it changes.
         let base = self.roles()?.into_iter().find(|r| r.builtin && r.kind == role.kind).map(|r| r.text).unwrap_or_default();
-        let whole = role.text.replacen("{base}", &base, 1);
+        let whole = format!("{}{}", role.text.replacen("{base}", &base, 1), self.works_text(&seat)?);
         Ok(re!(r"\{(name|boss|team)\}").replace_all(&whole, |found: &regex::Captures| match &found[1] { "name" => seat.name.clone(), "boss" => fill.boss.clone(), _ => fill.team.clone() }).into_owned())
     }
     /// What a member noted for later. Only its beginning when it grew too long, because it costs room every time.
@@ -2886,7 +3161,7 @@ impl Board {
     fn standing_still(&self, name: &str) -> Res<Vec<String>> {
         let open = self.can_start(&self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL", [])?)?;
         let still = keep(self.seats()?, |s| {
-            Ok(s.role == "dev" && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none() && self.bosses(&s.name)?.iter().any(|n| n == name) && used_for(s).is_empty() && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none())
+            Ok(s.role == "dev" && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none() && self.bosses(&s.name)?.iter().any(|n| n == name) && self.does(s)?.contains(&CODER) && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none())
         })?;
         Ok(still.into_iter().map(|s| s.name).skip(open.len()).collect())
     }
@@ -2898,11 +3173,12 @@ impl Board {
         }
         let say = |why: String| Ok(Some(Idle { waits: false, why }));
         let open: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') ORDER BY id", [])?;
-        let kept = used_for(&seat);
-        if !kept.is_empty() && seat.role == "dev" && self.ready(name)?.is_none() {
+        let does = self.does(&seat)?;
+        if !does.contains(&CODER) && seat.role == "dev" && self.ready(name)?.is_none() {
+            let kept = self.work_names(&does.iter().copied().filter(|one| !NO_MARK.contains(one)).collect::<Vec<_>>())?;
             let later: Vec<TaskRow> = open.iter().filter(|t| kept.contains(&t.work) && ["open", "blocked"].contains(&t.status.as_str())).cloned().collect();
-            let kept = kept.join(" and ");
-            let why = if later.is_empty() { format!("You keep it for {kept}, and no such task is there now.") } else { format!("You keep it for {kept}, and {} cannot start yet.", refs(&later[..later.len().min(3)])) };
+            let kept = and(&kept);
+            let why = if later.is_empty() { format!("It does only {kept}, and no such task is there now.") } else { format!("It does only {kept}, and {} cannot start yet.", refs(&later[..later.len().min(3)])) };
             return Ok(Some(Idle { waits: !later.is_empty(), why }));
         }
         // The page shows the title in place of the number.
@@ -3035,7 +3311,7 @@ impl Board {
             }
             let name = &name;
             let mine = |role: &str| -> Res<Vec<Seat>> { keep(seats.clone(), |s| Ok(s.role == role && self.bosses(&s.name)?.contains(name))) };
-            let team: Vec<String> = mine("dev")?.into_iter().filter(|s| used_for(s).is_empty()).map(|s| s.name).collect();
+            let team: Vec<String> = keep(mine("dev")?, |s| Ok(self.does(s)?.contains(&CODER)))?.into_iter().map(|s| s.name).collect();
             let lined = ready.iter().filter(|t| t.assignee.as_ref().is_none_or(|n| team.contains(n))).count();
             if team.is_empty() || lined >= team.len() || self.flooded()? {
                 continue;
@@ -3469,9 +3745,10 @@ impl Board {
             "github": self.github_note(name)?,
             "your_history": self.file_rows()?.into_iter().map(|f| f.path).filter(|path| within(path, &history_folder(name))).collect::<Vec<_>>(),
             "team": self.seats()?.iter().map(|s| {
-                let (boss, kept) = (s.reports_to.as_ref().map_or(String::new(), |boss| format!("reports to {boss}, ")), used_for(s));
-                format!("{} ({}, {boss}{} duty{})", s.name, s.role_name, s.duty, if kept.is_empty() { String::new() } else { format!(", only for {}", kept.join(" and ")) })
-            }).collect::<Vec<_>>(),
+                let (boss, does) = (s.reports_to.as_ref().map_or(String::new(), |boss| format!("reports to {boss}, ")), self.does(s)?);
+                let own = s.role != "coordinator" && does != self.role_by(s.home_role.unwrap_or(s.role_id))?.works;
+                Ok(format!("{} ({}, {boss}{} duty{})", s.name, s.role_name, s.duty, if own { format!(", does {}", and(&self.work_names(&does)?)) } else { String::new() }))
+            }).collect::<Res<Vec<_>>>()?,
             "current_task": match &task { Some(task) => self.show_task(task.id, true)?, None => Value::Null },
         });
         let fields = answer.as_object_mut().expect("an object");
@@ -4206,7 +4483,11 @@ impl Board {
             None => String::new(),
         };
         let (upstream, held) = (self.has_upstream(task)?, self.held(task)?);
-        let good = if upstream { format!("open its pull request and run: pr {name} --link URL") } else { format!("approve {name}") };
+        let opens = match &task.reviewer {
+            Some(name) => self.does(&self.seat(name)?)?.contains(&UPSTREAM),
+            None => true,
+        };
+        let good = if upstream && opens { format!("open its pull request and run: pr {name} --link URL") } else { format!("approve {name}") };
         let over = if held { format!(" {}", self.hand_over(task)?) } else { ".".into() };
         let merges = if held || upstream { String::new() } else { " The board then says who merges it.".into() };
         Ok(format!(
@@ -4222,7 +4503,7 @@ impl Board {
         })
     }
     /// A reviewer with nothing to do, when enough others can review: one with nothing to do either, or else two for more than three developers. Who became a reviewer last goes back first.
-    fn idle_reviewer(&self, maker: Option<&str>) -> Res<Option<String>> {
+    fn idle_reviewer(&self, maker: Option<&str>, need: i64) -> Res<Option<String>> {
         let seats = keep(self.seats()?, |s| Ok(s.vm.is_some() && s.thread_id.is_some() && s.duty == "on" && s.alert.is_none() && self.in_reach(maker, &s.name)?))?;
         let reviewers: Vec<Seat> = seats.iter().filter(|s| s.role == "pr").cloned().collect();
         let enough = reviewers.len();
@@ -4233,7 +4514,7 @@ impl Board {
             return Ok(None);
         }
         let mut found: Option<(i64, String)> = None;
-        for s in keep(free, |s| Ok(self.role_by(s.role_id)?.builtin && used_for(s).is_empty() && self.board_may_place(&s.name)?))? {
+        for s in keep(free, |s| Ok(self.does(s)?.contains(&need) && self.board_may_place(&s.name)?))? {
             let since = self.count("SELECT max(seq) seq FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ?", [&s.name])?;
             if found.as_ref().is_none_or(|(last, _)| since > *last) {
                 found = Some((since, s.name));
@@ -4400,15 +4681,18 @@ impl Board {
     }
     /// Makes a member a developer or a reviewer, as the board sees fit.
     fn becomes(&self, name: &str, kind: &str) -> Res<()> {
-        let (role, boss) = (self.role(kind)?, self.seat(name)?.reports_to);
-        self.run("UPDATE seats SET role = ?, role_id = ? WHERE name = ?", params![role.kind, role.id, name])?;
+        let seat = self.seat(name)?;
+        // It stays ticked for what its own role is ticked for, and gets that role back.
+        let home = self.role_by(seat.home_role.unwrap_or(seat.role_id))?;
+        let (role, boss) = (if home.kind == kind { home.clone() } else { self.role(kind)? }, seat.reports_to);
+        self.run("UPDATE seats SET role = ?, role_id = ?, home_role = ? WHERE name = ?", params![role.kind, role.id, if role.id == home.id { None } else { Some(home.id) }, name])?;
         self.log("board", "seat.placed", &json!({ "seat": name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
         self.tell_change(&LEADER, &[name.to_string()], &[])
     }
     /// Whether the leader made it a reviewer. One that the board made a reviewer for a while still finishes its own work.
     fn only_reviews(&self, seat: &Seat) -> Res<bool> {
         let placed: Option<String> = self.value("SELECT actor FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&seat.name])?;
-        Ok(seat.role == "pr" && (used_for(seat).iter().any(|one| one == REVIEWS) || placed.as_deref() == Some("leader")))
+        Ok(seat.role == "pr" && (!suits(&self.does(seat)?, "dev") || placed.as_deref() == Some("leader")))
     }
     /// The leader took a developer off duty in the middle of a task, or made it a reviewer. Others wait for it, so it goes to somebody who works.
     pub fn pass_on_work(&self) -> Res<()> {
@@ -4443,8 +4727,13 @@ impl Board {
                 for seat in &there {
                     fits = fits || self.unfit(seat, &task)?.is_none();
                 }
-                let kinds = unique(there.iter().flat_map(|s| used_for(s)));
-                let marks = if fits || kinds.is_empty() { String::new() } else { format!(" The leader keeps every developer for certain work, so mark it, or nobody gets it: edit {id} --for {} --why \"why\".", kinds.iter().map(|one| mark(one)).collect::<Vec<_>>().join(" or ")) };
+                let mut kinds: Vec<String> = Vec::new();
+                for kind in self.work_kinds()?.iter().filter(|one| !NO_MARK.contains(&one.id)) {
+                    if !keep(there.clone(), |s| Ok(self.does(s)?.contains(&kind.id)))?.is_empty() {
+                        kinds.push(mark(kind));
+                    }
+                }
+                let marks = if fits || kinds.is_empty() { String::new() } else { format!(" No other developer does ordinary coding, so mark it, or nobody gets it: edit {id} --for {} --why \"why\".", kinds.join(" or ")) };
                 let hear = [name.to_string()].into_iter().chain(self.leaders_of(&task, None)?).collect();
                 self.tell(&BOARD, task.id, &format!("{name} {why}, so {id} is free for somebody else.{begun}{marks}"), all_of(hear), vec![])
             })?;
@@ -4460,7 +4749,7 @@ impl Board {
             let mut helps: Option<(i64, String)> = None;
             for s in free.iter().filter(|s| s.vm.is_some()) {
                 let own = self.count("SELECT count(*) n FROM tasks WHERE status = 'submitted' AND owner = ?", [&s.name])?;
-                if self.role_by(s.role_id)?.builtin && used_for(s).is_empty() && self.board_may_place(&s.name)? && helps.as_ref().is_none_or(|(least, _)| own < *least) {
+                if self.both(s)? && self.board_may_place(&s.name)? && helps.as_ref().is_none_or(|(least, _)| own < *least) {
                     helps = Some((own, s.name.clone()));
                 }
             }
@@ -4482,12 +4771,18 @@ impl Board {
             let maker = Some(task.created_by.as_str()).filter(|maker| self.names("coordinator").is_ok_and(|all| all.iter().any(|n| n == maker)));
             let can: Vec<String> = keep(free.clone(), |s| Ok(self.in_reach(maker, &s.name)? && self.unfit(s, &task)?.is_none()))?.into_iter().map(|s| s.name).collect();
             if can.is_empty() {
-                // It waits for whoever is kept for it.
-                if !self.kept_for(&task.work)?.is_empty() {
+                let need = self.needs(&task.work)?;
+                let who = self.can_do(need)?;
+                // It waits for whoever does such work.
+                if need != CODER && who.iter().any(|s| s.role == "dev") {
+                    continue;
+                }
+                if who.is_empty() {
+                    self.tell_nobody(&task)?;
                     continue;
                 }
                 if self.role_rule_in(self.project_of(&task)?.as_ref())? == "board"
-                    && let Some(idle) = self.idle_reviewer(maker)?
+                    && let Some(idle) = self.idle_reviewer(maker, need)?
                 {
                     self.change(|| {
                         self.becomes(&idle, "dev")?;
@@ -6503,7 +6798,7 @@ impl Board {
                         self.set(id, "claimed", change! { claimed_at: self.now(), saved_at: None::<i64>, quiet_alert: 0 })?;
                     }
                     let own = code && self.author_merges(&self.task(id)?)? && !self.held(&task)?;
-                    let mut authors = if !code { vec![] } else if own { task.owner.iter().cloned().collect() } else { self.pr_for(owner)? };
+                    let mut authors = if !code { vec![] } else if own { task.owner.iter().cloned().collect() } else if self.has_upstream(&task)? { self.opens_upstream(&task, actor)? } else { self.pr_for(owner)? };
                     if !own && authors.contains(&actor.name) {
                         authors = vec![actor.name.clone()];
                     }
@@ -6523,10 +6818,15 @@ impl Board {
                         let merge = if held || self.has_upstream(&task)? { String::new() } else { format!(" When its tests pass, merge it, unless the project says otherwise, and run: done {name}.") };
                         let words = format!("{name} is approved. Open its pull request, then run: pr {name} --link URL{over}{merge}{}{}", where_(task.branch.as_deref(), task.commit_id.as_deref()), goes_into(self.target(&task)?.as_ref()));
                         self.tell(&BOARD, id, &words, all_of(authors), vec![])?;
+                    } else if code {
+                        self.tell(&BOARD, id, &format!("{name} is approved, but nobody who is on duty is ticked for Upstream pull requests, so nobody opens it. Tick that for an agent, its model or its role."), vec![Some("leader".into())], vec![])?;
                     }
                 }
                 "pr" => {
-                    if actor.is("dev") {
+                    if !self.may_open(actor, &task)? {
+                        refuse!("You are not ticked for Upstream pull requests, so you do not open one in the repository of somebody else.{}", if self.passes(actor, &task)? { format!(" If it is good: approve {name} --note \"what you did with it, and the worst you found\". The board tells who opens it.") } else { String::new() });
+                    }
+                    if actor.is("dev") && !(self.has_upstream(&task)? && status == "approved") {
                         refuse!("The reviewer, the coordinator or the leader adds the pull request.");
                     }
                     if actor.is("pr") && self.author_merges(&task)? {

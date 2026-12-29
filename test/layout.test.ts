@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { area as shape, fit, paceOf, place, resized, restored, swap, usable, viewsIn, without, zone } from "../web/layout.js";
+import { area as shape, fit, paceOf, place, resized, restored, swap, tickDiff, ticksAfter, usable, viewsIn, without, zone } from "../web/layout.js";
 
 const known = ["chat", "tasks", "team"];
 test("panes move without getting lost or doubled", () => {
@@ -66,4 +66,13 @@ test("a limit says whether it is used faster than its time goes, and where that 
   assert.equal(paceOf({ name: "month", percent: 50, resets_at: "2027-03-31T00:00:00Z" }, at("2027-03-15T12:00:00Z"))?.gone, 0.5);
   // Without a known length or end, or when it is over, there is nothing to say.
   for (const one of [{ name: "plan", resets_at: week.resets_at }, { name: "week", resets_at: null }, { name: "week", resets_at: "2027-01-01T00:00:00Z" }]) assert.equal(paceOf({ ...one, percent: 5 }, at("2027-01-04T12:00:00Z")), null);
+});
+test("an override shows what it adds and takes away, and a coordinator does no other work", () => {
+  assert.deepEqual(tickDiff([1, 2, 5], [1, 4]), { more: [4], less: [2, 5] });
+  assert.deepEqual(tickDiff([1, 2], [1, 2]), { more: [], less: [] });
+  assert.deepEqual(ticksAfter([1, 4], 2, true), [1, 2, 4]);
+  assert.deepEqual(ticksAfter([1, 2, 4], 2, false), [1, 4]);
+  assert.deepEqual(ticksAfter([1, 2, 6], 3, true), [3, 6]);
+  assert.deepEqual(ticksAfter([3, 6], 1, true), [1, 6]);
+  assert.deepEqual(ticksAfter([3], 6, true), [3, 6]);
 });

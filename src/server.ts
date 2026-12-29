@@ -234,7 +234,9 @@ export async function startServer(board: Board, options: ServerOptions) {
     overrule: (actor, input) => board.overrule(actor, input),
     dismiss_all: (actor, input) => board.dismissAll(actor, input),
     seat_place: (actor, input) => board.placeSeat(actor, input),
-    seat_use: (actor, input) => board.useFor(actor, input),
+    works: (actor, input) => board.setWorks(actor, input),
+    work_save: (actor, input) => board.saveWorkKind(actor, input),
+    work_delete: (actor, input) => board.deleteWorkKind(actor, input),
     seat_rename(actor, input) {
       const { name, to } = board.newName(actor, input);
       if (name === to) return { seat: to };
@@ -436,7 +438,7 @@ export async function startServer(board: Board, options: ServerOptions) {
       page: pageVersion(),
       watches: true,
       opens: Boolean(options.results),
-      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session && !agents?.chooses?.(seat.name), own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
+      seats: board.seats().map((seat) => ({ ...seat, resting: seat.role === "coordinator" ? board.resting(seat.name) : null, idle: board.idle(seat.name), chooses: agents?.chooses?.(seat.name) ?? false, reviews: board.reviewing(seat.name), role_text: board.roleText(seat.name), does: board.does(seat), does_from: board.worksFrom(seat).from, model: board.modelOf(seat.name), unread: board.unread(seat.name), access: accessOf(seat), agent: seat.vm && agents ? { ...glance(seat.name), options: agents.of(seat.name).options } : null, started: !!board.agentOf(seat.name).session && !agents?.chooses?.(seat.name), own_choices: board.agentOf(seat.name).own, task: board.current(seat.name)?.id ?? null })),
       tasks: board.tasks({ all: true }).map(light),
       channels: board.channels(),
       places: board.places(),
@@ -447,6 +449,8 @@ export async function startServer(board: Board, options: ServerOptions) {
       release: { version: current, check: board.releaseCheck(), newer: board.newerThan(current), last: board.lastUpdate(), updates: Boolean(options.leave?.update) },
       pictures: board.pictures(),
       roles: board.roles(),
+      work_kinds: board.workKinds(),
+      model_works: board.modelWorks(),
       /** What each agent program offered last, and the ways to sign in to it. */
       programs: Object.fromEntries(Object.entries(PROGRAMS).map(([id, name]) => [id, { name, menu: board.agentMenu(id as ProgramId), ways: (programs[id as ProgramId].signIn?.ways ?? []).map(({ command, ...way }) => way) }])),
       projects: board.projects(),
