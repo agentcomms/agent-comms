@@ -2527,14 +2527,28 @@ export class Board {
     for (const { name } of devs.filter((s) => s.duty === "off")) {
       const since = this.get<{ at: number | null }>("SELECT max(at) at FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ?", name)!.at;
       if (since === null || this.now() - since < AWAY_MS) continue;
-      for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", name)) {
-        this.change(() => {
-          this.set(task.id, "open", { owner: null, assignee: null });
-          this.log("board", "task.passed_on", { id: taskRef(task.id), from: name });
-          const begun = task.status === "claimed" ? ` What ${name} pushed is on the branch ${this.workBranch(task)}: look there first, and go on from it if it is any good.` : "";
-          this.tell(BOARD, task.id, `${name} is off duty, so ${taskRef(task.id)} is free for somebody else.${begun}`, [name, ...this.leadersOf(task)], []);
-        });
-      }
+      this.passOn(name, "is off duty", devs);
+    }
+    // Also what came back to it with a review.
+    for (const { name } of this.seats().filter((s) => this.onlyReviews(s))) this.passOn(name, "only reviews now", devs);
+  }
+  /** Whether the leader made it a reviewer. One that the board made a reviewer for a while still finishes its own work. */
+  private onlyReviews(seat: Seat): boolean {
+    const placed = this.get<{ actor: string }>("SELECT actor FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", seat.name)?.actor;
+    return seat.role === "pr" && (usedFor(seat).includes(REVIEWS) || placed === "leader");
+  }
+  private passOn(name: string, why: string, devs: Seat[]): void {
+    for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", name)) {
+      this.change(() => {
+        this.set(task.id, "open", { owner: null, assignee: null });
+        this.log("board", "task.passed_on", { id: taskRef(task.id), from: name });
+        // Work that was sent back is open when its author did something else meanwhile.
+        const begun = task.status === "claimed" || task.reviewer ? ` What ${name} pushed is on the branch ${this.workBranch(task)}: look there first, and go on from it if it is any good.` : "";
+        const there = devs.filter((s) => s.name !== name && s.duty === "on");
+        const kinds = [...new Set(there.flatMap(usedFor))];
+        const marks = !kinds.length || there.some((s) => !this.unfit(s, task)) ? "" : ` The leader keeps every developer for certain work, so mark it, or nobody gets it: edit ${taskRef(task.id)} --for ${kinds.map((one) => one === HARD ? "hard" : `"${one}"`).join(" or ")} --why "why".`;
+        this.tell(BOARD, task.id, `${name} ${why}, so ${taskRef(task.id)} is free for somebody else.${begun}${marks}`, [name, ...this.leadersOf(task)], []);
+      });
     }
   }
   /** Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before. */

@@ -4377,9 +4377,14 @@ impl Board {
         self.log("board", "seat.placed", &json!({ "seat": name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
         self.tell_change(&LEADER, &[name.to_string()], &[])
     }
-    /// The leader took a developer off duty in the middle of a task. Others wait for it, so it goes to somebody who works.
+    /// Whether the leader made it a reviewer. One that the board made a reviewer for a while still finishes its own work.
+    fn only_reviews(&self, seat: &Seat) -> Res<bool> {
+        let placed: Option<String> = self.value("SELECT actor FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&seat.name])?;
+        Ok(seat.role == "pr" && (used_for(seat).iter().any(|one| one == REVIEWS) || placed.as_deref() == Some("leader")))
+    }
+    /// The leader took a developer off duty in the middle of a task, or made it a reviewer. Others wait for it, so it goes to somebody who works.
     pub fn pass_on_work(&self) -> Res<()> {
-        let devs: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.role == "dev").collect();
+        let (devs, others): (Vec<Seat>, Vec<Seat>) = self.seats()?.into_iter().partition(|s| s.role == "dev");
         // With nobody on duty the leader stopped the work, and everybody goes on with their own later.
         if !devs.iter().any(|s| s.duty == "on" && s.vm.is_some() && s.alert.is_none()) {
             return Ok(());
@@ -4389,16 +4394,32 @@ impl Board {
             if since.is_none_or(|since| self.now() - since < AWAY_MS) {
                 continue;
             }
-            for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", [name])? {
-                self.change(|| {
-                    let id = task_ref(task.id);
-                    self.set(task.id, "open", change! { owner: NOBODY, assignee: NOBODY })?;
-                    self.log("board", "task.passed_on", &json!({ "id": id, "from": name }))?;
-                    let begun = if task.status == "claimed" { format!(" What {name} pushed is on the branch {}: look there first, and go on from it if it is any good.", self.work_branch(&task)?.as_deref().unwrap_or("null")) } else { String::new() };
-                    let hear = [name.clone()].into_iter().chain(self.leaders_of(&task, None)?).collect();
-                    self.tell(&BOARD, task.id, &format!("{name} is off duty, so {id} is free for somebody else.{begun}"), all_of(hear), vec![])
-                })?;
-            }
+            self.pass_on(name, "is off duty", &devs)?;
+        }
+        // Also what came back to it with a review.
+        for seat in keep(others, |s| self.only_reviews(s))? {
+            self.pass_on(&seat.name, "only reviews now", &devs)?;
+        }
+        Ok(())
+    }
+    fn pass_on(&self, name: &str, why: &str, devs: &[Seat]) -> Res<()> {
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", [name])? {
+            self.change(|| {
+                let id = task_ref(task.id);
+                self.set(task.id, "open", change! { owner: NOBODY, assignee: NOBODY })?;
+                self.log("board", "task.passed_on", &json!({ "id": id, "from": name }))?;
+                // Work that was sent back is open when its author did something else meanwhile.
+                let begun = if task.status == "claimed" || task.reviewer.is_some() { format!(" What {name} pushed is on the branch {}: look there first, and go on from it if it is any good.", self.work_branch(&task)?.as_deref().unwrap_or("null")) } else { String::new() };
+                let there: Vec<&Seat> = devs.iter().filter(|s| s.name != name && s.duty == "on").collect();
+                let mut fits = false;
+                for seat in &there {
+                    fits = fits || self.unfit(seat, &task)?.is_none();
+                }
+                let kinds = unique(there.iter().flat_map(|s| used_for(s)));
+                let marks = if fits || kinds.is_empty() { String::new() } else { format!(" The leader keeps every developer for certain work, so mark it, or nobody gets it: edit {id} --for {} --why \"why\".", kinds.iter().map(|one| mark(one)).collect::<Vec<_>>().join(" or ")) };
+                let hear = [name.to_string()].into_iter().chain(self.leaders_of(&task, None)?).collect();
+                self.tell(&BOARD, task.id, &format!("{name} {why}, so {id} is free for somebody else.{begun}{marks}"), all_of(hear), vec![])
+            })?;
         }
         Ok(())
     }
