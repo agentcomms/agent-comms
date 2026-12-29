@@ -171,6 +171,9 @@ export async function serve(file: string): Promise<{ url: string; close(): void 
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${path}`, close: () => (server.closeAllConnections(), server.close()) };
 }
 const FRAMES = "new Promise((done) => { let n = 0; const start = performance.now(); (function next() { const t = performance.now() - start; if (t > 3000) return done(Math.round(n / t * 1000)); n++; requestAnimationFrame(next); })(); })";
+/** That machine has a strong card, so what is only a little slow there is far too slow for others. */
+export const smoothness = (frames: number) => `Frames a second: ${frames}. That machine draws at most 60.${frames >= 50 ? ""
+  : " Too slow: its graphics card is strong, and on a laptop this stutters. Look at the main branch in the same place. If this change makes it slow, repair it, or send it back when you review it. If it was slow before, tell the coordinator, with the place and both numbers, unless there is a task for it."}`;
 const IN_3D = "[...document.querySelectorAll('canvas')].some((c) => { try { return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } })";
 
 /** Somebody new who may only look at files: the same program as the agent, because that is the one with a key or a sign-in here. */
@@ -269,7 +272,7 @@ async function look(): Promise<void> {
       await page.evaluate(PERSON);
       console.log(`Value: ${JSON.stringify(await page.evaluate(existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js))}`);
     }
-    if (far) console.log(`Frames a second: ${await page.evaluate(FRAMES)}. That machine draws at most 60.`);
+    if (far) console.log(smoothness(await page.evaluate(FRAMES) as number));
     else if (await page.evaluate(IN_3D) === true && await viewerThere()) console.log("This page draws in 3D, and here that is slow. With --3d a real graphics card draws it, and tells you how smoothly it runs.");
     console.log(`Picture: ${resolve(picture)}`);
     if (enough) console.log(enough);
