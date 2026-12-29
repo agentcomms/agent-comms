@@ -3,7 +3,7 @@ import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, ic
 import { COMPACTS, describe, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
-import { workspace } from "./layout.js";
+import { paceOf, workspace } from "./layout.js";
 import { qr } from "./qr.js";
 import { terminal } from "./terminal.js";
 import { deviceCode, lastWords } from "./device.js";
@@ -243,7 +243,23 @@ const go = (view, change = () => {}) => act(async () => {
 const PROVIDERS = { mistral: ["Mistral Vibe", "/mistral.svg"], claude: ["Claude Code", "/claude.svg"], codex: ["Codex", "/codex.svg"] };
 const WINDOWS = { session: "These 5 hours", day: "Today", week: "This week", month: "This month" };
 const percent = (n) => (n > 0 && n < 1 ? "under 1%" : `${Math.round(n)}%`);
-const meter = ({ percent: used }) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }));
+const PACE = { ahead: "Ahead of pace", on: "On pace", under: "Under pace" };
+/** A time that is still to come, in its two biggest parts. */
+function lasts(ms) {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  const all = [[Math.floor(minutes / 1440), "day"], [Math.floor(minutes / 60) % 24, "hour"], [minutes % 60, "minute"]];
+  const first = all.findIndex(([count]) => count);
+  return all.slice(first, first + 2).filter(([count]) => count).map(([count, unit]) => `${count} ${unit}${count === 1 ? "" : "s"}`).join(" ");
+}
+/** Whether a plan lasts until it starts again, when it is used as until now. */
+function paceLine(w, day) {
+  const pace = paceOf(w, Date.now());
+  if (!pace || w.percent >= 100) return null;
+  const then = pace.out ? `At this rate it runs out ${day(pace.out)}` : pace.end === null ? null : `At this rate ${percent(pace.end)} at the end`;
+  return el("p", { className: `pace ${pace.word}` }, el("strong", { textContent: PACE[pace.word] }), then ? `. ${then}` : "");
+}
+/** `gone` marks how much would be used by now at an even pace. */
+const meter = ({ percent: used }, gone) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }), gone ? el("b", { style: `left: ${gone * 100}%` }) : null);
 /** Opens how much of each plan is used. It turns a colour when one of them runs low. */
 /** A click beside the card closes it, also one on its button, which must not open it again. */
 let usageWasOpen = false;
@@ -267,8 +283,8 @@ function usageCard({ currentTarget: button }) {
       return el("section", { className: "panel" }, el("div", { className: "plan-name" }, el("img", { src: PROVIDERS[provider][1], alt: "" }), el("strong", { textContent: PROVIDERS[provider][0] }), plans.length === 1 ? tag(plans[0]) : null),
         // The names of the keys only matter to tell several accounts apart.
         ...plans.flatMap((plan) => [plans.length > 1 ? el("div", { className: "plan-name account" }, el("span", { className: "cut", textContent: plan.keys.join(", "), title: `The account of ${plan.keys.join(", ")}` }), tag(plan)) : null,
-          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
-            el("p", { className: "muted", textContent: w.resets_at ? `Starts again ${day(w.resets_at)}` : "Starts with the next message" })))]));
+          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w, paceOf(w, Date.now())?.gone),
+            el("p", { className: "muted", textContent: w.resets_at ? `Starts again in ${lasts(Date.parse(w.resets_at) - Date.now())}, ${day(w.resets_at)}` : "Starts with the next message" }), paceLine(w, day)))]));
     }),
     el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }));
   document.body.append(card);

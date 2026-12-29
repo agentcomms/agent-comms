@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { fit, place, resized, restored, swap, usable, viewsIn, without, zone } from "../web/layout.js";
+import { fit, paceOf, place, resized, restored, swap, usable, viewsIn, without, zone } from "../web/layout.js";
 
 const known = ["chat", "tasks", "team"];
 test("panes move without getting lost or doubled", () => {
@@ -47,4 +47,18 @@ test("a stored arrangement never shows a view twice", () => {
   assert.deepEqual(restored({ tree: { dir: "row", at: 0.5, a: "gone", b: "chat" } }, known)!.tree, "chat");
   assert.equal(restored({ tree: null, floats: [{ view: "chat", ...box }] }, known).floats.length, 1);
   for (const bad of [null, {}, { tree: "nope" }, { tree: null, floats: "x" }]) assert.equal(restored(bad, known), null);
+});
+
+test("a limit says whether it is used faster than its time goes, and where that ends", () => {
+  const at = (text: string) => Date.parse(text);
+  const week = { name: "week", resets_at: "2027-01-08T00:00:00Z" };
+  assert.deepEqual(paceOf({ ...week, percent: 25 }, at("2027-01-04T12:00:00Z")), { word: "under", gone: 0.5, end: 50, out: null });
+  assert.deepEqual(paceOf({ ...week, percent: 80 }, at("2027-01-04T12:00:00Z")), { word: "ahead", gone: 0.5, end: null, out: at("2027-01-05T09:00:00Z") });
+  assert.equal(paceOf({ ...week, percent: 54 }, at("2027-01-04T12:00:00Z"))?.word, "on");
+  // Just after the start it says no end, and a limit of one model or of an odd length counts too.
+  assert.deepEqual(paceOf({ ...week, name: "This week, Fable", percent: 3 }, at("2027-01-01T01:00:00Z"))?.end, null);
+  assert.equal(paceOf({ name: "2 hours", percent: 50, resets_at: "2027-01-01T02:00:00Z" }, at("2027-01-01T01:00:00Z"))?.gone, 0.5);
+  assert.equal(paceOf({ name: "month", percent: 50, resets_at: "2027-03-31T00:00:00Z" }, at("2027-03-15T12:00:00Z"))?.gone, 0.5);
+  // Without a known length or end, or when it is over, there is nothing to say.
+  for (const one of [{ name: "plan", resets_at: week.resets_at }, { name: "week", resets_at: null }, { name: "week", resets_at: "2027-01-01T00:00:00Z" }]) assert.equal(paceOf({ ...one, percent: 5 }, at("2027-01-04T12:00:00Z")), null);
 });
