@@ -35,6 +35,8 @@ pub trait Agents: Send + Sync {
     /// Its `state`, `since`, `doing`, and the `options` that it offers.
     fn of(&self, seat: &str) -> Value;
     fn unread(&self, seat: &str) -> Value;
+    /// A picture that an agent looked at, by its name.
+    fn looked(&self, name: &str) -> Res<Value>;
     fn must_reach(&self, seat: &str) -> Res<()>;
     fn must_have_key(&self, seat: &str) -> Res<()>;
     /// With `go`, it begins without waiting for the leader to choose a model.
@@ -711,6 +713,7 @@ impl Hub {
                 None => json(()),
             },
             "agent_configure" => json(self.running()?.configure(&seat()?, &input.string("id"), &input.string("value"))?),
+            "agent_looked" => json(self.running()?.looked(&input.string("name"))?),
             "agent_output" => {
                 let rows = self.board().output(input)?;
                 let agent = match agents {

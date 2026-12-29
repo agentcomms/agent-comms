@@ -22,6 +22,7 @@ pub mod kvm;
 pub mod launch;
 pub mod leaks;
 pub mod look;
+pub mod looked;
 pub mod machines;
 pub mod mcp;
 pub mod mcp_check;

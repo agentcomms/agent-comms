@@ -4,7 +4,7 @@ import type { Plan, Program, Start, Talk, Window } from "./program.ts";
 
 type Json = Record<string, unknown>;
 type Waiting = { resolve(value: Json): void; reject(error: Error): void; timer?: NodeJS.Timeout };
-type Block = { type?: string; text?: string; thinking?: string; id?: string; name?: string; input?: Json; tool_use_id?: string; content?: unknown; is_error?: boolean };
+type Block = { type?: string; text?: string; thinking?: string; id?: string; name?: string; input?: Json; tool_use_id?: string; content?: unknown; is_error?: boolean; source?: { type?: string; data?: string; media_type?: string } };
 type Model = { value: string; displayName: string; supportedEffortLevels?: string[]; overflow?: boolean };
 
 /** Claude Code takes part in the board through the same calls as Vibe (see program.ts). It speaks a protocol of its own, one JSON message per line, which this translates. */
@@ -81,7 +81,7 @@ export class Claude implements Talk {
       case "user": {
         const { content } = m.message as { content: string | Block[] };
         if (Array.isArray(content)) for (const block of content) if (block.type === "tool_result") {
-          this.onUpdate({ sessionUpdate: "tool_call_update", toolCallId: block.tool_use_id, status: block.is_error ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text: wordsOf(block.content) || "No output" } }] });
+          this.onUpdate({ sessionUpdate: "tool_call_update", toolCallId: block.tool_use_id, status: block.is_error ? "failed" : "completed", content: [{ type: "text", text: wordsOf(block.content) || (picturesOf(block.content).length ? "" : "No output") }, ...picturesOf(block.content)].map((content) => ({ type: "content", content })) });
         }
         return;
       }
@@ -226,7 +226,10 @@ export class Claude implements Talk {
 }
 
 const wordsOf = (content: unknown): string => (typeof content === "string" ? content
-  : Array.isArray(content) ? (content as Block[]).map((one) => (one.type === "text" ? one.text : `[${one.type}]`)).join("\n") : "");
+  : Array.isArray(content) ? (content as Block[]).filter((one) => one.source?.type !== "base64").map((one) => (one.type === "text" ? one.text : `[${one.type}]`)).join("\n") : "");
+
+/** The pictures in a result, as the Agent Client Protocol has them. */
+const picturesOf = (content: unknown): Json[] => (Array.isArray(content) ? (content as Block[]).filter((one) => one.type === "image" && one.source?.type === "base64").map(({ source }) => ({ type: "image", data: source!.data, mimeType: source!.media_type })) : []);
 
 type Pair = { name: string; value: string };
 type Wire = { name: string; command?: string; args?: string[]; env?: Pair[]; type?: string; url?: string; headers?: Pair[] };

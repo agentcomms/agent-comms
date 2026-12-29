@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { BoardError, CHOICES } from "./board.ts";
 import type { Actor, Board, OutputKind } from "./board.ts";
+import type { Looked } from "./looked.ts";
 import { PROGRAMS, SignedOut } from "./program.ts";
 import type { Plan, Program, ProgramId, Start, Talk } from "./program.ts";
 import { programs } from "./programs.ts";
@@ -56,15 +57,37 @@ const WORK = "/home/agent/src";
 const GRACE = 60_000;
 const OFF: AgentStatus = { state: "off", since: 0, waiting: 0, doing: "", options: [], used: 0, size: 0 };
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[Shortened here: ${text.length - max} more characters. The agent got all of them.]` : text);
-/** Vibe reports a command's result as JSON. People want what it printed. */
-function printed(text: string): string {
-  if (!text.startsWith("{")) return text;
-  try {
-    const { stdout, stderr } = JSON.parse(text) as { stdout?: unknown; stderr?: unknown };
-    return typeof stdout === "string" ? [stdout, stderr].filter(Boolean).join("\n").trim() || "No output" : text;
-  } catch {
-    return text;
+/** What a step was asked to do, without what its title says already. */
+function asked(input: unknown): string {
+  if (input === undefined || input === null) return "";
+  if (typeof input !== "object") return String(input);
+  if ("command" in input) return "";
+  return Object.entries(input).filter(([name]) => !["path", "file_path"].includes(name)).map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join("\n");
+}
+/** The JSON at the start of a result, and the words that follow it. */
+function parts(text: string): [Json, string] | null {
+  if (!text.startsWith("{")) return null;
+  for (const part of [text, text.slice(0, text.lastIndexOf("}\n") + 1)]) {
+    try {
+      return [JSON.parse(part) as Json, text.slice(part.length).trim()];
+    } catch { /* The next one, or it is no JSON. */ }
   }
+  return null;
+}
+/** The picture that a finished step looked at, when only its path is known. */
+function seen(title: string, result: string): string | null {
+  const all = parts(result)?.[0];
+  const path = typeof all?.content === "string" && all.content.startsWith("Image file (") ? String(all.path) : /^Looked at (\/.+\.(?:png|jpe?g|gif|webp))$/i.exec(title)?.[1];
+  return path && !path.includes("\n") ? path : null;
+}
+/** Vibe reports results as JSON. People want what a command printed, what stood in a file, or what was done. */
+function printed(text: string): string {
+  const found = parts(text);
+  if (!found) return text;
+  const [{ stdout, stderr, verb, message, path, content, file_size_bytes: size }, rest] = found;
+  if (typeof verb === "string" && typeof message === "string") return message;
+  if (typeof path === "string" && typeof content === "string" && size !== undefined) return content;
+  return typeof stdout === "string" && !rest ? [stdout, stderr].filter(Boolean).join("\n").trim() || "No output" : text;
 }
 const words = (content: unknown): string => {
   if (typeof content === "string") return content;
@@ -75,6 +98,8 @@ const words = (content: unknown): string => {
   return typeof c.text === "string" ? c.text : words(c.content);
 };
 
+/** Keeps the pictures that agents look at. `look` reads one in a VM, by its path there. */
+type Pictures = { looked: Looked; look(vm: string, path: string): Promise<Buffer> };
 type Open = (vm: string, program: ProgramId, start: Start) => ChildProcess;
 /** Whether the program of an agent is there and may be used. Vibe always is: it needs a key instead. */
 type Access = { of(vm: string, program: ProgramId): AccessState; /** The program said that nobody is signed in. */ lost(vm: string): void };
@@ -102,13 +127,15 @@ export class Agents {
   /** Tasks that a member took in the middle of a turn elsewhere. It finishes them in that conversation, which knows them. */
   private readonly stays = new Map<string, number>();
   private readonly grace: number;
+  private readonly pictures: Pictures | null;
   private pausing: NodeJS.Timeout | undefined;
   private overdue = false;
   /** Work had long enough to stop, so commands are ended too. */
   private tooLong = false;
 
   /** `open` starts a program in a VM and gives its process here. `keys` makes sure that the VM has the right keys by then. */
-  constructor(board: Board, open: Open, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => [], grace = GRACE, access: Access = { of: () => "ready", lost() {} }) {
+  constructor(board: Board, open: Open, keys: (vm: string) => Promise<void> = async () => {}, quiet = 45_000, servers: (vm: string) => Promise<Json[]> = async () => [], grace = GRACE, access: Access = { of: () => "ready", lost() {} }, pictures: Pictures | null = null) {
+    this.pictures = pictures;
     this.grace = grace;
     this.access = access;
     this.servers = servers;
@@ -208,6 +235,18 @@ export class Agents {
     this.board.addOutput(seat, { kind: held.kind, key: held.key, text: held.text, append: true });
     this.tell(seat);
   }
+  private keepPicture(bytes: Buffer): string[] {
+    try {
+      return this.pictures ? [this.pictures.looked.keep(bytes)] : [];
+    } catch {
+      return [];
+    }
+  }
+  /** A picture that an agent looked at, for the page. */
+  looked(name: string): { base64: string } {
+    if (!this.pictures) throw new BoardError("This board keeps no pictures.");
+    return this.pictures.looked.read(name);
+  }
   private write(seat: string, kind: OutputKind, key: string | null, text: string, more: { title?: string; status?: string } = {}): void {
     this.flushText(seat);
     this.board.addOutput(seat, { kind, key, text, ...more });
@@ -261,11 +300,18 @@ export class Agents {
         return this.stream(seat, "thought", key && `thought-${key}`, words(update.content));
       case "tool_call":
       case "tool_call_update": {
-        const input = update.rawInput === undefined || update.rawInput === null ? "" : typeof update.rawInput === "string" ? update.rawInput : JSON.stringify(update.rawInput);
         const result = words(update.content) || (update.rawOutput ? words(update.rawOutput) || JSON.stringify(update.rawOutput) : "");
-        return this.write(seat, "tool", key, cut(result ? printed(result) : input, 30_000), {
+        const pictures = (Array.isArray(update.content) ? update.content as { content?: Json }[] : []).flatMap(({ content }) => (content?.type === "image" ? this.keepPicture(Buffer.from(String(content.data), "base64")) : []));
+        this.write(seat, "tool", key, [cut(result || pictures.length ? printed(result) : asked(update.rawInput), 30_000), ...pictures].filter(Boolean).join("\n"), {
           title: update.title ? cut(String(update.title), 4000) : undefined, status: update.status ? String(update.status) : undefined,
         });
+        const path = !pictures.length && update.status === "completed" ? seen(String(update.title ?? ""), result) : null;
+        // Gets it out of the VM. When it is gone there, the step stays as it is.
+        if (path && key && live) void this.pictures?.look(live.vm, path).then((bytes) => {
+          for (const line of this.keepPicture(bytes)) this.board.addOutput(seat, { kind: "tool", key, text: `\n${line}`, append: true });
+          this.tell(seat);
+        }, () => {});
+        return;
       }
       case "plan":
         return this.write(seat, "plan", `plan-${this.live.get(seat)?.session}`, ((update.entries ?? []) as { content: string; status: string }[]).map((e) => `${e.status === "completed" ? "[x]" : e.status === "in_progress" ? "[>]" : "[ ]"} ${e.content}`).join("\n"));

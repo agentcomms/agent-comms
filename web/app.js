@@ -1,6 +1,6 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
-import { COMPACTS, describe, numbered, spoken } from "./commands.js";
+import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { face, person } from "./faces.js";
 import { workspace } from "./layout.js";
@@ -2073,15 +2073,34 @@ async function loadAgent() {
   }
   live.agent = agent;
 }
+/** The pictures that agents looked at and that were loaded already, by name. */
+const seen = new Map();
+function sight(name) {
+  const node = el("img", { className: "sight", alt: "What the agent looked at" });
+  const known = seen.get(name) ?? seen.set(name, { src: null, all: call("agent_looked", { name }).then((file) => { known.src = URL.createObjectURL(new Blob([bytes(file.base64)])); }) }).get(name);
+  if (known.src) node.src = known.src;
+  else known.all.then(async () => {
+    const list = node.closest("[data-scroll]"), end = list && list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    node.src = known.src;
+    await node.decode();
+    // Whoever read the newest step still sees it.
+    if (end) list.scrollTop = list.scrollHeight;
+  }).catch(() => node.replaceWith(el("span", { className: "muted", textContent: "This picture is not kept any more" })));
+  return node;
+}
+/** What a step gave, in words. */
+const gave = (status, text, pictures) => (text === "client interrupt" ? "It was stopped before it was done." : text || (pictures.length ? "" : ["completed", "failed", "stopped"].includes(status) ? "No output" : "Still running"));
 /** One line of what an agent did: an update, what it thought, or what it ran. A click shows the rest. Its sign moves while the agent is `atIt`. */
 function stepRow(step, id, atIt = false) {
   if (step.ran) {
     const { words, command } = describe(step.ran.title);
-    const { status, text } = step.ran;
+    const { status } = step.ran;
+    const { text, pictures } = looked(step.ran.text);
+    const result = [command, gave(status, text, pictures)].filter(Boolean).join("\n\n");
     return el("details", { id, className: "step" }, el("summary", {}, mark("\u{1F527}", "", !["completed", "failed", "stopped"].includes(status)), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
       status === "completed" ? null : status === "failed" && text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
-        : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))),
-      el("pre", { className: "box", textContent: [command, text === "client interrupt" ? "It was stopped before it was done." : text].filter(Boolean).join("\n\n") || "No output" }));
+        : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })), ...pictures.map(sight)),
+      result ? el("pre", { className: "box", textContent: result }) : null, ...pictures.map(sight));
   }
   const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
   // Folded it is one line, so that the message does not jump while the agent works. Open, all of it stands in that place.
@@ -2094,15 +2113,17 @@ const STEPS = 8;
 function outputRow(row, seat = null, atIt = false) {
   if (row.kind === "tool") {
     const { words, command } = describe(row.title);
+    const { text, pictures } = looked(row.text);
+    const result = gave(row.status, text, pictures);
     // Only what is not simply finished gets a mark.
     const mark = row.status === "completed" ? null : row.status === "failed" && row.text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
       : ["stopped", "failed"].includes(row.status) ? el("span", { className: "muted", textContent: "Stopped" }) : el("span", { className: "spinner", title: "Running", ariaLabel: "Running" });
     return el("details", { id: `o-${row.id}`, className: "tool-row ran" },
       el("summary", {}, el("span", { className: "muted", textContent: time(row.at) }),
         el("span", { className: "what" }, el("span", { className: "cut", textContent: words, title: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null),
-        mark),
+        mark, ...pictures.map(sight)),
       command ? el("pre", { className: "box", "data-scroll": `command-${row.id}`, textContent: command }) : null,
-      el("pre", { className: "box", "data-scroll": `result-${row.id}`, textContent: row.text === "client interrupt" ? "It was stopped before it was done." : row.text || "No output" }));
+      result ? el("pre", { className: "box", "data-scroll": `result-${row.id}`, textContent: result }) : null, ...pictures.map(sight));
   }
   if (row.kind === "thinking") {
     const updates = row.steps.filter((step) => step.text !== null).length;

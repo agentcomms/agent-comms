@@ -8,8 +8,10 @@ use agent_comms::db::open_database;
 use agent_comms::error::Res;
 use agent_comms::exec;
 use agent_comms::hold::{Holder, Way, Ways};
+use agent_comms::looked::Looked;
 use agent_comms::program::ProgramId;
 use agent_comms::waker::Shared;
+use base64::{Engine, prelude::BASE64_STANDARD};
 use common::{Folder, matches, s, throws, v};
 use parking_lot::{Mutex, ReentrantMutex};
 use serde_json::{Value, json};
@@ -95,6 +97,7 @@ fn make(board: &Arc<Shared>, vm: &Arc<Vm>) -> Arc<Agents> {
     let there = vm.clone();
     Agents::new(board.clone(), Needs {
         open: Box::new(move |_, _| there.open()), keys: Box::new(|_| Ok(())), servers: Box::new(|_| Ok(json!([]))), access: Arc::new(Signed(vm.clone())), quiet: Duration::from_millis(300), grace: Duration::from_millis(100),
+        look: Box::new(|_, path| Ok([b"\x89PNG", path.as_bytes()].concat())), looked: Looked::new(vm.folder.join("looked"), 2, 1_000_000),
     }).unwrap()
 }
 fn setup() -> Team {
@@ -188,6 +191,38 @@ fn an_agent_runs_with_full_access_its_words_are_joined_and_a_printed_key_is_hidd
     team.ask("hi");
     assert_eq!(team.said(), ["mode auto-approve, model large, ghp_[hidden]"]);
     assert_eq!(team.ask("ask"), "picked yes");
+}
+#[test]
+fn the_page_shows_what_an_agent_looked_at_and_no_json() {
+    let team = setup().ready();
+    team.ask("look");
+    let step = |key: &str| team.rows().iter().find(|row| row["title"] == key).unwrap()["text"].as_str().unwrap().to_string();
+    let picture = |text: &str| text.lines().last().unwrap().trim_start_matches("[picture ").trim_end_matches(']').to_string();
+    team.until(|| step("Reading /tmp/b.png").contains("[picture "));
+    assert!(step("Read: /tmp/a.png").starts_with("Here:\n[picture "));
+    assert!(step("Reading /tmp/b.png").starts_with("Image file (image/png, 70 bytes).\n[picture "));
+    eq!(team.agents.looked(&picture(&step("Reading /tmp/b.png"))).unwrap()["base64"], BASE64_STANDARD.encode(b"\x89PNG/tmp/b.png"));
+    assert!(team.agents.looked(&picture(&step("Read: /tmp/a.png"))).is_ok());
+    assert_eq!(step("Writing 6 todos"), "Updated 6 todos");
+    assert_eq!(step("Searching x"), "limit: 5\npattern: x");
+    throws(team.agents.looked("../board.sqlite"), "not a picture");
+}
+#[test]
+fn only_the_newest_pictures_are_kept() {
+    let folder = Folder::new("looked");
+    let looked = Looked::new(folder.join("looked"), 2, 1000);
+    let keep = |bytes: &[u8]| {
+        thread::sleep(Duration::from_millis(20));
+        looked.keep(bytes).unwrap()[9..].trim_end_matches(']').to_string()
+    };
+    let [one, two, three] = [b"\x89PNG1", b"\x89PNG2", b"\x89PNG3"].map(|bytes| keep(bytes));
+    throws(looked.read(&one), "not kept any more");
+    assert!(looked.read(&two).is_ok() && looked.read(&three).is_ok());
+    let big = keep(&[&b"GIF8"[..], &[0; 996]].concat());
+    assert!(big.ends_with(".gif") && looked.read(&big).is_ok());
+    throws(looked.read(&three), "not kept any more");
+    throws(looked.keep(b"<svg>"), "not a picture");
+    throws(looked.keep(&[&b"GIF8"[..], &vec![0; 4_000_000]].concat()), "too big");
 }
 #[test]
 fn messages_wait_for_the_turn_to_end_and_a_turn_can_be_interrupted() {

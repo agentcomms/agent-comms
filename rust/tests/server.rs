@@ -242,6 +242,9 @@ impl Agents for Starts {
     fn unread(&self, _: &str) -> Value {
         json!([])
     }
+    fn looked(&self, name: &str) -> Res<Value> {
+        Ok(json!({ "base64": name }))
+    }
     fn must_reach(&self, _: &str) -> Res<()> {
         Ok(())
     }

@@ -184,9 +184,10 @@ impl Talk for Claude {
             }
             "user" => {
                 for block in m["message"]["content"].as_array().into_iter().flatten().filter(|block| block["type"] == "tool_result") {
-                    let words = words_of(&block["content"]);
-                    let words = if words.is_empty() { "No output" } else { &words };
-                    self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": block["tool_use_id"], "status": if truthy(&block["is_error"]) { "failed" } else { "completed" }, "content": [{ "type": "content", "content": { "type": "text", "text": words } }] }));
+                    let (words, pictures) = (words_of(&block["content"]), pictures_of(&block["content"]));
+                    let words = if words.is_empty() && pictures.is_empty() { "No output" } else { &words };
+                    let content: Vec<Value> = std::iter::once(json!({ "type": "text", "text": words })).chain(pictures).map(|one| json!({ "type": "content", "content": one })).collect();
+                    self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": block["tool_use_id"], "status": if truthy(&block["is_error"]) { "failed" } else { "completed" }, "content": content }));
                 }
             }
             "system" => self.noted(&m),
@@ -274,9 +275,13 @@ impl Talk for Claude {
 fn words_of(content: &Value) -> String {
     match content {
         Value::String(words) => words.clone(),
-        Value::Array(all) => all.iter().map(|one| if one["type"] == "text" { string(&one["text"]) } else { format!("[{}]", string(&one["type"])) }).collect::<Vec<_>>().join("\n"),
+        Value::Array(all) => all.iter().filter(|one| one["source"]["type"] != "base64").map(|one| if one["type"] == "text" { string(&one["text"]) } else { format!("[{}]", string(&one["type"])) }).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
     }
+}
+/// The pictures in a result, as the Agent Client Protocol has them.
+fn pictures_of(content: &Value) -> Vec<Value> {
+    content.as_array().into_iter().flatten().filter(|one| one["type"] == "image" && one["source"]["type"] == "base64").map(|one| json!({ "type": "image", "data": one["source"]["data"], "mimeType": one["source"]["media_type"] })).collect()
 }
 /// The way in which Claude wants to hear of an MCP server. The board has it as the Agent Client Protocol does: see mcp.rs.
 fn server_of(s: &Value) -> Value {
