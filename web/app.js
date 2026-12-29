@@ -2716,10 +2716,7 @@ function mcpForm(old) {
   const program = el("p", { className: "muted" });
   const showProgram = () => { program.textContent = install ? `Every VM installs ${programWords(install)} first.` : ""; program.hidden = !install; };
   const rule = area(old?.rule, 2, { placeholder: "To find or read code, ask it before you open files." });
-  const after = input(old?.after, { placeholder: "freecg setup vibe", maxLength: 2000 });
-  const afterFor = select("m-after-for", ["", ...Object.keys(state.programs)], { "": "Every agent", ...programNames() }, old?.after_for ?? "");
   const rest = el("div", { className: "stack", hidden: !old }, label("Name", name), label("Command or address", run),
-    label("Run after installing", after, "Some servers have a command that sets them up for one agent program. Most need none."), label("Run it for", afterFor),
     label("When should agents use it?", rule, "Goes into their instructions. Without it, some agents hardly use a new server."),
     label("Keys", env, old?.names.length ? "Leave a value empty to keep it as it is." : "Only when it needs any, one per line. They are encrypted, but agents can read them."), program);
   const told = el("p", { className: "muted", role: "status" });
@@ -2746,7 +2743,7 @@ function mcpForm(old) {
   const own = el("button", { type: "button", className: "link", textContent: "Fill it in myself", onclick: () => { open(); name.focus(); } });
   form(old ? `Edit ${old.name}` : "Add an MCP server", old ? "Save" : "Add", async () => {
     if (rest.hidden) throw new Error(box.value.trim() ? "It is not filled in yet." : "Paste something first, or fill it in yourself.");
-    await call("mcp_save", { ...(old ? { id: old.id } : {}), name: name.value, run: run.value, env: env.value, install, rule: rule.value, after: after.value, after_for: after.value.trim() ? afterFor.value : "" });
+    await call("mcp_save", { ...(old ? { id: old.id } : {}), name: name.value, run: run.value, env: env.value, install, rule: rule.value });
     say("Saved. Every VM tries it now, and its agent gets it when it works.");
   }, ...(old ? [] : [label("Paste a link, its settings or its command", box, "From GitHub or the page of the server, as it stands there for any agent."), told, own]), rest);
   (old ? name : box).focus();
@@ -2765,7 +2762,6 @@ function toolsPage() {
       el("div", { className: "row spread nowrap" }, el("h2", { textContent: s.name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
       el("p", { className: "muted", textContent: about }),
       kind === "mcp" ? el("code", { className: "cut", textContent: s.run, title: s.run }) : el("div", { className: "wish", "data-scroll": `wish-${s.id}` }, formatted(s.text)),
-      s.after ? el("p", { className: "muted" }, `Then, for ${s.after_for ? programNames()[s.after_for] : "every agent"}: `, el("code", { textContent: s.after })) : null,
       ...[...why].map(([note, who]) => el("p", { className: "problem" }, el("strong", { textContent: who.length === s.vms.length ? "Everyone: " : `${who.map((v) => you(v.seat)).join(", ")}: ` }), note)),
       everyone ? null : el("div", { className: "row" }, ...[...failed, ...busy, ...ready, ...of("waits")].map((v) => el("span", { className: `with ${v.state}`, title: `${you(v.seat)}: ${TOOL_WORDS[v.state]}`, role: "img", ariaLabel: `${you(v.seat)}: ${TOOL_WORDS[v.state]}` }, avatar(v.seat),
         busy.includes(v) ? el("span", { className: "spinner" }) : v.state === "waits" ? null : el("span", { className: "badge", textContent: failed.includes(v) ? "!" : "\u2713" })))),

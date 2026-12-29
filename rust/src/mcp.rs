@@ -385,6 +385,12 @@ impl McpUpdates {
         every(Duration::from_secs(60), Duration::from_secs(24 * 60 * 60), move || updates.check())
     }
 }
+/// What a program still needs after installing it, for an agent on `agent`: freeCG writes how to call it into the instructions of Vibe,
+/// which hardly uses it otherwise. The versions up to 3.0.2 cannot do that.
+pub fn set_up_for(install: &str, agent: &str) -> &'static str {
+    let Release { repo, version, .. } = serde_json::from_str(install).unwrap_or_default();
+    if repo == "getfreecg/freeCG" && agent == "vibe" && order(&version, "3.0.2").is_gt() { "freecg setup vibe" } else { "" }
+}
 /// How to install such a release. It comes back from the page, so every part of it is checked.
 pub fn commands(install: &str) -> Res<String> {
     if install.is_empty() {

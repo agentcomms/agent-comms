@@ -1,7 +1,7 @@
 //! test/mcp.test.ts
 mod common;
 use agent_comms::error::Res;
-use agent_comms::mcp::{Followed, McpUpdates, commands, from_repository, newer, read, repository, wire};
+use agent_comms::mcp::{Followed, McpUpdates, commands, from_repository, newer, read, repository, set_up_for, wire};
 use common::*;
 use serde_json::{Map, Value, json};
 
@@ -105,4 +105,13 @@ fn a_newer_version_is_found_at_github_or_npm_and_waits_for_the_leader() {
     assert!(away.looked().is_null());
     away.check();
     eq!(away.looked()["failed"], json!([{ "id": "U-1", "why": "No network." }]));
+}
+#[test]
+fn freecg_is_set_up_for_vibe_from_the_version_that_can() {
+    let install = |version: &str, repo: &str| json!({ "program": "freecg", "version": version, "repo": repo, "url": "", "sum": "" }).to_string();
+    let own = "getfreecg/freeCG";
+    assert_eq!(set_up_for(&install("3.0.3", own), "vibe"), "freecg setup vibe");
+    for (install, agent) in [(install("3.0.2", own), "vibe"), (install("3.1.0", own), "claude"), (install("4.0.0", "some/graph"), "vibe"), (String::new(), "vibe")] {
+        assert_eq!(set_up_for(&install, agent), "");
+    }
 }

@@ -183,6 +183,15 @@ export class McpUpdates {
     return () => timers.forEach((timer) => clearTimeout(timer));
   }
 }
+/**
+ * What a program still needs after installing it, for an agent on `agent`: freeCG writes how to call it into the instructions of Vibe,
+ * which hardly uses it otherwise. The versions up to 3.0.2 cannot do that.
+ */
+export function setUpFor(install: string, agent: string): string {
+  if (!install) return "";
+  const { repo, version } = JSON.parse(install) as Release;
+  return repo === "getfreecg/freeCG" && agent === "vibe" && above(version, "3.0.2") ? "freecg setup vibe" : "";
+}
 /** How to install such a release. It comes back from the page, so every part of it is checked. */
 export function commands(install: string): string {
   if (!install) return "";
