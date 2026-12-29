@@ -641,11 +641,14 @@ export class Agents {
     if (this.queue.get(seat)?.length && this.reachable(seat)) void this.flush(seat);
   }
   /** Forgets the agent and what its old program offered, before it runs on another one. */
-  leave(seat: string): void {
+  leave(seat: string): boolean {
     if (["busy", "starting"].includes(this.of(seat).state)) throw new BoardError(`${seat} is working right now. Change its program when it is done.`);
+    // After a restart of the board, the start stands in the queue.
+    const waited = this.briefs.has(seat) || Boolean(this.queue.get(seat)?.length);
     this.drop(seat);
     this.awaitStart(seat, false);
     this.status.delete(seat);
+    return waited;
   }
   /** Somebody signed in, so whoever waited for that goes on in the next round. */
   signedIn(vm: string): void {

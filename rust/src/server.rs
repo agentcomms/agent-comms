@@ -49,8 +49,8 @@ pub trait Agents: Send + Sync {
     /// The leader took it off duty, or put it back on.
     fn stop(&self, seat: &str);
     fn go_on(&self, seat: &str);
-    /// It goes to another program, so what the old one runs and holds is over.
-    fn leave(&self, seat: &str) -> Res<()>;
+    /// It goes to another program, so what the old one runs and holds is over. Says whether it still waited to start there.
+    fn leave(&self, seat: &str) -> Res<bool>;
     /// Ends its process.
     fn close(&self, seat: &str);
     fn restart(&self, seat: &str) -> Res<()>;
@@ -681,9 +681,9 @@ impl Hub {
                     let session = board.agent_of(&seat.name)?.session;
                     (seat, session)
                 };
-                let begun = !is_empty(&seat.thread_id) || !is_empty(&session);
+                let mut begun = !is_empty(&seat.thread_id) || !is_empty(&session);
                 if let Some(agents) = agents.as_ref().filter(|_| *input.at("program") != seat.program) {
-                    agents.leave(&seat.name)?;
+                    begun |= agents.leave(&seat.name)?;
                 }
                 if !self.board().set_program(actor, &json!({ "seat": seat.name, "program": input.at("program") }))? {
                     return json(());

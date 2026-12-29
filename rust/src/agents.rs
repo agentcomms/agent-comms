@@ -1448,15 +1448,17 @@ impl Agents {
         }
     }
     /// Forgets the agent and what its old program offered, before it runs on another one.
-    pub fn leave(&self, seat: &str) -> Res<()> {
+    pub fn leave(&self, seat: &str) -> Res<bool> {
         let _board = self.board();
         if matches!(self.state_of(seat), State::Busy | State::Starting) {
             refuse!("{seat} is working right now. Change its program when it is done.");
         }
+        // After a restart of the board, the start stands in the queue.
+        let waited = self.with(|inner| inner.briefs.contains_key(seat) || inner.queue.get(seat).is_some_and(|all| !all.is_empty()));
         self.drop_seat(seat);
         self.await_start(seat, false);
         self.with(|inner| inner.status.remove(seat));
-        Ok(())
+        Ok(waited)
     }
     /// Somebody signed in, so whoever waited for that goes on in the next round.
     pub fn signed_in(&self, vm: &str) {
@@ -1607,7 +1609,7 @@ impl crate::server::Agents for Agents {
     fn go_on(&self, seat: &str) {
         self.go_on(seat);
     }
-    fn leave(&self, seat: &str) -> Res<()> {
+    fn leave(&self, seat: &str) -> Res<bool> {
         self.leave(seat)
     }
     fn close(&self, seat: &str) {

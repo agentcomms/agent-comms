@@ -289,8 +289,9 @@ export async function startServer(board: Board, options: ServerOptions) {
     /** Another program knows nothing of the conversation, so a new agent goes on from the last save on the board. */
     agent_program(actor, input) {
       const seat = board.seat(String(input.seat));
-      const begun = !!seat.thread_id || !!board.agentOf(seat.name).session;
-      if (input.program !== seat.program) agents?.leave(seat.name);
+      let begun = !!seat.thread_id || !!board.agentOf(seat.name).session;
+      // One that still waits to start on the old program starts on the new one.
+      if (input.program !== seat.program && agents?.leave(seat.name)) begun = true;
       if (!board.setProgram(actor, { seat: seat.name, program: input.program })) return;
       if (seat.vm) options.signIns?.again(seat.vm);
       if (begun && seat.vm && seat.duty === "on" && agents) return leader.agent_start!(actor, { seat: seat.name });
