@@ -139,9 +139,9 @@ async function release(repo: string, run: string, load: Get): Promise<string> {
 }
 export type Update = { version: string; run: string; install: string };
 const NPM = /^(?:npx|bunx|pnpx)\s.*?((?:@[\w.-]+\/)?[\w.-]+)@(\d[\w.-]*)(?=\s|$)/;
+const above = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true }) > 0;
 /** A newer version of a server, from the releases of its repository or from npm. One without a fixed version is always the newest already. */
 export async function newer({ run, install }: { run: string; install: string }, load: Get = get): Promise<Update | null> {
-  const above = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true }) > 0;
   if (install) {
     const now = JSON.parse(install) as Release;
     const found = await release(now.repo, run, load);
