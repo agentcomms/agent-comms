@@ -2406,7 +2406,7 @@ export class Board {
     const again = this.get("SELECT 1 FROM events WHERE kind = 'task.reject' AND actor = ? AND json_extract(detail, '$.id') = ?", task.reviewer, name) ? `\n\nYou sent this back before. Check what you asked for and what that change can have broken, not everything once more. Only what is wrong for the person who uses it sends it back again: the rest is a new task, so tell the coordinator.` : "";
     const beside = last ? `\n\nThis is the last task of ${taskRef(last.id)}, so you also judge the whole. Take pictures of it and put them beside the words of the leader:\n\n${last.body.slice(0, 4000)}\n\nGo through them one by one. Is it there, and would a stranger who sees the picture call it that? "It runs without errors" does not answer that. What is missing or poor goes back. Add to your pr: --compared "for each thing that was asked, what you saw".` : "";
     return task.branch
-      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: ${this.target(task)?.upstream ? `open its pull request and run: pr ${name} --link URL` : `approve ${name}`} --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) || this.target(task)?.upstream ? "" : ` ${task.owner} then merges it, so do not merge it yourself.`}${goesInto(this.target(task))}${again}${beside}`
+      ? `\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject ${name} --note "what must change". Good: ${this.target(task)?.upstream ? `open its pull request and run: pr ${name} --link URL` : `approve ${name}`} --note "what you did with it, and the worst you found"${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.held(task) || this.target(task)?.upstream ? "" : " The board then says who merges it."}${goesInto(this.target(task))}${again}${beside}`
       : `\n\nCheck it. Wrong: reject ${name} --note "what must change". Good: done ${name} --note "what you checked".`;
   }
   /** A reviewer with nothing to do, when enough others can review: one with nothing to do either, or else two for more than three developers. Who became a reviewer last goes back first. */
@@ -2630,6 +2630,7 @@ export class Board {
       changes: task.changes,
       leaks: task.leaks,
       to_publish: task.status === "approved" && !!task.link && this.held(task),
+      merger: task.status === "approved" ? this.mergerOf(task) : null,
       last_checkpoint: last
         ? { by: last.seat, done: last.done, next: last.next, blocker: last.blocker, commit: last.commit_id, at: new Date(last.created_at).toISOString() }
         : null,
@@ -3457,11 +3458,14 @@ export class Board {
       this.tell(BOARD, id, `${actor.name}, do not merge ${name}. It goes online only when the leader says yes. The board tells who merges it, so go on with other work or end your turn.`, [actor.name]);
       return;
     }
-    const merger = this.mergerOf(now);
-    if (merger && merger !== actor.name && !this.target(task)?.upstream) this.tell(BOARD, id, `${merger}, ${actor.name} approved ${name}. ${note ?? ""}\n\nMerge it now, before you go on with other work: merge ${name}. That also finishes it.`, [merger]);
+    const merger = this.target(task)?.upstream ? null : this.mergerOf(now);
+    if (actor.role === "pr" && merger === actor.name && task.owner) this.tell(BOARD, id, `${merger}, ${task.owner} cannot merge ${name} now, so you do it, before you go on: merge ${name}. That also finishes it.`, [merger]);
+    else if (merger && merger !== actor.name) this.tell(BOARD, id, `${merger}, ${actor.name} approved ${name}. ${note ?? ""}\n\nMerge it now, before you go on with other work: merge ${name}. That also finishes it.`, [merger]);
   }
-  /** Who merges an approved task: who made it, or its reviewer when that member is gone or off duty. */
+  /** Who merges an approved task: who made it, or its reviewer when that member is gone, off duty or at other work already. */
   private mergerOf(task: TaskRow): string | null {
+    const reviewer = this.seats().find((s) => s.name === task.reviewer && s.role === "pr" && s.duty === "on" && !s.alert);
+    if (task.status === "approved" && task.owner && reviewer && this.current(task.owner)) return reviewer.name;
     const here = this.seats().find((s) => s.name === task.owner);
     return here && here.duty === "on" && !here.alert && here.role !== "coordinator" ? here.name : task.reviewer;
   }
@@ -3613,7 +3617,7 @@ export class Board {
             // The author has moved on, so the work waits for them instead of doubling their load.
             this.set(id, "open", { assignee: task.owner, owner: null });
           } else this.set(id, good ? (code ? "approved" : "done") : "claimed", good ? { reviewer: actor.name } : { claimed_at: this.now(), saved_at: null, quiet_alert: 0 });
-          const own = code && this.authorMerges(task) && !this.held(task);
+          const own = code && this.authorMerges(this.task(id)) && !this.held(task);
           const authors = !code ? [] : own ? [task.owner!] : this.prFor(task.owner).includes(actor.name) ? [actor.name] : this.prFor(task.owner);
           const pr = own ? `Merge ${name} now, before you go on with other work: merge ${name}. That also finishes it.` : authors.length ? `${name} is approved. Open its pull request, then run: pr ${name} --link URL${this.held(task) ? ` ${this.handOver(task)}` : "."}${this.target(task)?.upstream || this.held(task) ? "" : ` When its tests pass, merge it, unless the project says otherwise, and run: done ${name}.`}${where(task)}${goesInto(this.target(task))}` : "";
           this.tell(actor, id, `${name} ${code ? "is approved" : good ? "is approved and done, with no code to merge" : "needs changes"}: ${note}`, [task.owner, ...(actor.role === "pr" && !good && task.owner ? [] : coordinators())], good && !authors.includes(task.owner ?? "") ? [task.owner] : []);
@@ -3640,10 +3644,12 @@ export class Board {
           this.tell(BOARD, id, `The leader says yes to ${name}: put it online now. ${this.projectOf(task)?.publish ? `The leader wrote how:\n${this.projectOf(task)!.publish}\n\nIts pull request: ${task.link}\nThen look` : `Merge it: merge ${name} --note "where it is online". Then look`} at it online yourself, and run: done ${name} --note "where it is online, and what you saw there".`, [this.mergerOf(task) ?? this.leadersOf(task)[0] ?? null]);
           break;
         case "done": {
-          const merges = task.owner === actor.name && task.status === "approved" && this.mergerOf(task) === actor.name;
+          const merges = task.owner === actor.name && task.status === "approved";
           if (actor.role === "dev" && !merges) throw new BoardError("A task of yours is done when a reviewer approved it and you merged it: merge T-3. Tick off your own steps with: tick S-3");
           if (["done", "cancelled"].includes(task.status)) throw new BoardError(`${name} is ${task.status}.`);
-          if (actor.role === "pr" && !merges && this.authorMerges(task)) throw new BoardError(`${task.owner} merges ${name}, not you. ${task.status === "approved" ? "The board told them." : `If it is good: approve ${name} --note "what you did with it, and the worst you found".`}`);
+          // Who is to merge can change between the merge and this.
+          const approvedIt = task.status === "approved" && task.reviewer === actor.name;
+          if (actor.role === "pr" && !merges && !approvedIt && this.authorMerges(task)) throw new BoardError(`${task.owner} merges ${name}, not you. ${task.status === "approved" ? "The board told them." : `If it is good: approve ${name} --note "what you did with it, and the worst you found".`}`);
           if (actor.role === "coordinator") this.mustLeadTask(actor, task);
           if (actor.role !== "leader" && this.held({ ...task, link: webLink(input.link) ?? task.link })) throw new BoardError(`What is merged in this project goes online, and the leader has not said yes to ${name}. Do not merge it. Add its pull request with: pr ${name} --link URL. The board then asks the leader.`);
           if (actor.role !== "leader" && task.go_live && !note) throw new BoardError("Say where it is online and what you saw there: --note \"...\".");

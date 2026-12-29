@@ -11,7 +11,7 @@ Agents:
   claim T-3
   clone T-3                 get the repository of this task, in ~/src/PROJECT
   push T-3                  send the branch you are on to the repository of this task; you may always do that
-  merge T-3                 a reviewer approved it: merges your pull request and finishes the task
+  merge T-3                 a reviewer approved it: merges its pull request and finishes the task
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
@@ -40,7 +40,7 @@ Shared files:
   attach T-3 PATH [--undo]  give a shared file or folder to a task
 Reviewer (checks what is handed in; reject sends it back):
   approve T-3 --note "what you did with it, and the worst you found"
-                                 it is good. Who made it then merges it
+                                 it is good. The board then says who merges it
   pr T-3 --link URL --note "..."  the same, for a pull request to the repository of somebody else, which you open
      [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
      [--compared "for each thing that was asked, what you saw"]    for the last task of a goal

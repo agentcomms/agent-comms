@@ -4162,7 +4162,7 @@ impl Board {
         let (upstream, held) = (self.has_upstream(task)?, self.held(task)?);
         let good = if upstream { format!("open its pull request and run: pr {name} --link URL") } else { format!("approve {name}") };
         let over = if held { format!(" {}", self.hand_over(task)?) } else { ".".into() };
-        let merges = if held || upstream { String::new() } else { format!(" {} then merges it, so do not merge it yourself.", task.owner.as_deref().unwrap_or("null")) };
+        let merges = if held || upstream { String::new() } else { " The board then says who merges it.".into() };
         Ok(format!(
             "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject {name} --note \"what must change\". Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{}{again}{beside}",
             goes_into(self.target(task)?.as_ref())
@@ -4526,6 +4526,7 @@ impl Board {
             "changes": task.changes,
             "leaks": task.leaks,
             "to_publish": to_publish,
+            "merger": if task.status == "approved" { self.merger_of(&task)? } else { None },
             "last_checkpoint": last.into_iter().next(),
         })))
     }
@@ -5881,14 +5882,26 @@ impl Board {
             self.tell(&BOARD, id, &format!("{name} is checked and ready to go online: {}. {try_it}, then press Publish, or send it back.\n\nWhat is new: {changes}", task.title), vec![Some("leader".into())], vec![])?;
             return self.tell(&BOARD, id, &format!("{}, do not merge {name}. It goes online only when the leader says yes. The board tells who merges it, so go on with other work or end your turn.", actor.name), vec![Some(actor.name.clone())], vec![]);
         }
-        if let Some(merger) = self.merger_of(&now)?.filter(|merger| *merger != actor.name && !upstream) {
+        let merger = self.merger_of(&now)?.filter(|_| !upstream);
+        if actor.is("pr") && merger.as_ref() == Some(&actor.name) && let Some(owner) = &task.owner {
+            self.tell(&BOARD, id, &format!("{}, {owner} cannot merge {name} now, so you do it, before you go on: merge {name}. That also finishes it.", actor.name), vec![Some(actor.name.clone())], vec![])?;
+        } else if let Some(merger) = merger.filter(|merger| *merger != actor.name) {
             self.tell(&BOARD, id, &format!("{merger}, {} approved {name}. {note}\n\nMerge it now, before you go on with other work: merge {name}. That also finishes it.", actor.name), vec![Some(merger.clone())], vec![])?;
         }
         Ok(())
     }
-    /// Who merges an approved task: who made it, or its reviewer when that member is gone or off duty.
+    /// Who merges an approved task: who made it, or its reviewer when that member is gone, off duty or at other work already.
     fn merger_of(&self, task: &TaskRow) -> Res<Option<String>> {
-        let here = self.seats()?.into_iter().find(|s| Some(&s.name) == task.owner.as_ref());
+        let seats = self.seats()?;
+        let reviews = |s: &&Seat| Some(&s.name) == task.reviewer.as_ref() && s.role == "pr" && s.duty == "on" && s.alert.is_none();
+        if task.status == "approved"
+            && let Some(owner) = &task.owner
+            && let Some(reviewer) = seats.iter().find(reviews)
+            && self.current(owner)?.is_some()
+        {
+            return Ok(Some(reviewer.name.clone()));
+        }
+        let here = seats.into_iter().find(|s| Some(&s.name) == task.owner.as_ref());
         Ok(here.filter(|s| s.duty == "on" && s.alert.is_none() && s.role != "coordinator").map(|s| s.name).or(task.reviewer.clone()))
     }
     /// Whether who made it is there to merge it, so that the reviewer only approves.
@@ -6147,7 +6160,7 @@ impl Board {
                     } else {
                         self.set(id, "claimed", change! { claimed_at: self.now(), saved_at: None::<i64>, quiet_alert: 0 })?;
                     }
-                    let own = code && self.author_merges(&task)? && !self.held(&task)?;
+                    let own = code && self.author_merges(&self.task(id)?)? && !self.held(&task)?;
                     let mut authors = if !code { vec![] } else if own { task.owner.iter().cloned().collect() } else { self.pr_for(owner)? };
                     if !own && authors.contains(&actor.name) {
                         authors = vec![actor.name.clone()];
@@ -6206,14 +6219,16 @@ impl Board {
                     self.tell(&BOARD, id, &format!("The leader says yes to {name}: put it online now. {how} at it online yourself, and run: done {name} --note \"where it is online, and what you saw there\"."), vec![to], vec![])?;
                 }
                 "done" => {
-                    let merges = is_author && status == "approved" && self.merger_of(&task)?.as_ref() == Some(&actor.name);
+                    let merges = is_author && status == "approved";
                     if actor.is("dev") && !merges {
                         refuse!("A task of yours is done when a reviewer approved it and you merged it: merge T-3. Tick off your own steps with: tick S-3");
                     }
                     if is_over(status) {
                         refuse!("{name} is {status}.");
                     }
-                    if actor.is("pr") && !merges && self.author_merges(&task)? {
+                    // Who is to merge can change between the merge and this.
+                    let approved_it = status == "approved" && task.reviewer.as_ref() == Some(&actor.name);
+                    if actor.is("pr") && !merges && !approved_it && self.author_merges(&task)? {
                         refuse!("{} merges {name}, not you. {}", owner.unwrap_or("null"), if status == "approved" { "The board told them.".into() } else { format!("If it is good: approve {name} --note \"what you did with it, and the worst you found\".") });
                     }
                     if actor.is("coordinator") {
