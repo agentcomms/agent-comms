@@ -2525,17 +2525,17 @@ export class Board {
     for (const { name } of devs.filter((s) => s.duty === "off")) {
       const since = this.get<{ at: number | null }>("SELECT max(at) at FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ?", name)!.at;
       if (since === null || this.now() - since < AWAY_MS) continue;
-      this.passOn(name, "is off duty", devs);
+      this.freeTasksOf(name, "is off duty", devs);
     }
     // Also what came back to it with a review.
-    for (const { name } of this.seats().filter((s) => this.onlyReviews(s))) this.passOn(name, "only reviews now", devs);
+    for (const { name } of this.seats().filter((s) => this.onlyReviews(s))) this.freeTasksOf(name, "only reviews now", devs);
   }
   /** Whether the leader made it a reviewer. One that the board made a reviewer for a while still finishes its own work. */
   private onlyReviews(seat: Seat): boolean {
     const placed = this.get<{ actor: string }>("SELECT actor FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", seat.name)?.actor;
     return seat.role === "pr" && (usedFor(seat).includes(REVIEWS) || placed === "leader");
   }
-  private passOn(name: string, why: string, devs: Seat[]): void {
+  private freeTasksOf(name: string, why: string, devs: Seat[]): void {
     for (const task of this.all<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", name)) {
       this.change(() => {
         this.set(task.id, "open", { owner: null, assignee: null });
