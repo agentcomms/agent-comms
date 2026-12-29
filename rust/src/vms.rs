@@ -556,7 +556,8 @@ impl Inner {
         let ask = || -> Res<(bool, String)> {
             let env: Map<String, Value> = if server.sealed.is_empty() { Map::new() } else { serde_json::from_str(&unseal(&server.sealed)?)? };
             let mut wanted = wire(&server.name, &server.run, &env);
-            wanted["install"] = json!(commands(&server.install)?);
+            // What comes after installing belongs to it: an update does both again, and what it says when it fails is shown.
+            wanted["install"] = json!([commands(&server.install)?, server.after.clone()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"));
             mcp_result(&quiet(vm, &format!("{PATHS} /opt/agent-comms/agent-comms mcp-check"), wanted.to_string().as_str(), 1500)?)
         };
         // After a lost connection it is tried again.

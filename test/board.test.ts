@@ -1081,6 +1081,33 @@ test("every VM tries an MCP server before its agent gets it", () => {
   board.deleteMcp(LEADER, { id });
   assert.deepEqual([board.mcp(), /Ask it/.test(guide())], [[], false]);
 });
+test("a server can have a command after installing, for one program", () => {
+  const { board } = housed();
+  const add = { name: "graph", run: "graph mcp", after: "graph setup vibe", after_for: "vibe" };
+  assert.throws(() => board.saveMcp(LEADER, { ...add, after: "a\nb" }), /one line/);
+  assert.throws(() => board.saveMcp(LEADER, { ...add, after_for: "word" }), /does not know this program/);
+  const { id } = board.saveMcp(LEADER, add);
+  const seat = board.mcp()[0]!.vms[1]!.seat;
+  const program = (to: string) => board.setProgram(LEADER, { seat, program: to });
+  const ready = (tried: { id: number; version: number }) => board.endMcp(tried, "agent-2", { ready: true, note: "1 tool" });
+  program("claude");
+  assert.equal(board.startMcp("agent-1")!.after, "graph setup vibe");
+  const other = board.startMcp("agent-2")!;
+  assert.equal(other.after, "");
+  ready(other);
+  // An agent that changes to the program gets it then. One that leaves it needs nothing.
+  program("codex");
+  assert.equal(board.startMcp("agent-2"), null);
+  program("vibe");
+  const again = board.startMcp("agent-2")!;
+  assert.equal(again.after, "graph setup vibe");
+  ready(again);
+  // An update keeps it, and does it again.
+  board.saveMcp(LEADER, { id, name: "graph", run: "graph mcp", install: "2.0" });
+  assert.equal(board.startMcp("agent-2")!.after, "graph setup vibe");
+  board.saveMcp(LEADER, { ...add, id, after: "", after_for: "" });
+  assert.equal(board.startMcp("agent-2")!.after, "");
+});
 test("nobody waits for an answer that is already in the inbox", () => {
   const { board, lead, a } = setup();
   board.createTask(lead, { summary: "s", title: "Dates", body: "b", assignee: "dev-a" });

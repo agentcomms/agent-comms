@@ -153,7 +153,7 @@ export async function newer({ run, install }: { run: string; install: string }, 
   const { version = "" } = JSON.parse(await load(`https://registry.npmjs.org/${name}/latest`) ?? "{}") as { version?: string };
   return /^\d[\w.-]*$/.test(version) && above(version, now) ? { version, run: run.replace(`${name}@${now}`, `${name}@${version}`), install } : null;
 }
-/** Looks for newer versions once a day. The leader decides when agents get one, because it can work differently. */
+/** Looks for newer versions once a day, and when the leader asks. The leader decides when agents get one, because it can work differently. */
 export class McpUpdates {
   private readonly found = new Map<string, Update & { from: string }>();
   private readonly servers: () => { id: string; run: string; install: string }[];
@@ -162,13 +162,17 @@ export class McpUpdates {
     this.servers = servers;
     this.look = look;
   }
+  /** When it looked last, and for which servers that failed. */
+  looked: { at: number; failed: { id: string; why: string }[] } | null = null;
   async check(): Promise<void> {
+    const failed: { id: string; why: string }[] = [];
     for (const server of this.servers()) {
       // Without an answer from there, what was found before still counts.
-      const update = await this.look(server).catch(() => undefined);
+      const update = await this.look(server).catch((error: Error) => void failed.push({ id: server.id, why: error.message }));
       if (update) this.found.set(server.id, { ...update, from: `${server.run}\n${server.install}` });
       else if (update === null) this.found.delete(server.id);
     }
+    this.looked = { at: Date.now(), failed };
   }
   of(server: { id: string; run: string; install: string }): Update | null {
     const update = this.found.get(server.id);
