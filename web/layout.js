@@ -397,12 +397,36 @@ export function workspace(root, { known, start, pane, changed, key, onresize = (
   };
 }
 
-// ---- ticks: what an agent does. The numbers are those in the database: 1 to 3 are its place in the team, 6 is something that it may do. ----
-const [COORDINATOR, UPSTREAM] = [3, 6];
-/** What an override adds to what stands above it, and what it takes away. */
-export const tickDiff = (above, own) => ({ more: own.filter((id) => !above.includes(id)), less: above.filter((id) => !own.includes(id)) });
-/** The ticks after one of them was changed. A coordinator does no other work, so one takes the other away. */
-export function ticksAfter(ticks, id, on) {
-  const rest = ticks.filter((one) => one !== id && !(on && id !== UPSTREAM && (id === COORDINATOR ? one !== UPSTREAM : one === COORDINATOR)));
-  return (on ? [...rest, id] : rest).sort((a, b) => a - b);
+// ---- permissions: what an agent does. The numbers are those in the database. Agents get tasks of the first kind and of the last, the others are no tasks. ----
+const [CODING, REVIEWS, PLANNING, UPSTREAM] = [1, 2, 3, 6];
+const isTask = (id) => ![REVIEWS, PLANNING, UPSTREAM].includes(id);
+/** Coding first, then the other tasks, then what is no task. */
+export const inOrder = (ids) => [...ids].sort((a, b) => isTask(b) - isTask(a) || a - b);
+export const canBeFirst = isTask;
+/** A name in the middle of a sentence. */
+export const inside = (name) => (/^.[A-Z]/.test(name) ? name : name[0].toLowerCase() + name.slice(1));
+/** What a role does, in words. `kinds` are all kinds of work. */
+export function roleWords(kinds, works) {
+  const name = (id) => inside(kinds.find((one) => one.id === id).name);
+  const and = (all) => (all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all.join(""));
+  const marks = kinds.filter((one) => isTask(one.id) && one.id !== CODING).map((one) => one.id), own = marks.filter((id) => works.includes(id)).map(name);
+  const all = works.includes(CODING) && own.length === marks.length;
+  const parts = [works.includes(PLANNING) ? "plans and hands out work" : "", works.includes(CODING) ? (all ? `all coding, including ${and(own)}` : "coding") : "", ...(all ? [] : own),
+    ...[REVIEWS, UPSTREAM].filter((id) => works.includes(id) && kinds.some((one) => one.id === id)).map(name)].filter(Boolean);
+  const words = parts.join(all ? "; " : ", ");
+  return words && words[0].toUpperCase() + words.slice(1);
 }
+/** An exception, in words. */
+export const exceptionWords = (name, value) => (value === "first" ? `gets ${inside(name)} first` : value === "no" ? `no ${inside(name)}` : `also ${inside(name)}`);
+/** Why an agent does what it does: what its role, its model and the agent itself say about each kind of work, from weak to strong, and which of them another one changed. `result` is what the board says. */
+export function permissionLayers(result, role, model, agent) {
+  const plans = result.some((one) => one.id === PLANNING && one.value === "yes");
+  const shown = inOrder(result.map((one) => one.id).filter((id) => id !== PLANNING || plans));
+  const from = (id) => result.find((one) => one.id === id).from;
+  const lines = (level, value) => shown.filter((id) => value(id)).map((id) => ({ id, value: value(id), by: from(id) === level ? null : from(id) }));
+  // A coordinator does no tasks and no reviews, whatever its model does.
+  const own = (works) => (id) => (plans && id !== UPSTREAM ? null : works[id]);
+  return { role: lines("role", (id) => (role.includes(id) ? "yes" : "no")), model: lines("model", own(model)), agent: lines("agent", own(agent)), result: shown.map((id) => result.find((one) => one.id === id)) };
+}
+/** Where an agent differs from its role, and who says so. */
+export const differs = (result, role) => inOrder(result.map((one) => one.id)).map((id) => result.find((one) => one.id === id)).filter((one) => one.from !== "role" && (one.value === "first" || (one.value === "yes") !== role.includes(one.id)));

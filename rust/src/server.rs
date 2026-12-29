@@ -1034,9 +1034,8 @@ impl Hub {
                 one["agent"] = glance.agent;
                 one["started"] = json!(!is_empty(&own.session) && !glance.chooses);
                 one["own_choices"] = json!(own.own);
-                let (works, from) = board.works_from(&seat, seat.home_role.unwrap_or(seat.role_id))?;
-                one["does"] = json!(works);
-                one["does_from"] = json!(from);
+                one["does"] = json!(board.does(&seat)?);
+                one["works_from"] = json!(board.works_of(&seat)?);
                 one["model"] = json!(board.model_of(&seat.name)?);
                 one["task"] = json!(board.current(&seat.name)?.map(|task| task.id));
                 seats.push(one);

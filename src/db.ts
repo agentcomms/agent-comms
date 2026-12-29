@@ -488,6 +488,22 @@ ALTER TABLE seats DROP COLUMN use_for;
 CREATE TABLE lineups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, team TEXT NOT NULL, saved_at INTEGER NOT NULL) STRICT;
 ALTER TABLE seats ADD COLUMN next TEXT;
 `,
+  `
+-- What an agent or a model does differently from its role is now an exception for one kind of work: {"5": "first", "4": "no"}. A role has a list, as before.
+-- The ticks that the last upgrade gave to agents go away. Where all agents of a role did only its own kind of work, the role says that now.
+UPDATE roles SET works = NULL WHERE kind <> 'coordinator';
+UPDATE roles SET works = CASE kind WHEN 'dev' THEN '[1,4,5]' ELSE '[2,6]' END WHERE builtin = 1 AND kind <> 'coordinator'
+  AND EXISTS (SELECT 1 FROM seats s WHERE coalesce(s.home_role, s.role_id) = roles.id)
+  AND NOT EXISTS (SELECT 1 FROM seats s WHERE coalesce(s.home_role, s.role_id) = roles.id AND (s.works IS NULL OR EXISTS (SELECT 1 FROM json_each(s.works) WHERE value = CASE roles.kind WHEN 'dev' THEN 2 ELSE 1 END)));
+UPDATE seats SET works = NULL;
+DELETE FROM model_works;
+DELETE FROM lineups;
+-- What they are called: a kind of work, not a person. And the role that does it.
+UPDATE work_kinds SET name = 'Coding' WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE name = 'Coding');
+UPDATE work_kinds SET name = 'Reviews' WHERE id = 2 AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE name = 'Reviews');
+UPDATE work_kinds SET name = 'Planning' WHERE id = 3 AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE name = 'Planning');
+UPDATE roles SET name = 'Coder' WHERE builtin = 1 AND kind = 'dev' AND NOT EXISTS (SELECT 1 FROM roles WHERE lower(name) = 'coder');
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

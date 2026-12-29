@@ -85,4 +85,11 @@ fn what_members_were_kept_for_turns_into_ticks() {
     assert_eq!(all("SELECT title || work FROM tasks ORDER BY id"), ["a", "bHard tasks", "cSound", "d", "e"]);
     assert_eq!(all("SELECT name || coalesce(works, '-') FROM roles ORDER BY id"), ["Coordinator-", "Dev[1,2,5,6]", "Reviewer[1,2,5,6]"]);
     assert_eq!(all("SELECT name FROM work_kinds ORDER BY id"), ["Coder", "Reviewer", "Coordinator", "Hard tasks", "3D tasks", "Upstream pull requests", "Sound"]);
+    // The next one takes those ticks away again. A role whose agents all did only its own kind of work keeps that.
+    for sql in &UPGRADES[last + 1..] {
+        db.execute_batch(sql).unwrap();
+    }
+    assert_eq!(all("SELECT DISTINCT coalesce(works, '-') FROM seats"), ["-"]);
+    assert_eq!(all("SELECT name || coalesce(works, '-') FROM roles ORDER BY id"), ["Coordinator-", "Coder-", "Reviewer[2,6]"]);
+    assert_eq!(all("SELECT name FROM work_kinds WHERE id < 4 ORDER BY id"), ["Coding", "Reviews", "Planning"]);
 }
