@@ -52,10 +52,15 @@ test("a link to a repository is enough when it has a plugin or a README that say
   assert.deepEqual([(await fromRepository("some/memo", readme)).run, (await fromRepository("some/memo", readme)).install], ["npx -y memo", ""]);
   await assert.rejects(fromRepository("some/none", async () => null), /does not say how/);
 });
-test("freeCG is set up for Vibe, from the version that can", () => {
+test("freeCG is set up for Vibe, from the version that can", async () => {
   const install = (version: string, repo = "getfreecg/freeCG") => JSON.stringify({ program: "freecg", version, repo, url: "", sum: "" });
   assert.equal(setUpFor(install("3.0.3"), "vibe"), "freecg setup vibe");
   for (const [of, agent] of [[install("3.0.2"), "vibe"], [install("3.1.0"), "claude"], [install("4.0.0", "some/graph"), "vibe"], ["", "vibe"]]) assert.equal(setUpFor(of!, agent!), "");
+  // The leader can say no, and an update keeps that.
+  const no = JSON.stringify({ ...JSON.parse(install("3.0.3")), vibe: false });
+  assert.equal(setUpFor(no, "vibe"), "");
+  const update = await newer({ run: "freecg mcp", install: no }, async () => JSON.stringify({ tag_name: "v3.1.0", assets: [{ name: "freecg-x86_64-linux.tar.gz", browser_download_url: "https://x" }] }));
+  assert.deepEqual([update!.version, setUpFor(update!.install, "vibe")], ["3.1.0", ""]);
 });
 test("a newer version is found at GitHub or npm, and waits for the leader", async () => {
   const at = (version: string) => async (url: string) => url === "https://api.github.com/repos/some/graph/releases/latest"

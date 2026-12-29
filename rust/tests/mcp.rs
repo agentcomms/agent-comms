@@ -109,4 +109,10 @@ fn freecg_is_set_up_for_vibe_from_the_version_that_can() {
     for (install, agent) in [(install("3.0.2", own), "vibe"), (install("3.1.0", own), "claude"), (install("4.0.0", "some/graph"), "vibe"), (String::new(), "vibe")] {
         assert_eq!(set_up_for(&install, agent), "");
     }
+    // The leader can say no, and an update keeps that.
+    let no = json!({ "program": "freecg", "version": "3.0.3", "repo": own, "url": "", "sum": "", "vibe": false }).to_string();
+    assert_eq!(set_up_for(&no, "vibe"), "");
+    let load = |_: &str| -> Res<Option<String>> { Ok(Some(json!({ "tag_name": "v3.1.0", "assets": [{ "name": "freecg-x86_64-linux.tar.gz", "browser_download_url": "https://x" }] }).to_string())) };
+    let update = newer("freecg mcp", &no, &load).unwrap().unwrap();
+    assert_eq!((update.version.as_str(), set_up_for(&update.install, "vibe")), ("3.1.0", ""));
 }
