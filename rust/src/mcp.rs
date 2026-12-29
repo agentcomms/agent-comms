@@ -279,6 +279,9 @@ struct Release {
     repo: String,
     url: String,
     sum: String,
+    /// Whether the leader wants it set up for Vibe. Yes, as long as nothing was said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vibe: Option<bool>,
 }
 fn release(repo: &str, run: &str, load: &Get) -> Res<String> {
     let program = split(run).into_iter().next().unwrap_or_default();
@@ -296,7 +299,7 @@ fn release(repo: &str, run: &str, load: &Get) -> Res<String> {
     let tag = newest.words("tag_name");
     let version = tag.strip_prefix('v').filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(&tag).to_string();
     let sum = re!(r"^sha256:([0-9a-f]{64})$").captures(&asset.words("digest")).map(|found| found[1].to_string()).unwrap_or_default();
-    Ok(serde_json::to_string(&Release { program, version, repo: repo.into(), url: asset.words("browser_download_url"), sum })?)
+    Ok(serde_json::to_string(&Release { program, version, repo: repo.into(), url: asset.words("browser_download_url"), sum, vibe: None })?)
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Update {
@@ -324,8 +327,11 @@ pub fn newer(run: &str, install: &str, load: &Get) -> Res<Option<Update>> {
     if !install.is_empty() {
         let now: Release = serde_json::from_str(install)?;
         let found = release(&now.repo, run, load)?;
-        let version = if found.is_empty() { String::new() } else { serde_json::from_str::<Release>(&found)?.version };
-        return Ok(above(&version, &now.version).then(|| Update { version, run: run.into(), install: found }));
+        let next = if found.is_empty() { Release::default() } else { Release { vibe: now.vibe, ..serde_json::from_str(&found)? } };
+        if !above(&next.version, &now.version) {
+            return Ok(None);
+        }
+        return Ok(Some(Update { run: run.into(), install: serde_json::to_string(&next)?, version: next.version }));
     }
     let Some(found) = re!(r"^(?:npx|bunx|pnpx)\s.*?((?:@[\w.-]+/)?[\w.-]+)@(\d[\w.-]*)(?:\s|$)").captures(run) else { return Ok(None) };
     let (name, now) = (&found[1], &found[2]);
@@ -388,8 +394,8 @@ impl McpUpdates {
 /// What a program still needs after installing it, for an agent on `agent`: freeCG writes how to call it into the instructions of Vibe,
 /// which hardly uses it otherwise. The versions up to 3.0.2 cannot do that.
 pub fn set_up_for(install: &str, agent: &str) -> &'static str {
-    let Release { repo, version, .. } = serde_json::from_str(install).unwrap_or_default();
-    if repo == "getfreecg/freeCG" && agent == "vibe" && order(&version, "3.0.2").is_gt() { "freecg setup vibe" } else { "" }
+    let Release { repo, version, vibe, .. } = serde_json::from_str(install).unwrap_or_default();
+    if repo == "getfreecg/freeCG" && agent == "vibe" && vibe != Some(false) && order(&version, "3.0.2").is_gt() { "freecg setup vibe" } else { "" }
 }
 /// How to install such a release. It comes back from the page, so every part of it is checked.
 pub fn commands(install: &str) -> Res<String> {
