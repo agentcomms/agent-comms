@@ -744,6 +744,51 @@ fn through(host: &str, more: &[(&'static str, &str)]) -> Headers {
 }
 
 #[test]
+fn a_device_opens_what_was_built_in_a_folder_that_cannot_act_on_the_board() {
+    let board = board();
+    let mut options = ServerOptions::default();
+    options.results = Some(Box::new(|id, _, _, _| Ok(format!("http://{}.localhost:5/game/index.html", id.to_lowercase()))));
+    options.result_files = Some(Box::new(|id, path| (200, format!("{id} {path}").into_bytes(), "text/html; charset=utf-8".into())));
+    let running = serve(&board, options);
+    let base = format!("http://127.0.0.1:{}", running.port);
+    let ask = |action: &str, body: Value, headers: Headers| send(&format!("{base}/leader/{action}"), &body, headers);
+    let here = || -> Headers { vec![("cookie", "board=k".into())] };
+    ask("remote_set", json!({ "address": format!("https://{ADDRESS}") }), here());
+    let code = told(&ask("device_code", json!({}), here()))["code"].clone();
+    let done = ask("device_login", json!({ "code": code, "name": "Pixel" }), through(ADDRESS, &[]));
+    let own = done.header("set-cookie").unwrap().split(';').next().unwrap().to_string();
+    let device = || through(ADDRESS, &[("cookie", &own)]);
+    assert_eq!(ask("task_create", json!({ "kind": "goal", "title": "Game", "body": "x", "target": "https://github.com/me/game" }), here()).status, 200);
+
+    // On the PC it keeps an address of its own.
+    eq!(told(&ask("result_open", json!({ "id": "T-1" }), here()))["url"], "http://t-1.localhost:5/game/index.html");
+    assert_eq!(ask("result_open", json!({ "id": "T-1" }), through(ADDRESS, &[])).status, 401);
+    let url = told(&ask("result_open", json!({ "id": "T-1" }), device()))["url"].as_str().unwrap().to_string();
+    matches(&url, r"^/play/[0-9a-f]{32}/game/index\.html$");
+
+    // The page has no cookie, and its own files come with the origin "null".
+    let get = |path: &str, more: &[(&'static str, &str)]| load(&format!("{base}{path}"), &through(ADDRESS, more), LONG).unwrap();
+    let page = get(&url, &[("origin", "null")]);
+    assert_eq!((page.status, page.text().as_str()), (200, "t-1 /game/index.html"));
+    let walls = page.header("content-security-policy").unwrap().to_string();
+    matches(&walls, "^sandbox allow-scripts");
+    lacks(&walls, "same-origin|escape|top-navigation");
+    assert_eq!(page.header("access-control-allow-origin").unwrap(), "*");
+    // What it sends to the board is refused, even with the login.
+    assert_eq!(ask("state", json!({}), through(ADDRESS, &[("cookie", &own), ("origin", "null")])).status, 403);
+    let wrong = get("/play/00000000000000000000000000000000/game/index.html", &[]);
+    assert_eq!(wrong.status, 404);
+    matches(wrong.header("content-security-policy").unwrap(), "^sandbox");
+    assert_eq!(load(&format!("{base}{url}"), &vec![], LONG).unwrap().status, 404, "only through Tailscale");
+
+    // It ends with the login of the device.
+    let seen = told(&ask("state", json!({}), here()))["remote"]["devices"].clone();
+    ask("device_delete", json!({ "id": seen[0]["id"] }), here());
+    assert_eq!(get(&url, &[]).status, 404);
+    running.close();
+}
+
+#[test]
 fn another_device_gets_in_only_through_tailscale_with_a_login_of_its_own() {
     let board = board();
     let running = serve(&board, ServerOptions::default());
@@ -801,7 +846,7 @@ fn another_device_gets_in_only_through_tailscale_with_a_login_of_its_own() {
     let state = told(&ask("state", json!({}), device(&[])));
     eq!(state["remote"], json!({ "device": "Pixel" }));
     assert_eq!(ask("channel", json!({ "name": "phone" }), device(&[])).status, 200);
-    for action in ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"] {
+    for action in ["remote_set", "device_code", "device_delete", "shut_down", "access_look", "access_end", "terminal", "terminal_keys"] {
         assert_eq!(status(action, device(&[])), 403, "{action}");
     }
     assert_eq!(status("state", device(&[("origin", "https://evil.test")])), 403);

@@ -436,6 +436,10 @@ fn start() -> Res<()> {
                     results.open(id, repo, branch, &|| opened("github"), product)
                 }
             })),
+            result_files: Some(Box::new({
+                let results = results.clone();
+                move |id, path| results.file(id, path)
+            })),
             leave: Some(end),
         },
     );

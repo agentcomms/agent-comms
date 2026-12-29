@@ -143,6 +143,8 @@ pub trait Leave: Send + Sync {
 /// Looks for keys and passwords in a branch of a repository. In between stands what it is compared with.
 pub type LooksForLeaks = dyn Fn(&str, Option<&str>, &str) -> Res<LeakCheck> + Send + Sync;
 /// Shows what the agents built: a task, its repository, a branch, and its folder in a repository that holds several things. Gives the address.
+/// A file of an opened result, by its task and its address there.
+pub type ReadsResults = dyn Fn(&str, &str) -> crate::results::Shows + Send + Sync;
 pub type OpensResults = dyn Fn(&str, &str, Option<&str>, &str) -> Res<String> + Send + Sync;
 #[derive(Default)]
 pub struct ServerOptions {
@@ -160,6 +162,7 @@ pub struct ServerOptions {
     pub viewer: Option<Arc<dyn Viewer>>,
     pub leaks: Option<Box<LooksForLeaks>>,
     pub results: Option<Box<OpensResults>>,
+    pub result_files: Option<Box<ReadsResults>>,
     pub leave: Option<Arc<dyn Leave>>,
 }
 
@@ -224,7 +227,7 @@ enum Who {
     Device(i64, String),
 }
 /// What a device cannot do. Nobody who finds a phone should let others in, turn off a board that nobody can start from there, or sign an agent in. The others open something on the PC itself.
-const ONLY_HERE: [&str; 9] = ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"];
+const ONLY_HERE: [&str; 8] = ["remote_set", "device_code", "device_delete", "shut_down", "access_look", "access_end", "terminal", "terminal_keys"];
 /// The pages that listen. Each has a thread of its own, so a slow one keeps nobody waiting.
 #[derive(Default)]
 struct Streams(Mutex<Vec<(Who, Sender<Arc<str>>)>>);
@@ -308,6 +311,8 @@ struct Hub {
     page: i64,
     port: OnceLock<u16>,
     doors: Mutex<HashMap<String, (Arc<Server>, u16)>>,
+    /// What devices opened: a secret folder name, whose it is, and the task.
+    plays: Mutex<HashMap<String, (Who, String)>>,
     /// The changes of agents that are being made now, by the names that the `board` command gave them.
     doing: Mutex<HashSet<String>>,
     /// Held while a newer version is on its way here.
@@ -1062,6 +1067,20 @@ impl Hub {
                 let _ = request.respond(answer);
                 return;
             }
+            Ok(Answer::Built((status, body, kind))) => {
+                // Agents wrote it. The sandbox gives it an origin of its own, so it has no login here and `answer_device` refuses what it sends.
+                // Its own files then count as foreign to it, so they are allowed by name.
+                let answer = Response::from_data(body)
+                    .with_status_code(status)
+                    .with_header(header("content-type", &kind))
+                    .with_header(header("cache-control", "no-store"))
+                    .with_header(header("content-security-policy", "sandbox allow-scripts allow-pointer-lock allow-forms allow-modals allow-popups allow-downloads allow-orientation-lock; frame-ancestors 'none'"))
+                    .with_header(header("access-control-allow-origin", "*"))
+                    .with_header(header("referrer-policy", "no-referrer"))
+                    .with_header(header("x-content-type-options", "nosniff"));
+                let _ = request.respond(answer);
+                return;
+            }
             Ok(Answer::Stream(who)) => {
                 let (to, words) = channel();
                 self.streams.0.lock().push((who.clone(), to));
@@ -1149,6 +1168,14 @@ impl Hub {
         if remote.is_empty() || host != remote || field(request, "x-forwarded-proto").as_deref() != Some("https") || field(request, "tailscale-funnel-request").is_some() {
             return said(no(403, "Wrong host."));
         }
+        // The folder name is the login here: the sandbox keeps the cookie away from the page.
+        if *request.method() == Method::Get && let Some((secret, path)) = request.url().strip_prefix("/play/").and_then(|rest| rest.split_once('/')) {
+            let opened = self.plays.lock().get(secret).cloned();
+            return Ok(Answer::Built(match (opened, &self.options.result_files) {
+                (Some((who, id)), Some(files)) if !self.is_gone(&who) => files(&id, &format!("/{path}")),
+                _ => (404, b"This is not open any more. Press \"Playtest it\" on the board again.".to_vec(), "text/plain; charset=utf-8".into()),
+            }));
+        }
         let origin = field(request, "origin").filter(|origin| !origin.is_empty());
         if origin.as_ref().is_some_and(|origin| origin.to_lowercase() != format!("https://{remote}")) {
             return said(no(403, "Wrong origin."));
@@ -1186,7 +1213,7 @@ impl Hub {
             return said((200, json!({ "ok": true }), vec![("set-cookie", cookie)]));
         }
         // Before anything of the body is read.
-        let Some(Who::Device(_, name)) = who else { return said(no(401, SIGN_IN)) };
+        let Some(Who::Device(id, name)) = who else { return said(no(401, SIGN_IN)) };
         if ONLY_HERE.contains(&action) {
             return said(no(403, "This works only on the PC of the board."));
         }
@@ -1194,10 +1221,18 @@ impl Hub {
         let done = if action == "state" {
             let mut now = self.state()?;
             now["remote"] = json!({ "device": name });
-            now["opens"] = false.into();
             Some(if input.truthy("have") { changes(now, input.at("have")) } else { now })
         } else {
-            self.leader(action, &input)?
+            let done = self.leader(action, &input)?;
+            // That address is only for the PC of the board.
+            match done.as_ref().filter(|_| action == "result_open").and_then(|done| re!(r"^http://(t-\d+)\.localhost:\d+/(.*)$").captures(done["url"].as_str()?)) {
+                Some(found) => {
+                    let secret: String = crate::secret::random::<16>()?.iter().map(|byte| format!("{byte:02x}")).collect();
+                    self.plays.lock().insert(secret.clone(), (Who::Device(id, name), found[1].to_string()));
+                    Some(json!({ "url": format!("/play/{secret}/{}", &found[2]) }))
+                }
+                None => done,
+            }
         };
         said(match done {
             None => no(404, "Unknown action."),
@@ -1280,6 +1315,7 @@ const AGENT_ACTIONS: [&str; 41] = [
 enum Answer {
     Said(Said),
     Page(&'static [u8], &'static str),
+    Built(crate::results::Shows),
     Stream(Who),
     Terminal(Terminal),
 }
@@ -1397,7 +1433,7 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
         viewer.on_change(Box::new(changed()));
     }
     let port = options.port;
-    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default() });
+    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), plays: Mutex::default(), doing: Mutex::default(), updating: Mutex::default() });
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
         agents.on_output(Box::new(move |seat| {
