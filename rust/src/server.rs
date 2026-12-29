@@ -1548,7 +1548,11 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
     let port = options.port;
     let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), plays: Mutex::default(), doing: Mutex::default(), updating: Mutex::default(), load: Arc::default() });
     if hub.options.measure {
-        hub.load.start();
+        let weak = Arc::downgrade(&hub);
+        hub.load.start(move || {
+            let vms = weak.upgrade().and_then(|hub| hub.board().vms().ok()).unwrap_or_default();
+            vms.into_iter().map(|vm| (vm.name, vm.memory as f64 * 1_073_741_824.0)).collect()
+        });
     }
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
