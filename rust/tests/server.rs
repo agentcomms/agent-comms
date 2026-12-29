@@ -467,8 +467,8 @@ struct Echo {
     closed: AtomicBool,
 }
 impl SignIns for Echo {
-    fn of(&self, _: &str, _: &str) -> String {
-        "out".into()
+    fn of(&self, vm: &str, _: &str) -> String {
+        if vm == "agent-ready" { "ready".into() } else { "out".into() }
     }
     fn note(&self, _: &str) -> String {
         String::new()
@@ -562,6 +562,42 @@ fn only_the_leader_opens_the_terminal_of_a_sign_in_and_nothing_of_it_is_kept() {
         }
     }
     lacks(&kept, "SECRET");
+    running.close();
+}
+
+#[test]
+fn another_device_signs_claude_code_in_and_nothing_else() {
+    let board = board();
+    let own = {
+        let board = board.lock();
+        for (seat, program, vm, address) in [("dev-a", "claude", "agent-1", "10.87.0.11"), ("dev-b", "codex", "agent-2", "10.87.0.12"), ("dev-c", "claude", "agent-ready", "10.87.0.13")] {
+            v(board.add_vm(&LEADER, &json!({ "name": vm, "address": address })));
+            v(board.open_seat(&LEADER, &json!({ "name": seat, "program": program })));
+            v(board.set_vm(&LEADER, &json!({ "seat": seat, "vm": vm })));
+        }
+        v(board.set_remote(&LEADER, &json!({ "address": ADDRESS })));
+        let code = v(board.device_code(&LEADER))["code"].clone();
+        board.add_device(&json!({ "code": code, "name": "Pixel" })).unwrap()
+    };
+    let sign_ins = Arc::new(Echo::default());
+    let running = serve(&board, ServerOptions { sign_ins: Some(sign_ins.clone()), programs: Some(sign_ins.clone()), ..ServerOptions::default() });
+    let cookie = format!("__Host-board-{}={own}", running.port);
+    let ask = |action: &str, body: Value, cookie: &str| send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &body, through(ADDRESS, &[("cookie", cookie)]));
+    let open = |seat: &str, cookie: &str| ask("terminal", json!({ "seat": seat, "way": "plan" }), cookie);
+    assert_eq!(open("dev-a", "").status, 401);
+    matches(&open("dev-b", &cookie).text(), "on the PC of the board");
+    matches(&open("dev-c", &cookie).text(), "signed in already");
+    assert!(sign_ins.open.lock().is_none());
+    let shown = std::thread::scope(|scope| {
+        let shown = scope.spawn(|| open("dev-a", &cookie));
+        until(|| sign_ins.open.lock().is_some());
+        let keys = |cookie: &str| ask("terminal_keys", json!({ "id": "terminal-1", "keys": "CODE\r" }), cookie).status;
+        assert_eq!(keys(""), 401);
+        assert_eq!(keys(&cookie), 200);
+        shown.join().unwrap()
+    });
+    assert_eq!(shown.text(), "visit SECRET-LINKtyped CODE\r");
+    assert_eq!(ask("access_end", json!({ "seat": "dev-a" }), &cookie).status, 403);
     running.close();
 }
 
@@ -801,7 +837,7 @@ fn another_device_gets_in_only_through_tailscale_with_a_login_of_its_own() {
     let state = told(&ask("state", json!({}), device(&[])));
     eq!(state["remote"], json!({ "device": "Pixel" }));
     assert_eq!(ask("channel", json!({ "name": "phone" }), device(&[])).status, 200);
-    for action in ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"] {
+    for action in ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end"] {
         assert_eq!(status(action, device(&[])), 403, "{action}");
     }
     assert_eq!(status("state", device(&[("origin", "https://evil.test")])), 403);
