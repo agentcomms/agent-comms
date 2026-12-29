@@ -573,7 +573,9 @@ impl Hub {
             "unclear" => json(self.board().unclear(actor, input)?),
             "overrule" => json(self.board().overrule(actor, input)?),
             "dismiss_all" => json(self.board().dismiss_all(actor, input)?),
-            "seat_use" => json(self.board().use_for(actor, input)?),
+            "works" => json(self.board().set_works(actor, input)?),
+            "work_save" => json(self.board().save_work_kind(actor, input)?),
+            "work_delete" => json(self.board().delete_work_kind(actor, input)?),
             "seat_place" => json(self.board().place_seat(actor, input)?),
             "seat_rename" => {
                 let (name, to) = self.board().new_name(actor, input)?;
@@ -1004,6 +1006,10 @@ impl Hub {
                 one["agent"] = glance.agent;
                 one["started"] = json!(!is_empty(&own.session) && !glance.chooses);
                 one["own_choices"] = json!(own.own);
+                let (works, from) = board.works_from(&seat, seat.home_role.unwrap_or(seat.role_id))?;
+                one["does"] = json!(works);
+                one["does_from"] = json!(from);
+                one["model"] = json!(board.model_of(&seat.name)?);
                 one["task"] = json!(board.current(&seat.name)?.map(|task| task.id));
                 seats.push(one);
             }
@@ -1037,6 +1043,8 @@ impl Hub {
                 "release": board.release_state(leave.as_ref().is_some_and(|leave| leave.updates()))?,
                 "pictures": board.pictures()?,
                 "roles": board.roles()?,
+                "work_kinds": board.work_kinds()?,
+                "model_works": board.model_works()?,
                 // What each agent program offered last, and the ways to sign in to it.
                 "programs": menus,
                 "projects": board.projects()?,

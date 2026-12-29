@@ -750,7 +750,7 @@ test("a database from before goals and files is upgraded and keeps its data", ()
     const db = openDatabase(file);
     const board = new Board(db);
     assert.deepEqual([board.showTask(1).title, board.showTask(1).kind, board.files().length], ["Old", "task", 2]);
-    assert.deepEqual([board.seat("pr-1").role_name, board.briefing("pr-1").role_instructions], ["Reviewer", "Be kind."]);
+    assert.deepEqual([board.seat("pr-1").role_name, board.briefing("pr-1").role_instructions!.split("\n\n## ")[0]], ["Reviewer", "Be kind."]);
     db.close();
   }
   rmSync(folder, { recursive: true, force: true });
@@ -766,14 +766,14 @@ test("a role can be copied, changed, restored and deleted", () => {
   assert.throws(() => board.editRole(LEADER, { id: mine.id, restore: true }), /built-in/);
   board.openSeat(LEADER, { name: "red", role: "squad lead", reports_to: "lead" });
   board.openSeat(LEADER, { name: "red-1", reports_to: "red" });
-  assert.equal(board.briefing("red").role_instructions, "You are red and report to lead. Team: red-1.");
+  assert.match(board.briefing("red").role_instructions!, /^You are red and report to lead\. Team: red-1\.\n\n## /);
   assert.throws(() => board.deleteRole(LEADER, { id: mine.id }), /red still has/);
   assert.throws(() => board.deleteRole(LEADER, { id: "dev" }), /built-in/);
   board.inbox(a);
   board.editRole(LEADER, { id: "dev", text: "Short." });
   assert.equal(board.roles()[1]!.changed, true);
   assert.match(texts(board.inbox(a).messages).at(-1)!, /Run: me/);
-  assert.equal(board.briefing("dev-a").role_instructions, "Short.");
+  assert.match(board.briefing("dev-a").role_instructions!, /^Short\.\n\n## /);
   board.editRole(LEADER, { id: "dev", restore: true });
   assert.match(board.briefing("dev-a").role_instructions!, /You are dev-a, a developer\. You report to lead/);
   assert.equal(board.roles()[1]!.changed, false);
@@ -2152,19 +2152,53 @@ test("the task of a developer who is off duty goes to somebody who works", () =>
   assert.match(board.history("task:1").map((m) => m.text).join(" "), /dev-a is off duty, so T-1 is free.*pushed is on the branch/);
 });
 
-test("an agent that the leader keeps for hard tasks gets only those, and they wait for it", () => {
+test("work that is sent back to somebody who only reviews now goes to a developer", () => {
+  const { board, pass } = housed();
+  const [a, b] = [{ name: "dev-a", role: "dev" as const }, { name: "dev-b", role: "dev" as const }];
+  for (const title of ["Road", "Sky"]) board.createTask(LEADER, { title, body: "x", assignee: "dev-a" });
+  board.update(a, { id: "T-1", action: "claim" });
+  board.save(a, { id: "T-1", done: "all", next: "review" });
+  board.update(a, { id: "T-1", action: "submit", note: "It is done and works.", branch: "t-1", commit: "abcdef1", pushed: true });
+  board.setWorks(LEADER, { scope: "agent", target: "dev-a", works: [2] });
+  board.update(LEADER, { id: "T-1", action: "reject", note: "The road ends in the grass." });
+  assert.equal(board.current("dev-a")?.id, 1);
+  board.passOnWork();
+  assert.equal(board.current("dev-a"), undefined);
+  const said = () => board.history("task:1").map((m) => m.text).join(" ");
+  assert.match(said(), /dev-a only reviews now, so T-1 is free.*pushed is on the branch/);
+  assert.doesNotMatch(said(), /mark it/);
+  pass(1);
+  board.offerTasks();
+  board.update(b, { id: "T-1", action: "claim" });
+  // A change of the role alone does the same. With nobody left for ordinary coding, it needs a mark.
+  board.setWorks(LEADER, { scope: "agent", target: "dev-a", works: [4] });
+  board.placeSeat(LEADER, { name: "dev-b", role: "pr" });
+  board.passOnWork();
+  assert.equal(board.current("dev-b"), undefined);
+  assert.match(said(), /dev-b only reviews now, so T-1 is free.*edit T-1 --for hard --why/);
+});
+test("a task goes only to who is ticked for its kind of work", () => {
   const { board, pass } = housed();
   const [lead, a, b] = [{ name: "lead", role: "coordinator" as const }, { name: "dev-a", role: "dev" as const }, { name: "dev-b", role: "dev" as const }];
-  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard", work_why: "x" }), /keeps nobody/);
-  assert.throws(() => board.useFor(lead, { seat: "dev-a", use: ["hard"] }), /leader/);
+  const car = (more: object) => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", ...more });
+  const tick = (actor: Actor, scope: string, target: string, works: number[]) => board.setWorks(actor, { scope, target, works });
+  assert.throws(() => tick(lead, "agent", "dev-a", [4]), /leader/);
+  assert.throws(() => tick(LEADER, "agent", "dev-a", []), /at least one/);
+  assert.deepEqual(board.does(board.seat("dev-a")), [1, 2, 4, 5, 6], "a built-in role does everything until the leader chooses");
   board.createTask(LEADER, { title: "Menu", body: "x", assignee: "dev-a" });
-  board.useFor(LEADER, { seat: "dev-a", use: ["hard"] });
+  tick(LEADER, "agent", "dev-a", [4]);
+  tick(LEADER, "role", "dev", [1, 2, 5]);
   assert.equal(board.tasks()[0]!.assignee, null, "what it did not begin goes to somebody else");
-  assert.match(board.history("#announcements").map((m) => m.text).join(" "), /--for hard --why/);
-  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard" }), /why/);
-  assert.throws(() => board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "music", work_why: "x" }), /There is: hard tasks/);
-  board.createTask(lead, { title: "Car", summary: "A car that looks real.", body: "x", work: "hard", work_why: "Shapes" });
-  assert.throws(() => board.update(a, { id: "T-1", action: "claim" }), /keeps dev-a for hard tasks/);
+  const news = board.history("#announcements").map((m) => m.text).join(" ");
+  assert.match(news, /- dev-a: Hard tasks[^-]*mark those.*--for hard --why/);
+  assert.match(news, /- dev-b: Coder, Reviewer and 3D tasks/);
+  assert.match(board.roleText("lead"), /- --for hard: dev-a\n- --for 3d: dev-b/);
+  assert.match(board.roleText("dev-a"), /## Hard tasks\n\nFind out first/);
+  assert.doesNotMatch(board.roleText("dev-b"), /## Hard tasks/);
+  assert.throws(() => car({ work: "hard" }), /why/);
+  assert.throws(() => car({ work: "music", work_why: "x" }), /There is: Hard tasks, 3D tasks/);
+  car({ work: "hard", work_why: "Shapes" });
+  assert.throws(() => board.update(a, { id: "T-1", action: "claim" }), /dev-a does only Hard tasks.*edit T-1 --for hard/);
   assert.throws(() => board.update(b, { id: "T-2", action: "claim" }), /waits for dev-a/);
   assert.throws(() => board.update(lead, { id: "T-2", action: "assign", to: "dev-b" }), /waits for dev-a/);
   assert.throws(() => board.placeSeat(lead, { name: "dev-a", role: "pr" }), /role stays/);
@@ -2172,18 +2206,115 @@ test("an agent that the leader keeps for hard tasks gets only those, and they wa
   board.offerTasks();
   const given = () => Object.fromEntries(board.tasks().map((t) => [t.id, t.assignee]));
   assert.deepEqual(given(), { "T-1": "dev-b", "T-2": "dev-a" });
-  board.update(lead, { id: "T-2", action: "assign", to: "dev-a" });
   board.editTask(LEADER, { id: "T-2", work: "" });
   assert.equal(given()["T-2"], null, "without the mark it is for the others");
+  // With nobody there for it, it waits, and the leader and the coordinator hear it once.
   board.setDuty(LEADER, { seat: "dev-a", duty: "off" });
   board.editTask(LEADER, { id: "T-2", work: "hard" });
-  board.update(b, { id: "T-2", action: "claim" });
-  assert.equal(board.current("dev-b")?.id, 2, "with nobody there for it, it does not wait");
-  board.useFor(LEADER, { seat: "dev-a", use: ["reviews"] });
-  assert.equal(board.seat("dev-a").role, "pr");
-  assert.throws(() => board.useFor(LEADER, { seat: "dev-a", use: ["reviews", "hard"] }), /only reviews/);
-  board.useFor(LEADER, { seat: "dev-a", use: [] });
-  assert.deepEqual(JSON.parse(board.seat("dev-a").use_for), []);
+  assert.throws(() => board.update(b, { id: "T-2", action: "claim" }), /waits for somebody who does that/);
+  pass(1);
+  board.offerTasks();
+  board.offerTasks();
+  assert.equal(board.history("task:2").filter((m) => m.text.includes("nobody who is on duty is ticked for Hard tasks")).length, 1);
+  assert.equal(given()["T-2"], null);
+});
+
+test("the ticks of an agent go before those of its model and its role", () => {
+  const { board } = housed();
+  const lead = { name: "lead", role: "coordinator" as const };
+  const tick = (scope: string, target: string, works: number[] | null) => board.setWorks(LEADER, { scope, target, program: "vibe", works });
+  const from = (name: string) => { const { works, from } = board.worksFrom(board.seat(name)); return [from, ...works]; };
+  const role = (name: string) => board.seat(name).role;
+  tick("role", "dev", [1]);
+  assert.deepEqual(from("dev-a"), ["role", 1]);
+  tick("model", "small", [1, 5]);
+  assert.deepEqual(from("dev-a"), ["role", 1], "it runs on another model");
+  board.noteModel("dev-a", "small");
+  assert.deepEqual(from("dev-a"), ["model", 1, 5]);
+  board.setChoice("dev-a", "model", "large");
+  assert.deepEqual(from("dev-a"), ["role", 1], "what is chosen goes before what it ran on last");
+  board.setChoice("dev-a", "model", "");
+  tick("agent", "dev-a", [1, 4]);
+  assert.deepEqual(from("dev-a"), ["agent", 1, 4]);
+  tick("agent", "dev-a", null);
+  assert.deepEqual(from("dev-a"), ["model", 1, 5]);
+  // The role follows the ticks, also those of a model.
+  tick("model", "small", [2]);
+  assert.deepEqual([role("dev-a"), role("dev-b")], ["pr", "dev"]);
+  tick("model", "small", null);
+  assert.deepEqual([role("dev-a"), board.seat("dev-a").home_role], ["dev", null]);
+  assert.throws(() => tick("agent", "dev-a", [1, 3]), /no other work/);
+  assert.throws(() => tick("agent", "dev-a", [6]), /works on too/);
+  assert.throws(() => tick("role", "coordinator", [6, 1]), /leave that ticked/);
+  assert.throws(() => tick("role", "dev", [2]), /doing tasks/);
+  assert.throws(() => tick("role", "reviewer", [1]), /reviewing/);
+  assert.throws(() => tick("model", "small", [3]), /among the agents/);
+  // The coordinator lends it to the reviews. It comes back to what it was.
+  tick("role", "dev", [1, 2]);
+  board.placeSeat(lead, { name: "dev-b", role: "pr" });
+  assert.deepEqual([role("dev-b"), board.seat("dev-b").home_role, ...from("dev-b")], ["pr", 2, "role", 1, 2]);
+  tick("role", "dev", [1]);
+  assert.equal(role("dev-b"), "dev");
+  // What the leader says about its role goes first.
+  tick("agent", "dev-b", [1]);
+  board.placeSeat(LEADER, { name: "dev-b", role: "reviewer" });
+  assert.deepEqual([role("dev-b"), from("dev-b")[0]], ["pr", "role"]);
+  // Ticked as the coordinator, and back.
+  tick("agent", "dev-a", [3]);
+  assert.deepEqual([role("dev-a"), ...from("dev-a")], ["coordinator", "agent", 3]);
+  tick("agent", "dev-a", null);
+  assert.deepEqual([role("dev-a"), ...from("dev-a")], ["coordinator", "role", 3, 6]);
+  tick("agent", "dev-a", [1, 4]);
+  assert.deepEqual([role("dev-a"), ...from("dev-a")], ["dev", "agent", 1, 4]);
+});
+
+test("the leader makes kinds of work with a text of their own", () => {
+  const { board } = housed();
+  const lead = { name: "lead", role: "coordinator" as const };
+  assert.throws(() => board.saveWorkKind(lead, { name: "Sound" }), /leader/);
+  const { id } = board.saveWorkKind(LEADER, { name: "Sound", text: "Listen to it." });
+  for (const name of ["sound", "hard"]) assert.throws(() => board.saveWorkKind(LEADER, { name }), /has this name/);
+  assert.match(board.roleText("lead"), /--for "Sound": nobody does this now/);
+  board.setWorks(LEADER, { scope: "agent", target: "dev-a", works: [1, id] });
+  assert.match(board.roleText("dev-a"), /## Sound\n\nListen to it/);
+  board.createTask(lead, { title: "Horn", summary: "It honks.", body: "x", work: "sound", work_why: "It is a sound." });
+  board.saveWorkKind(LEADER, { id, name: "Sound and music", text: "Listen twice." });
+  assert.equal(board.showTask(1).marked_for, "Sound and music");
+  assert.throws(() => board.deleteWorkKind(LEADER, { id }), /T-1 is marked/);
+  assert.throws(() => board.deleteWorkKind(LEADER, { id: 4 }), /stays/);
+  assert.equal(board.saveWorkKind(LEADER, { id: 4, name: "Other", text: "Think." }).name, "Hard tasks");
+  board.editTask(lead, { id: "T-1", work: "none" });
+  board.setWorks(LEADER, { scope: "agent", target: "dev-b", works: [id] });
+  board.deleteWorkKind(LEADER, { id });
+  assert.deepEqual([board.does(board.seat("dev-a")), board.does(board.seat("dev-b"))], [[1], [1, 2, 4, 5, 6]], "with nothing left it follows its role");
+});
+
+test("only who is ticked for it opens pull requests in somebody else's repository", () => {
+  const { board, enter, lead, a, b } = setup();
+  const rev = enter("rev", "reviewer");
+  const told = (actor: Actor) => texts(board.inbox(actor).messages).join("\n");
+  const tick = (target: string, works: number[]) => board.setWorks(LEADER, { scope: "agent", target, works });
+  const link = "https://github.com/them/game/pull/7";
+  const handIn = (title: string) => {
+    const { id } = board.createTask(lead, { title, summary: "s", body: "x", assignee: "dev-a", target: "https://github.com/me/game", upstream: "https://github.com/them/game" });
+    board.update(a, { id, action: "claim" });
+    board.save(a, { id, done: "it", next: "nothing" });
+    told(rev);
+    board.update(a, { id, action: "submit", note: "tests pass", odd: "nothing", decided: ["nothing"], branch: "part", commit: "abc1234", pushed: true });
+    return id;
+  };
+  tick("dev-a", [1, 2]), tick("rev", [1, 2]), tick("lead", [3]);
+  const id = handIn("Lights");
+  assert.match(told(rev), /Good: approve T-1/);
+  assert.throws(() => board.update(rev, { id, action: "pr", link, note: "Good." }), /not ticked for Upstream pull requests.*approve T-1/);
+  board.update(rev, { id, action: "approve", note: "Good." });
+  assert.match(told(b), /T-1 is approved\. Open its pull request, then run: pr T-1/);
+  assert.throws(() => board.update(a, { id, action: "pr", link }), /not ticked/);
+  assert.equal(board.update(b, { id, action: "pr", link }).link, link);
+  // With nobody there for it, the leader hears it.
+  tick("dev-b", [1, 2]);
+  board.update(rev, { id: handIn("Rain"), action: "approve", note: "Good." });
+  assert.match(board.history("task:2").map((m) => m.text).join(" "), /nobody who is on duty is ticked for Upstream pull requests/);
 });
 
 test("a large answer asks the database each thing once, and says the same", () => {
