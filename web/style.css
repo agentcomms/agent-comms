@@ -565,6 +565,7 @@ dialog > * + * { margin-top: 14px; }
 
 /* Settings of a VM */
 .design { gap: 20px; }
+.design, .design .stack, .design label { grid-template-columns: minmax(0, 1fr); }
 .design > * { max-width: 820px; }
 .sizes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: end; }
 .sizes label:not(.choice) { align-self: stretch; display: flex; flex-direction: column; }

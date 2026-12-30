@@ -144,8 +144,12 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
+    }
+    /// What a version holds, one thing in a line. It is reached when its task is done.
+    MilestoneRow {
+        id: i64, project_id: i64, version: String, holds: String, task_id: Option<i64>, reached_at: Option<i64>,
     }
     /// What somebody asks for on GitHub. Its state is new, approved or declined.
     Asked { id: i64, project_id: Option<i64>, kind: String, maintainer: bool, seat: Option<String>, link: String, title: String, text: String, author: String, state: String, created_at: i64 }
@@ -259,6 +263,18 @@ pub struct Project {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub role_rule: String,
     pub code_rule: String,
+    /// The task that makes it show its version, or why it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versioning: Option<String>,
+    pub milestones: Vec<Milestone>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Milestone {
+    pub version: String,
+    pub holds: Vec<String>,
+    /// The task that finishes it.
+    pub last: Option<String>,
+    pub reached: Option<String>,
 }
 /// `may` is yes, ask or no.
 #[derive(Debug, Serialize, serde::Deserialize)]
@@ -591,6 +607,15 @@ const CODE_TRIES: i64 = 5;
 /// A device that was not used for so long has to sign in again.
 const DEVICE_MS: i64 = 60 * 24 * 3_600_000;
 /// Who may give members another role: only the leader, also the coordinator, or also the board by itself.
+/// The app that a version is of, if it names one, and its number: "snake 0.2".
+fn version_of(version: &str) -> (String, Vec<u64>) {
+    let (app, number) = version.rsplit_once(' ').unwrap_or(("", version));
+    (app.to_lowercase(), number.split('.').map(|part| part.parse().unwrap_or(0)).collect())
+}
+/// Whether the title of a task says that it does nothing but raise a version.
+fn only_a_number(title: &str) -> bool {
+    re!(r"(?i)\bversion\b.*\bbump|\bbump\b.*\bversion|\b(raise|increase|set|update)\b.*\bversion( number)? to\b").is_match(title)
+}
 fn known_code_rule(rule: &str) -> Res<()> {
     if !["maker", "reviewer"].contains(&rule) {
         refuse!("Choose maker or reviewer.");
@@ -4600,9 +4625,12 @@ impl Board {
 
     // ---- projects ----
 
-    fn show_project(&self, p: ProjectRow) -> Project {
+    fn show_project(&self, p: ProjectRow) -> Res<Project> {
         let link = |repo: Option<String>, branch: Option<String>| repo.filter(|repo| !repo.is_empty()).map_or(String::new(), |repo| format!("{repo}{}", branch.filter(|branch| !branch.is_empty()).map_or(String::new(), |branch| format!("#{branch}"))));
-        Project {
+        let milestones = self.milestones(p.id)?.into_iter().map(|m| Milestone { version: m.version, holds: m.holds.lines().map(String::from).collect(), last: m.task_id.map(task_ref), reached: m.reached_at.map(iso) }).collect();
+        Ok(Project {
+            milestones,
+            versioning: p.version_task.map(task_ref).or(Some(p.version_none).filter(|why| !why.is_empty())),
             id: format!("P-{}", p.id),
             repo: link(p.target_repo, p.target_branch),
             upstream: link(p.upstream_repo, p.upstream_branch),
@@ -4616,10 +4644,10 @@ impl Board {
             checkout: p.checkout,
             role_rule: p.role_rule,
             code_rule: p.code_rule,
-        }
+        })
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
-        Ok(self.all("SELECT * FROM projects ORDER BY closed_at IS NOT NULL, name", [])?.into_iter().map(|p| self.show_project(p)).collect())
+        self.all("SELECT * FROM projects ORDER BY closed_at IS NOT NULL, name", [])?.into_iter().map(|p| self.show_project(p)).collect()
     }
     /// The versions of the text of every project, newest first, without the text itself.
     pub fn project_versions(&self) -> Res<Vec<Value>> {
@@ -4750,8 +4778,153 @@ impl Board {
                 }
             }
             self.log(&actor.name, if old.is_some() { "project.changed" } else { "project.created" }, &json!({ "project": format!("P-{id}"), "name": name }))?;
-            Ok(self.show_project(self.project(&format!("P-{id}"))?))
+            self.show_project(self.project(&format!("P-{id}"))?)
         })
+    }
+
+    // ---- versions ----
+
+    /// In the order of their numbers, those of each app together.
+    fn milestones(&self, project: i64) -> Res<Vec<MilestoneRow>> {
+        let mut all: Vec<MilestoneRow> = self.all("SELECT m.* FROM milestones m WHERE project_id = ? ORDER BY id", [project])?;
+        for m in &mut all {
+            // A task that was closed without being done finishes nothing.
+            if m.reached_at.is_none() && let Some(id) = m.task_id && self.task(id)?.status == "cancelled" {
+                m.task_id = None;
+            }
+        }
+        all.sort_by_key(|m| version_of(&m.version));
+        Ok(all)
+    }
+    /// The open and archived projects in the same repository. Each has its own version there.
+    fn beside(&self, project: &ProjectRow) -> Res<Vec<String>> {
+        self.column("SELECT name FROM projects WHERE lower(target_repo) = lower(?) AND id <> ? ORDER BY name", params![project.target_repo, project.id])
+    }
+    /// Plans what a version holds, names the task that finishes it, or says that a project needs none.
+    pub fn save_milestone(&self, actor: &Actor, input: &Value) -> Res<Project> {
+        self.lead(actor)?;
+        let project = self.project(&input.string("project"))?;
+        let version = text(input.at("version"), "version", 60)?;
+        let version = version.trim().to_string();
+        let name = format!("P-{}", project.id);
+        self.change(|| {
+            if version == "none" {
+                let why = text(input.at("why"), "why", 300)?;
+                self.run("UPDATE projects SET version_none = ? WHERE id = ?", params![why, project.id])?;
+                return self.show_project(self.project(&name)?);
+            }
+            if !re!(r"^(\S.* )?\d+(\.\d+){1,3}$").is_match(&version) {
+                refuse!("Write a version such as 0.2, or with the name of the app before it when {} holds several: \"snake 0.2\".", project.name);
+            }
+            let old = self.milestones(project.id)?.into_iter().find(|m| m.version.eq_ignore_ascii_case(&version));
+            if old.as_ref().is_some_and(|m| m.reached_at.is_some()) {
+                refuse!("{} {version} is there already. Choose the next number.", project.name);
+            }
+            let known = |old: &Option<MilestoneRow>| old.as_ref().map(|m| m.id);
+            if input.truthy("remove") {
+                let Some(id) = known(&old) else { refuse!("{} has no planned version {version}.", project.name) };
+                self.run("DELETE FROM milestones WHERE id = ?", [id])?;
+            } else {
+                let holds: Vec<String> = list(input.at("holds"), "holds")?.iter().map(|one| re!(r"\s+").replace_all(one.trim(), " ").into_owned()).filter(|one| !one.is_empty()).collect();
+                if old.is_none() && holds.is_empty() {
+                    refuse!("Say what the leader finds new in {version}: --holds \"police in the streets\".");
+                }
+                let id = match known(&old) {
+                    Some(id) => id,
+                    None => self.insert("INSERT INTO milestones (project_id, version, holds) VALUES (?, ?, '') RETURNING id", params![project.id, version])?,
+                };
+                if !holds.is_empty() {
+                    self.run("UPDATE milestones SET holds = ? WHERE id = ?", params![holds.join("\n"), id])?;
+                }
+                if input.truthy("last") {
+                    let task = self.task(reference(&input.string("last"), 'T')?)?;
+                    let last = task_ref(task.id);
+                    if task.kind != "task" || self.project_of(&task)?.map(|p| p.id) != Some(project.id) {
+                        refuse!("{last} is no task of {}.", project.name);
+                    }
+                    if !["open", "claimed", "blocked"].contains(&task.status.as_str()) {
+                        refuse!("{last} is {}, so it cannot set the number any more. Name a task that is not handed in yet.", task.status);
+                    }
+                    self.run("UPDATE milestones SET task_id = ? WHERE id = ?", [task.id, id])?;
+                    if task.owner.is_some() && old.as_ref().and_then(|m| m.task_id) != Some(task.id) {
+                        self.tell(&BOARD, task.id, &format!("{last} {}", self.finishes(task.id)?.unwrap_or_default()), vec![task.owner.clone()], vec![])?;
+                    }
+                }
+                self.run("UPDATE projects SET version_none = '' WHERE id = ?", [project.id])?;
+            }
+            if actor.is("leader") {
+                for boss in self.top()? {
+                    let what = if input.truthy("remove") { "is no longer planned".to_string() } else { format!("holds: {}", list(input.at("holds"), "holds")?.join("; ")) };
+                    self.store(&BOARD, &dm("leader", &boss), &format!("The leader changed the plan of {}: version {version} {what}.", project.name), vec![boss.clone()], Extra::default())?;
+                }
+            }
+            self.log(&actor.name, "milestone.saved", &json!({ "project": project.name, "version": version }))?;
+            self.show_project(self.project(&name)?)
+        })
+    }
+    /// What the task that finishes a version has to do for it.
+    fn finishes(&self, task: i64) -> Res<Option<String>> {
+        let found: Option<MilestoneRow> = self.get("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id LIMIT 1", [task])?;
+        Ok(found.map(|m| format!("finishes version {}. Set the version number to {0} in the same change.", m.version)))
+    }
+    /// After a task is done: the versions that it finished are there.
+    fn reached(&self, task: &TaskRow) -> Res<()> {
+        for m in self.all::<MilestoneRow>("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id", [task.id])? {
+            self.run("UPDATE milestones SET reached_at = ? WHERE id = ?", [self.now(), m.id])?;
+            let project = self.project(&format!("P-{}", m.project_id))?.name;
+            self.log("board", "milestone.reached", &json!({ "project": project, "version": m.version }))?;
+            self.tell(&BOARD, task.id, &format!("{project} {} is there. New in it:\n{}", m.version, joined(m.holds.lines(), "\n", |one| format!("- {one}"))), vec![Some("leader".into())], vec![])?;
+            let of = version_of(&m.version).0;
+            if !self.milestones(m.project_id)?.iter().any(|next| next.reached_at.is_none() && version_of(&next.version).0 == of) {
+                for boss in self.top()? {
+                    self.store(&BOARD, &dm("leader", &boss), &format!("{project} {} is there. If more is wanted, say what the next version holds: milestone P-{} NUMBER --holds \"...\".", m.version, m.project_id), vec![boss.clone()], Extra::default())?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// What the task that brings the version into the app has to do.
+    fn how_to_version(&self, project: &ProjectRow) -> Res<String> {
+        let others = self.beside(project)?;
+        let shared = if others.is_empty() { String::new() } else {
+            format!("\n- This repository also holds {}. Each project has its own number, in its own folder: change only that of {}. The build is that of the whole repository.", others.join(", "), project.name)
+        };
+        Ok(format!("How the version works:
+- Show it where a person looks for it, such as the menu or the first page, as: 0.1 · build a1b2c3d. If {0} holds several apps, each shows its own.
+- The number stands for a milestone. It stands in one file, and changes only in the task that finishes the next one. Keep the number that is there now.
+- The build is the short commit ID, and nobody writes it by hand. Put $Format:%h$ in a file in the folder of the app, and name that file in .gitattributes with export-subst: Git fills it in when GitHub packs the files. If a build program or a workflow makes the app, let that write it instead.
+- Where it is not filled in, as in your copy, show dev. If the app goes online straight from a branch, such as with GitHub Pages, show only the number there.
+- What a person copies or sends to report a problem names both.
+- To check it: git archive HEAD | tar -x -C a new folder, and open it from there.{shared}", project.name))
+    }
+    /// Asks the coordinator once a day to set up versions for a project that has something to show, while it works on it.
+    pub fn ask_for_versions(&self) -> Res<()> {
+        let wanting: Vec<ProjectRow> = self.all(
+            "SELECT * FROM projects p WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL AND version_task IS NULL AND version_none = '' AND coalesce(version_asked, 0) < ?1
+               AND EXISTS (SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = p.id)
+               AND EXISTS (SELECT 1 FROM tasks t LEFT JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status = 'done' AND (t.link IS NOT NULL OR t.branch IS NOT NULL) AND coalesce(g.project_id, t.project_id) = p.id)
+             ORDER BY id",
+            [self.now() - 24 * 3_600_000],
+        )?;
+        for p in wanting {
+            let Some(boss) = self.top()?.into_iter().next() else { return Ok(()) };
+            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = ?", [p.id])?;
+            let others = self.beside(&p)?;
+            let shared = if others.is_empty() { String::new() } else { format!("\n\nIts repository also holds {}. Each has its own numbers, so this is only about {}.", others.join(", "), p.name) };
+            let words = format!("Set up versions for {0}. A version stands for a milestone that the leader notices. Nobody raises it after a merge: the build, which Git fills in, tells those apart. This replaces every other rule about version numbers, also in your plan and memory.
+
+1. Make the task that shows both in the app: task \"{0} shows its version and build\" --goal {1} --versioning --summary \"...\" --body \"where the number is now\". The board adds how to do it.
+2. Say what the next version holds, two to five things: milestone P-{2} NUMBER --holds \"...\" --holds \"...\". If it holds several apps, plan one for each: \"snake 0.2\".
+3. Once you know the last task for it: milestone P-{2} NUMBER --last T-3. That task sets the number.
+
+If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}", p.name, task_ref(goal), p.id);
+            self.change(|| {
+                self.run("UPDATE projects SET version_asked = ? WHERE id = ?", [self.now(), p.id])?;
+                self.log("board", "version.wanted", &json!({ "project": p.name, "seat": boss }))?;
+                self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
+            })?;
+        }
+        Ok(())
     }
 
     // ---- tasks ----
@@ -5333,6 +5506,9 @@ impl Board {
             Some(branch) => Some(branch.clone()),
             None => self.work_branch(&task)?,
         };
+        if let Some(words) = self.finishes(id)? {
+            shown["version"] = json!(format!("This task {words}"));
+        }
         let marked = if task.work.is_empty() { json!({}) } else { json!({ "marked_for": task.work, "marked_why": task.work_why }) };
         let shown = joined_with(shown, json!({
             "checks": task.checks,
@@ -5493,6 +5669,26 @@ impl Board {
                     refuse!("This looks like work that was closed before. {} Read that first. If yours is something else, or that changed, add --anyway.", before.join(" "));
                 }
             }
+            let mut body = body;
+            let mut versioned = None;
+            if !is_goal {
+                let of = match goal {
+                    Some(goal) => self.task(goal)?.project_id,
+                    None => project,
+                };
+                let of = of.map(|id| self.project(&format!("P-{id}"))).transpose()?;
+                if *input.at("versioning") == true {
+                    let Some(of) = of else { refuse!("Say for which project: --project P-1, or --goal T-1.") };
+                    if let Some(id) = of.version_task && !is_over(&self.task(id)?.status) {
+                        refuse!("{} does that already.", task_ref(id));
+                    }
+                    body = format!("{body}\n\n{}", self.how_to_version(&of)?);
+                    versioned = Some(of.id);
+                } else if !actor.is("leader") && *input.at("anyway") != true && only_a_number(&title) && of.as_ref().is_none_or(|of| of.version_none.is_empty()) {
+                    let which = of.map_or("P-1".into(), |of| format!("P-{}", of.id));
+                    refuse!("No task only raises a number: a version stands for a milestone, and the build tells merges apart. Say what the next version holds with milestone {which} NUMBER --holds \"...\", and name the task that finishes it with --last T-3. That one sets the number. If yours is something else, add --anyway.");
+                }
+            }
             let id = self.insert(
                 "INSERT INTO tasks (title, body, paths, depends_on, allow_overlap, created_by, created_at, updated_at, kind, goal_id, checks, project_id, summary)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id",
@@ -5514,6 +5710,9 @@ impl Board {
             }
             if input.has("shared") {
                 self.set(id, "open", self.shared_branch(goal, input)?)?;
+            }
+            if let Some(of) = versioned {
+                self.run("UPDATE projects SET version_task = ?, version_none = '' WHERE id = ?", [id, of])?;
             }
             self.log(&actor.name, "task.created", &json!({ "id": task_ref(id) }))?;
             if !is_goal {
@@ -7414,6 +7613,7 @@ impl Board {
                     fields.extend(free());
                     self.set(id, "done", fields)?;
                     self.first_to_try(&task)?;
+                    self.reached(&task)?;
                     let last = match task.goal_id.filter(|_| actor.is("pr")) {
                         Some(goal) if !self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", [goal])? => Some(task_ref(goal)),
                         _ => None,
