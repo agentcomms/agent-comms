@@ -3166,7 +3166,7 @@ async function addDevice() {
 }
 function devicesPage() {
   const { address, port, devices, device } = state.remote;
-  if (device) return [heading("Phone and other PCs", `You are signed in as ${device}`), el("div", { className: "body stack" }, el("p", { textContent: "Devices are added and removed on the PC of the board. Signing agents in, Playtest and shutting down work only there too." }))];
+  if (device) return [heading("Phone and other PCs", `You are signed in as ${device}`), el("div", { className: "body stack" }, el("p", { textContent: "Devices are added and removed on the PC of the board. Playtest and shutting down work only there too." }))];
   const save = (to) => act(async () => { await call("remote_set", { address: to() }); clear("d-address"); await refresh(); });
   const command = `tailscale serve --bg ${port}`;
   return [heading("Phone and other PCs", "Open this board from elsewhere, over your own private network"), el("div", { className: "body stack", "data-scroll": "setup" },

@@ -36,9 +36,12 @@ fn libvirt_says_the_same_about_running_vms() {
 fn this_pc_is_measured_also_while_nobody_looks() {
     let load = Arc::new(HostLoad::default());
     load.start(Default::default);
-    std::thread::sleep(Duration::from_secs(14));
-    assert!(load.look(0.0)["samples"].as_array().unwrap().len() >= 2);
-    let end = Instant::now() + Duration::from_secs(40);
+    // Looking only reads what is there. A slow PC needs a while for its first count.
+    let end = Instant::now() + Duration::from_secs(90);
+    while load.look(0.0)["samples"].as_array().unwrap().len() < 2 {
+        assert!(Instant::now() < end, "it was not measured twice");
+        std::thread::sleep(Duration::from_millis(200));
+    }
     loop {
         let said = load.look(0.0);
         if let Some(one) = said["samples"].get(0) {

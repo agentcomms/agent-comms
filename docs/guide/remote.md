@@ -18,7 +18,7 @@ A code works once, for 5 minutes, and is gone after 5 wrong tries.
 Nearly everything that you can do on the PC. These work only on the PC itself:
 
 - adding and removing devices, and changing remote access
-- signing agents in to their programs
+- signing agents out of their programs, or in with another account
 - shutting the board down, because you could not start it again from the phone
 
 **Playtest it** works too. What the agents built runs apart from the board there: it cannot use your login, and it does not keep what you save in it.

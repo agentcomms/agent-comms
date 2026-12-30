@@ -474,7 +474,7 @@ struct Echo {
 }
 impl SignIns for Echo {
     fn of(&self, vm: &str, _: &str) -> String {
-        if vm == "agent-ready" { "ready".into() } else { "out".into() }
+        if vm.starts_with("agent-ready") { "ready".into() } else { "out".into() }
     }
     fn note(&self, _: &str) -> String {
         String::new()
@@ -572,11 +572,11 @@ fn only_the_leader_opens_the_terminal_of_a_sign_in_and_nothing_of_it_is_kept() {
 }
 
 #[test]
-fn another_device_signs_claude_code_in_and_nothing_else() {
+fn another_device_signs_agents_in_but_replaces_no_account() {
     let board = board();
     let own = {
         let board = board.lock();
-        for (seat, program, vm, address) in [("dev-a", "claude", "agent-1", "10.87.0.11"), ("dev-b", "codex", "agent-2", "10.87.0.12"), ("dev-c", "claude", "agent-ready", "10.87.0.13")] {
+        for (seat, program, vm, address) in [("dev-a", "claude", "agent-1", "10.87.0.11"), ("dev-b", "codex", "agent-2", "10.87.0.12"), ("dev-c", "claude", "agent-ready", "10.87.0.13"), ("dev-d", "codex", "agent-ready-2", "10.87.0.14")] {
             v(board.add_vm(&LEADER, &json!({ "name": vm, "address": address })));
             v(board.open_seat(&LEADER, &json!({ "name": seat, "program": program })));
             v(board.set_vm(&LEADER, &json!({ "seat": seat, "vm": vm })));
@@ -590,19 +590,22 @@ fn another_device_signs_claude_code_in_and_nothing_else() {
     let cookie = format!("__Host-board-{}={own}", running.port);
     let ask = |action: &str, body: Value, cookie: &str| send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &body, through(ADDRESS, &[("cookie", cookie)]));
     let open = |seat: &str, cookie: &str| ask("terminal", json!({ "seat": seat, "way": "plan" }), cookie);
-    assert_eq!(open("dev-a", "").status, 401);
-    matches(&open("dev-b", &cookie).text(), "on the PC of the board");
-    matches(&open("dev-c", &cookie).text(), "signed in already");
-    assert!(sign_ins.open.lock().is_none());
-    let shown = std::thread::scope(|scope| {
-        let shown = scope.spawn(|| open("dev-a", &cookie));
-        until(|| sign_ins.open.lock().is_some());
-        let keys = |cookie: &str| ask("terminal_keys", json!({ "id": "terminal-1", "keys": "CODE\r" }), cookie).status;
-        assert_eq!(keys(""), 401);
-        assert_eq!(keys(&cookie), 200);
-        shown.join().unwrap()
-    });
-    assert_eq!(shown.text(), "visit SECRET-LINKtyped CODE\r");
+    for seat in ["dev-c", "dev-d"] {
+        matches(&open(seat, &cookie).text(), "signed in already");
+    }
+    for seat in ["dev-a", "dev-b"] {
+        assert_eq!(open(seat, "").status, 401);
+        *sign_ins.open.lock() = None;
+        let shown = std::thread::scope(|scope| {
+            let shown = scope.spawn(|| open(seat, &cookie));
+            until(|| sign_ins.open.lock().is_some());
+            let keys = |cookie: &str| ask("terminal_keys", json!({ "id": "terminal-1", "keys": "CODE\r" }), cookie).status;
+            assert_eq!(keys(""), 401);
+            assert_eq!(keys(&cookie), 200);
+            shown.join().unwrap()
+        });
+        assert_eq!(shown.text(), "visit SECRET-LINKtyped CODE\r");
+    }
     assert_eq!(ask("access_end", json!({ "seat": "dev-a" }), &cookie).status, 403);
     running.close();
 }
