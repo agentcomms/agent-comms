@@ -159,7 +159,7 @@ rows! {
         go_live: i64, preview: Option<String>, changes: String, leaks: String, not_secret: Option<String>,
         blocked_by: Option<String>, blocked_why: String, blocked_as: String,
         summary: String, link_standing: String, scale: String, questions: String,
-        closed_as: String, closed_by: Option<String>, closed_why: String,
+        closed_as: String, closed_by: Option<String>, closed_why: String, after_all: i64,
         id: i64, kind: String, goal_id: Option<i64>, project_id: Option<i64>, checks: String, branch: Option<String>, reviewer: Option<String>,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
         created_by: String, title: String, body: String, paths: String, depends_on: String, allow_overlap: i64, status: String,
@@ -356,6 +356,7 @@ fn is_name(name: &str) -> bool {
 fn ends(as_: &str) -> Option<&'static str> {
     Some(match as_ {
         "already_done" => "already done",
+        "no_code" => "done, with nothing to merge",
         "not_possible" => "not possible",
         "not_needed" => "not needed",
         _ => return None,
@@ -1004,6 +1005,18 @@ fn joined_with(mut one: Value, more: Value) -> Value {
 fn like(words: &str) -> String {
     format!("%{}%", re!(r"[\\%_]").replace_all(words, r"\$0"))
 }
+/// Whether a message says nothing but that the last one was read or is fine. In doubt it is more than that.
+fn only_confirms(body: &str) -> bool {
+    let start = re!(r"(?i)^\s*(?:@?[a-z][a-z0-9-]*\s*[-,:]+\s*)?(?:ack|noted|thanks|thank you|recorded|acknowledged|received|seen|(?:pr|pull request) #\d+ seen)\b");
+    let asks = re!(r"(?i)\?|n't\b|\bT-\d+ (?:is|was|now|waits)\b|\b(?:not|never|no longer|but|please|must|needs?|should|can|may|could|instead|before|after|once|until|only|unless|condition|caveat|new|add|also|fix|repair|build|start|stop|wait|hold|go on|go ahead|proceed|continue|resume|take|merge|push|submit|hand|release|claim|assign(?:ed)?|filed?|tasked|appended|routed|verify|report|send|use|try|follow-up|next|then|run|post|tell|say|make|do|give|leave)\b");
+    // An approved choice comes with its reasons, which name things to do without asking for them.
+    let fits = re!(r"(?i)^\s*(?:(?:ruling|fit)\W+)?(?:(?:coordinator|choice) (?:check|confirmed)|fits?\b|your choice (?:fits|stands)|checked[^.]{0,30}fits)");
+    let holds = re!(r"(?i)\?|n't\b|\b(?:not|but|please|must|needs?|needed|still|missing|post|send|share|should|instead|before|after|once|until|unless|condition|caveat|except|however|also|warning|note|flag|remember|make sure|ensure|keep the|add|use|fix|verify|merge|push|submit|hand|proceed|go ahead|tasked|filed|new T-\d+)\b");
+    if len(body) <= 600 && fits.is_match(body) && re!(r"(?i)\b(?:fits?|stands|confirmed)\b").is_match(body) && !holds.is_match(body) {
+        return true;
+    }
+    len(body) <= 600 && start.find(body).is_some_and(|found| !asks.is_match(&body[found.end()..]))
+}
 fn is_over(status: &str) -> bool {
     matches!(status, "done" | "cancelled")
 }
@@ -1032,6 +1045,7 @@ impl TaskRow {
             "checks" => sql(&self.checks),
             "paths" => sql(&self.paths),
             "depends_on" => sql(&self.depends_on),
+            "after_all" => sql(self.after_all),
             "goal_id" => sql(self.goal_id),
             "project_id" => sql(self.project_id),
             "target_repo" => sql(&self.target_repo),
@@ -1054,6 +1068,7 @@ fn in_field(field: &str, value: &Sql) -> String {
         ("goal_id", Sql::Integer(id)) => task_ref(*id),
         ("project_id", Sql::Integer(id)) => format!("P-{id}"),
         ("depends_on", _) => joined(numbers(&sql_words(value)), ", ", task_ref),
+        ("after_all", Sql::Integer(on)) => if *on == 0 { "no" } else { "yes" }.into(),
         ("paths", _) => words_of(&sql_words(value)).join(", "),
         _ => sql_words(value),
     };
@@ -3692,10 +3707,10 @@ impl Board {
                 continue;
             }
             let mut before = Vec::new();
-            for id in numbers(&task.depends_on) {
+            for id in self.before(&task)? {
                 before.push(self.task(id)?);
             }
-            before.retain(|t| t.status != "done");
+            before.retain(|t| !is_over(&t.status));
             if task.status != "open" {
                 first.push(task);
             } else if !before.is_empty() {
@@ -4323,7 +4338,7 @@ impl Board {
                 if let Some(pair) = parent.place.strip_prefix("dm:") {
                     told.extend(pair.split('+').map(String::from));
                 }
-                return self.store(actor, &parent.place, &body, told, Extra { reply_to: Some(parent.id), ..extra });
+                return self.say(actor, &parent.place, &body, told, Extra { reply_to: Some(parent.id), ..extra });
             }
             if re!(r"(?i)^T-\d+$").is_match(to) {
                 brief(actor, Some(&body), BRIEF.comment)?;
@@ -4334,7 +4349,7 @@ impl Board {
                 // Whoever has it handed in tells more about it. That is news, unless it asks something.
                 let news = actor.is("dev") && task.owner.as_ref() == Some(&actor.name) && ["submitted", "approved"].contains(&task.status.as_str()) && !body.contains('?');
                 let quiet = if news { told.clone() } else { vec![] };
-                return self.store(actor, &format!("task:{}", task.id), &body, told, Extra { quiet, ..extra });
+                return self.say(actor, &format!("task:{}", task.id), &body, told, Extra { quiet, ..extra });
             }
             let name = to.strip_prefix('@').unwrap_or(to);
             if name != "leader" {
@@ -4346,8 +4361,28 @@ impl Board {
                 refuse!("You cannot message yourself.");
             }
             let whose = if !actor.is("leader") && name != "leader" && self.role_of(name)? != "coordinator" { self.whose(&body, name)? } else { String::new() };
-            self.store(actor, &dm(&actor.name, name), &(body.clone() + &whose), vec![name.into()], extra)
+            let place = dm(&actor.name, name);
+            if whose.is_empty() { self.say(actor, &place, &body, vec![name.into()], extra) } else { self.store(actor, &place, &(body.clone() + &whose), vec![name.into()], extra) }
         })
+    }
+    /// Stores what a member wrote. A mere "noted" wakes nobody, unless somebody there asked something.
+    fn say(&self, actor: &Actor, place: &str, body: &str, told: Vec<String>, extra: Extra) -> Res<Value> {
+        if actor.is("leader") || extra.urgent || !only_confirms(body) || self.awaits_word(actor, place)? {
+            return self.store(actor, place, body, told, extra);
+        }
+        let everyone = self.seats()?.into_iter().map(|s| s.name).collect();
+        let sent = self.store(actor, place, body, told, Extra { quiet: everyone, ..extra })?;
+        Ok(joined_with(sent, json!({ "hint": "This only confirms, so it woke nobody. Leave such messages out: who gets no answer goes on." })))
+    }
+    /// Whether somebody asked something here since this member last wrote, or the task is blocked. A choice that a developer made is no question.
+    fn awaits_word(&self, actor: &Actor, place: &str) -> Res<bool> {
+        if let Some(id) = place.strip_prefix("task:").and_then(|id| id.parse().ok())
+            && self.task(id)?.blocked_by.is_some()
+        {
+            return Ok(true);
+        }
+        let since: Vec<String> = self.column("SELECT text FROM messages WHERE place = ?1 AND sender <> ?2 AND id > coalesce((SELECT max(id) FROM messages WHERE place = ?1 AND sender = ?2), 0)", [place, &actor.name])?;
+        Ok(since.iter().any(|text| text.contains('?') && !text.starts_with("I chose this myself")))
     }
 
     fn message(&self, id: i64) -> Res<MessageRow> {
@@ -5532,6 +5567,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             "needs": needs,
             "paths": words_of(&task.paths),
             "depends_on": numbers(&task.depends_on).into_iter().map(task_ref).collect::<Vec<_>>(),
+            "after_all": if task.after_all == 0 { None } else { Some(self.others_of_goal(&task)?.into_iter().map(task_ref).collect::<Vec<_>>()) },
             "commit": task.commit_id,
             "evidence": task.evidence,
             "link": task.link,
@@ -5650,8 +5686,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let body = text(input.at("body"), "body", LONG)?;
         let paths = if is_goal { vec![] } else { list(input.at("paths"), "paths")? };
         self.change(|| {
-            let depends = if is_goal { vec![] } else { self.tasks_in(input.at("depends_on"), "depends_on")? };
+            let (depends, after_all) = if is_goal { (vec![], false) } else { self.tasks_before(input.at("depends_on"))? };
             let goal = if is_goal { None } else { self.goal_for(input.at("goal"))? };
+            if after_all && goal.is_none() {
+                refuse!("--after all means all other tasks of its goal, so say which goal: --goal T-1.");
+            }
             let project = if !is_goal && input.truthy("goal") { None } else { self.project_for(input.at("project"))? };
             if let Some(goal) = goal.filter(|_| !actor.is("leader")) {
                 if self.task(goal)?.status == "blocked" {
@@ -5705,6 +5744,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 }
             }
             self.set(id, "open", more)?;
+            if after_all {
+                self.set(id, "open", change! { after_all: 1 })?;
+            }
             if input.has("work") && !is_goal {
                 self.set(id, "open", self.work_of(actor, input.at("work"), input.at("work_why"))?)?;
             }
@@ -5858,7 +5900,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             self.set_questions(goal.id, &goal.status, &old)?;
             self.log(&actor.name, "goal.chose", &json!({ "id": name, "note": joined(&more, "; ", |q| format!("{} {}", q.question, q.choice)) }))?;
             let bosses = self.leaders_of(&task, Some(&actor.name))?;
-            let words = format!("I chose this myself:\n\n{}\n\nIt stands in {name}, where the leader can change it. Coordinator: check it against the brief and what the leader answered already. If it does not fit, have it built as they say.", joined(&more, "\n", |q| format!("- {} {}", q.whole(), q.choice)));
+            let words = format!("I chose this myself:\n\n{}\n\nIt stands in {name}, where the leader can change it. Coordinator: answer only if it does not fit the brief or what the leader answered already. Without an answer it stays.", joined(&more, "\n", |q| format!("- {} {}", q.whole(), q.choice)));
             self.tell(actor, task.id, &words, all_of(bosses.clone()), bosses)?;
             return self.show_task(goal.id, false);
         };
@@ -6394,7 +6436,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     next.extend(change! { paths: paths });
                 }
                 if input.has("depends_on") {
-                    let depends = self.tasks_in(input.at("depends_on"), "depends_on")?;
+                    let (depends, after_all) = self.tasks_before(input.at("depends_on"))?;
+                    if after_all && goal.is_none() {
+                        refuse!("--after all means all other tasks of its goal, and {name} has no goal.");
+                    }
                     for d in &depends {
                         if self.leads_to(*d, id, &mut HashSet::new())? {
                             refuse!("These tasks would wait for each other.");
@@ -6406,7 +6451,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     if !more.is_empty() && !is_empty(&task.branch) && !is_empty(&task.evidence) && !input.truthy("anyway") {
                         refuse!("{name} was handed in once already, so it goes in first: do not make it wait for {}. Let the new task come after it: edit {} --after {name}. New wishes are a task of their own too. Only if it cannot work without them: --anyway.", joined(&more, ", ", |d| task_ref(*d)), task_ref(more[0]));
                     }
-                    next.extend(change! { depends_on: json!(depends).to_string() });
+                    next.extend(change! { depends_on: json!(depends).to_string(), after_all: i64::from(after_all) });
                 }
             }
             let mut changes = Vec::new();
@@ -6428,6 +6473,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     "checks" => "Done when",
                     "paths" => "The files it changes",
                     "depends_on" => "The tasks before it",
+                    "after_all" => "Waits for all other tasks of its goal",
                     "goal_id" => "Its goal",
                     "project_id" => "Its project",
                     "target_repo" => "The repository",
@@ -6446,8 +6492,27 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             if task.kind == "goal" && moved {
                 self.tell_moved(id)?;
             }
-            self.show_task(id, false)
+            let shown = self.show_task(id, false)?;
+            // A long list that somebody keeps by hand is changed again with every new task.
+            let by_hand = numbers(&self.task(id)?.depends_on).len() >= 8 && input.has("depends_on");
+            Ok(if by_hand { joined_with(shown, json!({ "hint": format!("If {name} comes after everything else in its goal, you need no list: edit {name} --after all. New tasks then count by themselves.") })) } else { shown })
         })
+    }
+    /// The tasks named to come first, and whether "all" is among them: every other task of the goal, also those made later.
+    fn tasks_before(&self, value: &Value) -> Res<(Vec<i64>, bool)> {
+        let named = list(value, "depends_on")?;
+        let (all, tasks): (Vec<String>, Vec<String>) = named.into_iter().partition(|one| one.eq_ignore_ascii_case("all"));
+        Ok((self.tasks_in(&json!(tasks), "depends_on")?, !all.is_empty()))
+    }
+    /// What is left of its goal for a task that waits for all of it. What waits for this one itself does not count, nor another one like it.
+    fn others_of_goal(&self, task: &TaskRow) -> Res<Vec<i64>> {
+        let Some(goal) = task.goal_id.filter(|_| task.after_all != 0) else { return Ok(vec![]) };
+        let others: Vec<i64> = self.column("SELECT id FROM tasks WHERE kind = 'task' AND goal_id = ? AND id <> ? AND after_all = 0 AND status NOT IN ('done', 'cancelled') ORDER BY id", [goal, task.id])?;
+        keep(others, |other| Ok(!self.leads_to(*other, task.id, &mut HashSet::new())?))
+    }
+    /// The tasks that come before this one.
+    fn before(&self, task: &TaskRow) -> Res<Vec<i64>> {
+        Ok(unique(numbers(&task.depends_on).into_iter().chain(self.others_of_goal(task)?)))
     }
     /// Whether a task is, or waits for, another one.
     fn leads_to(&self, from: i64, target: i64, seen: &mut HashSet<i64>) -> Res<bool> {
@@ -6520,9 +6585,15 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         for id in numbers(&task.depends_on) {
             let t = self.task(id)?;
-            if t.status != "done" {
+            // Nobody makes what was cancelled, so it holds nothing up.
+            if !is_over(&t.status) {
                 found.push(format!("{} must be done first (it is {})", task_ref(t.id), t.status));
             }
+        }
+        let others = self.others_of_goal(task)?;
+        if let (false, Some(goal)) = (others.is_empty(), task.goal_id) {
+            let more = if others.len() > 8 { format!(" and {} more", others.len() - 8) } else { String::new() };
+            found.push(format!("the other tasks of {} must be done first: {}{more}", task_ref(goal), joined(others.iter().take(8), ", ", |id| task_ref(*id))));
         }
         found.extend(self.needs_of(task.id)?.iter().filter(|n| n.met_at.is_none()).map(|n| format!("{} (N-{}) must be there first", n.title, n.id)));
         found.extend(self.still_open(task.goal_id)?.iter().filter(|q| q.holds.as_ref().is_some_and(|holds| holds.contains(&task.id))).map(|q| format!("the leader must answer first: \"{}\"", q.question)));
@@ -6962,7 +7033,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         brief(actor, how.as_deref(), BRIEF.reason)?;
         self.change(|| {
             let Some(need) = self.get::<NeedRow>("SELECT * FROM needs WHERE id = ?", [reference(&input.string("id"), 'N')?])? else { refuse!("There is no {}.", input.string("id")) };
-            let task = self.can_prepare(actor, need.task_id)?;
+            // Whoever it waits for knows best that it is there. What stands behind a link, the board looks up itself.
+            let of = self.task(need.task_id)?;
+            let theirs = need.link.is_empty() && (of.reviewer.as_ref() == Some(&actor.name) || crate::js::pattern(&format!(r"(?i)\b{}\b", actor.name)).is_match(&need.title));
+            let task = if theirs && !is_over(&of.status) { of } else { self.can_prepare(actor, need.task_id)? };
             let name = task_ref(task.id);
             let met = *input.at("done") != false;
             if met && how.is_none() && !actor.is("leader") {
@@ -7141,6 +7215,33 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             refuse!("Save your progress first: save {} --done \"...\" --next \"...\"", task_ref(task.id));
         }
         Ok(())
+    }
+
+    /// Who works on a task finishes it when there is nothing to merge: it was there already, the fault does not show, or it asked for a report.
+    fn finish_own(&self, actor: &Actor, task: &TaskRow, as_: &str, note: Option<&str>) -> Res<Value> {
+        let name = task_ref(task.id);
+        if let Some(by) = task.blocked_by.as_ref().filter(|by| **by != actor.name) {
+            refuse!("{by} blocked {name}: {}. Ask them to unblock it first.", task.blocked_why);
+        }
+        if has_code(task) || !is_empty(&task.evidence) {
+            refuse!("{name} has work that was handed in or stands in a branch, so a reviewer looks at it: submit {name}. If there is nothing to merge after all, add --no-code.");
+        }
+        let Some(note) = note else { refuse!("Say what you found, and where it is: --note \"...\".") };
+        let mut fields = free();
+        fields.extend(change! { closed_as: as_, closed_by: actor.name, closed_why: note });
+        self.set(task.id, "done", fields)?;
+        self.first_to_try(task)?;
+        self.reached(task)?;
+        // The coordinator reads it when it is awake anyway. The end of a goal is worth waking for.
+        let last = match task.goal_id {
+            Some(goal) => !self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", [goal])?,
+            None => false,
+        };
+        let bosses = self.leaders_of(task, Some(&actor.name))?;
+        let quiet = if last { vec![] } else { bosses.clone() };
+        let over = if last { format!("\n\nThat was the last task of {}.", task.goal_id.map_or(String::new(), task_ref)) } else { String::new() };
+        self.tell(actor, task.id, &format!("{name} is finished: {}. {note}{over}", ends(as_).unwrap_or("done")), all_of(bosses), quiet)?;
+        self.show_task(task.id, false)
     }
 
     /// Whether this is a reviewer who takes handed-in work on, which says that it is good.
@@ -7418,7 +7519,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                         refuse!("{by} blocked {name}: {}. Ask them to unblock it first.", task.blocked_why);
                     }
                     let own = self.mine(actor, id, &["claimed", "blocked"])?;
-                    let first = keep(numbers(&task.depends_on), |t| Ok(!is_over(&self.task(*t)?.status)))?;
+                    let first = keep(self.before(&task)?, |t| Ok(!is_over(&self.task(*t)?.status)))?;
                     if !first.is_empty() {
                         refuse!("{name} waits for {}, so nobody can check it yet. Save what you have with: save {name} - and end your turn. The board wakes you when it can go on.", joined(first, ", ", task_ref));
                     }
@@ -7566,8 +7667,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 }
                 "done" => {
                     let merges = is_author && status == "approved";
+                    if is_author && !actor.is("leader") && ["claimed", "blocked"].contains(&status) {
+                        return self.finish_own(actor, &task, "no_code", note);
+                    }
                     if actor.is("dev") && !merges {
-                        refuse!("A task of yours is done when a reviewer approved it and you merged it: merge T-3. Tick off your own steps with: tick S-3");
+                        refuse!("{name} is {status}. A task with code is done when a reviewer approved it and you merged it: merge {name}. One without code you finish yourself while you work on it: done {name} --note \"what you found, and where it is\".");
                     }
                     if is_over(status) {
                         refuse!("{name} is {status}.");
@@ -7633,7 +7737,13 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     self.set(id, "open", freed())?;
                     self.tell(actor, id, &format!("{name} was taken back from @{owner}. Stop work on it. {said}"), vec![task.owner.clone()], vec![])?;
                 }
+                "close" if is_author && !actor.is("coordinator") && input.words("as").replace('-', "_") == "already_done" && ["claimed", "blocked"].contains(&status) => {
+                    return self.finish_own(actor, &task, "already_done", note);
+                }
                 "cancel" | "close" => {
+                    if is_author && actor.is("dev") {
+                        refuse!("You finish {name} yourself when it needs no code: done {name} --note \"what you found, and where it is\". Whether to drop it, somebody else decides: block {name} --as decision --note \"why\".");
+                    }
                     self.must_lead_task(actor, &task)?;
                     if is_over(status) {
                         refuse!("{name} is {status}.");
@@ -7645,11 +7755,15 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     }
                     let mut fields = free();
                     fields.extend(change! { closed_as: as_, closed_by: actor.name, closed_why: said });
-                    self.set(id, if as_ == "already_done" { "done" } else { "cancelled" }, fields)?;
-                    let mut waiting: Vec<TaskRow> = if as_ == "already_done" { vec![] } else { self.all("SELECT * FROM tasks WHERE status NOT IN ('done', 'cancelled') ORDER BY id DESC", [])? };
+                    self.set(id, if ["already_done", "no_code"].contains(&as_.as_str()) { "done" } else { "cancelled" }, fields)?;
+                    let mut waiting: Vec<TaskRow> = if ["already_done", "no_code"].contains(&as_.as_str()) { vec![] } else { self.all("SELECT * FROM tasks WHERE status NOT IN ('done', 'cancelled') ORDER BY id DESC", [])? };
                     waiting.retain(|t| numbers(&t.depends_on).contains(&id));
-                    let still = if waiting.is_empty() { String::new() } else { format!(" {} still waits for it. Change that with edit --after, or close it too.", refs(&waiting)) };
+                    let still = if waiting.is_empty() { String::new() } else { format!(" {} came after it and no longer {} for it. If one makes no sense without it, change or close it.", refs(&waiting), plural(waiting.len(), "wait", "waits")) };
                     self.tell(actor, id, &format!("{name} is closed: {end}. {said}{still}"), everyone()?, vec![])?;
+                    // Whoever closed it does not get their own words, and may not know what came after it.
+                    if !still.is_empty() && actor.is("coordinator") {
+                        self.tell(&BOARD, id, &format!("{name} is closed.{still}"), vec![Some(actor.name.clone())], vec![actor.name.clone()])?;
+                    }
                 }
                 "reopen" => {
                     self.must_lead_task(actor, &task)?;

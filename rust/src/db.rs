@@ -540,6 +540,10 @@ CREATE TABLE milestones (
   UNIQUE (project_id, version)
 );
 "#,
+    r#"
+-- Whether a task waits for all others of its goal, also for those that are made later.
+ALTER TABLE tasks ADD COLUMN after_all INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

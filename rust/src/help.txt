@@ -24,12 +24,13 @@ Agents:
   question T-1 --told "their words"   the leader told you to stop asking, in these words: your open questions become choices of the team. Change those that do not fit what the leader wrote
   take T-3 --note "why"     take back what you handed in, before you change it. The reviewer stops, and you hand it in again.
                             Only who has a task changes its branch: the board refuses the push of anybody else
-  release T-3 [--note "..."]
+  done T-3 --note "what you found, and where it is"    your task needed no code: it was there already, the fault does not show any more, or it asked for a report
+  release T-3 [--note "..."]    give it back unfinished: somebody else gets it
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]
                             the board watches this pull request or issue on GitHub, and wakes you when it gets there.
                             rejected: closed without a merge, or marked as invalid. failed: also when its checks fail
-  met N-1 --note "where you saw it"        it is there now [--undo]
+  met N-1 --note "where you saw it"        it is there now [--undo]. Also for the reviewer of the task, and for whoever it waits for
   block T-3 --as decision --note "the question"      someone must decide
   block T-3 --as problem --note "what does not work"
   unblock T-3 [--note "..."]
@@ -56,6 +57,7 @@ Coordinator:
   task "title" --summary "for the leader, in plain words" --body "details for the agents"
        [--goal T-1 | --project P-1] [--check "done when..."] [--step "..."]... [--path src/api]...
        [--attach PATH]... [--after T-2]... [--to dev-a] [--allow-overlap] [--anyway]
+       [--after all]       the last task of a goal: it waits for all others of it, also for those you make later
        [--repo LINK]       its repository, if not that of the goal or project
        [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
