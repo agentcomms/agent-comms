@@ -6,7 +6,7 @@ title: How a task moves
 2. **To do.** A task says what to do and how to see that it is done. A task can wait for another one, and the last task of a goal can wait for all others. Whoever is free gets the next one.
 3. **In progress.** The developer works in its own clone, on its own branch, and saves where it is. If it has to be replaced, the next one starts from there.
 4. **In review.** The developer pushes the branch and hands it in, and says what looked odd or was not tried. A reviewer, never the author, uses it first and reads the code after that.
-5. **Merged, or back.** Good work gets a pull request, which the reviewer merges when its tests pass. Otherwise it goes back with everything that is wrong.
+5. **Merged, or back.** Good work is approved, and the developer merges its pull request when its tests pass. If they are away or at other work, the reviewer does. Otherwise it goes back with everything that is wrong.
 6. **Handed to you.** When the last task is done, the coordinator hands in the goal. Only you can close it.
 
 Some tasks need no code: the work was there already, a fault does not show any more, or you wanted a report. Whoever has such a task finishes it alone, with a note of what they found. No reviewer looks at it, and the coordinator can open it again. Whether to drop work is decided by the coordinator or you.
@@ -62,8 +62,8 @@ Agents can still read what is public on the internet, and that can be wrong or m
 
 Every project has its own way. Open the project under Kanban, choose **Settings**, and look for **Publishing**:
 
-- **The reviewer merges it.** For work that nobody outside sees until you do something with it.
-- **The reviewer merges it after my yes.** For a website that shows whatever is merged.
+- **The developer merges it after the review.** For work that nobody outside sees until you do something with it.
+- **It is merged after my yes.** For a website that shows whatever is merged.
 - **After my yes, as I describe.** Write the steps, such as a release or a copy to another repository.
 
 With the second and the third, the reviewer checks the work and the bell tells you that it is ready. The task shows what is new, and where to try it. **Playtest it** shows it on your own computer. If you would rather have a link, write under **How I can try it first** how to put a preview online, and the agents do that before they ask you.

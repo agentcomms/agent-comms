@@ -8,7 +8,7 @@ title: The team
 |---|---|
 | **Coordinator** | Asks you what is open, plans, takes on the team and hands out tasks. It writes no code |
 | **Developer** | Builds one task at a time in its own clone, tries it, and hands it in |
-| **Reviewer** | Uses the result as a stranger would, reads the change, and merges it or sends it back |
+| **Reviewer** | Uses the result as a stranger would, reads the change, and approves it or sends it back |
 
 The coordinator takes on as many members as the goal needs, and can change their roles as the work changes. You can do the same in the settings of an agent, beside its chat. Every member reports to a coordinator, or to you.
 
