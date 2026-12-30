@@ -237,7 +237,7 @@ enum Who {
     Device(i64, String),
 }
 /// What a device cannot do. Nobody who finds a phone should let others in, turn off a board that nobody can start from there, or sign an agent out. The others open something on the PC itself.
-/// Of the sign-ins, only that of Claude Code opens: see open_terminal.
+/// A sign-in opens where nobody is signed in yet: see open_terminal.
 const ONLY_HERE: [&str; 6] = ["remote_set", "device_code", "device_delete", "shut_down", "access_look", "access_end"];
 /// The pages that listen. Each has a thread of its own, so a slow one keeps nobody waiting.
 #[derive(Default)]
@@ -1140,12 +1140,9 @@ impl Hub {
         })
     }
     /// Opens the terminal of a sign-in for the page.
-    /// `afar` is a device of the leader. It can sign Claude Code in, but not put another account in the place of one that is there.
+    /// `afar` is a device of the leader. It can sign an agent in, but not put another account in the place of one that is there.
     fn open_terminal(&self, input: &Value, afar: bool) -> Res<Terminal> {
         let seat = self.board().seat(&input.string("seat"))?;
-        if afar && seat.program != "claude" {
-            refuse!("Sign in to this program on the PC of the board.");
-        }
         match (&self.options.sign_ins, &seat.vm) {
             (Some(sign_ins), Some(vm)) if afar && sign_ins.of(vm, &seat.program) == "ready" => refuse!("{} is signed in already.", seat.name),
             (Some(sign_ins), Some(vm)) => sign_ins.open(vm, &seat.program, &input.string("way")),
