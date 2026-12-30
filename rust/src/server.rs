@@ -576,7 +576,7 @@ impl Hub {
             _ => self.shared(action, actor, input),
         }
     }
-    /// Agents whose turn is over change to the program that a saved setup gave them.
+    /// Agents whose turn is over change to the program that the leader or a saved setup gave them.
     fn next_programs(self: &Arc<Self>) -> Res<()> {
         let Some(_one) = self.changing.try_lock() else { return Ok(()) };
         let seats = self.board().seats()?;
@@ -740,6 +740,12 @@ impl Hub {
                     let session = board.agent_of(&seat.name)?.session;
                     (seat, session)
                 };
+                // Nobody is interrupted: who is at work changes when the turn is over.
+                let works = agents.as_ref().is_some_and(|agents| ["busy", "starting"].iter().any(|state| agents.of(&seat.name)["state"] == *state));
+                if *input.at("later") == true && works && *input.at("program") != seat.program {
+                    self.board().program_later(actor, input)?;
+                    return json(json!({ "waits": true }));
+                }
                 let mut begun = !is_empty(&seat.thread_id) || !is_empty(&session);
                 if let Some(agents) = agents.as_ref().filter(|_| *input.at("program") != seat.program) {
                     begun |= agents.leave(&seat.name)?;

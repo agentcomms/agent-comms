@@ -689,6 +689,24 @@ fn a_saved_setup_changes_the_program_of_an_agent_when_its_turn_is_over() {
     assert_eq!(ask("lineup_use", json!({ "id": 1 })), json!({ "waits": [] }));
     assert_eq!((program().as_str(), agents.started.lock().len()), ("vibe", 1));
     assert_eq!(ask("state", json!({}))["lineups"][0]["changes"], json!([]));
+
+    // One agent by hand, while it works.
+    agents.busy.store(true, Ordering::SeqCst);
+    let later = |program: &str| ask("agent_program", json!({ "seat": "dev-a", "program": program, "later": true }));
+    let next = || board.lock().seat("dev-a").unwrap().next;
+    assert_eq!(later("codex"), json!({ "waits": true }));
+    assert_eq!((program().as_str(), next().is_some()), ("vibe", true));
+    later("vibe");
+    assert_eq!(next(), None, "its own program again calls it off");
+    later("codex");
+    agents.busy.store(false, Ordering::SeqCst);
+    for _ in 0..200 {
+        if program() == "codex" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!((program().as_str(), next()), ("codex", None));
     running.close();
 }
 
