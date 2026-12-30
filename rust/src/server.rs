@@ -1370,8 +1370,13 @@ impl Hub {
         let bearer = field(request, "authorization").unwrap_or_default();
         let token = re!(r"^Bearer ([\w-]+)$").captures(&bearer).map(|found| found[1].to_string()).unwrap_or_default();
         let actor = self.board().login(&token, from);
+        let corrected;
         let done = match actor {
-            Ok(actor) => (self.agent(action, &actor, input)?, actor),
+            Ok(actor) => {
+                let (input, names) = self.board().right_names(input)?;
+                corrected = names;
+                (self.agent(action, &actor, &input)?, actor)
+            }
             // Whether there is such an action matters more than who asks.
             Err(_) if !AGENT_ACTIONS.contains(&action) => return Ok(no(404, "Unknown action.")),
             Err(error) => return Err(error),
@@ -1381,8 +1386,12 @@ impl Hub {
         // Every answer says whether something is waiting, so a busy agent finds out early.
         let waiting = self.board().waiting(&actor.name)?;
         let paused = self.options.agents.as_ref().and_then(|agents| agents.pause_note(&actor.name));
-        if let Some(notice) = paused.or_else(|| (waiting > 0).then(|| format!("You have {waiting} new board item(s). Run inbox."))) {
-            body["notice"] = notice.into();
+        let mut notices: Vec<String> = paused.or_else(|| (waiting > 0).then(|| format!("You have {waiting} new board item(s). Run inbox."))).into_iter().collect();
+        if !corrected.is_empty() {
+            notices.push(format!("A name was corrected: {}.", corrected.join(", ")));
+        }
+        if !notices.is_empty() {
+            body["notice"] = notices.join(" ").into();
         }
         Ok((200, body, vec![]))
     }

@@ -3456,6 +3456,7 @@ const HAPPENED = {
   "seat.restarted": (d) => `restarted ${d.seat}`,
   "seat.reminded": (d) => `saw no sign of life from ${d.seat}`,
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
+  "memory.often": (d) => `told ${d.seat} that it saves its memory too often`,
   "file.saved": (d) => `saved ${d.path}`,
   "file.moved": (d) => `moved ${d.path} to ${d.to}`,
   "board.updated": (d) => `went from version ${d.from} to ${d.to}`,

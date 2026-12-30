@@ -970,3 +970,20 @@ fn another_device_gets_in_only_through_tailscale_with_a_login_of_its_own() {
     assert_eq!(sign_in(&last).status, 403);
     running.close();
 }
+
+#[test]
+fn an_agent_hears_that_a_misspelt_name_was_corrected() {
+    let board = board();
+    let token = {
+        let board = board.lock();
+        v(board.open_seat(&LEADER, &json!({ "name": "anarquia" })));
+        let code = v(board.open_seat(&LEADER, &json!({ "name": "dev-a" })))["code"].clone();
+        v(board.join(&json!({ "code": code }), None))["token"].clone()
+    };
+    let running = serve(&board, ServerOptions::default());
+    let post = |text: &str| send(&format!("http://127.0.0.1:{}/agent/post", running.port), &json!({ "to": "anabria", "text": text }), bearer(&token)).text();
+    let said: Value = serde_json::from_str(&post("Hello anabria")).unwrap();
+    matches(said["notice"].as_str().unwrap(), "A name was corrected: anabria is anarquia");
+    eq!(said["result"]["told"], json!(["anarquia"]));
+    running.close();
+}
