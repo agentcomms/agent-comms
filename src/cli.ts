@@ -71,9 +71,14 @@ Coordinator:
        [--repo LINK]       its repository, if not that of the goal or project
        [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
+       [--versioning]      it makes the app show its version and build. The board adds how
        [--for hard|3d|KIND --why "..."]    when it is more than ordinary coding. Your instructions list the kinds
   edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK] [--for KIND --why "..." | --for none]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
+  milestone P-1 0.2 --holds "police in the streets" [--holds "..."]... [--last T-3]
+                            what the leader finds new in this version. --last: the task that finishes it also sets the number.
+                            A project of several apps: milestone P-1 "snake 0.2" [--undo to drop it]
+  milestone P-1 none --why "..."    it needs no version
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals
   report complete "..."     pass the work back to the leader: all of it is finished

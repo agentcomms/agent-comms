@@ -1068,12 +1068,38 @@ function projectPage(project) {
         yours),
       state.role_rule ? label("Who may change roles", select("j-roles", ["", ...Object.keys(ROLE_RULES)], { "": `As the whole board: ${ROLE_RULES[state.role_rule]}`, ...ROLE_RULES }, project?.role_rule ?? ""), "Counts for an agent whose last task or review was in this project.") : null,
       state.code_rule ? label("Who may change code in review", select("j-code", ["", ...Object.keys(CODE_RULES)], { "": `As the whole board: ${CODE_RULES[state.code_rule]}`, ...CODE_RULES }, project?.code_rule ?? "")) : null,
+      project?.milestones ? versionList(project) : null,
       project ? el("section", { className: "stack" }, el("h2", { textContent: "Shared files" }),
         el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
         ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
         label("Add from this PC", el("input", { type: "file", multiple: true, onchange: act(async (event) => { await uploadTo(event.target.files, project.files); await refresh(); }) }))) : null,
       el("div", { className: "row spread" }, el("button", { className: "main", textContent: project ? "Save" : "Create project" }),
         project ? el("button", { type: "button", className: project.closed ? "" : "plain", textContent: project.closed ? "Bring it back" : "Archive project", onclick: archive }) : null))];
+}
+
+/** What a version holds. The team plans it, and the leader can change it. */
+function editVersion(project, old) {
+  const version = field("input", "v-version", old?.version ?? "", { required: true, maxLength: 60, placeholder: "0.2", readOnly: !!old });
+  const holds = field("textarea", "v-holds", old?.holds.join("\n") ?? "", { required: true, rows: 5, placeholder: "Police in the streets\nThree weapons" });
+  const save = (more) => act(async (event) => {
+    event?.preventDefault();
+    await call("milestone", { project: project.id, version: version.value.trim(), holds: holds.value.split("\n").map((line) => line.trim()).filter(Boolean), ...more });
+    node.close();
+    say(more ? "Removed." : "Saved.");
+    await refresh();
+  });
+  const node = dialog("", el("h1", { textContent: old ? `Version ${old.version}` : "New version" }), el("form", { className: "stack", onsubmit: save() },
+    old ? null : label("Version", version), label("What is new in it", holds, "One thing in each line."),
+    el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
+      old ? el("button", { type: "button", textContent: "Remove", onclick: save({ remove: true }) }) : null, el("button", { type: "button", textContent: "Cancel", onclick: () => node.close() }))));
+}
+function versionList(project) {
+  return el("section", { className: "stack" }, el("div", { className: "row spread" }, el("h2", { textContent: "Versions" }), el("button", { type: "button", textContent: "Add version", onclick: () => editVersion(project) })),
+    project.milestones.length ? null : el("p", { className: "muted", textContent: "The team plans what each version holds. Its last task sets the number." }),
+    ...[...project.milestones].reverse().map((m) => el("div", { className: "stack" },
+      el("div", { className: "row spread" }, el("span", {}, el("strong", { textContent: m.version }), el("span", { className: "muted", textContent: m.reached ? ` Done ${time(m.reached)}` : m.last ? ` Planned, last task ${m.last}` : " Planned" })),
+        m.reached ? null : el("button", { type: "button", textContent: "Change", ariaLabel: `Change version ${m.version}`, onclick: () => editVersion(project, m) })),
+      el("ul", {}, ...m.holds.map((one) => el("li", { textContent: one }))))));
 }
 
 /** What waits on GitHub: something that others wrote, which no agent has seen, or an answer that an agent wants to send. */
@@ -1538,7 +1564,7 @@ function taskParts(t) {
           }) },
             field("input", "t-need", "", { required: true, maxLength: 400, placeholder: state.watches ? "Paste the link of a pull request, or write what must be there" : "Such as a pull request that must be merged", "aria-label": "Needed first", oninput: showUntil }), untilPick(), el("button", { textContent: "Add" }))),
         t.summary || t.created_by !== "leader" || t.checks ? el("details", { id: "t-details", className: "details" }, el("summary", { textContent: "Details for the agents" }), el("div", { className: "stack" },
-          t.summary || t.created_by !== "leader" ? part("What to do", text(t.body)) : null, t.checks ? part("Done when", text(t.checks)) : null)) : null,
+          t.summary || t.created_by !== "leader" ? part("What to do", text(t.body)) : null, t.version ? part("Version", text(t.version)) : null, t.checks ? part("Done when", text(t.checks)) : null)) : null,
         t.marked_for ? part("Marked for", el("p", { textContent: t.marked_why ? `${t.marked_for}: ${t.marked_why}` : t.marked_for })) : null,
         goal ? null : part("Steps",
           ...t.steps.map((s) => el("label", { className: "choice" },
@@ -3457,6 +3483,9 @@ const HAPPENED = {
   "seat.reminded": (d) => `saw no sign of life from ${d.seat}`,
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
   "seat.fresh": (d) => `began a new conversation for ${d.seat}, because of a picture its model cannot read`,
+  "version.wanted": (d) => `asked ${d.seat} to set up versions for ${d.project}`,
+  "milestone.saved": (d) => `planned version ${d.version} of ${d.project}`,
+  "milestone.reached": (d) => `saw that version ${d.version} of ${d.project} is there`,
   "memory.often": (d) => `told ${d.seat} that it saves its memory too often`,
   "file.saved": (d) => `saved ${d.path}`,
   "file.moved": (d) => `moved ${d.path} to ${d.to}`,

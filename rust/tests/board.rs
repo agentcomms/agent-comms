@@ -3407,3 +3407,65 @@ fn a_coordinator_that_found_no_work_is_asked_again_only_when_something_is_finish
     v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done" })));
     matches(&asked(), "dev-a and dev-c have no assigned work");
 }
+
+#[test]
+fn a_version_stands_for_a_milestone_and_the_coordinator_is_asked_to_set_it_up() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let pr = &team.enter("rev", "pr");
+    for name in ["Race", "Golf"] {
+        v(board.save_project(&LEADER, &json!({ "name": name, "target": "https://github.com/me/games" })));
+    }
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "b", "project": "P-1" })));
+    let add = |more: Value| {
+        let mut input = json!({ "summary": "s", "title": "Police", "body": "b", "goal": "T-1", "assignee": "dev-a" });
+        input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        board.create_task(lead, &input)
+    };
+    let finish = |id: &Value| {
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "all", "next": "hand in", "branch": "x", "commit": "abc1234" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ready", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": "x", "link": "https://github.com/me/games/pull/1" })));
+        v(board.update(&LEADER, &json!({ "id": id, "action": "done", "note": "used it" })));
+    };
+    let asked = || filter(&v(board.read(&LEADER, &json!({ "id": "leader+lead" })))["messages"], |m| s(&m["text"]).contains("Set up versions")).as_array().unwrap().len();
+
+    board.ask_for_versions().unwrap();
+    eq!(asked(), 0, "nothing is there to show yet");
+    let first = v(add(json!({ "title": "First" })));
+    finish(&first["id"]);
+    board.ask_for_versions().unwrap();
+    board.ask_for_versions().unwrap();
+    eq!(asked(), 1, "once, and only for the project with a goal");
+
+    throws(add(json!({ "title": "Race version bump to 0.1.53" })), "stands for a milestone");
+    throws(add(json!({ "title": "Raise the version number to 0.3" })), "stands for a milestone");
+    v(add(json!({ "title": "Make the version visible in the menu" })));
+
+    let made = v(add(json!({ "title": "Show it", "versioning": true })));
+    matches(s(&made["body"]), r"(?s)export-subst.*also holds Golf.*only that of Race");
+    throws(add(json!({ "title": "Show it again", "versioning": true })), "does that already");
+    eq!(v(board.projects())[1]["versioning"], made["id"]);
+
+    let plan = |input: Value| board.save_milestone(lead, &input);
+    throws(plan(json!({ "project": "P-1", "version": "0.2" })), "what the leader finds new");
+    throws(plan(json!({ "project": "P-1", "version": "next", "holds": ["x"] })), "such as 0.2");
+    throws(board.save_milestone(a, &json!({ "project": "P-1", "version": "0.2", "holds": ["x"] })), "");
+    v(plan(json!({ "project": "P-1", "version": "0.10", "holds": ["Boats"] })));
+    v(plan(json!({ "project": "P-1", "version": "0.2", "holds": ["Police", "Weapons"] })));
+    v(plan(json!({ "project": "P-2", "version": "golf 0.2", "holds": ["Sand"] })));
+    let last = v(add(json!({ "title": "Weapons" })));
+    throws(plan(json!({ "project": "P-2", "version": "golf 0.2", "last": last["id"] })), "no task of Golf");
+    throws(plan(json!({ "project": "P-1", "version": "0.2", "last": first["id"] })), "done");
+    let shown = v(plan(json!({ "project": "P-1", "version": "0.2", "last": last["id"] })));
+    eq!(shown["milestones"][0]["version"], "0.2");
+    eq!(shown["milestones"][0]["holds"], json!(["Police", "Weapons"]));
+    matches(s(&v(board.show_task(number(&last["id"]), true))["version"]), "Set the version number to 0.2 in the same change");
+    finish(&last["id"]);
+    assert!(some(&v(board.read(&LEADER, &json!({ "id": last["id"] })))["messages"], |m| s(&m["text"]).contains("Race 0.2 is there. New in it:\n- Police\n- Weapons")));
+    throws(plan(json!({ "project": "P-1", "version": "0.2", "holds": ["More"] })), "there already");
+
+    v(board.save_milestone(&LEADER, &json!({ "project": "P-1", "version": "0.10", "remove": true })));
+    eq!(v(plan(json!({ "project": "P-2", "version": "none", "why": "a text" })))["versioning"], "a text");
+    let _ = pr;
+}

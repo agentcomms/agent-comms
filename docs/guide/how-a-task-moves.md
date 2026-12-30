@@ -70,6 +70,14 @@ Then press **Publish**, or write what is wrong and press **Ask for changes**. Wo
 
 The board does not let the agents finish the task without your yes, but it cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
 
+## Versions
+
+A version stands for a milestone, such as 0.2 with police and weapons. The team plans what each one holds, and you can change it: open the project under Kanban, choose **Settings**, and look for **Versions**. The task that finishes a milestone also sets the number, and the board refuses tasks that only raise it. When a version is there, the bell tells you what is new.
+
+Next to the number the app shows its **build**, such as `0.2 · build a1b2c3d`. That is the commit on GitHub, and Git fills it in. Name it when you report a problem.
+
+The board asks the coordinator once to set this up, for each project with an open goal and something finished. Projects that share a repository each have their own number.
+
 ## Keys and passwords
 
 The board searches every commit of a branch on GitHub when it is handed in, when it is ready for you, and when you press Publish. It knows the common kinds of keys, and the keys that you gave the team. If it finds one, the work is not handed on. If one of your own keys is on GitHub, the bell tells you to replace it. The agents' `push` command searches as well, before anything leaves the VM.

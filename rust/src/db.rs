@@ -524,6 +524,22 @@ UPDATE roles SET name = 'Coder' WHERE builtin = 1 AND kind = 'dev' AND NOT EXIST
 -- Who may change the code of a task in this project. Empty: as the whole board.
 ALTER TABLE projects ADD COLUMN code_rule TEXT NOT NULL DEFAULT '';
 "#,
+    r#"
+-- The version of a project stands for a milestone. The task that shows it in the app, why there is none, and when the coordinator was asked for it.
+ALTER TABLE projects ADD COLUMN version_task INTEGER REFERENCES tasks(id);
+ALTER TABLE projects ADD COLUMN version_none TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN version_asked INTEGER;
+-- What each version holds, one thing in a line, and the task that finishes it.
+CREATE TABLE milestones (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  version TEXT NOT NULL,
+  holds TEXT NOT NULL,
+  task_id INTEGER REFERENCES tasks(id),
+  reached_at INTEGER,
+  UNIQUE (project_id, version)
+);
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.
