@@ -33,7 +33,7 @@ Under the graphs is a line for each VM, also for those that are not of the board
 
 ## Limits
 
-- At most 10 VMs on one PC, for all boards together
+- At most 50 VMs on one PC, for all boards together. Memory usually sets the limit before that
 - 10 GB of memory always stay free for your PC. If there is less, no VM starts
 - Your own programs go first when the processor is busy
 

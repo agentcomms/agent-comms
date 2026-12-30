@@ -143,7 +143,7 @@ function New-Place([string]$name, [int]$number, [string]$sshKey, [int64]$memory)
   if ($number -lt 11 -or $number -gt 250) { throw 'Wrong number.' }
   if ($sshKey -notmatch '\Assh-ed25519 [A-Za-z0-9+/=]{60,80}\z') { throw 'Wrong SSH key.' }
   if (Get-VM -Name $name -ErrorAction SilentlyContinue) { throw "A VM named $name already exists." }
-  if (@(Get-VM | Where-Object Notes -eq $note).Count -ge 10) { throw 'There are already 10 agent VMs.' }
+  if (@(Get-VM | Where-Object Notes -eq $note).Count -ge 50) { throw 'There are already 50 agent VMs.' }
   $folder = Join-Path $root $name
   if (Test-Path $folder) { throw "The folder $folder already exists." }
   if ((Get-PSDrive $root.Substring(0, 1)).Free -lt 80GB) { throw 'Less than 80 GB is free on the disk for VMs.' }

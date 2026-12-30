@@ -21,7 +21,7 @@ const NAME: &str = "agent-comms";
 const POOL: &str = "/var/lib/libvirt/images/agent-comms";
 const BASE: &str = "noble-base.qcow2";
 const HOST: &str = "10.87.0.1";
-const MOST: i64 = 10;
+const MOST: i64 = 50;
 const GB: f64 = (1u64 << 30) as f64;
 const LIBVIRT: [&str; 3] = ["-q", "-c", "qemu:///system"];
 /// Nothing here has a limit in the TypeScript, and this one is only there so that nothing waits for ever.
