@@ -2965,6 +2965,14 @@ impl Board {
         choices.extend(own.clone());
         Ok(AgentOf { session, program, choices, own })
     }
+    /// Notes the program that a member changes to when its turn is over.
+    pub fn program_later(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let seat = self.seat(&input.string("seat"))?;
+        let program = program_from(input.at("program"), &seat.program)?;
+        let next = json!(NextProgram { program, choices: input.at("choices").as_object().cloned().unwrap_or_default() }).to_string();
+        self.change(|| self.run("UPDATE seats SET next = ? WHERE name = ?", [&next, &seat.name]).map(drop))
+    }
     /// Puts a member on another program. That one knows nothing of its conversations and models, so it begins anew. Says whether anything changed.
     pub fn set_program(&self, actor: &Actor, input: &Value) -> Res<bool> {
         self.leader(actor)?;
@@ -3141,7 +3149,7 @@ impl Board {
     }
     /// Tells the leader that an agent could not go on with the program that it changed to.
     pub fn next_failed(&self, name: &str, why: &str) -> Res<()> {
-        self.change(|| self.store(&BOARD, "#alerts", &format!("{name} could not start with its saved setup: {why}"), vec!["leader".into()], Extra::default()).map(drop))
+        self.change(|| self.store(&BOARD, "#alerts", &format!("{name} could not change its program: {why}"), vec!["leader".into()], Extra::default()).map(drop))
     }
     /// Notes that a turn began or ended. A turn that never ended was cut off, also by a restart of the board.
     pub fn note_turn(&self, session: &str, going: bool) -> Res<()> {

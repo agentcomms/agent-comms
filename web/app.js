@@ -2320,17 +2320,20 @@ const programNames = () => Object.fromEntries(Object.entries(state.programs).map
 const programMark = (id) => el("img", { className: "program", src: PROVIDERS[id === "vibe" ? "mistral" : id][1], alt: "", title: state.programs[id].name });
 /** The program of an agent. It saves at once, after a question. */
 function programPick(seat, id) {
-  const node = select(`${id}-program`, Object.keys(state.programs), programNames(), seat.program);
+  // An agent that works changes when its turn ends.
+  const later = seat.next ? JSON.parse(seat.next).program : null, shown = later ?? seat.program;
+  const node = select(`${id}-program`, Object.keys(state.programs), programNames(), shown);
   node.setAttribute("aria-label", "Program");
-  node.disabled = ["busy", "starting"].includes(seat.agent?.state);
   node.onchange = act(async () => {
     const program = node.value;
-    if (seat.started && !(await sure(`Switch ${seat.name} to ${state.programs[program].name}? A new conversation will begin from the last save.${state.programs[program].ways?.length ? ` It stops until you sign in to ${state.programs[program].name} and choose a model.` : ""}`))) return void (node.value = seat.program);
+    const works = ["busy", "starting"].includes(state.seats.find((s) => s.name === seat.name)?.agent?.state);
+    if (program !== seat.program && seat.started && !(await sure(`Switch ${seat.name} to ${state.programs[program].name}${works ? " when its turn ends" : ""}? A new conversation will begin from the last save.${state.programs[program].ways?.length ? ` It stops until you sign in to ${state.programs[program].name} and choose a model.` : ""}`))) return void (node.value = shown);
     node.dataset.original = program;
-    try { await call("agent_program", { seat: seat.name, program }); } finally { await refresh(); }
-    say(`${seat.name} runs on ${state.programs[program].name} now.`);
+    let said;
+    try { said = await call("agent_program", { seat: seat.name, program, later: true }); } finally { await refresh(); }
+    say(said?.waits ? `${seat.name} changes to ${state.programs[program].name} when its turn ends.` : program === seat.program ? `${seat.name} stays on ${state.programs[program].name}.` : `${seat.name} runs on ${state.programs[program].name} now.`);
   });
-  return el("span", { className: "pick", title: node.disabled ? "Program. You can change it when the agent is done" : "Program" }, programMark(seat.program), node);
+  return el("span", { className: "pick", title: later ? `Program. It changes from ${state.programs[seat.program].name} when this turn ends` : "Program" }, programMark(shown), node, later ? el("span", { className: "muted", textContent: "after this turn" }) : null);
 }
 /** Says that a program is missing or nobody is signed in to it, and what to press. */
 function accessNotice(seat) {
