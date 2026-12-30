@@ -984,12 +984,12 @@ const COLUMNS = {
   open: "To do", claimed: "In progress", submitted: "In review", approved: "Approved", pr: "PR open", done: "Done",
 };
 /** The tasks that must be done before this one can start. */
-const waitsFor = (t) => (closed(t) ? [] : [...(t.status === "open" ? t.depends_on.filter((id) => taskOf(id)?.status !== "done") : []), ...(t.needs ?? []).filter((n) => !n.met).map((n) => n.title)]);
+const waitsFor = (t) => (closed(t) ? [] : [...(t.status === "open" ? [...t.depends_on, ...(t.after_all ?? [])].filter((id) => taskOf(id) && !closed(taskOf(id))) : []), ...(t.needs ?? []).filter((n) => !n.met).map((n) => n.title)]);
 /** Why a task is blocked. What it only waits for is no block. */
 const BLOCKS = { decision: "Needs a decision", problem: "Something is broken", stopped: "Stopped" };
 const blockName = (t) => BLOCKS[t.blocked.as] ?? "Blocked";
 /** How a task ended that nobody had to work on. */
-const ENDS = { already_done: "Already done", not_possible: "Not possible", not_needed: "Not needed" };
+const ENDS = { already_done: "Already done", no_code: "Done without code", not_possible: "Not possible", not_needed: "Not needed" };
 const column = (t) => (t.closed ? "done" : t.status === "blocked" ? "claimed" : t.status === "approved" && t.link ? "pr" : t.status);
 /** The team waits for the leader's answers, and nobody has started. */
 const asks = (t) => t.status === "open" && !!t.questions && !t.questions.answered;
@@ -1200,7 +1200,7 @@ function card(t) {
     el("span", {}, titled(t)),
     t.blocked ? el("span", { className: `tag ${t.blocked.as === "decision" ? "ask" : "bad"}`, textContent: blockName(t) }) : null,
     t.blocked ? el("span", { className: "why", title: t.blocked.why, textContent: `${you(t.blocked.by)}: ${named(t.blocked.why)}` }) : null,
-    t.closed ? el("span", { className: `tag ${t.closed.as === "already_done" ? "good" : "plain"}`, textContent: ENDS[t.closed.as] }) : null,
+    t.closed ? el("span", { className: `tag ${["already_done", "no_code"].includes(t.closed.as) ? "good" : "plain"}`, textContent: ENDS[t.closed.as] }) : null,
     t.closed?.why ? el("span", { className: "why", title: t.closed.why, textContent: `${you(t.closed.by)}: ${named(t.closed.why)}` }) : null,
     onPause(t) ? el("span", { className: "tag plain", textContent: "Paused" }) : null,
     waitsFor(t).length ? el("span", { className: "tag plain", textContent: "Waiting" }) : null,
@@ -1347,7 +1347,7 @@ function editTask(kind, old) {
     if (goal) input.scale = size.value;
     if (goal && !old) input.ask = ask.checked;
     if (goal || !under.value) input.project = project.value;
-    if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: after.value() });
+    if (!goal) Object.assign(input, { goal: under.value, paths: linesOf(paths), depends_on: [...after.value(), ...(old?.after_all ? ["all"] : [])] });
     if (kind === "task" && marks.length) input.work = mark.value;
     if (old) return void await call("task_edit", { id: old.id, ...input });
     const { id } = await call("task_create", { ...input, steps: linesOf(steps), attach: given.value(), assignee: who.value });
@@ -1547,14 +1547,16 @@ function taskParts(t) {
         t.questions?.understood ? part("How the coordinator understood it", text(t.questions.understood), isClosed ? null : el("p", { className: "muted", textContent: "Not what you meant? Write a comment, and the coordinator changes the plan." })) : null,
         goal ? part("Tasks", inGoal(t.id).length ? el("div", {}, ...inGoal(t.id).reverse().map((c) => item(`${c.id} ${c.title}`, false, () => showTask(c.id), { after: el("span", { className: "muted", textContent: statusName(c) }) }))) : el("p", { className: "muted", textContent: "The coordinator has not split it yet." })) : null,
         goal ? null : part("Needed first",
-          ...t.depends_on.map((id) => { const done = taskOf(id)?.status === "done"; return el("div", { className: "choice", title: "The board ticks this when that task is done" },
-            el("input", { type: "checkbox", checked: done, ariaDisabled: "true", ariaLabel: `${id} is done`, onclick: (event) => event.preventDefault() }), el("span", {}, ...rich(id)), el("span", { className: "muted state", textContent: done ? "Done" : "Waiting" })); }),
+          ...t.depends_on.map((id) => { const before = taskOf(id), done = before?.status === "done", dropped = before?.status === "cancelled"; return el("div", { className: "choice", title: "The board ticks this when that task is done" },
+            el("input", { type: "checkbox", checked: done, ariaDisabled: "true", ariaLabel: `${id} is done`, onclick: (event) => event.preventDefault() }), el("span", {}, ...rich(id)), el("span", { className: "muted state", textContent: done ? "Done" : dropped ? "Cancelled" : "Waiting" })); }),
+          t.after_all ? el("div", { className: "choice", title: "Also those that are made later" },
+            el("input", { type: "checkbox", checked: !t.after_all.length, ariaDisabled: "true", ariaLabel: "All other tasks of the goal are done", onclick: (event) => event.preventDefault() }), el("span", { textContent: "All other tasks of the goal" }), el("span", { className: "muted state", textContent: t.after_all.length ? `${t.after_all.length} left` : "Done" })) : null,
           ...(t.needs ?? []).map((n) => el("label", { className: "choice" },
             el("input", { type: "checkbox", checked: n.met, disabled: isClosed, onchange: (event) => change("met", { id: n.id, done: event.target.checked })() }),
             el("span", {}, ...rich(n.title), n.how ? el("span", { className: "muted" }, " ", ...rich(n.how)) : null,
               n.link ? el("span", { className: "watch muted" }, web(n.link, n.link.replace("https://github.com/", "")), n.met ? null : ` ${n.stands ?? "is being looked up"}. The board waits until it ${n.until}, and then tells the agents.`) : null),
             el("span", { className: "muted state", textContent: n.met ? "Done" : "Waiting" }))),
-          t.depends_on.length || t.needs?.length ? null : el("p", { className: "muted", textContent: "Nothing" }),
+          t.depends_on.length || t.after_all || t.needs?.length ? null : el("p", { className: "muted", textContent: "Nothing" }),
           isClosed ? null : el("form", { className: "row nowrap", onsubmit: act(async () => {
             const words = $("t-need").value;
             const link = state.watches ? prLink(words) : null;

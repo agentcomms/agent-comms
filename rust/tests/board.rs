@@ -1590,7 +1590,10 @@ fn a_task_that_nobody_has_to_work_on_is_closed_with_a_reason_and_can_come_back()
     v(board.update(b, &json!({ "id": "T-2", "action": "claim" })));
     v(board.update(&LEADER, &json!({ "id": "T-2", "action": "close", "as": "not-possible" })));
     eq!(v(board.show_task(2, false))["status"], "cancelled");
-    matches(s(&last(&v(board.history("task:2", None, 30)), 1)["text"]), "T-3 still waits");
+    matches(s(&last(&v(board.history("task:2", None, 30)), 1)["text"]), "T-3 came after it and no longer waits");
+    v(board.update(&team.a, &json!({ "id": "T-3", "action": "claim" })));
+    v(board.save(&team.a, &json!({ "id": "T-3", "done": "x", "next": "y" })));
+    v(board.update(&team.a, &json!({ "id": "T-3", "action": "release" })));
     v(board.update(lead, &json!({ "id": "T-2", "action": "reopen" })));
     eq!(json!([v(board.show_task(2, false))["status"], v(board.show_task(2, false))["closed"], v(board.show_task(2, false))["owner"]]), json!(["open", null, null]));
     throws(board.update(lead, &json!({ "id": "T-2", "action": "reopen" })), "can be opened again");
@@ -3406,6 +3409,100 @@ fn a_coordinator_that_found_no_work_is_asked_again_only_when_something_is_finish
     }
     v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done" })));
     matches(&asked(), "dev-a and dev-c have no assigned work");
+}
+
+#[test]
+fn who_works_on_a_task_without_code_finishes_it_alone() {
+    let team = setup();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "b" })));
+    for title in ["Measure", "Repair", "Lamp"] {
+        v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "b", "goal": "T-1" })));
+    }
+    let end = |who: &Actor, id: &str, more: Value| {
+        let mut input = json!({ "id": id, "action": "done" });
+        input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        board.update(who, &input)
+    };
+    throws(end(a, "T-2", json!({ "note": "x" })), "while you work on it");
+    v(board.update(a, &json!({ "id": "T-2", "action": "claim" })));
+    throws(end(a, "T-2", json!({})), "Say what you found");
+    throws(end(b, "T-2", json!({ "note": "x" })), "");
+    throws(board.update(a, &json!({ "id": "T-2", "action": "close", "as": "not-needed", "note": "x" })), "somebody else decides");
+    let before = v(board.waiting("lead"));
+    let ended = v(end(a, "T-2", json!({ "note": "40 draws, in projects/game/draws.md" })));
+    eq!(ended["status"], "done");
+    eq!(ended["closed"], json!({ "as": "no_code", "by": "dev-a", "why": "40 draws, in projects/game/draws.md" }));
+    eq!(v(board.waiting("lead")), before, "it wakes nobody");
+    v(board.update(lead, &json!({ "id": "T-2", "action": "reopen" })));
+    v(board.update(b, &json!({ "id": "T-2", "action": "claim" })));
+    eq!(v(board.update(b, &json!({ "id": "T-2", "action": "close", "as": "already-done", "note": "it is on main" })))["closed"]["as"], "already_done");
+
+    v(board.update(a, &json!({ "id": "T-3", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-3", "done": "all", "next": "hand in", "branch": "x" })));
+    throws(end(a, "T-3", json!({ "note": "x" })), "a reviewer looks at it");
+    v(board.update(b, &json!({ "id": "T-4", "action": "claim" })));
+    v(board.update(lead, &json!({ "id": "T-4", "action": "block", "as": "decision", "note": "Which lamp?" })));
+    throws(end(b, "T-4", json!({ "note": "x" })), "Ask them to unblock it");
+}
+
+#[test]
+fn the_last_task_of_a_goal_waits_for_all_others_by_itself() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "b" })));
+    let add = |title: &str, after: Value| v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "b", "goal": "T-1", "depends_on": after })));
+    throws(board.create_task(lead, &json!({ "summary": "s", "title": "x", "body": "b", "depends_on": ["all"] })), "which goal");
+    add("Car", json!([]));
+    let last = add("Play the whole", json!(["all"]));
+    let last = s(&last["id"]).to_string();
+    add("Road", json!([]));
+    let after = add("Tell the leader", json!([last.clone()]));
+    let left = || v(board.show_task(last[2..].parse().unwrap(), false))["after_all"].clone();
+    eq!(left().as_array().unwrap().len(), 2, "also one made later, but not the one that waits for it");
+    throws(board.update(a, &json!({ "id": last, "action": "claim" })), "the other tasks of T-1 must be done first");
+    for id in left().as_array().unwrap().clone() {
+        v(board.update(lead, &json!({ "id": id, "action": "close", "as": "not-needed", "note": "x" })));
+    }
+    eq!(left(), json!([]));
+    v(board.task_log(&json!({ "id": after["id"] })));
+    v(board.update(a, &json!({ "id": last, "action": "claim" })));
+    eq!(v(board.edit_task(lead, &json!({ "id": last, "depends_on": [] })))["after_all"], Value::Null);
+}
+
+#[test]
+fn a_message_that_only_confirms_wakes_nobody() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Car", "body": "b" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    let wakes = |text: &str| {
+        let before = board.waiting("dev-a").unwrap();
+        let sent = v(board.post(lead, &json!({ "to": "T-1", "text": text })));
+        let woke = board.waiting("dev-a").unwrap() > before;
+        assert_eq!(sent["hint"].is_null(), woke, "{text}");
+        woke
+    };
+    for text in ["Noted, thanks.", "PR #12 seen, thanks.", "Choice check: smoke from the hood fits the brief. Stands; the leader can override."] {
+        assert!(!wakes(text), "{text}");
+    }
+    for text in ["Noted. Please add the lamp too.", "Choice check: this does NOT fit the brief.", "Fits, but use the dark uniform.", "Use the blue one."] {
+        assert!(wakes(text), "{text}");
+    }
+    v(board.post(a, &json!({ "to": "T-1", "text": "Is the blue one right?" })));
+    assert!(wakes("Fits the brief."), "it was asked for");
+}
+
+#[test]
+fn whoever_a_task_waits_for_says_that_it_is_there() {
+    let team = setup();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Car", "body": "b", "assignee": "dev-a" })));
+    v(board.add_need(lead, &json!({ "id": "T-1", "title": "the model of dev-b" })));
+    v(board.add_need(lead, &json!({ "id": "T-1", "title": "the road" })));
+    eq!(v(board.meet_need(b, &json!({ "id": "N-1", "note": "projects/game/car.glb" })))["met"], true);
+    throws(board.meet_need(b, &json!({ "id": "N-2", "note": "x" })), "");
+    v(board.meet_need(a, &json!({ "id": "N-2", "note": "on main" })));
 }
 
 #[test]

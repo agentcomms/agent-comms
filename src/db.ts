@@ -536,6 +536,10 @@ CREATE TABLE milestones (
   UNIQUE (project_id, version)
 );
 `,
+  `
+-- Whether a task waits for all others of its goal, also for those that are made later.
+ALTER TABLE tasks ADD COLUMN after_all INTEGER NOT NULL DEFAULT 0;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
