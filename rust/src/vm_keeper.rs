@@ -165,7 +165,8 @@ impl Inner {
             let vms = board.vms()?;
             vms.iter().any(|vm| vm.name == old && vm.inside.is_none()) && !vms.iter().any(|vm| vm.inside.as_deref() == Some(old))
         };
-        if alone {
+        // One that works stays on until the new one is there: when that fails, its member goes on in it.
+        if alone && !clean {
             let _ = act("stop", old);
         }
         let free = if clean { None } else { self.board.lock().vms()?.into_iter().find(|vm| vm.seat.is_none() && vm.problem.is_none() && vm.state == "ready").map(|vm| vm.name) };
@@ -181,10 +182,18 @@ impl Inner {
             }
             board.set_vm(&LEADER, &json!({ "seat": seat, "vm": vm }))?
         };
-        match &self.options.agents {
+        let started = match &self.options.agents {
             Some(agents) if moved.has("code") => agents.start(seat, &brief(&self.options.cli, seat, &moved.words("code"), Some(&vm)), false),
             _ => Ok(()),
+        };
+        if alone && clean {
+            let _ = act("stop", old);
         }
+        // It has its VM already, so what went wrong here is no failed move.
+        if let Err(error) = started {
+            self.board.lock().raise(seat, &format!("it could not start in its new VM ({error})"), "Open the member in Chat.")?;
+        }
+        Ok(())
     }
 }
 impl VmKeeper {
@@ -235,7 +244,9 @@ impl Keeper for VmKeeper {
         thread::spawn(move || {
             let Some(act) = &keeper.options.act else { return };
             if let Err(error) = keeper.move_out(act, &seat, &vm, clean) {
-                let _ = keeper.board.lock().vm_problem(&vm, &format!("{seat} could not get a new VM. {error}"));
+                if let Err(error) = keeper.board.lock().stays_in_vm(&seat, &vm, &error.to_string(), clean) {
+                    eprintln!("{vm}: {error}");
+                }
             }
             keeper.busy.lock().remove(&vm);
         });

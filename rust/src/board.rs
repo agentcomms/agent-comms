@@ -2877,11 +2877,39 @@ impl Board {
             self.log(&actor.name, "vm.replaced", &if let Some(why) = why { joined_with(detail, json!({ "why": why })) } else { detail })?;
             if !actor.is("leader") {
                 let reason = why.map_or(String::new(), |why| format!(" Reason: {why}"));
-                self.store(&BOARD, "#alerts", &format!("{} gives {seat} a clean VM.{reason} The old one, {vm}, is switched off and stays until you delete it.", actor.name), vec!["leader".into()], Extra::default())?;
+                self.store(&BOARD, "#alerts", &format!("{} gives {seat} a clean VM.{reason} The old one, {vm}, is switched off once the new one is there, and stays until you delete it.", actor.name), vec!["leader".into()], Extra::default())?;
             }
             self.run("UPDATE vms SET problem = ? WHERE name = ?", [&format!("{seat} moves to another VM. This takes a few minutes."), vm])?;
             Ok(())
         })
+    }
+
+    /// There is no new VM for a member. `works` says that its old one was fine, so it goes on there.
+    pub fn stays_in_vm(&self, seat: &str, vm: &str, why: &str, works: bool) -> Res<()> {
+        self.change(|| {
+            let words = format!("{seat} could not get a new VM. {why}");
+            self.run("UPDATE vms SET problem = ? WHERE name = ?", params![if works { None } else { Some(&words) }, vm])?;
+            self.log("board", "vm.problem", &json!({ "vm": vm, "problem": words }))?;
+            let hear = ["leader".to_string()].into_iter().chain(self.bosses(seat)?).collect();
+            self.store(&BOARD, "#alerts", &format!("{words} {}", if works { format!("It stays in {vm}, which is on.") } else { format!("Its VM {vm} is still broken.") }), hear, Extra::default()).map(drop)
+        })
+    }
+    /// A picture that its model refuses stays in the conversation, so no turn in it can work any more. It begins a new one, from its last save, but not again and again.
+    /// Gives what the agent has to know, or None when it did that a moment ago.
+    pub fn leave_conversation(&self, name: &str) -> Res<Option<String>> {
+        if self.count("SELECT count(*) n FROM events WHERE kind = 'seat.fresh' AND at > ? AND json_extract(detail, '$.seat') = ?", params![self.now() - 60 * 60_000, name])? >= 2 {
+            return Ok(None);
+        }
+        let seen: Vec<String> = self.column("SELECT title FROM (SELECT id, title, text FROM output WHERE seat = ? AND kind = 'tool' ORDER BY id DESC LIMIT 8) WHERE text LIKE '%[picture %' ORDER BY id", [name])?;
+        let folder = self.folder_now(name)?;
+        let mut all = self.sessions(name)?;
+        all.remove(&folder);
+        self.change(|| {
+            self.run("UPDATE seats SET session_id = NULL, sessions = ?, alert = NULL WHERE name = ?", [&json!(all).to_string(), name])?;
+            self.log("board", "seat.fresh", &json!({ "seat": name }))
+        })?;
+        let pictures = if seen.is_empty() { String::new() } else { format!(" It was one of these, so do not open them again before you have made them anew: {}.", unique(seen).join(", ")) };
+        Ok(Some(format!("[agent-comms board] You are {name}. This is a new conversation, because your model could not read a picture in the last one.{pictures}\n\nRun first: board me - it has your memory, your team and your task with its last save. Your files are as you left them, also what you did not save.")))
     }
 
     // ---- agents that the board runs itself ----
