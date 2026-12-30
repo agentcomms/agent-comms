@@ -23,6 +23,14 @@ Hyper-V, or libvirt on Linux, enforces this from outside the VM, so an agent can
 
 **Reset** gives the agent a new, clean VM. Its memory and tasks are on the board, so they stay. The old VM is switched off, and stays until you delete it.
 
+## What they take
+
+**This PC**, below the VMs, shows the processor and memory of the last hour. The top of the memory graph is all that this PC has. Below it you see what is free, what the VMs were given, what they use of that, and what everything else takes. A VM with dynamic memory is given more when it needs it, and gives it back.
+
+**Allocated** is the most that the VMs may take together. It can be more than this PC has, because they rarely take it all at once.
+
+Under the graphs is a line for each VM, also for those that are not of the board, and for WSL. The percent of a VM is its part of the whole processor. The board measures all the time, also when no page is open. After a restart of the board it begins again.
+
 ## Limits
 
 - At most 10 VMs on one PC, for all boards together

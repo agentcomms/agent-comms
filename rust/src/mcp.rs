@@ -279,6 +279,9 @@ struct Release {
     repo: String,
     url: String,
     sum: String,
+    /// Whether the leader wants it set up for Vibe. Yes, as long as nothing was said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vibe: Option<bool>,
 }
 fn release(repo: &str, run: &str, load: &Get) -> Res<String> {
     let program = split(run).into_iter().next().unwrap_or_default();
@@ -296,7 +299,7 @@ fn release(repo: &str, run: &str, load: &Get) -> Res<String> {
     let tag = newest.words("tag_name");
     let version = tag.strip_prefix('v').filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(&tag).to_string();
     let sum = re!(r"^sha256:([0-9a-f]{64})$").captures(&asset.words("digest")).map(|found| found[1].to_string()).unwrap_or_default();
-    Ok(serde_json::to_string(&Release { program, version, repo: repo.into(), url: asset.words("browser_download_url"), sum })?)
+    Ok(serde_json::to_string(&Release { program, version, repo: repo.into(), url: asset.words("browser_download_url"), sum, vibe: None })?)
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Update {
@@ -324,8 +327,11 @@ pub fn newer(run: &str, install: &str, load: &Get) -> Res<Option<Update>> {
     if !install.is_empty() {
         let now: Release = serde_json::from_str(install)?;
         let found = release(&now.repo, run, load)?;
-        let version = if found.is_empty() { String::new() } else { serde_json::from_str::<Release>(&found)?.version };
-        return Ok(above(&version, &now.version).then(|| Update { version, run: run.into(), install: found }));
+        let next = if found.is_empty() { Release::default() } else { Release { vibe: now.vibe, ..serde_json::from_str(&found)? } };
+        if !above(&next.version, &now.version) {
+            return Ok(None);
+        }
+        return Ok(Some(Update { run: run.into(), install: serde_json::to_string(&next)?, version: next.version }));
     }
     let Some(found) = re!(r"^(?:npx|bunx|pnpx)\s.*?((?:@[\w.-]+/)?[\w.-]+)@(\d[\w.-]*)(?:\s|$)").captures(run) else { return Ok(None) };
     let (name, now) = (&found[1], &found[2]);
@@ -350,25 +356,32 @@ impl Followed {
 }
 type Servers = Box<dyn Fn() -> Vec<Followed> + Send + Sync>;
 type Look = Box<dyn Fn(&Followed) -> Res<Option<Update>> + Send + Sync>;
-/// Looks for newer versions once a day. The leader decides when agents get one, because it can work differently.
+/// Looks for newer versions once a day, and when the leader asks. The leader decides when agents get one, because it can work differently.
 pub struct McpUpdates {
     found: Mutex<HashMap<String, (Followed, Update)>>,
+    /// When it looked last, and for which servers that failed.
+    looked: Mutex<Value>,
     servers: Servers,
     look: Look,
 }
 impl McpUpdates {
     pub fn new(servers: impl Fn() -> Vec<Followed> + Send + Sync + 'static, look: impl Fn(&Followed) -> Res<Option<Update>> + Send + Sync + 'static) -> Self {
-        McpUpdates { found: Mutex::default(), servers: Box::new(servers), look: Box::new(look) }
+        McpUpdates { found: Mutex::default(), looked: Mutex::default(), servers: Box::new(servers), look: Box::new(look) }
     }
     pub fn check(&self) {
+        let mut failed = Vec::new();
         for server in (self.servers)() {
             // Without an answer from there, what was found before still counts.
             match (self.look)(&server) {
                 Ok(Some(update)) => drop(self.found.lock().insert(server.id.clone(), (server, update))),
                 Ok(None) => drop(self.found.lock().remove(&server.id)),
-                Err(_) => {}
+                Err(error) => failed.push(json!({ "id": server.id, "why": error.to_string() })),
             }
         }
+        *self.looked.lock() = json!({ "at": crate::away::now(), "failed": failed });
+    }
+    pub fn looked(&self) -> Value {
+        self.looked.lock().clone()
     }
     pub fn of(&self, server: &Followed) -> Option<Update> {
         self.found.lock().get(&server.id).filter(|(from, _)| from == server).map(|(_, update)| update.clone())
@@ -377,6 +390,12 @@ impl McpUpdates {
         let updates = self.clone();
         every(Duration::from_secs(60), Duration::from_secs(24 * 60 * 60), move || updates.check())
     }
+}
+/// What a program still needs after installing it, for an agent on `agent`: freeCG writes how to call it into the instructions of Vibe,
+/// which hardly uses it otherwise. The versions up to 3.0.2 cannot do that.
+pub fn set_up_for(install: &str, agent: &str) -> &'static str {
+    let Release { repo, version, vibe, .. } = serde_json::from_str(install).unwrap_or_default();
+    if repo == "getfreecg/freeCG" && agent == "vibe" && vibe != Some(false) && order(&version, "3.0.2").is_gt() { "freecg setup vibe" } else { "" }
 }
 /// How to install such a release. It comes back from the page, so every part of it is checked.
 pub fn commands(install: &str) -> Res<String> {

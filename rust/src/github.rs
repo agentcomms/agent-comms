@@ -1,8 +1,9 @@
 //! How a pull request or an issue on GitHub stands: src/github.ts.
 
 use crate::error::{Error, Res};
-use crate::http::Load;
+use crate::http::{Load, Post};
 use crate::js::{Fields, trim, truthy};
+use crate::outside::{Deed, Said, Voice, clean, is_signed, one_line, signed};
 use crate::re;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ pub struct Place {
 }
 
 const TURNED_DOWN: [&str; 3] = ["invalid", "duplicate", "wontfix"];
+const ME: &str = "/user";
 const FAILED: [&str; 4] = ["failure", "timed_out", "startup_failure", "action_required"];
 
 /// Reads the link of a pull request or an issue.
@@ -49,23 +51,38 @@ pub fn place(link: &str) -> Option<Place> {
     Some(Place { repo: found[1].to_string(), number: found[2].parse().ok()? })
 }
 
+/// Sends an answer that the leader approved, signed, so that nobody takes it for the leader's own words.
+pub fn send_reply(post: &Post, link: &str, text: &str, name: &str, key: &str) -> Res<()> {
+    let Some(Place { repo, number }) = place(link) else { return Err(Error::Other("It is no link of an issue or a pull request.".into())) };
+    let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
+    let body = json!({ "body": signed(text, name) }).to_string();
+    let answer = post(&format!("https://api.github.com/repos/{repo}/issues/{number}/comments"), &headers, body.as_bytes(), Duration::from_secs(20)).map_err(Error::Other)?;
+    if !answer.ok() {
+        return Err(Error::Other(format!("GitHub answered {}.", answer.status)));
+    }
+    Ok(())
+}
+
 /// Asks GitHub. It remembers the last answers, because an unchanged one costs nothing of what GitHub allows for each hour.
 pub struct GitHub {
     known: Mutex<HashMap<String, (String, Value)>>,
+    /// The accounts of the keys that were used here: those that the leader gave the agents.
+    accounts: Mutex<HashMap<String, String>>,
     load: Box<Load>,
 }
 impl GitHub {
     pub fn new(load: Box<Load>) -> Self {
-        GitHub { known: Mutex::default(), load }
+        GitHub { known: Mutex::default(), accounts: Mutex::default(), load }
     }
 
     /// Gives null for something that is not there, or that this key may not see.
     fn get(&self, path: &str, key: Option<&str>) -> Res<Value> {
         let old = self.known.lock().unwrap().get(path).cloned();
+        let address = if path == ME { "https://api.github.com/user".into() } else { format!("https://api.github.com/repos/{path}") };
         let mut headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into())];
         headers.extend(key.map(|key| ("authorization", format!("Bearer {key}"))));
         headers.extend(old.as_ref().map(|(tag, _)| ("if-none-match", tag.clone())));
-        let answer = (self.load)(&format!("https://api.github.com/repos/{path}"), &headers, Duration::from_secs(15)).map_err(Error::Other)?;
+        let answer = (self.load)(&address, &headers, Duration::from_secs(15)).map_err(Error::Other)?;
         if let (304, Some((_, body))) = (answer.status, old) {
             return Ok(body);
         }
@@ -81,9 +98,100 @@ impl GitHub {
         }
         let body: Value = serde_json::from_slice(&answer.body)?;
         if let Some(tag) = answer.header("etag") {
-            self.known.lock().unwrap().insert(path.into(), (tag.into(), body.clone()));
+            let mut known = self.known.lock().unwrap();
+            // The question changes with the time, and an old one never comes back.
+            if let Some((start, _)) = path.split_once("&since=") {
+                known.retain(|path, _| !path.starts_with(&format!("{start}&since=")));
+            }
+            known.insert(path.into(), (tag.into(), body.clone()));
         }
         Ok(body)
+    }
+
+    /// Whether an account belongs to a key that the leader gave.
+    fn is_ours(&self, login: &str) -> bool {
+        !login.is_empty() && self.accounts.lock().unwrap().values().any(|one| one == login)
+    }
+    pub fn meet(&self, key: &str) -> Res<()> {
+        if self.accounts.lock().unwrap().contains_key(key) {
+            return Ok(());
+        }
+        // The answer is kept for each path, and another key is another account.
+        self.known.lock().unwrap().remove(ME);
+        let login = self.get(ME, Some(key))?.words("login");
+        self.accounts.lock().unwrap().insert(key.into(), login);
+        Ok(())
+    }
+    /// Whether an agent opened it, so that it can do something about its checks and comments.
+    pub fn is_own(&self, Place { repo, number }: &Place) -> bool {
+        let known = self.known.lock().unwrap();
+        let author = [format!("{repo}/issues/{number}"), format!("{repo}/pulls/{number}")].iter().find_map(|path| known.get(path).map(|(_, one)| one["user"].words("login")));
+        drop(known);
+        author.is_some_and(|author| self.is_ours(&author))
+    }
+    fn said(&self, one: &Value, deed: Deed) -> Option<Said> {
+        let (author, text) = (one["user"].words("login"), one.words("body"));
+        let ours = self.is_ours(&author);
+        // Bots talk without end, and what an agent wrote is no news.
+        if author.is_empty() || one["user"]["type"] == "Bot" || (ours && is_signed(&text)) {
+            return None;
+        }
+        let voice = match one.words("author_association").as_str() {
+            _ if ours => Voice::Leader,
+            "OWNER" | "MEMBER" | "COLLABORATOR" => Voice::Maintainer,
+            _ => Voice::Stranger,
+        };
+        let title = if matches!(deed, Deed::Issue | Deed::Pull) { one_line(&one.words("title")) } else { String::new() };
+        Some(Said { link: one.words("html_url"), deed, author, voice, title, text: clean(&text) })
+    }
+    /// What was said on a pull request or an issue of an agent since then, and up to when that is. Without `since` it only notes where to begin.
+    pub fn news_on(&self, place: &Place, key: &str, since: Option<&str>) -> Res<(String, Vec<Said>)> {
+        let Place { repo, number } = place;
+        let mut issue = self.get(&format!("{repo}/issues/{number}"), Some(key))?;
+        if !truthy(&issue) {
+            issue = self.get(&format!("{repo}/pulls/{number}"), Some(key))?;
+        }
+        let until = issue.words("updated_at");
+        let Some(since) = since else { return Ok((until, vec![])) };
+        if until.as_str() <= since || !self.is_own(place) {
+            return Ok((until.max(since.into()), vec![]));
+        }
+        let (mut until, mut found) = (until, vec![]);
+        let mut add = |all: Value, deed: Option<Deed>, at: &str| {
+            for one in all.as_array().into_iter().flatten().filter(|one| one.words(at).as_str() > since) {
+                until = until.clone().max(one.words(at));
+                let deed = deed.unwrap_or(if one["state"] == "CHANGES_REQUESTED" { Deed::Changes } else { Deed::Comment });
+                // An approval without words, or a review that only holds comments on lines.
+                if deed == Deed::Comment && one.words("body").is_empty() {
+                    continue;
+                }
+                found.extend(self.said(one, deed));
+            }
+        };
+        add(self.get(&format!("{repo}/issues/{number}/comments?per_page=100&since={since}"), Some(key))?, Some(Deed::Comment), "created_at");
+        if issue.truthy("pull_request") || issue.truthy("head") {
+            add(self.get(&format!("{repo}/pulls/{number}/reviews?per_page=100"), Some(key))?, None, "submitted_at");
+            add(self.get(&format!("{repo}/pulls/{number}/comments?per_page=100&since={since}"), Some(key))?, Some(Deed::Comment), "created_at");
+        }
+        Ok((until, found))
+    }
+    /// What was opened or said in a whole repository since then. Nothing for one that the key cannot write to.
+    pub fn news_in(&self, repo: &str, key: &str, since: &str) -> Res<(String, Vec<Said>)> {
+        let (mut until, mut found) = (since.to_string(), vec![]);
+        if !self.get(repo, Some(key))?["permissions"].truthy("push") {
+            return Ok((until, found));
+        }
+        for (path, opened) in [("issues?state=all&", true), ("issues/comments?", false), ("pulls/comments?", false)] {
+            let all = self.get(&format!("{repo}/{path}sort=updated&direction=asc&per_page=100&since={since}"), Some(key))?;
+            for one in all.as_array().into_iter().flatten() {
+                until = until.max(one.words("updated_at"));
+                if one.words("created_at").as_str() > since {
+                    let deed = if !opened { Deed::Comment } else if one.truthy("pull_request") { Deed::Pull } else { Deed::Issue };
+                    found.extend(self.said(one, deed));
+                }
+            }
+        }
+        Ok((until, found))
     }
 
     /// `checks` also looks at the checks of a pull request that is open. That takes more questions.

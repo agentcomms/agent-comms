@@ -64,9 +64,9 @@ fn ssh_checks_who_it_talks_to_and_opens_only_the_ways_back_that_are_meant() {
     assert_eq!(free_ports("agent-2@10.0.0.2", false), "sudo -n fuser -k 47620/tcp >/dev/null 2>&1; true");
 }
 #[test]
-fn the_board_connects_to_the_holder_of_an_agent_with_its_keys_and_programs() {
+fn the_board_connects_to_the_holder_of_an_agent_without_a_github_key_and_with_its_programs() {
     let command = agent_command(ProgramId::Codex);
-    matches(&command, r"export GH_TOKEN GITHUB_TOKEN; fi; cd ~/src && export PATH=.* AGENT_COMMS_THREAD=codex AGENT_COMMS_PROGRAM=codex && exec /opt/agent-comms/agent-comms attach ~/\.agent-comms/hold/agent$");
+    matches(&command, r"^unset GH_TOKEN GITHUB_TOKEN; cd ~/src && export PATH=.* AGENT_COMMS_THREAD=codex AGENT_COMMS_PROGRAM=codex && exec /opt/agent-comms/agent-comms attach ~/\.agent-comms/hold/agent$");
 }
 #[test]
 fn a_connection_to_an_agent_says_why_it_ended_and_can_be_closed() {
@@ -153,7 +153,7 @@ mod inside {
         bash("sh", here(&place_commands()).as_bytes()).unwrap();
         let mut left: Vec<String> = fs::read_dir(&*folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, ["agent-comms", "board", "package.json", "src"], "nothing half is left");
+        assert_eq!(left, ["agent-comms", "board", "gh", "package.json", "src"], "nothing half is left");
         assert_eq!(bash(&format!("HOME=/home/x {}/board read 'T-3 a'", folder.display()), b"").unwrap(), "new read T-3 a in /home/x/.agent-comms\n");
         assert_eq!(fs::read_to_string(folder.join("package.json")).unwrap(), "{\"type\":\"module\"}\n");
     }

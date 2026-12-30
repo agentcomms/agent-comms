@@ -7,6 +7,7 @@ import { Board, LEADER } from "./board.ts";
 import { openDatabase } from "./db.ts";
 import { DEFAULT_PORT, HOME, SERVER_FILE } from "./home.ts";
 import { keepRunning, outcome } from "./launch.ts";
+import { Looked, PICTURE_COMMAND } from "./looked.ts";
 import { McpUpdates, wire } from "./mcp.ts";
 import { machines, vmHost } from "./machines.ts";
 import { checkBranch } from "./leaks.ts";
@@ -46,7 +47,7 @@ if (last) board.noteUpdate(last);
 const vmOf = (name: string) => board.vms().find((vm) => vm.name === name)!;
 const signIns = new SignIns(async (vm, command, seconds) => inVm(vmOf(vm), command, "", seconds), (vm, command) => openTerminal(vmOf(vm), command), (vm) => agents.signedIn(vm));
 const agents = new Agents(board, (name, program, start) => openAgent(vmOf(name), program, start), (name) => vms.deliver(name), undefined,
-  async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))), undefined, signIns);
+  async (vm) => Promise.all(board.mcpFor(vm).map(async (s) => wire({ ...s, env: s.sealed ? JSON.parse(await unseal(s.sealed)) : {} }))), undefined, signIns, { looked: new Looked(join(HOME, "looked")), look: async (vm, path) => Buffer.from(await inVm(vmOf(vm), PICTURE_COMMAND, `${path}\n`), "base64") });
 const threeD = viewer({ start: (vm) => vmHost.start(vm), driver: vmHost.viewer.driver });
 const helper = machines(board, vmHost, threeD, (seat) => agents.idleOrBusy(seat) === "busy");
 const keeper = new VmKeeper(board, { act: helper.installed() ? async (action, name) => (await helper.act(action === "add" ? { action, like: name } : { action, name })) as { vm?: string } : null, agents, cli });

@@ -20,10 +20,11 @@ const HELP = `Agents:
   read ID                   M-5, T-3, general, or dev-a+dev-b for their conversation
   search "words"
   post TO "text"            TO: a seat, a channel (general), T-3, M-5 or leader
+  reply LINK "text"         ask to answer on an issue or a pull request on GitHub; it is sent after the leader's yes. Never answer there in another way
   claim T-3
   clone T-3                 get the repository of this task, in ~/src/PROJECT
   push T-3                  send the branch you are on to the repository of this task; you may always do that
-  merge T-3                 a reviewer approved it: merges your pull request and finishes the task
+  merge T-3                 a reviewer approved it: merges its pull request and finishes the task
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
   step T-3 "add wheels"     add a small step to your own task
@@ -52,7 +53,7 @@ Shared files:
   attach T-3 PATH [--undo]  give a shared file or folder to a task
 Reviewer (checks what is handed in; reject sends it back):
   approve T-3 --note "what you did with it, and the worst you found"
-                                 it is good. Who made it then merges it
+                                 it is good. The board then says who merges it
   pr T-3 --link URL --note "..."  the same, for a pull request to the repository of somebody else, which you open
      [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
      [--compared "for each thing that was asked, what you saw"]    for the last task of a goal
@@ -68,8 +69,8 @@ Coordinator:
        [--repo LINK]       its repository, if not that of the goal or project
        [--shared "police and weapons"]    tasks that need the code of each other share this branch. When the last one is in it, the board makes the task that brings it into the main branch
        [--upstream LINK]   where pull requests go, if the repository is a fork
-       [--for hard --why "..."]    only when the leader keeps an agent for such work
-  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK] [--for hard --why "..." | --for none]
+       [--for hard|3d|KIND --why "..."]    when it is more than ordinary coding. Your instructions list the kinds
+  edit T-3 [--title "..."] [--summary "..."] [--body "..."] [--check "..."] [--goal T-1] [--path ...]... [--after ...]... [--repo LINK] [--shared "..." | --shared none] [--upstream LINK] [--for KIND --why "..." | --for none]
   project P-1 [--about "..."] [--repo LINK] [--upstream LINK]    fill in a project, such as its new repository
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals

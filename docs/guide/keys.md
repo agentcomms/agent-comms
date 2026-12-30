@@ -4,9 +4,9 @@ title: Keys
 
 ![Keys](images/keys.png)
 
-Under **Settings, Keys** you paste a key once and choose who gets it: everyone, a role, or one agent. The board encrypts it with your Windows account (on Linux with a key file that only you can read), never shows it again, and writes it only into the VMs of those you chose. When you replace or delete a key, the VMs follow within seconds.
+Under **Settings, Keys** you paste a key once and choose who gets it: everyone, a role, or one agent. The board encrypts it with your Windows account (on Linux with a key file that only you can read), and never shows it again.
 
-An agent can read the keys in its own VM. So give it keys that can do little.
+A GitHub key stays with the board. The agents you chose use GitHub [through the board](how-a-task-moves.md#what-the-agents-may-write-on-github), and never see the key. A Mistral key is written into the VMs of those you chose, and an agent can read it there.
 
 ## Mistral
 
@@ -21,5 +21,7 @@ Make a [fine-grained token](https://github.com/settings/personal-access-tokens/n
 - **Expiration**: as short as is practical
 
 Add **Workflows** only if the team must change GitHub Actions, and **Pages** or **Administration** only if it must publish a website or make repositories.
+
+Until version 0.2.0 the key was in the VMs. After you update, make a new key and delete the old one on GitHub.
 
 The commits carry the name of the agent, and the merge your GitHub account.

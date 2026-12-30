@@ -19,6 +19,7 @@ test("commands are told in plain words", () => {
     ["bash: ./run.sh --fast", "Ran run.sh"],
     ["bash: ", "Ran a script"],
     ["Reading .board/everyone/AGENTS.md", "Read everyone/AGENTS.md"],
+    ["Read: /tmp/a.png", "Read /tmp/a.png"],
     ["Writing 4 todos", "Updated its to-do list"],
   ];
   for (const [title, words] of cases) assert.equal(describe(title).words, words, title);

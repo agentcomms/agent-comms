@@ -47,6 +47,10 @@ fn what_the_agents_built_opens_from_its_branch_and_nothing_else_does() {
         assert_eq!(ask(port, "/index.html", &format!("{host}:{port}")).0, 404, "{host}");
     }
     throws(results.open("T-1", "https://gitlab.com/me/game", None, &Vec::new, ""), "only open what is on GitHub");
+    assert_eq!(results.file("t-1", "/js/car.js?v=2").1, b"go()");
+    for (id, path) in [("t-1", "/..%2f..%2fsecret.txt"), ("t-1", "/nothing"), ("t-2", "/index.html")] {
+        assert_eq!(results.file(id, path).0, 404, "{id} {path}");
+    }
     results.close();
 }
 

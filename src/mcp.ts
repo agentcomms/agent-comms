@@ -127,7 +127,7 @@ export async function fromRepository(repo: string, load: Get = get): Promise<Mcp
   return found;
 }
 /** A program from the releases of a repository. The page shows its name, version and source, and the board does the installing. */
-type Release = { program: string; version: string; repo: string; url: string; sum: string };
+type Release = { program: string; version: string; repo: string; url: string; sum: string; /** Whether the leader wants it set up for Vibe. Yes, as long as nothing was said. */ vibe?: boolean };
 async function release(repo: string, run: string, load: Get): Promise<string> {
   const program = split(run)[0]!;
   if (isAddress(run) || /[/\\]/.test(program) || /^(npx|uvx|bunx|pnpx|node|python3?|docker|deno|bun)$/.test(program)) return "";
@@ -139,21 +139,21 @@ async function release(repo: string, run: string, load: Get): Promise<string> {
 }
 export type Update = { version: string; run: string; install: string };
 const NPM = /^(?:npx|bunx|pnpx)\s.*?((?:@[\w.-]+\/)?[\w.-]+)@(\d[\w.-]*)(?=\s|$)/;
+const above = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true }) > 0;
 /** A newer version of a server, from the releases of its repository or from npm. One without a fixed version is always the newest already. */
 export async function newer({ run, install }: { run: string; install: string }, load: Get = get): Promise<Update | null> {
-  const above = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true }) > 0;
   if (install) {
     const now = JSON.parse(install) as Release;
     const found = await release(now.repo, run, load);
-    const { version = "" } = found ? JSON.parse(found) as Release : {};
-    return above(version, now.version) ? { version, run, install: found } : null;
+    const next = { ...(found ? JSON.parse(found) as Release : { version: "" }), ...("vibe" in now ? { vibe: now.vibe } : {}) };
+    return above(next.version, now.version) ? { version: next.version, run, install: JSON.stringify(next) } : null;
   }
   const [, name, now] = NPM.exec(run) ?? [];
   if (!name || !now) return null;
   const { version = "" } = JSON.parse(await load(`https://registry.npmjs.org/${name}/latest`) ?? "{}") as { version?: string };
   return /^\d[\w.-]*$/.test(version) && above(version, now) ? { version, run: run.replace(`${name}@${now}`, `${name}@${version}`), install } : null;
 }
-/** Looks for newer versions once a day. The leader decides when agents get one, because it can work differently. */
+/** Looks for newer versions once a day, and when the leader asks. The leader decides when agents get one, because it can work differently. */
 export class McpUpdates {
   private readonly found = new Map<string, Update & { from: string }>();
   private readonly servers: () => { id: string; run: string; install: string }[];
@@ -162,13 +162,17 @@ export class McpUpdates {
     this.servers = servers;
     this.look = look;
   }
+  /** When it looked last, and for which servers that failed. */
+  looked: { at: number; failed: { id: string; why: string }[] } | null = null;
   async check(): Promise<void> {
+    const failed: { id: string; why: string }[] = [];
     for (const server of this.servers()) {
       // Without an answer from there, what was found before still counts.
-      const update = await this.look(server).catch(() => undefined);
+      const update = await this.look(server).catch((error: Error) => void failed.push({ id: server.id, why: error.message }));
       if (update) this.found.set(server.id, { ...update, from: `${server.run}\n${server.install}` });
       else if (update === null) this.found.delete(server.id);
     }
+    this.looked = { at: Date.now(), failed };
   }
   of(server: { id: string; run: string; install: string }): Update | null {
     const update = this.found.get(server.id);
@@ -178,6 +182,15 @@ export class McpUpdates {
     const timers = [setTimeout(() => void this.check(), 60_000), setInterval(() => void this.check(), 24 * 60 * 60_000)];
     return () => timers.forEach((timer) => clearTimeout(timer));
   }
+}
+/**
+ * What a program still needs after installing it, for an agent on `agent`: freeCG writes how to call it into the instructions of Vibe,
+ * which hardly uses it otherwise. The versions up to 3.0.2 cannot do that.
+ */
+export function setUpFor(install: string, agent: string): string {
+  if (!install) return "";
+  const { repo, version, vibe } = JSON.parse(install) as Release;
+  return repo === "getfreecg/freeCG" && agent === "vibe" && vibe !== false && above(version, "3.0.2") ? "freecg setup vibe" : "";
 }
 /** How to install such a release. It comes back from the page, so every part of it is checked. */
 export function commands(install: string): string {

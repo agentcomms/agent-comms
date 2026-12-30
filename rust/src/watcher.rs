@@ -31,6 +31,42 @@ pub fn watch_round(board: &Shared, standing: &dyn Fn(&Place, Option<&str>, bool)
     Ok(())
 }
 
+/// Reads what others wrote on the pull requests of the agents, and in the repositories of the projects.
+pub fn news_round(board: &Shared, github: &GitHub, open: &mut dyn FnMut(&str) -> Res<String>) -> Res<()> {
+    let (watched, repos) = {
+        let board = board.lock();
+        (board.watched()?, board.own_repos()?)
+    };
+    for one in watched {
+        let mut look = || -> Res<()> {
+            let (Some(place), Some(member)) = (place(&one.link), &one.member) else { return Ok(()) };
+            let Some(sealed) = board.lock().sealed_key(member, "github")? else { return Ok(()) };
+            let key = open(&sealed)?;
+            github.meet(&key)?;
+            let since = board.lock().heard_until(&one.link)?;
+            let (until, said) = github.news_on(&place, &key, since.as_deref())?;
+            board.lock().hear(&one.link, &until, None, &said)
+        };
+        let _ = look();
+    }
+    for (repo, project, sealed) in repos {
+        let mut look = || -> Res<()> {
+            let key = open(&sealed)?;
+            github.meet(&key)?;
+            let since = board.lock().heard_until(&repo)?;
+            // What stood there before is not new.
+            let Some(since) = since else {
+                let board = board.lock();
+                return board.hear(&repo, &board.now_on_github(), None, &[]);
+            };
+            let (until, said) = github.news_in(&repo, &key, &since)?;
+            board.lock().hear(&repo, &until, Some(project), &said)
+        };
+        let _ = look();
+    }
+    Ok(())
+}
+
 pub fn start_watcher(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Timer {
     let github = GitHub::new(Box::new(crate::http::load));
     let mut opened: HashMap<String, String> = HashMap::new();
@@ -52,7 +88,9 @@ pub fn start_watcher(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Tim
             opened.insert(sealed.into(), key.clone());
             Ok(key)
         };
-        if let Err(error) = watch_round(&board, &|place, key, checks| github.standing(place, key, checks), &mut open) {
+        // Failed checks matter for what an agent opened. For the others that would only cost questions.
+        let standing = |place: &Place, key: Option<&str>, checks: bool| github.standing(place, key, checks || (key.is_some() && github.is_own(place)));
+        if let Err(error) = watch_round(&board, &standing, &mut open).and_then(|()| news_round(&board, &github, &mut open)) {
             eprintln!("Looking at GitHub failed: {error}");
         }
     })

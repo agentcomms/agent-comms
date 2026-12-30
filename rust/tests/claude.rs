@@ -61,6 +61,14 @@ fn a_turn_of_claude_reaches_the_board_as_one_of_vibe_does() {
     ]);
 }
 #[test]
+fn a_picture_that_claude_read_goes_along_as_a_picture() {
+    let claude = setup(None);
+    claude.say(&[json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": [{ "type": "image", "source": { "type": "base64", "data": "aGk=", "media_type": "image/png" } }] }] } })]);
+    same!(claude.updates().last().unwrap()["content"], [
+        { "type": "content", "content": { "type": "text", "text": "" } }, { "type": "content", "content": { "type": "image", "data": "aGk=", "mimeType": "image/png" } }
+    ]);
+}
+#[test]
 fn claude_can_be_stopped_fails_with_its_own_words_and_tells_how_much_of_the_plan_is_used() {
     let claude = setup(None);
     claude.talk.cancel("");

@@ -4,8 +4,11 @@ use crate::board::{Actor, Board, Doing, LEADER, PROGRAMS, key_value};
 use crate::brief::brief;
 use crate::changes::changes;
 use crate::error::{Error, Res};
+use crate::host_load::HostLoad;
 use crate::js::{Fields, number, slice, string, trim, truthy};
 use crate::leaks::LeakCheck;
+use crate::door::{Call, GITHUB, Places, Reply, no_json};
+use crate::http::Flow;
 use crate::mcp::{Followed, McpUpdates, commands, from_repository, get, read, repository};
 use crate::picture::{github_picture, gravatar_picture};
 use crate::release::{self, Release};
@@ -21,7 +24,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -35,6 +38,8 @@ pub trait Agents: Send + Sync {
     /// Its `state`, `since`, `doing`, and the `options` that it offers.
     fn of(&self, seat: &str) -> Value;
     fn unread(&self, seat: &str) -> Value;
+    /// A picture that an agent looked at, by its name.
+    fn looked(&self, name: &str) -> Res<Value>;
     fn must_reach(&self, seat: &str) -> Res<()>;
     fn must_have_key(&self, seat: &str) -> Res<()>;
     /// With `go`, it begins without waiting for the leader to choose a model.
@@ -46,8 +51,8 @@ pub trait Agents: Send + Sync {
     /// The leader took it off duty, or put it back on.
     fn stop(&self, seat: &str);
     fn go_on(&self, seat: &str);
-    /// It goes to another program, so what the old one runs and holds is over.
-    fn leave(&self, seat: &str) -> Res<()>;
+    /// It goes to another program, so what the old one runs and holds is over. Says whether it still waited to start there.
+    fn leave(&self, seat: &str) -> Res<bool>;
     /// Ends its process.
     fn close(&self, seat: &str);
     fn restart(&self, seat: &str) -> Res<()>;
@@ -143,9 +148,13 @@ pub trait Leave: Send + Sync {
 /// Looks for keys and passwords in a branch of a repository. In between stands what it is compared with.
 pub type LooksForLeaks = dyn Fn(&str, Option<&str>, &str) -> Res<LeakCheck> + Send + Sync;
 /// Shows what the agents built: a task, its repository, a branch, and its folder in a repository that holds several things. Gives the address.
+/// A file of an opened result, by its task and its address there.
+pub type ReadsResults = dyn Fn(&str, &str) -> crate::results::Shows + Send + Sync;
 pub type OpensResults = dyn Fn(&str, &str, Option<&str>, &str) -> Res<String> + Send + Sync;
 #[derive(Default)]
 pub struct ServerOptions {
+    /// Measures what this PC does for as long as the board runs.
+    pub measure: bool,
     pub port: u16,
     pub leader_key: String,
     pub cli: String,
@@ -160,14 +169,17 @@ pub struct ServerOptions {
     pub viewer: Option<Arc<dyn Viewer>>,
     pub leaks: Option<Box<LooksForLeaks>>,
     pub results: Option<Box<OpensResults>>,
+    pub result_files: Option<Box<ReadsResults>>,
     pub leave: Option<Arc<dyn Leave>>,
+    /// Another GitHub, for a test.
+    pub github: Option<Places>,
 }
 
 macro_rules! pages {
     ($($path:literal => $file:literal, $kind:literal;)*) => { [$(($path, include_bytes!(concat!("../../web/", $file)) as &[u8], $kind)),*] };
 }
 /// The page is a part of this program.
-const PAGES: [(&str, &[u8], &str); 17] = pages! {
+const PAGES: [(&str, &[u8], &str); 18] = pages! {
     "/" => "index.html", "text/html";
     "/app.js" => "app.js", "text/javascript";
     "/commands.js" => "commands.js", "text/javascript";
@@ -175,6 +187,7 @@ const PAGES: [(&str, &[u8], &str); 17] = pages! {
     "/editor.js" => "editor.js", "text/javascript";
     "/faces.js" => "faces.js", "text/javascript";
     "/layout.js" => "layout.js", "text/javascript";
+    "/load.js" => "load.js", "text/javascript";
     "/markdown.js" => "markdown.js", "text/javascript";
     "/icon.svg" => "icon.svg", "image/svg+xml";
     "/qr.js" => "qr.js", "text/javascript";
@@ -223,8 +236,9 @@ enum Who {
     Here,
     Device(i64, String),
 }
-/// What a device cannot do. Nobody who finds a phone should let others in, turn off a board that nobody can start from there, or sign an agent in. The others open something on the PC itself.
-const ONLY_HERE: [&str; 9] = ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"];
+/// What a device cannot do. Nobody who finds a phone should let others in, turn off a board that nobody can start from there, or sign an agent out. The others open something on the PC itself.
+/// Of the sign-ins, only that of Claude Code opens: see open_terminal.
+const ONLY_HERE: [&str; 6] = ["remote_set", "device_code", "device_delete", "shut_down", "access_look", "access_end"];
 /// The pages that listen. Each has a thread of its own, so a slow one keeps nobody waiting.
 #[derive(Default)]
 struct Streams(Mutex<Vec<(Who, Sender<Arc<str>>)>>);
@@ -302,16 +316,21 @@ fn terminal(request: Request, Terminal { id, output }: Terminal, sign_ins: &dyn 
 }
 
 struct Hub {
+    load: Arc<HostLoad>,
     board: Arc<Shared>,
     options: ServerOptions,
     streams: Arc<Streams>,
     page: i64,
     port: OnceLock<u16>,
     doors: Mutex<HashMap<String, (Arc<Server>, u16)>>,
+    /// What devices opened: a secret folder name, whose it is, and the task.
+    plays: Mutex<HashMap<String, (Who, String)>>,
     /// The changes of agents that are being made now, by the names that the `board` command gave them.
     doing: Mutex<HashSet<String>>,
     /// Held while a newer version is on its way here.
     updating: Mutex<()>,
+    /// Held while agents change to the programs of a saved setup.
+    changing: Mutex<()>,
 }
 /// A change that is being made. Its name is free again afterwards, also when it broke off.
 struct Change<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -373,6 +392,7 @@ impl Hub {
             "tick" => json(self.board().tick(actor, input)?),
             "need" => json(self.board().add_need(actor, input)?),
             "report" => json(self.board().report(actor, input)?),
+            "reply" => json(self.board().want_reply(actor, input)?),
             "met" => json(self.board().meet_need(actor, input)?),
             "roles" => json(self.board().roles()?),
             "role_make" => json(self.board().make_role(actor, input)?),
@@ -555,6 +575,29 @@ impl Hub {
             _ => self.shared(action, actor, input),
         }
     }
+    /// Agents whose turn is over change to the program that a saved setup gave them.
+    fn next_programs(self: &Arc<Self>) -> Res<()> {
+        let Some(_one) = self.changing.try_lock() else { return Ok(()) };
+        let seats = self.board().seats()?;
+        for seat in seats {
+            let Some(next) = &seat.next else { continue };
+            // What the leader wrote to it is for the agent that is there now.
+            let busy = self.options.agents.as_ref().is_some_and(|agents| ["busy", "starting"].iter().any(|state| agents.of(&seat.name)["state"] == *state) || agents.unread(&seat.name).as_array().is_some_and(|all| !all.is_empty()));
+            if busy {
+                continue;
+            }
+            let mut wanted: Value = serde_json::from_str(next)?;
+            wanted["seat"] = json!(seat.name);
+            if let Err(error) = self.leader("agent_program", &wanted) {
+                let board = self.board();
+                // It began a turn just now, so it comes later.
+                if board.seat(&seat.name)?.next.is_none() {
+                    board.next_failed(&seat.name, &error.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn leader(self: &Arc<Self>, action: &str, input: &Value) -> Res<Option<Value>> {
         let actor = &*LEADER;
         let ServerOptions { cli, agents, machines, sign_ins, .. } = &self.options;
@@ -568,8 +611,32 @@ impl Hub {
             "unclear" => json(self.board().unclear(actor, input)?),
             "overrule" => json(self.board().overrule(actor, input)?),
             "dismiss_all" => json(self.board().dismiss_all(actor, input)?),
-            "seat_use" => json(self.board().use_for(actor, input)?),
+            "works" => json(self.board().set_works(actor, input)?),
+            "work_save" => json(self.board().save_work_kind(actor, input)?),
+            "work_delete" => json(self.board().delete_work_kind(actor, input)?),
             "seat_place" => json(self.board().place_seat(actor, input)?),
+            "lineup_save" => json(self.board().save_lineup(actor, input)?),
+            "lineup_delete" => json(self.board().delete_lineup(actor, input)?),
+            "lineup_use" => {
+                let used = self.board().use_lineup(actor, input)?;
+                for name in used["on"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let (seat, session) = {
+                        let board = self.board();
+                        (board.seat(name)?, board.agent_of(name)?.session)
+                    };
+                    let Some(agents) = agents.as_ref().filter(|_| seat.next.is_none() && seat.vm.is_some()) else { continue };
+                    if is_empty(&session) && !is_empty(&seat.thread_id) {
+                        if let Err(error) = self.leader("agent_start", &json!({ "seat": name })) {
+                            self.board().next_failed(name, &error.to_string())?;
+                        }
+                    } else {
+                        agents.go_on(name);
+                    }
+                }
+                self.next_programs()?;
+                let waits: Vec<String> = self.board().seats()?.into_iter().filter(|seat| seat.next.is_some()).map(|seat| seat.name).collect();
+                json(json!({ "waits": waits }))
+            }
             "seat_rename" => {
                 let (name, to) = self.board().new_name(actor, input)?;
                 if name == to {
@@ -672,11 +739,11 @@ impl Hub {
                     let session = board.agent_of(&seat.name)?.session;
                     (seat, session)
                 };
-                let begun = !is_empty(&seat.thread_id) || !is_empty(&session);
+                let mut begun = !is_empty(&seat.thread_id) || !is_empty(&session);
                 if let Some(agents) = agents.as_ref().filter(|_| *input.at("program") != seat.program) {
-                    agents.leave(&seat.name)?;
+                    begun |= agents.leave(&seat.name)?;
                 }
-                if !self.board().set_program(actor, &json!({ "seat": seat.name, "program": input.at("program") }))? {
+                if !self.board().set_program(actor, &json!({ "seat": seat.name, "program": input.at("program"), "choices": input.at("choices") }))? {
                     return json(());
                 }
                 if let (Some(vm), Some(sign_ins)) = (&seat.vm, sign_ins) {
@@ -711,6 +778,7 @@ impl Hub {
                 None => json(()),
             },
             "agent_configure" => json(self.running()?.configure(&seat()?, &input.string("id"), &input.string("value"))?),
+            "agent_looked" => json(self.running()?.looked(&input.string("name"))?),
             "agent_output" => {
                 let rows = self.board().output(input)?;
                 let agent = match agents {
@@ -726,6 +794,7 @@ impl Hub {
             }
             "agent_events" => json(self.board().events_of(input, 80)?),
             "vm" => self.vm(input),
+            "load" => json(self.load.look(input["after"].as_f64().unwrap_or(0.0))),
             "vm_rule" => json(self.board().set_vm_rule(actor, input)?),
             "remote_set" => {
                 let set = self.board().set_remote(actor, input)?;
@@ -739,6 +808,20 @@ impl Hub {
                 json(gone)
             }
             "role_rule" => json(self.board().set_role_rule(actor, input)?),
+            "request" => {
+                let decided = self.board().decide_request(actor, input)?;
+                let send = &decided["send"];
+                if send.is_null() {
+                    return json(decided);
+                }
+                let (link, seat) = (send.words("link"), send.words("seat"));
+                let sent = unseal(&send.words("key")).and_then(|key| crate::github::send_reply(&crate::http::post, &link, &send.words("text"), &seat, &key));
+                self.board().sent_reply(send["id"].as_i64().unwrap_or(0), &seat, &link, sent.is_ok())?;
+                match sent {
+                    Ok(()) => json(json!({})),
+                    Err(error) => refuse!("It was not sent, and still waits for you. {error}"),
+                }
+            }
             "key_save" => {
                 let sealed = seal(&key_value(&input.string("kind"), &input.string("value"))?)?;
                 let mut key = json!({ "sealed": sealed });
@@ -785,6 +868,12 @@ impl Hub {
                 // A server that changed has to be found good again before agents get it.
                 self.keys_changed()?;
                 json(saved)
+            }
+            "mcp_check" => {
+                if let Some(updates) = &self.options.updates {
+                    updates.check();
+                }
+                json(())
             }
             // To the version that the card offers. The page cannot name another one.
             "mcp_update" => {
@@ -985,6 +1074,9 @@ impl Hub {
                 one["agent"] = glance.agent;
                 one["started"] = json!(!is_empty(&own.session) && !glance.chooses);
                 one["own_choices"] = json!(own.own);
+                one["does"] = json!(board.does(&seat)?);
+                one["works_from"] = json!(board.works_of(&seat)?);
+                one["model"] = json!(board.model_of(&seat.name)?);
                 one["task"] = json!(board.current(&seat.name)?.map(|task| task.id));
                 seats.push(one);
             }
@@ -1018,6 +1110,8 @@ impl Hub {
                 "release": board.release_state(leave.as_ref().is_some_and(|leave| leave.updates()))?,
                 "pictures": board.pictures()?,
                 "roles": board.roles()?,
+                "work_kinds": board.work_kinds()?,
+                "model_works": board.model_works()?,
                 // What each agent program offered last, and the ways to sign in to it.
                 "programs": menus,
                 "projects": board.projects()?,
@@ -1026,7 +1120,9 @@ impl Hub {
                 "usage": usage.as_ref().map(|usage| usage.list()).unwrap_or_default(),
                 "vms": vms,
                 "setups": board.setups()?,
+                "lineups": board.lineups()?,
                 "mcp": mcp,
+                "mcp_looked": updates.as_ref().map(|updates| updates.looked()),
                 "viewer": viewer,
                 "vm_jobs": jobs,
                 "vm_later": board.vm_later()?,
@@ -1034,6 +1130,7 @@ impl Hub {
                 "vm_helper_old": outdated,
                 "vm_rule": board.vm_rule()?,
                 "role_rule": board.role_rule()?,
+                "requests": board.requests()?,
                 "remote": { "address": board.remote_address()?, "port": self.port.get(), "devices": board.devices()? },
                 "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },
                 "events": board.events(100)?,
@@ -1041,9 +1138,14 @@ impl Hub {
         })
     }
     /// Opens the terminal of a sign-in for the page.
-    fn open_terminal(&self, input: &Value) -> Res<Terminal> {
+    /// `afar` is a device of the leader. It can sign Claude Code in, but not put another account in the place of one that is there.
+    fn open_terminal(&self, input: &Value, afar: bool) -> Res<Terminal> {
         let seat = self.board().seat(&input.string("seat"))?;
+        if afar && seat.program != "claude" {
+            refuse!("Sign in to this program on the PC of the board.");
+        }
         match (&self.options.sign_ins, &seat.vm) {
+            (Some(sign_ins), Some(vm)) if afar && sign_ins.of(vm, &seat.program) == "ready" => refuse!("{} is signed in already.", seat.name),
             (Some(sign_ins), Some(vm)) => sign_ins.open(vm, &seat.program, &input.string("way")),
             _ => refuse!("{} has no VM to sign in in.", seat.name),
         }
@@ -1058,6 +1160,20 @@ impl Hub {
                     .with_header(header("content-type", &format!("{kind}; charset=utf-8")))
                     .with_header(header("cache-control", "no-store"))
                     .with_header(header("content-security-policy", "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'"))
+                    .with_header(header("x-content-type-options", "nosniff"));
+                let _ = request.respond(answer);
+                return;
+            }
+            Ok(Answer::Built((status, body, kind))) => {
+                // Agents wrote it. The sandbox gives it an origin of its own, so it has no login here and `answer_device` refuses what it sends.
+                // Its own files then count as foreign to it, so they are allowed by name.
+                let answer = Response::from_data(body)
+                    .with_status_code(status)
+                    .with_header(header("content-type", &kind))
+                    .with_header(header("cache-control", "no-store"))
+                    .with_header(header("content-security-policy", "sandbox allow-scripts allow-pointer-lock allow-forms allow-modals allow-popups allow-downloads allow-orientation-lock; frame-ancestors 'none'"))
+                    .with_header(header("access-control-allow-origin", "*"))
+                    .with_header(header("referrer-policy", "no-referrer"))
                     .with_header(header("x-content-type-options", "nosniff"));
                 let _ = request.respond(answer);
                 return;
@@ -1132,7 +1248,7 @@ impl Hub {
         }
         match scope {
             "leader" if !is_leader => said(no(401, "Open the board with the link that `agent-comms open` prints.")),
-            "leader" if action == "terminal" => Ok(Answer::Terminal(self.open_terminal(&input)?)),
+            "leader" if action == "terminal" => Ok(Answer::Terminal(self.open_terminal(&input, false)?)),
             "leader" => said(match self.leader(action, &input)? {
                 None => no(404, "Unknown action."),
                 Some(Value::Null) => (200, json!({}), vec![]),
@@ -1148,6 +1264,14 @@ impl Hub {
         // Funnel would put the board on the internet.
         if remote.is_empty() || host != remote || field(request, "x-forwarded-proto").as_deref() != Some("https") || field(request, "tailscale-funnel-request").is_some() {
             return said(no(403, "Wrong host."));
+        }
+        // The folder name is the login here: the sandbox keeps the cookie away from the page.
+        if *request.method() == Method::Get && let Some((secret, path)) = request.url().strip_prefix("/play/").and_then(|rest| rest.split_once('/')) {
+            let opened = self.plays.lock().get(secret).cloned();
+            return Ok(Answer::Built(match (opened, &self.options.result_files) {
+                (Some((who, id)), Some(files)) if !self.is_gone(&who) => files(&id, &format!("/{path}")),
+                _ => (404, b"This is not open any more. Press \"Playtest it\" on the board again.".to_vec(), "text/plain; charset=utf-8".into()),
+            }));
         }
         let origin = field(request, "origin").filter(|origin| !origin.is_empty());
         if origin.as_ref().is_some_and(|origin| origin.to_lowercase() != format!("https://{remote}")) {
@@ -1186,18 +1310,29 @@ impl Hub {
             return said((200, json!({ "ok": true }), vec![("set-cookie", cookie)]));
         }
         // Before anything of the body is read.
-        let Some(Who::Device(_, name)) = who else { return said(no(401, SIGN_IN)) };
+        let Some(Who::Device(id, name)) = who else { return said(no(401, SIGN_IN)) };
         if ONLY_HERE.contains(&action) {
             return said(no(403, "This works only on the PC of the board."));
         }
         let Some(input) = read_input(request, action)? else { return said(no(413, "Too long.")) };
+        if action == "terminal" {
+            return Ok(Answer::Terminal(self.open_terminal(&input, true)?));
+        }
         let done = if action == "state" {
             let mut now = self.state()?;
             now["remote"] = json!({ "device": name });
-            now["opens"] = false.into();
             Some(if input.truthy("have") { changes(now, input.at("have")) } else { now })
         } else {
-            self.leader(action, &input)?
+            let done = self.leader(action, &input)?;
+            // That address is only for the PC of the board.
+            match done.as_ref().filter(|_| action == "result_open").and_then(|done| re!(r"^http://(t-\d+)\.localhost:\d+/(.*)$").captures(done["url"].as_str()?)) {
+                Some(found) => {
+                    let secret: String = crate::secret::random::<16>()?.iter().map(|byte| format!("{byte:02x}")).collect();
+                    self.plays.lock().insert(secret.clone(), (Who::Device(id, name), found[1].to_string()));
+                    Some(json!({ "url": format!("/play/{secret}/{}", &found[2]) }))
+                }
+                None => done,
+            }
         };
         said(match done {
             None => no(404, "Unknown action."),
@@ -1252,8 +1387,62 @@ impl Hub {
         }
         Ok((200, body, vec![]))
     }
+    /// An agent wants to reach GitHub. Only the board has its key.
+    fn to_github(self: &Arc<Self>, mut request: Request, path: &str, vm: &str) {
+        let (door, path) = path.split_once('/').unwrap_or((path, ""));
+        if door.is_empty() && field(&request, "authorization").is_none() {
+            // An older git sends its login only when it is asked for it.
+            let _ = io::copy(request.as_reader(), &mut io::sink());
+            let _ = request.respond(Response::from_string("Who are you?").with_status_code(401).with_header(header("www-authenticate", "Basic realm=\"board\"")));
+            return;
+        }
+        let mut answer = || -> Res<Reply> {
+            if field(&request, "origin").is_some_and(|origin| !origin.is_empty()) {
+                refuse!("Not found.");
+            }
+            let login = field(&request, "authorization").unwrap_or_default();
+            let token = match login.split_once(' ') {
+                Some(("Basic", both)) => base64::Engine::decode(&base64::prelude::BASE64_STANDARD, both).ok().and_then(|both| String::from_utf8(both).ok()).and_then(|both| both.split_once(':').map(|(_, token)| token.to_string())),
+                Some(("Bearer" | "token", token)) => Some(token.to_string()),
+                _ => None,
+            };
+            let (actor, sealed) = {
+                let board = self.board();
+                let actor = board.login(&token.unwrap_or_default(), Some(vm))?;
+                let sealed = board.sealed_key(&actor.name, "github")?;
+                (actor, sealed)
+            };
+            let Some(sealed) = sealed.filter(|key| !key.is_empty()) else { refuse!("You have no GitHub key.") };
+            let headers = PASSED.iter().filter_map(|name| Some((*name, field(&request, name)?))).collect();
+            let call = Call { github: self.options.github.as_ref().unwrap_or(&GITHUB), board: &self.board, actor, key: unseal(&sealed)?, method: request.method().to_string(), path: path.into(), headers };
+            match door {
+                "" => call.git(request.as_reader()),
+                "-api" => call.api(false, request.as_reader()),
+                "-uploads" => call.api(true, request.as_reader()),
+                _ => refuse!("Not found."),
+            }
+        };
+        let words = match answer() {
+            Ok(Reply::Flow(flow)) => return flow_back(request, flow),
+            Ok(Reply::Git(said)) => {
+                let _ = request.respond(Response::from_data(said).with_header(header("content-type", "application/x-git-receive-pack-result")).with_header(header("cache-control", "no-cache")));
+                return;
+            }
+            Ok(Reply::No(words)) => words,
+            Err(error) => error.to_string(),
+        };
+        let _ = io::copy(request.as_reader(), &mut io::sink());
+        if door.is_empty() {
+            let _ = request.respond(Response::from_string(words).with_status_code(403));
+        } else {
+            send(request, (403, no_json(&words), vec![]));
+        }
+    }
     /// What a VM sees of the board: the agents' actions, and nothing of the leader's.
     fn handle_vm(self: &Arc<Self>, mut request: Request, vm: &str) {
+        if let Some(path) = request.url().strip_prefix("/github").map(String::from) {
+            return self.to_github(request, &path, vm);
+        }
         let mut answer = || -> Res<Said> {
             let url = request.url().to_string();
             let mut parts = url.split('/').skip(1);
@@ -1273,13 +1462,14 @@ impl Hub {
 /// What a proxy adds to a call.
 const FORWARDED: [&str; 5] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "tailscale-funnel-request"];
 const SIGN_IN: &str = "Sign in with a code from the PC of the board.";
-const AGENT_ACTIONS: [&str; 41] = [
-    "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "met",
+const AGENT_ACTIONS: [&str; 42] = [
+    "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "reply", "met",
     "roles", "role_make", "projects", "project_save", "project_text", "files", "file_read", "file_save", "file_move", "file_delete", "attach", "channel", "duty", "new_vm", "check", "restart", "seat",
 ];
 enum Answer {
     Said(Said),
     Page(&'static [u8], &'static str),
+    Built(crate::results::Shows),
     Stream(Who),
     Terminal(Terminal),
 }
@@ -1295,6 +1485,15 @@ fn is_empty(words: &Option<String>) -> bool {
 }
 fn field(request: &Request, name: &'static str) -> Option<String> {
     request.headers().iter().find(|header| header.field.equiv(name)).map(|header| header.value.to_string())
+}
+/// What may go along to GitHub.
+pub const PASSED: [&str; 9] = ["accept", "content-type", "content-encoding", "git-protocol", "x-github-api-version", "if-none-match", "if-modified-since", "range", "graphql-features"];
+/// Hands an answer on while it still comes.
+pub fn flow_back(request: Request, flow: Flow) {
+    let left_out = ["connection", "transfer-encoding", "content-length", "content-encoding", "set-cookie", "keep-alive"];
+    let headers = flow.headers.iter().filter(|(name, _)| !left_out.contains(&name.to_lowercase().as_str())).filter_map(|(name, value)| tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).ok()).collect();
+    let length = flow.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-length")).and_then(|(_, value)| value.parse().ok());
+    let _ = request.respond(Response::new(flow.status.into(), headers, flow.body, length, None));
 }
 /// The JSON object in a request, or None when it is too long.
 fn read_input(request: &mut Request, action: &str) -> Res<Option<Value>> {
@@ -1356,6 +1555,7 @@ pub struct Running {
     hub: Arc<Hub>,
     server: Arc<Server>,
     _heartbeat: Timer,
+    _changes: Timer,
 }
 impl Running {
     /// The door for one VM. Its port is what tells that VM's calls apart from all others.
@@ -1375,6 +1575,11 @@ impl Running {
         for (door, _) in self.hub.doors.lock().values() {
             door.unblock();
         }
+    }
+}
+fn next_programs(hub: &std::sync::Weak<Hub>) {
+    if let Some(Err(error)) = hub.upgrade().map(|hub| hub.next_programs()) {
+        eprintln!("server: {error}");
     }
 }
 pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Running, NoPort> {
@@ -1397,12 +1602,24 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
         viewer.on_change(Box::new(changed()));
     }
     let port = options.port;
-    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), doing: Mutex::default(), updating: Mutex::default() });
+    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), plays: Mutex::default(), doing: Mutex::default(), updating: Mutex::default(), load: Arc::default(), changing: Mutex::default() });
+    if hub.options.measure {
+        let weak = Arc::downgrade(&hub);
+        hub.load.start(move || {
+            let vms = weak.upgrade().and_then(|hub| hub.board().vms().ok()).unwrap_or_default();
+            vms.into_iter().map(|vm| (vm.name, vm.memory as f64 * 1_073_741_824.0)).collect()
+        });
+    }
     if let Some(agents) = &hub.options.agents {
         let (streams, weak) = (streams.clone(), Arc::downgrade(&hub));
         agents.on_output(Box::new(move |seat| {
             let Some(agents) = weak.upgrade().and_then(|hub| hub.options.agents.clone()) else { return };
             let of = agents.of(seat);
+            // Later, so that the end of the turn is written down first.
+            if of["state"] == "idle" || of["state"] == "off" {
+                let weak = weak.clone();
+                later(Duration::from_millis(500), move || next_programs(&weak));
+            }
             streams.send(&format!("event: agent\ndata: {}\n\n", json!({ "seat": seat, "state": of["state"], "since": of["since"], "doing": of["doing"] })));
         }));
     }
@@ -1422,5 +1639,7 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
             let _ = hub.leader("vm", &json!({ "action": "again", "id": next["id"] }));
         }
     });
-    Ok(Running { port, hub, server, _heartbeat: heartbeat })
+    let weak = Arc::downgrade(&hub);
+    let changes = every(Duration::from_secs(15), Duration::from_secs(15), move || next_programs(&weak));
+    Ok(Running { port, hub, server, _heartbeat: heartbeat, _changes: changes })
 }

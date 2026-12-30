@@ -2,6 +2,7 @@
 
 use crate::error::{Error, Res};
 use crate::exec::{self, Failed};
+use crate::github::{Place, place};
 use crate::http::{Load, decode, encode};
 use crate::js::{Fields, cut, len, trim, unique};
 use crate::leaks::on_github;
@@ -258,14 +259,13 @@ pub fn open_pull(target: &Code, branch: &str, title: &str, body: &str) -> Res<Op
         Some(branch) => branch.clone(),
         None => gh(&["api", &format!("repos/{name}"), "-q", ".default_branch"])?,
     };
-    let said = gh(&["pr", "create", "-R", &name, "--head", branch, "--base", &base, "--title", &or(for_github(title), branch), "--body", &or(for_github(body), "-")])?;
+    let said = gh(&["api", &format!("repos/{name}/pulls"), "-f", &format!("head={branch}"), "-f", &format!("base={base}"), "-f", &format!("title={}", or(for_github(title), branch)), "-f", &format!("body={}", or(for_github(body), "-")), "-q", ".html_url"])?;
     Ok(re!(r"https://\S+/pull/\d+").find(&said).map(|link| link.as_str().to_string()))
 }
-/// What the reviewer says, on the pull request too. GitHub lets nobody approve what the same account opened, so then it is a comment.
-pub fn say_on_pull(link: &str, good: bool, words: &str) {
-    let body = format!("{}. {}", if good { "Approved" } else { "Needs changes" }, for_github(words));
-    if gh(&["pr", "review", link, if good { "--approve" } else { "--request-changes" }, "--body", &body]).is_err() {
-        let _ = gh(&["pr", "comment", link, "--body", &body]);
+/// For a repository that wants a yes on GitHub too. GitHub lets nobody approve what the same account opened. What the reviewer writes stays on the task.
+pub fn approve_pull(link: &str) {
+    if let Some(Place { repo, number }) = place(link) {
+        let _ = gh(&["api", &format!("repos/{repo}/pulls/{number}/reviews"), "-f", "event=APPROVE"]);
     }
 }
 fn newest_main(main: &str, task: &str) -> String {
@@ -309,7 +309,7 @@ pub fn merge_pull(link: &str, task: &str) -> Res<()> {
     if !both.is_empty() {
         fail!("Not merged. Others changed the same files meanwhile: {}. {again}", both.iter().take(8).cloned().collect::<Vec<_>>().join(", "));
     }
-    if let Err(Failed { message, .. }) = gh(&["pr", "merge", link, "--merge", "--match-head-commit", &head]) {
+    if let Err(Failed { message, .. }) = gh(&["api", "-X", "PUT", &format!("repos/{name}/pulls/{}/merge", url.rsplit('/').next().unwrap_or("")), "-f", "merge_method=merge", "-f", &format!("sha={head}")]) {
         let said = message.split('\n').skip(1).collect::<Vec<_>>().join(" ");
         let said = cut(trim(&said), 300);
         fail!("GitHub did not merge it: {}. {again}", if said.is_empty() { cut(&message, 300) } else { said });

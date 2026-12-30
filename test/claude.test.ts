@@ -107,6 +107,12 @@ test("an earlier conversation goes on, or a new one begins in the same process",
   assert.equal((await gone.claude.request("session/new", { mcpServers: [] })).sessionId, "s-1");
 });
 
+test("a picture that Claude read goes along as a picture", async () => {
+  const { updates, say } = setup();
+  await say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "image", source: { type: "base64", data: "aGk=", media_type: "image/png" } }] }] } });
+  assert.deepEqual(updates.at(-1)!.content, [{ type: "content", content: { type: "text", text: "" } }, { type: "content", content: { type: "image", data: "aGk=", mimeType: "image/png" } }]);
+});
+
 test("Claude starts unmodified, with full access in its VM and without the tools of the user's account", () => {
   const [session, fresh] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
   const command = program.command({ folder: "trains", session, fresh });

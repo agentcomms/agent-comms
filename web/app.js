@@ -1,9 +1,11 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
-import { COMPACTS, describe, numbered, spoken } from "./commands.js";
+import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
+import { attachedPath, splitFiles, withFiles } from "./markdown.js";
 import { face, person } from "./faces.js";
-import { workspace } from "./layout.js";
+import { canBeFirst, differs, exceptionWords, inOrder, paceOf, permissionLayers, roleWords, workspace } from "./layout.js";
+import { loadPanel } from "./load.js";
 import { qr } from "./qr.js";
 import { terminal } from "./terminal.js";
 import { deviceCode, lastWords } from "./device.js";
@@ -72,7 +74,7 @@ document.addEventListener("dblclick", (event) => {
   showWidth(name);
 });
 /** The panel is what is open beside an agent's conversation: its activity, its settings or nothing. */
-const chat = { place: "#general", history: [], /** What the message in the box is about: whole messages, or parts of them. */ cites: [], panel: "" };
+const chat = { place: "#general", history: [], /** What the message in the box is about: whole messages, or parts of them. */ cites: [], /** What goes along with it. */ files: [], panel: "" };
 const board = { filter: "all", who: "", edit: false };
 /** The open page of Agents: "all", "seat dev-a" or "role 2". */
 /** The open page of Settings, and its file. */
@@ -243,7 +245,23 @@ const go = (view, change = () => {}) => act(async () => {
 const PROVIDERS = { mistral: ["Mistral Vibe", "/mistral.svg"], claude: ["Claude Code", "/claude.svg"], codex: ["Codex", "/codex.svg"] };
 const WINDOWS = { session: "These 5 hours", day: "Today", week: "This week", month: "This month" };
 const percent = (n) => (n > 0 && n < 1 ? "under 1%" : `${Math.round(n)}%`);
-const meter = ({ percent: used }) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }));
+const PACE = { ahead: "Ahead of pace", on: "On pace", under: "Under pace" };
+/** A time that is still to come, in its two biggest parts. */
+function lasts(ms) {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  const all = [[Math.floor(minutes / 1440), "day"], [Math.floor(minutes / 60) % 24, "hour"], [minutes % 60, "minute"]];
+  const first = all.findIndex(([count]) => count);
+  return all.slice(first, first + 2).filter(([count]) => count).map(([count, unit]) => `${count} ${unit}${count === 1 ? "" : "s"}`).join(" ");
+}
+/** Whether a plan lasts until it starts again, when it is used as until now. */
+function paceLine(w, day) {
+  const pace = paceOf(w, Date.now());
+  if (!pace || w.percent >= 100) return null;
+  const then = pace.out ? `At this rate it runs out ${day(pace.out)}` : !pace.end ? null : `At this rate ${percent(pace.end)} is used by then`;
+  return el("p", { className: `muted pace ${pace.word === "ahead" ? "ahead" : ""}` }, el("strong", { textContent: PACE[pace.word] }), then ? `. ${then}` : "");
+}
+/** `gone` marks how much would be used by now at an even pace. */
+const meter = ({ percent: used }, gone) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }), gone ? el("b", { style: `left: ${gone * 100}%` }) : null);
 /** Opens how much of each plan is used. It turns a colour when one of them runs low. */
 /** A click beside the card closes it, also one on its button, which must not open it again. */
 let usageWasOpen = false;
@@ -260,15 +278,15 @@ function usageCard({ currentTarget: button }) {
   const close = open || usageWasOpen;
   usageWasOpen = false;
   if (close) return;
-  const day = (at) => new Date(at).toLocaleString([], { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  const day = (at) => new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const card = el("div", { className: "menu usage-card", popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
     ...[...Map.groupBy(state.usage, (plan) => plan.provider)].map(([provider, plans]) => {
       const tag = (plan) => (plan.plan ? el("span", { className: "tag", textContent: plan.plan }) : null);
       return el("section", { className: "panel" }, el("div", { className: "plan-name" }, el("img", { src: PROVIDERS[provider][1], alt: "" }), el("strong", { textContent: PROVIDERS[provider][0] }), plans.length === 1 ? tag(plans[0]) : null),
         // The names of the keys only matter to tell several accounts apart.
         ...plans.flatMap((plan) => [plans.length > 1 ? el("div", { className: "plan-name account" }, el("span", { className: "cut", textContent: plan.keys.join(", "), title: `The account of ${plan.keys.join(", ")}` }), tag(plan)) : null,
-          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
-            el("p", { className: "muted", textContent: w.resets_at ? `Starts again ${day(w.resets_at)}` : "Starts with the next message" })))]));
+          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w, paceOf(w, Date.now())?.gone),
+            el("p", { className: "muted", textContent: w.resets_at ? `Starts again in ${lasts(Date.parse(w.resets_at) - Date.now())}, ${day(w.resets_at)}` : "Starts with the next message" }), paceLine(w, day)))]));
     }),
     el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }));
   document.body.append(card);
@@ -729,7 +747,7 @@ const openPlace = (next) => act(async () => {
   if (chat.place !== next && !(await mayLeave($("agent-settings")))) return;
   if (chat.place !== next && $("message")) clear("message");
   chat.place = next;
-  chat.cites = [];
+  Object.assign(chat, { cites: [], files: [] });
   space.reveal("chat");
   await refresh();
 });
@@ -764,7 +782,7 @@ function chatSide() {
       node.title = [condition(s).more, runs].filter(Boolean).join("\n");
       node.classList.add(`deep-${Math.min(depth, 4)}`);
       return node;
-    }), ["Add an agent", () => addMember(!state.seats.length)]),
+    }).concat(state.lineups.length ? item("Switch setup", false, setupPage("lineups"), { after: el("span", { className: "muted cut", textContent: state.lineups.find((one) => !one.changes.length)?.name ?? "" }) }) : []), ["Add an agent", () => addMember(!state.seats.length)]),
     group("Channels", [...state.channels.map((c) => talk(`#${c.name}`, `# ${c.name}`)),
       ...(state.places.some((p) => p.place === "#alerts") ? [talk("#alerts", "# alerts")] : [])], ["New channel", newChannel]),
     ...folded.map(([id, title, hint, places]) => (places.length ? el("details", { id, className: `others ${places.some(unreadIn) ? "new" : ""}`, open: id !== "others" || places.includes(chat.place) },
@@ -838,29 +856,81 @@ function dropCite(cited) {
   render();
   $("message").focus();
 }
+const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
+/** Puts files beside the message in the box. They are sent with it. */
+function addFiles(list) {
+  for (const file of list) {
+    if (file.size > 5_000_000) { say(`${file.name} is over 5 MB. Put it somewhere else and paste the link.`); continue; }
+    chat.files.push({ name: file.name || "file", file, url: PICTURE.test(file.name) ? URL.createObjectURL(file) : null });
+  }
+  render();
+  $("message")?.focus();
+}
+const dropFile = (one) => { if (one.url) URL.revokeObjectURL(one.url); chat.files = chat.files.filter((f) => f !== one); render(); $("message").focus(); };
+/** The pictures of messages that were loaded already, by path. */
+const loaded = new Map();
+const pictureOf = (path) => loaded.get(path) ?? loaded.set(path, call("file_read", { path }).then((file) => URL.createObjectURL(new Blob([bytes(file.base64)])))).get(path);
+/** What came with a message: pictures as they are, everything else as a link. */
+const attached = (paths) => (paths.length ? el("div", { className: "attached" }, ...paths.map((path) => {
+  const name = path.split("/").at(-1).replace(/^\d{6}-/, "");
+  const node = el("button", { type: "button", className: PICTURE.test(path) ? "plain" : "with-icon", title: `Open ${name}`, onclick: openFile(path) }, PICTURE.test(path) ? "" : icon("clip"), name);
+  if (PICTURE.test(path)) pictureOf(path).then(async (src) => {
+    const picture = el("img", { src, alt: name });
+    await picture.decode();
+    // Whoever read the newest message still sees it when a picture makes the ones above it longer.
+    const list = node.closest("[data-scroll]"), end = list && list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    node.replaceChildren(picture);
+    if (end) list.scrollTop = list.scrollHeight;
+  }).catch(() => { loaded.delete(path); node.textContent = `${name} is not there any more`; });
+  return node;
+})) : null);
+/** The words of a message with its files. */
+const withAttached = (text) => { const { text: words, paths } = splitFiles(text); return [words ? formatted(words, links) : null, attached(paths)]; };
+/** What a reply quotes. */
+const wordsOf = (text) => { const { text: words, paths } = splitFiles(text); return words || paths.map((path) => path.split("/").at(-1)).join(", "); };
 /** The box to write in. `tools` are the choices at its left, `extra` goes beside Send. */
 function composer(hint, deliver, tools = [], extra = null) {
-  const { cites } = chat;
+  const { cites, files: along } = chat;
   const send = act(async () => {
     const text = $("message").value.trim();
-    if (!text) return;
+    if ((!text && !along.length) || chat.sending) return;
+    chat.sending = true;
+    try {
+      // What was sent already is not sent again when something after it goes wrong.
+      for (const one of along) if (!one.path) {
+        const path = attachedPath(one.name, Date.now(), [...state.files.map((f) => f.path), ...along.map((f) => f.path)]);
+        await call("file_save", { path, base64: await base64(one.file) });
+        one.path = path;
+      }
+      await deliverAll(text);
+    } finally { chat.sending = false; }
+  });
+  const deliverAll = async (text) => {
     // An answer goes to the message it is about, if that has a number. The rest is quoted.
     const id = cites.find((c) => c.id)?.id;
     const quotes = cites.filter((c) => !c.whole || c.id !== id).map((c) => (c.whole ? short(c.text, 300) : c.text).split("\n").map((line) => `> ${line}`).join("\n"));
-    await deliver([...quotes, text].join("\n\n"), id);
+    await deliver(withFiles([...quotes, text].filter(Boolean).join("\n\n"), along.map((one) => one.path)), id);
     clear("message");
-    chat.cites = [];
+    for (const one of along) if (one.url) URL.revokeObjectURL(one.url);
+    Object.assign(chat, { cites: [], files: [] });
     await refresh();
-  });
+  };
+  const pick = el("input", { type: "file", multiple: true, hidden: true, onchange: (event) => { const list = [...event.target.files]; event.target.value = ""; addFiles(list); } });
   return el("form", { className: "write", onsubmit: send },
     ...cites.map((c) => el("div", { className: "cited" }, el("div", { className: "grow" }, c.name ? el("strong", { textContent: `${c.whole ? "Reply to " : ""}${you(c.name)}` }) : null, el("p", { textContent: c.whole ? short(c.text) : c.text })),
       el("button", { type: "button", className: "tool", title: "Remove", "aria-label": "Remove this citation", onclick: () => dropCite(c) }, icon("close")))),
-    field("textarea", "message", "", { rows: 2, "aria-label": "Message", placeholder: hint, onkeydown: (event) => {
+    along.length ? el("div", { className: "along" }, ...along.map((one) => el("span", { title: one.name }, one.url ? el("img", { src: one.url, alt: "" }) : icon("clip"), el("span", { className: "cut", textContent: one.name }),
+      el("button", { type: "button", className: "tool", title: "Remove", "aria-label": `Remove ${one.name}`, onclick: () => dropFile(one) }, icon("close"))))) : null,
+    field("textarea", "message", "", { rows: 2, "aria-label": "Message", placeholder: hint, onpaste: (event) => {
+      const list = [...event.clipboardData.files];
+      // Copied text can bring a picture of itself along.
+      if (list.length && !event.clipboardData.getData("text/plain")) { event.preventDefault(); addFiles(list); }
+    }, onkeydown: (event) => {
       const { selectionStart: start, selectionEnd: end } = event.target;
       if (event.key === "Backspace" && !event.repeat && !start && !end && chat.cites.length) { event.preventDefault(); return dropCite(chat.cites.at(-1)); }
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
     } }),
-    el("div", { className: "row spread nowrap" }, el("div", { className: "row picks" }, ...tools),
+    el("div", { className: "row spread nowrap" }, el("div", { className: "row picks" }, el("button", { type: "button", className: "tool", title: "Attach files", "aria-label": "Attach files", onclick: () => pick.click() }, icon("clip")), pick, ...tools),
       el("div", { className: "row nowrap" }, extra, el("button", { className: "main round", title: "Send (Enter)", "aria-label": "Send" }, icon("send")))));
 }
 /** The start of a message on one line. */
@@ -906,7 +976,7 @@ const message = (m, first) => said(m.from, { id: m.id, first },
   el("div", { className: `text ${/@leader\b/.test(m.text) ? "for-you" : ""}` },
     m.urgent ? el("span", { className: "tag bad", textContent: "Urgent" }) : null, m.urgent ? " " : null,
     m.reply_to ? el("span", { className: "muted" }, "Answers ", ...rich(m.reply_to), ": ") : null,
-    formatted(m.text, links)), underIt(m.from, m.at, m.text, m.id));
+    ...withAttached(m.text)), underIt(m.from, m.at, wordsOf(m.text), m.id));
 
 // ---- kanban ----
 
@@ -1003,6 +1073,26 @@ function projectPage(project) {
         project ? el("button", { type: "button", className: project.closed ? "" : "plain", textContent: project.closed ? "Bring it back" : "Archive project", onclick: archive }) : null))];
 }
 
+/** What waits on GitHub: something that others wrote, which no agent has seen, or an answer that an agent wants to send. */
+function decideRequest(request) {
+  const project = state.projects.find((p) => p.id === request.project);
+  const who = `${request.author}${request.maintainer ? ", a maintainer," : ""}`;
+  const [lead, yes, no, done, hint] = request.kind === "reply" ? [`${request.author} wants to send this answer from the GitHub account of its key.`, "Send", "Do not send", "Sent.", `If you do not send it, ${request.author} gets this.`]
+    : request.kind === "repo" ? [`${request.author} wants to work in this repository. If you allow it, the team can push branches there, open pull requests and merge approved work.`, "Allow", "Refuse", "Allowed.", `${request.author} gets this.`]
+    : request.kind === "write" ? [`${request.author} wants to do this on GitHub. Your yes counts once.`, "Allow once", "Refuse", "Allowed.", `${request.author} gets this.`]
+    : ["comment", "changes"].includes(request.kind) ? [`${who} wrote this. No agent has seen it.`, "Pass on", "Dismiss", "Passed on.", "If you pass it on, the agent gets this with it."]
+    : [`${who} asks for this in ${project?.name ?? "a project"}. No agent has seen it.`, "Approve", "Turn down", "It is a goal now.", "If you approve it, the team gets this with it."];
+  const note = el("textarea", { rows: 2 });
+  const decide = (agreed) => act(async () => { await call("request", { id: request.id, yes: agreed, note: note.value }); node.close(); say(agreed ? done : "Decided."); await refresh(); });
+  const node = dialog("", el("h1", { textContent: requestTitle(request) }), el("div", { className: "stack" },
+    el("p", { className: "muted" }, `${lead} ${time(request.at)}. `, web(request.link, "Open it on GitHub")),
+    request.kind === "repo" ? null : el("blockquote", { className: "from-outside", textContent: request.text || "No text" }),
+    label("Your note (optional)", note, hint),
+    el("div", { className: "row" }, el("button", { type: "button", className: "main", textContent: yes, onclick: decide(true) }),
+      el("button", { type: "button", textContent: no, onclick: decide(false) }), el("button", { type: "button", textContent: "Later", onclick: () => node.close() }))));
+}
+const requestTitle = (request) => request.kind === "reply" ? `Answer by ${request.author}` : request.title || `Comment by ${request.author}`;
+
 function tasksSide() {
   const work = state.tasks.filter((t) => t.kind === "task" && !closed(t));
   const flowing = work.filter((t) => t.branch);
@@ -1012,6 +1102,7 @@ function tasksSide() {
       item("All tasks", board.filter === "all", show("all"), { after: count(work.length) }),
       item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) }),
       item("Finished", board.filter === "finished", show("finished"))]),
+    group("GitHub", (state.requests ?? []).map((r) => item(requestTitle(r), false, () => decideRequest(r), { strong: true, after: el("span", { className: "count hot", textContent: "Decide" }) }))),
     group("Projects", sorted("projects", state.projects.filter((p) => !p.closed), (p) => state.tasks.filter((t) => t.project?.id === p.id)).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()], sorter("projects")),
     group("Goals", sorted("goals", goals().filter((g) => g.status !== "cancelled" && !old(g) && (!projectOf(board.filter) || g.project?.id === board.filter)), (g) => [g, ...inGoal(g.id)]).map((g) => {
       const parts = inGoal(g.id);
@@ -1062,7 +1153,7 @@ function tasksMain() {
 /** Who has handed-in work now: the reviewers of the nearest team that has one, or the coordinator. The developer stays its owner, because it goes back to them if something is wrong. */
 function checks(t) {
   if (t.kind !== "task" || !["submitted", "approved"].includes(t.status)) return null;
-  if (t.reviewer) return { names: [t.reviewer], does: t.to_publish ? "Puts it online after you press Publish" : t.status === "approved" ? "Merges it" : "Reviews it" };
+  if (t.merger ?? t.reviewer) return { names: [t.merger ?? t.reviewer], does: t.to_publish ? "Puts it online after you press Publish" : t.status === "approved" ? "Merges it" : "Reviews it" };
   const seat = (name) => state.seats.find((s) => s.name === name);
   const reviews = state.seats.filter((s) => s.role === "pr" && s.name !== t.owner);
   let near = [];
@@ -1102,7 +1193,7 @@ const opener = (t, className = "") => (!state.opens || !t.target?.repo.startsWit
     if (!tab) throw new Error("Your browser held back the new tab. Allow pop-ups for the board.");
     tab.opener = null;
     tab.document.body.textContent = "Getting it from GitHub...";
-    try { tab.location.replace((await call("result_open", { id: t.id })).url); } catch (error) { tab.close(); throw error; }
+    try { tab.location.replace(new URL((await call("result_open", { id: t.id })).url, location.href).href); } catch (error) { tab.close(); throw error; }
   }) }, icon("out"), "Playtest it"));
 const handedIn = (t) => t.branch && t.evidence;
 function branchLink(t) {
@@ -1219,8 +1310,8 @@ function editTask(kind, old) {
   const who = select("n-to", ["", ...state.seats.map((s) => s.name)], { "": "The coordinator, or whoever is free" });
   const after = choices(state.tasks.filter((t) => t.kind === "task" && t.id !== old?.id && (!closed(t) || old?.depends_on.includes(t.id))).map((t) => [t.id, `${t.id} ${t.title}`]), old?.depends_on);
   const given = choices(attachable());
-  const marks = [...new Set(state.seats.flatMap((s) => JSON.parse(s.use_for ?? "[]")).filter((one) => one !== "reviews").concat(old?.marked_for ?? []))];
-  const mark = select("n-mark", ["", ...marks], { "": "Nothing special" }, old?.marked_for ?? "");
+  const marks = state.work_kinds.filter((one) => !NO_MARK.includes(one.id)).map((one) => one.name);
+  const mark = select("n-mark", ["", ...marks], { "": "Ordinary coding" }, old?.marked_for ?? "");
   const upload = el("input", { type: "file", multiple: true });
   form(old ? `Change ${old.id}` : goal ? "New goal" : "New task", old ? "Save" : goal ? "Set goal" : "Create task", async () => {
     const input = { kind, title: title.value, summary: about.value, body: body.value, checks: checks.value, target: target.value.trim(), upstream: upstream.value.trim() };
@@ -1247,7 +1338,7 @@ function editTask(kind, old) {
     label("Pull requests go to", upstream, "Only if the repository above is a fork: paste the link to the original."),
     el("div", {}, el("button", { type: "button", className: "link", textContent: "How to give agents access to GitHub", onclick: githubGuide })),
     old || goal ? null : label("Assign to", who),
-    goal || !marks.length ? null : label("Marked for", mark, "It goes to an agent that you keep for that."),
+    goal || !marks.length ? null : label("Kind of work", mark, "Only agents that do this get it."),
     old || goal ? null : label("Steps, one per line", steps, "The agent can add more, and ticks them off."),
     old ? null : el("fieldset", {}, el("legend", { textContent: "Files to give" }), given.node.childElementCount ? given.node : null, label("Add new files from this PC", upload)),
     goal ? null : el("details", {}, el("summary", { textContent: "Order and overlap" }), el("div", { className: "stack pad" },
@@ -1623,6 +1714,14 @@ const setupPage = (page) => act(async () => {
   space.reveal("setup");
   await refresh();
 });
+/** Files can be dropped anywhere on the chat. */
+const brings = (event) => event.dataTransfer?.types.includes("Files") && !!panes.chat.main.querySelector(".write");
+panes.chat.root.addEventListener("dragover", (event) => { if (brings(event)) { event.preventDefault(); panes.chat.root.classList.add("dropping"); } });
+panes.chat.root.addEventListener("dragleave", (event) => { if (!panes.chat.root.contains(event.relatedTarget)) panes.chat.root.classList.remove("dropping"); });
+panes.chat.root.addEventListener("drop", (event) => {
+  panes.chat.root.classList.remove("dropping");
+  if (brings(event)) { event.preventDefault(); addFiles(event.dataTransfer.files); }
+});
 /** Opens the settings of an agent, beside its conversation. */
 const agentSet = (name) => agentPanel(name, "agent");
 /** Opens the conversation with an agent, with a panel beside it. */
@@ -1696,14 +1795,14 @@ const deleteAgent = (seat) => act(async () => {
   const work = state.tasks.filter((t) => t.owner === seat.name && ["claimed", "blocked"].includes(t.status)).map((t) => t.id);
   if (!(await sure(`Delete ${seat.name}? It stops, and the record of its work in its chat is gone for good. Its messages and shared files stay.${work.length ? ` ${work.join(", ")} goes back to To do.` : ""}${seat.vm ? ` The VM ${vmTitle(seat.vm)} stays, free for another agent.` : ""}`))) return;
   await call("seat_delete", { name: seat.name });
-  if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", cites: [] });
+  if (chat.place === directPlace(seat.name)) Object.assign(chat, { place: "#general", panel: "", cites: [], files: [] });
   say(`${seat.name} is deleted.`);
   await refresh();
 });
 function keysPage() {
   const table = (kind) => el("section", { className: "panel" },
     el("div", { className: "row spread" }, el("h2", { textContent: `${KINDS[kind]} keys` }), el("button", { className: keysOf(kind).length ? "" : "main", textContent: "Add key", onclick: () => keyForm(kind) })),
-    el("p", { className: "muted", textContent: kind === "github" ? "Lets a member clone, push and open pull requests." : "Lets the agent use Mistral. To use your Mistral plan, make the key at chat.mistral.ai under Code, Extensions, Vibe CLI." }),
+    el("p", { className: "muted", textContent: kind === "github" ? "Lets a member clone, push and open pull requests. The key stays with the board." : "Lets the agent use Mistral. To use your Mistral plan, make the key at chat.mistral.ai under Code, Extensions, Vibe CLI." }),
     ...keysOf(kind).map((k) => el("div", { className: "row spread key" },
       el("div", {}, el("strong", { textContent: k.name }), el("p", { className: "muted", textContent: `${whoHas(k.id).length ? `For ${whoHas(k.id).join(", ")}` : "Nobody has it yet"}. Saved ${time(k.changed_at)}` })),
       el("div", { className: "row" }, el("button", { textContent: "Replace", onclick: () => keyForm(kind, k) }),
@@ -2047,6 +2146,19 @@ function vmRule() {
   choice.onchange = limit.onchange = save;
   return el("div", { className: "keys" }, label("The coordinator may add VMs", choice, "For the agents that it takes on. Moving an agent off a broken VM is always allowed."), label("VMs at most", limit, "You can still add more yourself."));
 }
+/** What this PC has left, asked for only while it is on the screen. */
+const hostLoad = { node: el("section", { className: "panel stack load" }), samples: [], busy: false };
+async function drawLoad() {
+  if (hostLoad.busy || !hostLoad.node.isConnected || document.visibilityState !== "visible") return;
+  hostLoad.busy = true;
+  try {
+    const { now, samples } = await call("load", { after: hostLoad.samples.at(-1)?.at ?? 0 });
+    hostLoad.samples = [...hostLoad.samples, ...samples].slice(-720);
+    // Whoever reads a value off a graph keeps it.
+    if (!hostLoad.node.querySelector(".load-plot:hover")) hostLoad.node.replaceChildren(...loadPanel(hostLoad.samples, now, state.vms, vmTitle).filter(Boolean));
+  } catch { /* The next round asks again. */ } finally { hostLoad.busy = false; }
+}
+setInterval(drawLoad, 5000);
 function machinesPage() {
   if (machine.open === "+" || state.vms.some((vm) => vm.name === machine.open)) return designPage();
   const making = state.vm_jobs.filter((job) => ["add", "share"].includes(job.action) && !state.vms.some((vm) => vm.name === job.name));
@@ -2056,6 +2168,7 @@ function machinesPage() {
       state.vm_helper ? helperNotice() : el("p", { className: "muted", textContent: "Agents run in VMs, and this PC is not ready for them yet. Open \"Set up VMs\" in the folder of the board, once." }),
       state.vms.length || making.length ? el("div", { className: "seats" }, ...state.vms.filter((vm) => !vm.inside).map(vmCard), ...making.map(jobCard)) : el("p", { textContent: "There are no VMs yet. Press New VM to make one." }),
       shared3d(),
+      hostLoad.node,
       state.vm_helper && state.vm_rule ? vmRule() : null,
       el("p", { className: "muted", textContent: "The board starts the VM of every agent on duty by itself. This PC's own work goes before that of the VMs." }))];
 }
@@ -2073,15 +2186,34 @@ async function loadAgent() {
   }
   live.agent = agent;
 }
+/** The pictures that agents looked at and that were loaded already, by name. */
+const seen = new Map();
+function sight(name) {
+  const node = el("img", { className: "sight", alt: "What the agent looked at" });
+  const known = seen.get(name) ?? seen.set(name, { src: null, all: call("agent_looked", { name }).then((file) => { known.src = URL.createObjectURL(new Blob([bytes(file.base64)])); }) }).get(name);
+  if (known.src) node.src = known.src;
+  else known.all.then(async () => {
+    const list = node.closest("[data-scroll]"), end = list && list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    node.src = known.src;
+    await node.decode();
+    // Whoever read the newest step still sees it.
+    if (end) list.scrollTop = list.scrollHeight;
+  }).catch(() => node.replaceWith(el("span", { className: "muted", textContent: "This picture is not kept any more" })));
+  return node;
+}
+/** What a step gave, in words. */
+const gave = (status, text, pictures) => (text === "client interrupt" ? "It was stopped before it was done." : text || (pictures.length ? "" : ["completed", "failed", "stopped"].includes(status) ? "No output" : "Still running"));
 /** One line of what an agent did: an update, what it thought, or what it ran. A click shows the rest. Its sign moves while the agent is `atIt`. */
 function stepRow(step, id, atIt = false) {
   if (step.ran) {
     const { words, command } = describe(step.ran.title);
-    const { status, text } = step.ran;
+    const { status } = step.ran;
+    const { text, pictures } = looked(step.ran.text);
+    const result = [command, gave(status, text, pictures)].filter(Boolean).join("\n\n");
     return el("details", { id, className: "step" }, el("summary", {}, mark("\u{1F527}", "", !["completed", "failed", "stopped"].includes(status)), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
       status === "completed" ? null : status === "failed" && text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
-        : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" }))),
-      el("pre", { className: "box", textContent: [command, text === "client interrupt" ? "It was stopped before it was done." : text].filter(Boolean).join("\n\n") || "No output" }));
+        : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })), ...pictures.map(sight)),
+      result ? el("pre", { className: "box", textContent: result }) : null, ...pictures.map(sight));
   }
   const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
   // Folded it is one line, so that the message does not jump while the agent works. Open, all of it stands in that place.
@@ -2094,15 +2226,17 @@ const STEPS = 8;
 function outputRow(row, seat = null, atIt = false) {
   if (row.kind === "tool") {
     const { words, command } = describe(row.title);
+    const { text, pictures } = looked(row.text);
+    const result = gave(row.status, text, pictures);
     // Only what is not simply finished gets a mark.
     const mark = row.status === "completed" ? null : row.status === "failed" && row.text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
       : ["stopped", "failed"].includes(row.status) ? el("span", { className: "muted", textContent: "Stopped" }) : el("span", { className: "spinner", title: "Running", ariaLabel: "Running" });
     return el("details", { id: `o-${row.id}`, className: "tool-row ran" },
       el("summary", {}, el("span", { className: "muted", textContent: time(row.at) }),
         el("span", { className: "what" }, el("span", { className: "cut", textContent: words, title: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null),
-        mark),
+        mark, ...pictures.map(sight)),
       command ? el("pre", { className: "box", "data-scroll": `command-${row.id}`, textContent: command }) : null,
-      el("pre", { className: "box", "data-scroll": `result-${row.id}`, textContent: row.text === "client interrupt" ? "It was stopped before it was done." : row.text || "No output" }));
+      result ? el("pre", { className: "box", "data-scroll": `result-${row.id}`, textContent: result }) : null, ...pictures.map(sight));
   }
   if (row.kind === "thinking") {
     const updates = row.steps.filter((step) => step.text !== null).length;
@@ -2138,7 +2272,7 @@ function outputRow(row, seat = null, atIt = false) {
   if (row.kind === "compacted") return el("details", { id: `o-${row.id}`, className: "thinking" },
     el("summary", {}, mark(STATUSES.Compacting[0]), el("span", { className: "at-work", textContent: row.worked ? "Compacted" : "Could not compact" })),
     el("div", { className: "steps-in" }, el("p", { textContent: row.worked ? "Its conversation was full, so a summary took the place of the older part. You can still read all of it here." : "Its conversation is full, and making it shorter did not work." })));
-  if (row.kind === "you") return said("leader", { rows: String(row.id) }, formatted(row.text, links), underIt("leader", row.at, row.text));
+  if (row.kind === "you") return said("leader", { rows: String(row.id) }, ...withAttached(row.text), underIt("leader", row.at, wordsOf(row.text)));
   if (row.kind === "plan") {
     // One step can have more than one line.
     const steps = row.text.split(/\n(?=\[[x> ]\] )/).map((line) => ({ state: { x: "done", ">": "now" }[line[1]] ?? "todo", words: line.slice(4) }));
@@ -2227,10 +2361,22 @@ function signIn(name) {
       const id = answer.headers.get("x-terminal");
       // One after the other, so that no letter overtakes another.
       let last = Promise.resolve();
-      const screen = codes ? codeView(act(() => start(way))) : terminal((keys) => { last = last.then(() => call("terminal_keys", { id, keys })).catch((error) => say(error.message)); });
+      const type = (keys) => { last = last.then(() => call("terminal_keys", { id, keys })).catch((error) => say(error.message)); };
+      const screen = codes ? codeView(act(() => start(way))) : terminal(type);
       if (codes) place.replaceChildren(screen.node);
-      else place.replaceChildren(el("ol", { className: "muted" }, el("li", { textContent: "Press the link below. Sign in on the page that opens." }), el("li", { textContent: "If that page shows a code, copy it, press the black box and paste it. Then press Enter." })), screen.node);
-      if (!codes) screen.node.focus();
+      else {
+        const code = el("input", { autocomplete: "off", autocapitalize: "off", spellcheck: false, ariaLabel: "Code", placeholder: "Paste the code here" });
+        const give = el("form", { className: "row nowrap", onsubmit: act(async () => {
+          if (!code.value.trim()) return;
+          screen.paste(code.value.trim());
+          code.value = "";
+          // Enter comes by itself, or a program takes it for a part of what was pasted.
+          await wait(300);
+          type("\r");
+        }) }, code, el("button", { className: "main", textContent: "Send" }));
+        place.replaceChildren(el("ol", { className: "muted" }, el("li", { textContent: "Press the link below. Sign in on the page that opens." }), el("li", { textContent: "If that page shows a code, paste it here and press Send." })), give, screen.node);
+        screen.node.focus();
+      }
       for (const reader = answer.body.getReader(); ;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -2398,14 +2544,15 @@ function agentPage(seat) {
   // An agent reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
-    talk.push(said("leader", { kind: "unread" }, el("p", { className: "muted", textContent: "Not read yet" }), formatted(text, links),
+    talk.push(said("leader", { kind: "unread" }, el("p", { className: "muted", textContent: "Not read yet" }), ...withAttached(text),
       el("div", { className: "row" },
         agent.state === "busy" ? el("button", { className: "main", textContent: "Send now", title: "Interrupts what it does, so it reads this at once and then goes on", onclick: act(async () => { await call("agent_send_now", { seat: seat.name, id }); await refresh(); }) }) : null,
         el("button", { textContent: "Edit", title: "Puts it back in the message box", onclick: act(async () => {
           await call("agent_unsend", { seat: seat.name, id });
           const box = $("message");
           // Its citations become blocks again.
-          const parts = text.split("\n\n");
+          const { text: written, paths } = splitFiles(text), parts = written.split("\n\n");
+          chat.files.push(...paths.map((path) => ({ path, name: path.split("/").at(-1).replace(/^\d{6}-/, "") })));
           const words = parts.findIndex((part) => !part.split("\n").every((line) => line.startsWith("> ")));
           chat.cites.push(...parts.slice(0, Math.max(words, 0)).map((part) => ({ id: null, name: "", text: part.replace(/^> /gm, "") })));
           box.value = [box.value.trim(), parts.slice(Math.max(words, 0)).join("\n\n")].filter(Boolean).join("\n\n");
@@ -2431,6 +2578,8 @@ function agentPage(seat) {
         vmProblem(seat),
         accessNotice(seat),
         seat.alert ? el("p", { className: "notice", textContent: `Needs attention: ${seat.alert}` }) : null,
+        // An empty chat has this button in its middle.
+        talk.length && now.word === "Not started" && !seat.chooses ? el("div", { className: "notice ask" }, el("p", { textContent: `${seat.name} has not started on ${programName(seat)} yet.` }), el("div", { className: "row" }, startButton(seat))) : null,
         talk.length ? el("div", { className: "messages output", "data-scroll": "output" }, ...talk)
           : empty(started ? "Nothing yet" : "Not started yet", started ? "" : "Once it runs, it joins the board by itself, and you see here what it does.",
             started || !seat.vm || seat.chooses || seat.access.state === "out" ? null : startButton(seat)),
@@ -2484,6 +2633,7 @@ function agentSettings(seat) {
       el("section", { className: "sizes" }, nameForm(seat), label("Role", role, seat.role === "coordinator" ? "" : "The coordinator changes this as the work needs."), label("Reports to", boss), placeForm(seat),
         useField(seat),
         label("Program", el("span", { className: "row" }, programPick(seat, "m-pick"))),
+        seat.next ? el("p", { className: "muted" }, `Changes to ${state.programs[JSON.parse(seat.next).program].name} when its turn is over. `, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: act(async () => { await call("agent_program", { seat: seat.name, program: seat.program }); await refresh(); }) })) : null,
         label("Model", picks.length ? el("span", { className: "row" }, ...picks, !roleChooses ? null : Object.keys(seat.own_choices ?? {}).length
           ? el("button", { type: "button", className: "link", textContent: `Same as role ${seat.role_name}`, onclick: act(async () => { for (const id of Object.keys(seat.own_choices)) await call("agent_configure", { seat: seat.name, id, value: "" }); await refresh(); }) })
           : el("span", { className: "muted", textContent: `From role ${seat.role_name}` })) : el("span", { className: "muted", textContent: "You can choose it once the agent has started." })),
@@ -2498,25 +2648,187 @@ function agentSettings(seat) {
         el("p", { className: "muted", textContent: "Its messages, shared files and VM stay. The record of its work in its chat is deleted for good." }),
         el("div", {}, el("button", { className: "danger", textContent: `Delete ${seat.name}`, onclick: deleteAgent(seat) }))));
 }
-/** What the leader keeps an agent for. */
-function useField(seat) {
-  // A board from before this has no such list.
-  if (seat.role === "coordinator" || seat.use_for === undefined) return "";
-  const use = JSON.parse(seat.use_for);
-  const now = !use.length ? "" : use[0] === "reviews" ? "reviews" : use.length === 1 && use[0] === "hard tasks" ? "hard" : "some";
-  const kinds = field("input", `m-kinds-${seat.name}`, now === "some" ? use.join(", ") : "", { maxLength: 300, placeholder: "3D models, sound", "aria-label": "Kinds of work" });
-  const pick = select(`m-use-${seat.name}`, ["", "hard", "reviews", "some"], { "": "Everything", hard: "Only hard tasks", reviews: "Only reviews", some: "Only certain work" }, now);
-  const save = act(async () => {
-    const wanted = pick.value === "some" ? kinds.value.split(",").map((one) => one.trim()).filter(Boolean) : pick.value ? [pick.value] : [];
-    if (pick.value === "some" && !wanted.length) return void kinds.focus();
-    for (const node of [pick, kinds]) node.dataset.original = node.value;
-    await call("seat_use", { seat: seat.name, use: wanted });
-    say("Saved.");
+/** The kinds of work that no task is marked for: coding, the place in the team, and what somebody may do. */
+const NO_MARK = [1, 2, 3, 6];
+/** What the leader is changing: `who` is chosen, `edit` the level of it that is open, `boxes` what a role gets ticked before it is saved. */
+const permits = { who: null, edit: null, boxes: null, show: "" };
+/** The row that is open on the page of the saved setups. */
+const setupRow = { open: null };
+const kindOf = (id) => state.work_kinds.find((one) => one.id === Number(id));
+const workNames = (works) => state.work_kinds.filter((one) => works.includes(one.id)).map((one) => one.name);
+const modelName = (program, model) => plainModel(state.programs[program]?.menu.models.find((one) => one.value === model)?.name ?? model) || "Model not known yet";
+/** The role that it was given, also while the board has it in another one. */
+const homeRole = (seat) => state.roles.find((r) => r.id === (seat.home_role ?? seat.role_id));
+const modelWorks = (program, model) => JSON.parse(state.model_works.find((one) => one.program === program && one.model === model)?.works ?? "{}");
+const VALUE = { yes: "Yes", no: "No", first: "First" };
+const setWorks = async (input) => { await call("works", input); say("Saved. Whoever it changes is told."); await refresh(); };
+/** The boxes of a role. */
+function roleBoxes(role) {
+  const draft = permits.boxes?.role === role.id ? permits.boxes.works : null, now = draft ?? role.works;
+  const kinds = inOrder(role.kind === "coordinator" ? [6] : state.work_kinds.map((one) => one.id).filter((id) => id !== 3));
+  const tick = (works) => { permits.boxes = { role: role.id, works }; render(); };
+  const save = (works) => act(async () => { await setWorks({ scope: "role", target: String(role.id), works }); permits.boxes = null; permits.edit = null; render(); });
+  return el("div", { className: "stack role-boxes" },
+    ...kinds.map(kindOf).map((one) => el("div", { className: "row nowrap" },
+      el("label", { className: "choice" }, el("input", { type: "checkbox", checked: now.includes(one.id), onchange: (event) => tick(event.target.checked ? [...now, one.id] : now.filter((id) => id !== one.id)) }), one.name),
+      one.id < 4 ? null : el("button", { type: "button", className: "tool", title: `What agents with ${one.name} do`, "aria-label": `What agents with ${one.name} do`, onclick: () => boxForm(one) }, icon("pencil")))),
+    role.kind === "coordinator" ? null : el("button", { type: "button", className: "link", textContent: "Add checkbox", onclick: () => boxForm(null, (id) => { permits.boxes = { role: role.id, works: [...now, id] }; }) }),
+    el("div", { className: "row" },
+      draft ? [el("button", { type: "button", className: "main", textContent: "Save", onclick: save(now) }), el("button", { type: "button", textContent: "Cancel", onclick: () => { permits.boxes = null; render(); } })] : null,
+      !draft && role.ticked ? el("button", { type: "button", textContent: "Back to default", onclick: save(null) }) : null));
+}
+/** Another box, or what agents with one are told. */
+function boxForm(one, done) {
+  const name = el("input", { required: true, maxLength: 40, value: one?.name ?? "", placeholder: "Sound" }), words = el("textarea", { rows: 5, value: one?.text ?? "" });
+  const node = form(one ? one.name : "Add checkbox", one ? "Save" : "Add", async () => {
+    const { id } = await call("work_save", { id: one?.id, name: one?.builtin ? undefined : name.value.trim(), text: words.value });
+    done?.(id);
+  }, one?.builtin ? "" : label("Name", name), label("What should agents with this do?", words));
+  if (one && !one.builtin) node.querySelector("form > .row:last-child").append(el("button", { type: "button", className: "danger", textContent: "Delete", onclick: act(async () => {
+    if (!(await sure(`Delete ${one.name}? It goes away from every role, model and agent.`))) return;
+    await call("work_delete", { id: one.id });
+    if (permits.boxes) permits.boxes.works = permits.boxes.works.filter((id) => id !== one.id);
+    node.close();
     await refresh();
-  });
-  const more = el("span", { className: "row nowrap", hidden: now !== "some" }, kinds, el("button", { type: "button", textContent: "Save", onclick: save }));
-  pick.onchange = () => { more.hidden = pick.value !== "some"; if (more.hidden) save(); else kinds.focus(); };
-  return label("Use it for", el("span", { className: "stack" }, pick, more), now === "hard" || now === "some" ? "The coordinator marks such tasks, and they wait for it." : "");
+  }) }));
+}
+/** What makes an exception, for a model or an agent. `works` are those that are there. */
+function addException(where, works, plans) {
+  const left = inOrder(state.work_kinds.map((one) => one.id).filter((id) => !(id in works) && (plans ? id === 6 : id !== 3)));
+  if (!left.length) return null;
+  const kind = el("select", { "aria-label": "Kind of work" }, ...left.map((id) => el("option", { value: id, textContent: kindOf(id).name }))), value = el("select", { "aria-label": "Exception" });
+  const fill = () => value.replaceChildren(...["yes", "no", ...(canBeFirst(Number(kind.value)) ? ["first"] : [])].map((one) => el("option", { value: one, textContent: VALUE[one] })));
+  kind.onchange = fill;
+  fill();
+  return el("div", { className: "stack" }, el("div", { className: "row" }, kind, value, el("button", { type: "button", textContent: "Add exception", onclick: act(() => setWorks({ ...where, works: { ...works, [kind.value]: value.value } })) })),
+    el("p", { className: "muted", textContent: "First: they get such tasks before the others." }));
+}
+/** What the role, the model and the agent say, one inside the other, and what comes out of it. */
+function whyPanel(seat, role, model) {
+  const own = seat ? JSON.parse(seat.works ?? "{}") : {}, its = model ? modelWorks(model.program, model.model) : {};
+  const result = seat ? seat.works_from : role ? state.work_kinds.map(({ id }) => ({ id, value: role.works.includes(id) ? "yes" : "no", from: "role" })) : [];
+  const plans = !!seat && seat.role === "coordinator";
+  const why = result.length ? permissionLayers(result, (role ?? homeRole(seat)).works, its, own) : { model: inOrder(Object.keys(its).map(Number)).map((id) => ({ id, value: its[id], by: null })) };
+  const names = { role: role?.name, model: model && modelName(model.program, model.model), agent: seat?.name };
+  const layer = (level, where, works, inner) => {
+    const open = permits.edit === level, lines = why[level];
+    const line = ({ id, value, by }) => el("div", { className: `why-line${by ? " lost" : ""}` }, el("span", { textContent: kindOf(id).name }),
+      el("span", {}, el("span", { className: "value", textContent: VALUE[value] }), by ? ` changed by ${names[by]}` : "",
+        open && level !== "role" ? el("button", { type: "button", className: "tool", title: "Remove", "aria-label": `Remove the exception for ${kindOf(id).name}`, onclick: act(() => { const rest = { ...works }; delete rest[id]; return setWorks({ ...where, works: rest }); }) }, icon("close")) : null));
+    return el("div", { className: "layer" },
+      el("div", { className: "row spread nowrap" }, el("strong", { textContent: `${{ role: "Role", model: "Model", agent: "Agent" }[level]}: ${names[level]}` }),
+        el("button", { type: "button", className: "link", textContent: open ? "Done" : "Change", "aria-label": `${open ? "Done with" : "Change"} ${names[level]}`, onclick: () => { permits.edit = open ? null : level; permits.boxes = null; render(); } })),
+      open ? el("p", { className: "muted", textContent: { role: `For everybody with the role ${names.role}`, model: `For every agent on ${names.model}`, agent: `Only for ${names.agent}` }[level] }) : null,
+      open && level === "role" ? roleBoxes(role) : lines.length ? lines.map(line) : el("p", { className: "muted", textContent: "No exceptions" }),
+      open && level !== "role" ? addException(where, works, plans) : null, inner);
+  };
+  const agent = seat ? layer("agent", { scope: "agent", target: seat.name }, own) : null;
+  const middle = model ? layer("model", { scope: "model", program: model.program, target: model.model }, its, agent) : agent;
+  return el("section", { className: "why panel", "aria-label": "Why" },
+    el("h2", { textContent: seat ? `Why ${seat.name} does this` : names.role ?? names.model }),
+    role ? layer("role", null, null, middle) : middle,
+    seat ? el("div", { className: "result" }, el("strong", { textContent: "Result" }), ...why.result.map(({ id, value }) => el("div", { className: "why-line" }, el("span", { textContent: kindOf(id).name }), el("strong", { className: `value ${value}`, textContent: VALUE[value] })))) : null);
+}
+/** Where an agent differs from its role, and where that was set. */
+const exceptionLines = (seat) => differs(seat.works_from, homeRole(seat).works).map((one) => el("span", { className: "differs", textContent: `${exceptionWords(kindOf(one.id).name, one.value)} (set for ${one.from === "agent" ? seat.name : modelName(seat.program, seat.model)})` }));
+/** The team as a tree, with every exception in its place. */
+function permissionsPage() {
+  const show = select("w-show", ["", "own", ...inOrder(state.work_kinds.map((one) => one.id)).map(String)], { "": "Everybody", own: "Only exceptions", ...Object.fromEntries(state.work_kinds.map((one) => [one.id, `Who does: ${one.name}`])) }, permits.show);
+  show.onchange = () => { show.dataset.original = permits.show = show.value; render(); };
+  const seen = (seat) => !permits.show || (permits.show === "own" ? differs(seat.works_from, homeRole(seat).works).length > 0 : seat.does.includes(Number(permits.show)));
+  const used = (one) => state.seats.some((s) => s.program === one.program && s.model === one.model);
+  const others = permits.show && permits.show !== "own" ? [] : state.model_works.filter((one) => !used(one));
+  const roles = state.roles.map((role) => ({ role, all: state.seats.filter((s) => homeRole(s).id === role.id) })).map((one) => ({ ...one, agents: one.all.filter(seen) })).filter(({ agents }) => !permits.show || agents.length);
+  const keys = [...roles.flatMap(({ role, agents }) => [`role ${role.id}`, ...agents.map((s) => `agent ${s.name}`)]), ...others.map((one) => `model ${one.program} ${one.model}`)];
+  // Somebody is always chosen, so that the page shows at once what it is about.
+  const chosen = keys.includes(permits.who) ? permits.who : keys.find((one) => one.startsWith("agent") && state.seats.find((s) => `agent ${s.name}` === one).role !== "coordinator") ?? keys[0];
+  const choose = (key) => () => { Object.assign(permits, { who: key, edit: null, boxes: null }); render(); document.querySelector(".permission-tree [aria-pressed=\"true\"]")?.scrollIntoView({ block: "nearest" }); };
+  // On a phone it opens under whoever was chosen.
+  const narrow = matchMedia("(max-width: 760px)").matches;
+  const node = (key, className, ...words) => [el("button", { type: "button", className, "aria-pressed": String(key === chosen), onclick: choose(key) }, ...words), narrow && key === chosen ? panel() : null];
+  const panel = () => {
+    const [kind, ...rest] = chosen.split(" ");
+    if (kind === "agent") { const seat = state.seats.find((s) => s.name === rest[0]); return whyPanel(seat, homeRole(seat), seat.model ? { program: seat.program, model: seat.model } : null); }
+    return kind === "role" ? whyPanel(null, state.roles.find((r) => String(r.id) === rest[0]), null) : whyPanel(null, null, { program: rest[0], model: rest.slice(1).join(" ") });
+  };
+  return [heading("Permissions", "An agent does what its role says. An exception for its model changes that, and one for the agent goes before both", show),
+    el("div", { className: "body agent permissions", "data-scroll": "setup" },
+      el("div", { className: "permission-tree" },
+        ...roles.map(({ role, all, agents }) => el("div", {},
+          node(`role ${role.id}`, "of-team", el("strong", { textContent: role.name }), el("span", { className: "muted", textContent: roleWords(state.work_kinds, role.works) })),
+          el("div", { className: "of-role" }, ...agents.map((seat) => node(`agent ${seat.name}`, "", el("span", {}, el("strong", { textContent: seat.name }), " ", el("span", { className: "muted", textContent: modelName(seat.program, seat.model) })), ...exceptionLines(seat))),
+            all.length ? null : el("p", { className: "muted", textContent: "Nobody has this role" })))),
+        others.length ? el("div", {}, el("p", { className: "muted", textContent: "Models with exceptions that no agent uses now" }), ...others.map((one) => node(`model ${one.program} ${one.model}`, "", el("strong", { textContent: modelName(one.program, one.model) })))) : null,
+        keys.length ? null : el("p", { className: "muted", textContent: permits.show === "own" ? "No exceptions. Everybody does what their role says." : "Nobody does this." })),
+      chosen && !narrow ? panel() : null)];
+}
+/** Opens that page at an agent or a role. */
+const permissionsOf = (who, edit = null) => () => { Object.assign(permits, { who, edit, boxes: null, show: "" }); return setupPage("work")(); };
+/** What an agent does, on its own page. */
+const useField = (seat) => el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), el("span", { textContent: roleWords(state.work_kinds, homeRole(seat).works) }), ...exceptionLines(seat),
+  el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`agent ${seat.name}`) }));
+
+// ---- saved setups of the team ----
+
+const FIELDS = { role: "Role", reports_to: "Reports to", duty: "Duty", program: "Program", model: "Model", thinking: "Effort", works: "Permissions" };
+/** One side of a change, in words. */
+function setupValue({ scope, field }, value) {
+  if (value === null) return field === "reports_to" ? "You" : field === "works" ? (scope === "role" ? "Default" : "No exceptions") : scope === "role" ? "As the agent starts" : "As its role";
+  const menus = Object.values(state.programs).map((p) => p.menu);
+  const named = (all) => all.find((one) => one.value === value)?.name ?? value;
+  return { role: () => state.roles.find((r) => r.id === value)?.name ?? "", reports_to: () => value, duty: () => (value === "on" ? "On" : "Off"), program: () => state.programs[value]?.name ?? value,
+    model: () => plainModel(named(menus.flatMap((m) => m.models))), thinking: () => named(menus.flatMap((m) => Object.values(m.levels).flat())), works: () => (Array.isArray(value) ? workNames(value).join(", ") : Object.entries(value).filter(([id]) => kindOf(id)).map(([id, one]) => exceptionWords(kindOf(id).name, one)).join(", ")) }[field]();
+}
+/** What a setup changes, under the name of whoever it is about. */
+function setupChanges(one) {
+  const about = new Map();
+  for (const change of one.changes) {
+    const who = change.scope === "agent" ? change.who : change.scope === "role" ? `Role ${state.roles.find((r) => String(r.id) === change.who)?.name ?? ""}` : `Model ${setupValue({ field: "model" }, change.who)}`;
+    about.set(who, [...(about.get(who) ?? []), change]);
+  }
+  const others = [one.joined.length ? `${one.joined.join(", ")} joined later and ${one.joined.length === 1 ? "stays as it is" : "stay as they are"}.` : "", one.gone.length ? `${one.gone.join(", ")} left the team.` : ""].filter(Boolean).join(" ");
+  return el("div", { className: "stack setup-changes" }, about.size ? el("dl", {}, ...[...about].flatMap(([who, all]) => [el("dt", { textContent: who }),
+    el("dd", {}, ...all.map((c) => el("div", {}, el("span", { className: "muted", textContent: `${FIELDS[c.field]} ` }), `${setupValue(c, c.from)} \u2192 `, el("strong", { textContent: setupValue(c, c.to) }))))])) : el("p", { className: "muted", textContent: "The team is like this now." }),
+    others ? el("p", { className: "muted", textContent: others }) : null);
+}
+function switchSetup(one) {
+  const anew = one.changes.filter((c) => c.scope === "agent" && c.field === "program").map((c) => c.who);
+  form(`Switch to ${one.name}?`, "Switch", async () => {
+    const { waits } = await call("lineup_use", { id: one.id });
+    say(`Switched to ${one.name}.${waits.length ? ` ${waits.join(", ")} ${waits.length === 1 ? "changes" : "change"} program when the turn is over.` : ""}`);
+  }, setupChanges(one), el("p", { className: "muted", textContent: `Nobody is interrupted.${anew.length ? ` ${anew.join(", ")} ${anew.length === 1 ? "begins a new conversation" : "begin new conversations"} from the last save, on the other program.` : ""}` }));
+}
+function saveSetup(one) {
+  const name = el("input", { required: true, maxLength: 40, value: one?.name ?? "", placeholder: "Quick fixes" });
+  form(one ? "Rename" : "Save this setup", one ? "Rename" : "Save", () => call("lineup_save", { id: one?.id, name: name.value.trim() }), label("Name", name),
+    one ? "" : el("p", { className: "muted", textContent: "It keeps what every agent, role and model has now: role, boss, permissions, program, model, effort and duty." }));
+}
+function lineupsPage() {
+  const waits = state.seats.filter((s) => s.next);
+  return [heading("Saved setups", "Switch the whole team at once", el("button", { type: "button", className: "main", textContent: "Save this setup", onclick: () => saveSetup() })),
+    el("div", { className: "body stack agent works", "data-scroll": "setup" },
+      waits.length ? el("p", { className: "notice", textContent: `${waits.map((s) => `${s.name} changes to ${state.programs[JSON.parse(s.next).program].name}`).join(", ")} when the turn is over.` }) : null,
+      state.lineups.length ? null : empty("No saved setups", "Arrange the team as you like it, then save it here under a name. Later you switch back to it at once."),
+      ...state.lineups.map((one) => {
+        const key = `setup ${one.id}`, open = setupRow.open === key, same = !one.changes.length;
+        return el("div", { className: "work-row" },
+          el("div", { className: "row nowrap" },
+            el("button", { type: "button", className: "work-head", ariaExpanded: String(open), onclick: () => { setupRow.open = open ? null : key; render(); } }, el("strong", { textContent: one.name }),
+              same ? el("span", { className: "tag good", textContent: "In use" }) : el("span", { className: "what", textContent: `${one.changes.length} ${one.changes.length === 1 ? "change" : "changes"}` })),
+            same ? null : el("button", { type: "button", textContent: "Switch", onclick: () => switchSetup(one) })),
+          open ? el("div", { className: "stack" }, setupChanges(one), el("div", { className: "row" },
+            same ? null : el("button", { type: "button", textContent: "Replace with the team now", onclick: act(async () => {
+              if (!(await sure(`Replace ${one.name}? It then holds the team as it is now.`))) return;
+              await call("lineup_save", { id: one.id, now: true });
+              await refresh();
+            }) }),
+            el("button", { type: "button", textContent: "Rename", onclick: () => saveSetup(one) }),
+            el("button", { type: "button", className: "danger", textContent: "Delete", onclick: act(async () => {
+              if (!(await sure(`Delete ${one.name}? The team stays as it is.`))) return;
+              await call("lineup_delete", { id: one.id });
+              await refresh();
+            }) }))) : null);
+      }))];
 }
 const dutyRun = (seat) => act(async () => { await call("duty", { seat: seat.name, duty: seat.duty === "on" ? "off" : "on" }); await refresh(); });
 function nameForm(seat) {
@@ -2554,7 +2866,7 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", [...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
+    group("Roles", [page("work", "Permissions"), page("lineups", "Saved setups"), ...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
@@ -2652,6 +2964,7 @@ function rolePage(role) {
     el("form", { className: "body editor", onsubmit: save },
       role.builtin ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
       field("textarea", "r-text", role.text, { "aria-label": "Instructions", required: true, className: "words" }),
+      el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), roleBoxes(role), el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`role ${role.id}`) })),
       el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
       model ? el("div", { className: "keys" }, label("Usual model", model), label("Usual effort", level)) : el("p", { className: "muted", textContent: "Once an agent has started, you can choose the usual model and effort of this role here." }),
       model ? el("p", { className: "muted", textContent: `For every member with this role that runs on ${state.programs[chosen].name} and has no choice of its own. It counts from their next turn.` }) : null,
@@ -2693,11 +3006,16 @@ function mcpForm(old) {
   const env = area(old?.names.map((n) => `${n}=`).join("\n"), 2, { placeholder: "API_KEY=..." });
   let install = old?.install ?? "";
   const program = el("p", { className: "muted" });
-  const showProgram = () => { program.textContent = install ? `Every VM installs ${programWords(install)} first.` : ""; program.hidden = !install; };
+  // freeCG has a command that tells Vibe how to call it.
+  const vibe = el("input", { type: "checkbox" });
+  const forVibe = el("div", { className: "stack" }, el("label", { className: "choice" }, vibe, "Set it up for Mistral Vibe"),
+    el("p", { className: "muted", textContent: "Without it, agents on Vibe hardly use freeCG. Works with versions after 3.0.2." }));
+  const isFreecg = () => Boolean(install) && JSON.parse(install).repo === "getfreecg/freeCG";
+  const showProgram = () => { program.textContent = install ? `Every VM installs ${programWords(install)} first.` : ""; program.hidden = !install; forVibe.hidden = !isFreecg(); vibe.checked = !isFreecg() || JSON.parse(install).vibe !== false; };
   const rule = area(old?.rule, 2, { placeholder: "To find or read code, ask it before you open files." });
   const rest = el("div", { className: "stack", hidden: !old }, label("Name", name), label("Command or address", run),
     label("When should agents use it?", rule, "Goes into their instructions. Without it, some agents hardly use a new server."),
-    label("Keys", env, old?.names.length ? "Leave a value empty to keep it as it is." : "Only when it needs any, one per line. They are encrypted, but agents can read them."), program);
+    label("Keys", env, old?.names.length ? "Leave a value empty to keep it as it is." : "Only when it needs any, one per line. They are encrypted, but agents can read them."), forVibe, program);
   const told = el("p", { className: "muted", role: "status" });
   const box = area("", 3, { placeholder: '{"mcpServers": {...}}\nhttps://github.com/...\nnpx -y some-server' });
   showProgram();
@@ -2722,6 +3040,7 @@ function mcpForm(old) {
   const own = el("button", { type: "button", className: "link", textContent: "Fill it in myself", onclick: () => { open(); name.focus(); } });
   form(old ? `Edit ${old.name}` : "Add an MCP server", old ? "Save" : "Add", async () => {
     if (rest.hidden) throw new Error(box.value.trim() ? "It is not filled in yet." : "Paste something first, or fill it in yourself.");
+    if (isFreecg()) install = JSON.stringify({ ...JSON.parse(install), vibe: vibe.checked });
     await call("mcp_save", { ...(old ? { id: old.id } : {}), name: name.value, run: run.value, env: env.value, install, rule: rule.value });
     say("Saved. Every VM tries it now, and its agent gets it when it works.");
   }, ...(old ? [] : [label("Paste a link, its settings or its command", box, "From GitHub or the page of the server, as it stands there for any agent."), told, own]), rest);
@@ -2754,10 +3073,21 @@ function toolsPage() {
           await refresh();
         }) })));
   };
+  const looked = state.mcp_looked;
+  const check = el("button", { textContent: "Check for updates", onclick: act(async () => {
+    check.disabled = true;
+    check.textContent = "Checking...";
+    try { await call("mcp_check"); await refresh(); } finally { check.disabled = false; check.textContent = "Check for updates"; }
+    say(state.mcp_looked?.failed.length ? "Not every check worked." : state.mcp.some((s) => s.newer) ? "There is an update." : "No updates found.");
+  }) });
+  const checks = state.mcp?.length ? [
+    el("div", { className: "row" }, check, looked ? el("span", { className: "muted", textContent: `Last checked ${time(looked.at)}` }) : null),
+    ...(looked?.failed ?? []).map(({ id, why }) => { const s = state.mcp.find((one) => one.id === id); return s && el("p", { className: "problem" }, el("strong", { textContent: `Could not check ${s.name}: ` }), why); }),
+  ] : [];
   const cards = [...(state.mcp ?? []).map((s) => seen(s, "mcp")), ...(state.setups ?? []).map((s) => seen(s, "text"))];
   return [heading("Tools", "What every agent gets, also in new VMs", el("button", { textContent: "Add instructions", onclick: () => instructionsForm() }), el("button", { className: "main", textContent: "Add MCP server", onclick: () => mcpForm() })),
     el("div", { className: "body stack", "data-scroll": "setup" },
-      ...(cards.length ? cards : [empty("No tools yet", "Paste a link to an MCP server, or write in plain words what every agent should set up.")]))];
+      ...checks, ...(cards.length ? cards : [empty("No tools yet", "Paste a link to an MCP server, or write in plain words what every agent should set up.")]))];
 }
 function versionPage() {
   const { version, check, newer, last, updates } = state.release;
@@ -2848,6 +3178,8 @@ function devicesPage() {
 function setupMain() {
   if (team.page === "version" && state.release) return versionPage();
   if (team.page === "devices" && state.remote) return devicesPage();
+  if (team.page === "work") return permissionsPage();
+  if (team.page === "lineups") return lineupsPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (team.page === "role rule" && state.role_rule) return roleRulePage();
   if (role) return rolePage(role);
@@ -2901,9 +3233,9 @@ function githubGuide() {
   const node = dialog("guide-dialog",
     el("div", { className: "row spread nowrap" }, el("h1", { textContent: "Give agents access to GitHub" }),
       el("button", { className: "tool", "aria-label": "Close", onclick: () => node.close() }, icon("close"))),
-    words("An agent does not use your own GitHub login. It needs a key to clone, push and open pull requests. The key is a token for https links, so an agent has no SSH key."),
+    words("An agent does not use your own GitHub login. The board uses a key that you make for it, and keeps it: no agent sees the key. What an agent may do with it is decided by the board, and the rest waits for your yes in Kanban."),
     part("Which key", el("table", {}, el("thead", {}, row("th", "Agent", "Key")), el("tbody", {},
-      row("td", "Dev", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
+      row("td", "Coder", "Fine-grained, only the repository it pushes to. **Contents: Read and write**"),
       row("td", "Coordinator", "Fine-grained, **Public repositories**. It only reads, so it needs no permissions. For a private repository: only that one, with **Contents: Read-only**"),
       row("td", "Reviewer, same repository", "Fine-grained, that repository. **Contents** and **Pull requests: Read and write**"),
       row("td", "Reviewer, fork and original in one organization", "Fine-grained, both repositories. **Contents** and **Pull requests: Read and write**"),
@@ -2928,7 +3260,7 @@ function githubGuide() {
       "**Never paste a key into the chat, a task or a shared file.** Every agent can read those.",
       "A classic key is not limited to one repository. It can change everything your account can write to, or everything public with only public_repo.",
       "A separate GitHub account for the agents is safer. It can own the fork, it cannot touch your other repositories, and pull requests show its name.",
-      "A key that can write can also push to the main branch. Only a branch protection rule on GitHub blocks that.",
+      "The board asks you before an agent pushes to the main branch. A branch protection rule on GitHub is a second lock.",
       "Opening a pull request does not include merging it. That needs write access to the original repository.",
     ].map((line) => el("li", {}, ...bold(line))))));
 }
@@ -3074,8 +3406,17 @@ const HAPPENED = {
   "seat.deleted": (d) => `deleted ${d.seat}`,
   "seat.replaced": (d) => `gave the place of ${d.seat} to a new agent`,
   "seat.use": (d) => `uses ${d.seat} for ${d.use.length ? d.use.join(" and ") : "everything"}`,
+  "works.ticked": (d) => `${d.works.length ? `ticked ${d.works.join(", ")}` : "removed the ticks"} for ${d.scope === "role" ? `the role ${state.roles.find((r) => String(r.id) === d.target)?.name ?? ""}` : d.target}`,
+  "works.role": (d) => `changed what the role ${state.roles.find((r) => String(r.id) === d.target)?.name ?? ""} does: ${d.works.join(", ")}`,
+  "works.exception": (d) => `${d.works.length ? `set exceptions for ${d.target}: ${d.works.join(", ")}` : `removed the exceptions for ${d.target}`}`,
+  "work.saved": (d) => `changed the kind of work ${d.work}`,
+  "work.deleted": (d) => `deleted the kind of work ${d.work}`,
+  "work.nobody": (d) => `found nobody for ${d.id}`,
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
   "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
+  "lineup.saved": (d) => `saved the setup ${d.name}`,
+  "lineup.deleted": (d) => `deleted the setup ${d.name}`,
+  "lineup.used": (d) => `switched to the setup ${d.name}`,
   "seat.program": (d) => `put ${d.seat} on ${d.program}`,
   "seat.duty": (d) => `put ${d.seat} ${d.duty} duty`,
   "project.created": (d) => `made the project ${d.name}`,
@@ -3135,7 +3476,7 @@ document.addEventListener("contextmenu", (event) => {
     choice("Settings", agentSet(seat.name)),
     choice("Activity", agentPanel(seat.name, "activity")),
     seat.agent?.state === "busy" ? choice("Interrupt", agentRun(seat, "agent_interrupt")) : null,
-    seat.vm && !seat.chooses ? choice(seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,
+    seat.vm && !seat.chooses ? choice(seat.started && seat.duty === "on" ? "Stop" : "Start", seat.started ? dutyRun(seat) : agentRun(seat, "agent_start")) : null,
     choice("Delete", deleteAgent(seat)));
   document.body.append(menu);
   menu.showPopover();

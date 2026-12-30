@@ -396,3 +396,72 @@ export function workspace(root, { known, start, pane, changed, key, onresize = (
     },
   };
 }
+
+/** The path of an area between two values of each sample, in a box of 100 by 100. A busy PC answers late, so only half a minute without one leaves a gap. */
+export function area(samples, end, span, low, high) {
+  const x = (at) => (100 - ((end - at) / span) * 100).toFixed(2), y = (part) => (100 - part * 100).toFixed(2);
+  const runs = [];
+  for (const one of samples) {
+    if (!runs.length || one.at - runs.at(-1).at(-1).at > 30_000) runs.push([]);
+    runs.at(-1).push(one);
+  }
+  return runs.map((run) => `M${run.map((one) => `${x(one.at)} ${y(high(one))}`).join("L")}L${run.toReversed().map((one) => `${x(one.at)} ${y(low(one))}`).join("L")}Z`).join("");
+}
+
+const HOUR = 3_600_000;
+/** When a limit began that starts again then. */
+function began(name, resets) {
+  if (name === "month") {
+    const at = new Date(resets), day = at.getUTCDate();
+    at.setUTCMonth(at.getUTCMonth() - 1);
+    // A month that is shorter ends earlier.
+    if (at.getUTCDate() !== day) at.setUTCDate(0);
+    return at.getTime();
+  }
+  const [, count, unit] = /^(\d+) (day|hour|minute)s?$/.exec(name) ?? [];
+  const long = count ? count * { day: 24 * HOUR, hour: HOUR, minute: HOUR / 60 }[unit] : name === "session" ? 5 * HOUR : name === "day" ? 24 * HOUR : /^(week$|This week, )/.test(name) ? 168 * HOUR : 0;
+  return long ? resets - long : null;
+}
+/** How the use of a limit compares with the time that has gone, and where it goes at this rate: the percent at its end, or when it runs out. */
+export function paceOf({ name, percent, resets_at }, now) {
+  const resets = Date.parse(resets_at ?? ""), start = resets && began(name, resets);
+  if (!start || now >= resets) return null;
+  const gone = Math.max(0, (now - start) / (resets - start)), gap = percent - gone * 100;
+  // Soon after the start a single message would say anything.
+  const sure = gone >= 0.05, end = sure ? percent / gone : null;
+  return { word: gap > 5 ? "ahead" : gap < -5 ? "under" : "on", gone, end: end !== null && end <= 100 ? end : null, out: end > 100 && percent < 100 ? now + ((100 - percent) / percent) * (now - start) : null };
+}
+
+// ---- permissions: what an agent does. The numbers are those in the database. Agents get tasks of the first kind and of the last, the others are no tasks. ----
+const [CODING, REVIEWS, PLANNING, UPSTREAM] = [1, 2, 3, 6];
+const isTask = (id) => ![REVIEWS, PLANNING, UPSTREAM].includes(id);
+/** Coding first, then the other tasks, then what is no task. */
+export const inOrder = (ids) => [...ids].sort((a, b) => isTask(b) - isTask(a) || a - b);
+export const canBeFirst = isTask;
+/** A name in the middle of a sentence. */
+export const inside = (name) => (/^.[A-Z]/.test(name) ? name : name[0].toLowerCase() + name.slice(1));
+/** What a role does, in words. `kinds` are all kinds of work. */
+export function roleWords(kinds, works) {
+  const name = (id) => inside(kinds.find((one) => one.id === id).name);
+  const and = (all) => (all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all.join(""));
+  const marks = kinds.filter((one) => isTask(one.id) && one.id !== CODING).map((one) => one.id), own = marks.filter((id) => works.includes(id)).map(name);
+  const all = works.includes(CODING) && own.length === marks.length;
+  const parts = [works.includes(PLANNING) ? "plans and hands out work" : "", works.includes(CODING) ? (all ? `all coding, including ${and(own)}` : "coding") : "", ...(all ? [] : own),
+    ...[REVIEWS, UPSTREAM].filter((id) => works.includes(id) && kinds.some((one) => one.id === id)).map(name)].filter(Boolean);
+  const words = parts.join(all ? "; " : ", ");
+  return words && words[0].toUpperCase() + words.slice(1);
+}
+/** An exception, in words. */
+export const exceptionWords = (name, value) => (value === "first" ? `gets ${inside(name)} first` : value === "no" ? `no ${inside(name)}` : `also ${inside(name)}`);
+/** Why an agent does what it does: what its role, its model and the agent itself say about each kind of work, from weak to strong, and which of them another one changed. `result` is what the board says. */
+export function permissionLayers(result, role, model, agent) {
+  const plans = result.some((one) => one.id === PLANNING && one.value === "yes");
+  const shown = inOrder(result.map((one) => one.id).filter((id) => id !== PLANNING || plans));
+  const from = (id) => result.find((one) => one.id === id).from;
+  const lines = (level, value) => shown.filter((id) => value(id)).map((id) => ({ id, value: value(id), by: from(id) === level ? null : from(id) }));
+  // A coordinator does no tasks and no reviews, whatever its model does.
+  const own = (works) => (id) => (plans && id !== UPSTREAM ? null : works[id]);
+  return { role: lines("role", (id) => (role.includes(id) ? "yes" : "no")), model: lines("model", own(model)), agent: lines("agent", own(agent)), result: shown.map((id) => result.find((one) => one.id === id)) };
+}
+/** Where an agent differs from its role, and who says so. */
+export const differs = (result, role) => inOrder(result.map((one) => one.id)).map((id) => result.find((one) => one.id === id)).filter((one) => one.from !== "role" && (one.value === "first" || (one.value === "yes") !== role.includes(one.id)));

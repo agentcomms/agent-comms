@@ -234,13 +234,19 @@ struct Starts {
     started: Mutex<Vec<String>>,
     left: Mutex<Vec<String>>,
     without_key: Option<&'static str>,
+    waits: AtomicBool,
+    busy: AtomicBool,
+    unread: AtomicBool,
 }
 impl Agents for Starts {
     fn of(&self, _: &str) -> Value {
-        json!({ "state": "off", "since": 0, "doing": "" })
+        json!({ "state": if self.busy.load(Ordering::SeqCst) { "busy" } else { "off" }, "since": 0, "doing": "" })
     }
     fn unread(&self, _: &str) -> Value {
-        json!([])
+        if self.unread.load(Ordering::SeqCst) { json!([{ "id": 1, "text": "hi" }]) } else { json!([]) }
+    }
+    fn looked(&self, name: &str) -> Res<Value> {
+        Ok(json!({ "base64": name }))
     }
     fn must_reach(&self, _: &str) -> Res<()> {
         Ok(())
@@ -269,9 +275,9 @@ impl Agents for Starts {
     }
     fn stop(&self, _: &str) {}
     fn go_on(&self, _: &str) {}
-    fn leave(&self, seat: &str) -> Res<()> {
+    fn leave(&self, seat: &str) -> Res<bool> {
         self.left.lock().push(seat.into());
-        Ok(())
+        Ok(self.waits.load(Ordering::SeqCst))
     }
     fn close(&self, _: &str) {}
     fn send(&self, _: &str, _: &str, _: &str) -> Res<()> {
@@ -467,8 +473,8 @@ struct Echo {
     closed: AtomicBool,
 }
 impl SignIns for Echo {
-    fn of(&self, _: &str, _: &str) -> String {
-        "out".into()
+    fn of(&self, vm: &str, _: &str) -> String {
+        if vm == "agent-ready" { "ready".into() } else { "out".into() }
     }
     fn note(&self, _: &str) -> String {
         String::new()
@@ -566,6 +572,42 @@ fn only_the_leader_opens_the_terminal_of_a_sign_in_and_nothing_of_it_is_kept() {
 }
 
 #[test]
+fn another_device_signs_claude_code_in_and_nothing_else() {
+    let board = board();
+    let own = {
+        let board = board.lock();
+        for (seat, program, vm, address) in [("dev-a", "claude", "agent-1", "10.87.0.11"), ("dev-b", "codex", "agent-2", "10.87.0.12"), ("dev-c", "claude", "agent-ready", "10.87.0.13")] {
+            v(board.add_vm(&LEADER, &json!({ "name": vm, "address": address })));
+            v(board.open_seat(&LEADER, &json!({ "name": seat, "program": program })));
+            v(board.set_vm(&LEADER, &json!({ "seat": seat, "vm": vm })));
+        }
+        v(board.set_remote(&LEADER, &json!({ "address": ADDRESS })));
+        let code = v(board.device_code(&LEADER))["code"].clone();
+        board.add_device(&json!({ "code": code, "name": "Pixel" })).unwrap()
+    };
+    let sign_ins = Arc::new(Echo::default());
+    let running = serve(&board, ServerOptions { sign_ins: Some(sign_ins.clone()), programs: Some(sign_ins.clone()), ..ServerOptions::default() });
+    let cookie = format!("__Host-board-{}={own}", running.port);
+    let ask = |action: &str, body: Value, cookie: &str| send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &body, through(ADDRESS, &[("cookie", cookie)]));
+    let open = |seat: &str, cookie: &str| ask("terminal", json!({ "seat": seat, "way": "plan" }), cookie);
+    assert_eq!(open("dev-a", "").status, 401);
+    matches(&open("dev-b", &cookie).text(), "on the PC of the board");
+    matches(&open("dev-c", &cookie).text(), "signed in already");
+    assert!(sign_ins.open.lock().is_none());
+    let shown = std::thread::scope(|scope| {
+        let shown = scope.spawn(|| open("dev-a", &cookie));
+        until(|| sign_ins.open.lock().is_some());
+        let keys = |cookie: &str| ask("terminal_keys", json!({ "id": "terminal-1", "keys": "CODE\r" }), cookie).status;
+        assert_eq!(keys(""), 401);
+        assert_eq!(keys(&cookie), 200);
+        shown.join().unwrap()
+    });
+    assert_eq!(shown.text(), "visit SECRET-LINKtyped CODE\r");
+    assert_eq!(ask("access_end", json!({ "seat": "dev-a" }), &cookie).status, 403);
+    running.close();
+}
+
+#[test]
 fn a_terminal_ends_when_its_page_goes_away() {
     let board = board();
     v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
@@ -608,6 +650,42 @@ fn a_member_goes_to_another_program_and_begins_anew_there() {
     assert_eq!(did(), (2, 1));
     assert_eq!(change("other"), 400);
     eq!(v(board.lock().seat("dev-a"))["program"], "vibe");
+    // Changed again before it started there: it starts on the last one.
+    board.lock().db.execute("UPDATE seats SET session_id = NULL, sessions = '{}', thread_id = NULL", []).unwrap();
+    agents.waits.store(true, Ordering::SeqCst);
+    let (_, started) = did();
+    assert_eq!(change("codex"), 200);
+    assert_eq!(did().1, started + 1);
+    running.close();
+}
+
+#[test]
+fn a_saved_setup_changes_the_program_of_an_agent_when_its_turn_is_over() {
+    let board = board();
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-1", "address": "10.87.0.11" })));
+    v(board.lock().open_seat(&LEADER, &json!({ "name": "dev-a" })));
+    v(board.lock().set_vm(&LEADER, &json!({ "seat": "dev-a", "vm": "agent-1" })));
+    let agents = Arc::new(Starts::default());
+    let running = serve(&board, ServerOptions { agents: Some(agents.clone()), ..ServerOptions::default() });
+    let ask = |action: &str, input: Value| -> Value {
+        let said = send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &input, vec![("cookie", "board=k".into())]);
+        assert_eq!(said.status, 200, "{}", said.text());
+        serde_json::from_str(&said.text()).unwrap_or_default()
+    };
+    ask("lineup_save", json!({ "name": "Vibe" }));
+    ask("agent_program", json!({ "seat": "dev-a", "program": "claude" }));
+    board.lock().set_session("dev-a", "s-1", "").unwrap();
+    let program = || board.lock().seat("dev-a").unwrap().program;
+    agents.busy.store(true, Ordering::SeqCst);
+    assert_eq!(ask("lineup_use", json!({ "id": 1 })), json!({ "waits": ["dev-a"] }));
+    assert_eq!((program().as_str(), agents.started.lock().len()), ("claude", 0), "nobody is interrupted");
+    agents.busy.store(false, Ordering::SeqCst);
+    agents.unread.store(true, Ordering::SeqCst);
+    assert_eq!(ask("lineup_use", json!({ "id": 1 })), json!({ "waits": ["dev-a"] }), "it reads first what the leader wrote");
+    agents.unread.store(false, Ordering::SeqCst);
+    assert_eq!(ask("lineup_use", json!({ "id": 1 })), json!({ "waits": [] }));
+    assert_eq!((program().as_str(), agents.started.lock().len()), ("vibe", 1));
+    assert_eq!(ask("state", json!({}))["lineups"][0]["changes"], json!([]));
     running.close();
 }
 
@@ -744,6 +822,51 @@ fn through(host: &str, more: &[(&'static str, &str)]) -> Headers {
 }
 
 #[test]
+fn a_device_opens_what_was_built_in_a_folder_that_cannot_act_on_the_board() {
+    let board = board();
+    let mut options = ServerOptions::default();
+    options.results = Some(Box::new(|id, _, _, _| Ok(format!("http://{}.localhost:5/game/index.html", id.to_lowercase()))));
+    options.result_files = Some(Box::new(|id, path| (200, format!("{id} {path}").into_bytes(), "text/html; charset=utf-8".into())));
+    let running = serve(&board, options);
+    let base = format!("http://127.0.0.1:{}", running.port);
+    let ask = |action: &str, body: Value, headers: Headers| send(&format!("{base}/leader/{action}"), &body, headers);
+    let here = || -> Headers { vec![("cookie", "board=k".into())] };
+    ask("remote_set", json!({ "address": format!("https://{ADDRESS}") }), here());
+    let code = told(&ask("device_code", json!({}), here()))["code"].clone();
+    let done = ask("device_login", json!({ "code": code, "name": "Pixel" }), through(ADDRESS, &[]));
+    let own = done.header("set-cookie").unwrap().split(';').next().unwrap().to_string();
+    let device = || through(ADDRESS, &[("cookie", &own)]);
+    assert_eq!(ask("task_create", json!({ "kind": "goal", "title": "Game", "body": "x", "target": "https://github.com/me/game" }), here()).status, 200);
+
+    // On the PC it keeps an address of its own.
+    eq!(told(&ask("result_open", json!({ "id": "T-1" }), here()))["url"], "http://t-1.localhost:5/game/index.html");
+    assert_eq!(ask("result_open", json!({ "id": "T-1" }), through(ADDRESS, &[])).status, 401);
+    let url = told(&ask("result_open", json!({ "id": "T-1" }), device()))["url"].as_str().unwrap().to_string();
+    matches(&url, r"^/play/[0-9a-f]{32}/game/index\.html$");
+
+    // The page has no cookie, and its own files come with the origin "null".
+    let get = |path: &str, more: &[(&'static str, &str)]| load(&format!("{base}{path}"), &through(ADDRESS, more), LONG).unwrap();
+    let page = get(&url, &[("origin", "null")]);
+    assert_eq!((page.status, page.text().as_str()), (200, "t-1 /game/index.html"));
+    let walls = page.header("content-security-policy").unwrap().to_string();
+    matches(&walls, "^sandbox allow-scripts");
+    lacks(&walls, "same-origin|escape|top-navigation");
+    assert_eq!(page.header("access-control-allow-origin").unwrap(), "*");
+    // What it sends to the board is refused, even with the login.
+    assert_eq!(ask("state", json!({}), through(ADDRESS, &[("cookie", &own), ("origin", "null")])).status, 403);
+    let wrong = get("/play/00000000000000000000000000000000/game/index.html", &[]);
+    assert_eq!(wrong.status, 404);
+    matches(wrong.header("content-security-policy").unwrap(), "^sandbox");
+    assert_eq!(load(&format!("{base}{url}"), &vec![], LONG).unwrap().status, 404, "only through Tailscale");
+
+    // It ends with the login of the device.
+    let seen = told(&ask("state", json!({}), here()))["remote"]["devices"].clone();
+    ask("device_delete", json!({ "id": seen[0]["id"] }), here());
+    assert_eq!(get(&url, &[]).status, 404);
+    running.close();
+}
+
+#[test]
 fn another_device_gets_in_only_through_tailscale_with_a_login_of_its_own() {
     let board = board();
     let running = serve(&board, ServerOptions::default());
@@ -801,7 +924,7 @@ fn another_device_gets_in_only_through_tailscale_with_a_login_of_its_own() {
     let state = told(&ask("state", json!({}), device(&[])));
     eq!(state["remote"], json!({ "device": "Pixel" }));
     assert_eq!(ask("channel", json!({ "name": "phone" }), device(&[])).status, 200);
-    for action in ["remote_set", "device_code", "device_delete", "shut_down", "result_open", "access_look", "access_end", "terminal", "terminal_keys"] {
+    for action in ["remote_set", "device_code", "device_delete", "shut_down", "access_look", "access_end"] {
         assert_eq!(status(action, device(&[])), 403, "{action}");
     }
     assert_eq!(status("state", device(&[("origin", "https://evil.test")])), 403);

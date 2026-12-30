@@ -33,6 +33,29 @@ Some repositories need more than a plain clone, such as submodules or only one f
 
 To work on somebody else's project, give a fork as the repository, and fill in where pull requests go. Branches stay in your fork, and the owners of the other project decide about the pull request.
 
+## What others write on GitHub
+
+Give the agents a GitHub key, and the board looks every few minutes. No webhook is needed.
+
+What others write waits for you in Kanban under **GitHub**, also when it comes from a maintainer. The board shows it to no agent before you decide:
+
+- **A comment or a requested change** on a pull request of the agents: **Pass on** gives it to the agent, **Dismiss** does not.
+- **An issue or a pull request** in the repository of a project: **Approve** makes it a goal, **Turn down** does not.
+- **An answer** that an agent wants to write: **Send** posts exactly those words, signed as an AI agent. Nothing is sent before.
+
+The agents hear by themselves when a pull request is merged or closed, or its checks fail. Text that GitHub hides from people is taken out. Comments from the account of the GitHub key count as yours, and go to the agents at once.
+
+## What the agents may write on GitHub
+
+The board keeps the GitHub key. `git` and `gh` in a VM reach GitHub only through the board, which decides:
+
+- **Without asking:** read, push a branch, and open a pull request, in the repositories that you chose for a project, goal or task. Merge a pull request whose task is approved and may go online.
+- **After your yes, once:** push to the main branch, delete a branch, make a release or a repository, and everything else. It waits in Kanban under **GitHub**, with exactly what would be sent.
+- **After your yes, from then on:** work in a repository that a coordinator named and you did not.
+- **Never directly:** comments and reviews. An agent asks for an answer with `reply`.
+
+Agents can still read what is public on the internet, and that can be wrong or mean harm. It gives them no more rights on GitHub.
+
 ## How finished work goes out
 
 Every project has its own way. Open the project under Kanban, choose **Settings**, and look for **Publishing**:

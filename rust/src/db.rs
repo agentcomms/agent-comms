@@ -457,6 +457,69 @@ ALTER TABLE projects ADD COLUMN role_rule TEXT NOT NULL DEFAULT '';
 -- A phone or another computer of the leader, with a login of its own. The board keeps only the hash of it.
 CREATE TABLE devices (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, added_at INTEGER NOT NULL, seen_at INTEGER NOT NULL) STRICT;
 "#,
+    r#"
+-- What was heard on GitHub, once each, and up to when it was read. And what waits for the leader: what others wrote there, and what an agent (seat) wants to answer.
+CREATE TABLE heard (link TEXT PRIMARY KEY) STRICT;
+CREATE TABLE heard_until (place TEXT PRIMARY KEY, until TEXT NOT NULL) STRICT;
+CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER REFERENCES projects (id), kind TEXT NOT NULL, maintainer INTEGER NOT NULL DEFAULT 0, seat TEXT, link TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL) STRICT;
+"#,
+    r#"
+-- The repositories that the leader chose. Agents push there without asking, and nowhere else.
+CREATE TABLE repos (repo TEXT PRIMARY KEY) STRICT;
+INSERT OR IGNORE INTO repos SELECT target_repo FROM projects WHERE target_repo IS NOT NULL;
+INSERT OR IGNORE INTO repos SELECT target_repo FROM tasks WHERE target_repo IS NOT NULL;
+"#,
+    r#"
+-- The kinds of work that a member can do, with what it is told about each. The first three are its place in the team, the sixth is something that it may do. Their numbers stay.
+CREATE TABLE work_kinds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, builtin INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL DEFAULT '') STRICT;
+INSERT INTO work_kinds (id, name, builtin, text) VALUES
+  (1, 'Coder', 1, ''),
+  (2, 'Reviewer', 1, ''),
+  (3, 'Coordinator', 1, ''),
+  (4, 'Hard tasks', 1, 'Find out first what makes the task hard, and decide how you will do it before you change anything. Test that part the most.'),
+  (5, '3D tasks', 1, 'Judge by pictures, not by numbers. Look at a model from all sides, from close by and from where a person stands, in the place where it is used, and look at the frames a second.'),
+  (6, 'Upstream pull requests', 1, 'You may open pull requests in the repository of somebody else, from the fork of the team. Read first what they ask of contributors, keep to one change, and write as a guest.');
+-- What is ticked, as a JSON list of those numbers: the choice of the member goes first, then that of its model, then that of its role. NULL: not chosen here.
+ALTER TABLE seats ADD COLUMN works TEXT;
+ALTER TABLE roles ADD COLUMN works TEXT;
+CREATE TABLE model_works (program TEXT NOT NULL, model TEXT NOT NULL, works TEXT NOT NULL, PRIMARY KEY (program, model)) STRICT;
+-- The role that it was given, while the board has it in another one for a time. And the model that it ran on last.
+ALTER TABLE seats ADD COLUMN home_role INTEGER REFERENCES roles (id);
+ALTER TABLE seats ADD COLUMN runs_model TEXT NOT NULL DEFAULT '';
+-- What members were kept for before turns into ticks. Ordinary coding needs no mark any more.
+INSERT OR IGNORE INTO work_kinds (name) SELECT trim(value) FROM seats, json_each(seats.use_for) WHERE lower(trim(value)) NOT IN ('reviews', 'hard', 'hard tasks', '3d', '3d tasks', 'development', 'developer', 'coding', 'code');
+UPDATE tasks SET work = '', work_why = '' WHERE lower(work) IN ('development', 'developer', 'coding', 'code', 'coder') OR lower(work) NOT IN (SELECT lower(value) FROM seats, json_each(seats.use_for));
+UPDATE tasks SET work = CASE lower(work) WHEN 'hard tasks' THEN 'Hard tasks' ELSE '3D tasks' END WHERE lower(work) IN ('hard tasks', '3d', '3d tasks');
+UPDATE seats SET works = (SELECT json_group_array(id) FROM (SELECT DISTINCT w.id FROM json_each(seats.use_for) u JOIN work_kinds w ON w.name = CASE lower(trim(u.value))
+  WHEN 'reviews' THEN 'Reviewer' WHEN 'hard' THEN 'Hard tasks' WHEN '3d' THEN '3D tasks' WHEN 'development' THEN 'Coder' WHEN 'developer' THEN 'Coder' WHEN 'coding' THEN 'Coder' WHEN 'code' THEN 'Coder' ELSE trim(u.value) END ORDER BY w.id))
+  WHERE use_for <> '[]' AND role <> 'coordinator';
+-- Reviewers opened the pull requests in repositories of others.
+UPDATE seats SET works = '[2,6]' WHERE works = '[2]';
+-- Hard tasks waited for whoever was kept for them, so the others do not get them now.
+UPDATE roles SET works = CASE WHEN builtin = 1 THEN '[1,2,5,6]' WHEN kind = 'dev' THEN '[1,5]' ELSE '[2,6]' END WHERE kind <> 'coordinator' AND EXISTS (SELECT 1 FROM seats, json_each(seats.use_for) WHERE value = 'hard tasks');
+ALTER TABLE seats DROP COLUMN use_for;
+"#,
+    r#"
+-- Saved setups of the team: what every agent, role and model had, as JSON. And the program and choices that an agent changes to when its turn is over.
+CREATE TABLE lineups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, team TEXT NOT NULL, saved_at INTEGER NOT NULL) STRICT;
+ALTER TABLE seats ADD COLUMN next TEXT;
+"#,
+    r#"
+-- What an agent or a model does differently from its role is now an exception for one kind of work: {"5": "first", "4": "no"}. A role has a list, as before.
+-- The ticks that the last upgrade gave to agents go away. Where all agents of a role did only its own kind of work, the role says that now.
+UPDATE roles SET works = NULL WHERE kind <> 'coordinator';
+UPDATE roles SET works = CASE kind WHEN 'dev' THEN '[1,4,5]' ELSE '[2,6]' END WHERE builtin = 1 AND kind <> 'coordinator'
+  AND EXISTS (SELECT 1 FROM seats s WHERE coalesce(s.home_role, s.role_id) = roles.id)
+  AND NOT EXISTS (SELECT 1 FROM seats s WHERE coalesce(s.home_role, s.role_id) = roles.id AND (s.works IS NULL OR EXISTS (SELECT 1 FROM json_each(s.works) WHERE value = CASE roles.kind WHEN 'dev' THEN 2 ELSE 1 END)));
+UPDATE seats SET works = NULL;
+DELETE FROM model_works;
+DELETE FROM lineups;
+-- What they are called: a kind of work, not a person. And the role that does it.
+UPDATE work_kinds SET name = 'Coding' WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE name = 'Coding');
+UPDATE work_kinds SET name = 'Reviews' WHERE id = 2 AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE name = 'Reviews');
+UPDATE work_kinds SET name = 'Planning' WHERE id = 3 AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE name = 'Planning');
+UPDATE roles SET name = 'Coder' WHERE builtin = 1 AND kind = 'dev' AND NOT EXISTS (SELECT 1 FROM roles WHERE lower(name) = 'coder');
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

@@ -47,6 +47,8 @@ The tests are in `tests/`, one file for each file in `../test`. Those of the pag
 - The leader can pause one goal (`pause`, `resume`). It has the status `blocked` meanwhile, so the tables are the same.
 - The leader chooses who may change roles, for the board (`role_rule`) and for a project, which goes first.
 - The leader can open the board from other devices through Tailscale Serve (`remote_set`, `device_code`, `device_login`, `device_delete`). Each has a login of its own. A call that a proxy forwarded is never taken for one from this PC, whatever its host says.
+- What others write on GitHub waits for the leader, and so does every answer of an agent (`outside.rs`, `news_round` in `watcher.rs`, `hear`, `want_reply` and `decide_request` in `board.rs`). Only here.
+- No GitHub key goes into a VM. `git` and `gh` there lead to the board (`gh.rs`, `vm_keys.rs`), which adds the key and decides what may be written (`door.rs`). Only here.
 - Without `AGENT_COMMS_HOME`, the folder `data` beside the program holds the database.
 - A body that is no JSON gets another text than the one V8 writes.
 - Two calls with values of a wrong kind: `reports_to: []` means nobody instead of being refused, and an MCP text of `-1` is read instead of ending in an internal error.
@@ -60,6 +62,7 @@ The tests are in `tests/`, one file for each file in `../test`. Those of the pag
 - An update downloads this program from the release on GitHub and checks its sum, instead of using Git. It does not wait for the agents. `stop --restart` only starts the board again.
 - The program of each agent runs under a holder in its VM (`hold.rs`), so a restart or an update of the board does not stop it.
 - Commands of an agent wait while the board restarts. When it is away for longer, they say so in calm words, and `save`, `submit` and the like are kept and run once when it is back.
+- The VMs page shows what the VMs and everything else take of this PC (`host_load.rs`, `web/load.js`). The TypeScript board answers nothing there.
 
 ## The program for the VMs
 
