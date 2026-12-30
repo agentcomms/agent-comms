@@ -1380,6 +1380,30 @@ fn a_free_developer_first_gets_what_other_tasks_wait_for() {
 }
 
 #[test]
+fn two_tasks_in_the_same_file_are_not_given_out_at_once() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let make = |title: &str, more: Value| number(&v(board.create_task(lead, &merge(&[&json!({ "summary": "s", "title": title, "body": "b", "paths": ["car.js"] }), &more])))["id"]);
+    let first = make("Doors", json!({}));
+    let second = make("Wheels", json!({}));
+    let apart = make("Police", json!({ "paths": ["police.js"] }));
+    team.pass(6);
+    board.offer_tasks().unwrap();
+    let whose = |id: i64| v(board.show_task(id, false))["assignee"].clone();
+    eq!([first, second, apart].map(whose), json!(["dev-a", null, "dev-b"]));
+    // Given by hand, the later one waits until the first is through.
+    v(board.update(&team.b, &json!({ "id": format!("T-{apart}"), "action": "claim" })));
+    v(board.update(lead, &json!({ "id": format!("T-{second}"), "action": "assign", "to": "dev-b" })));
+    v(board.save(&team.b, &json!({ "id": format!("T-{apart}"), "done": "x", "next": "y" })));
+    v(board.update(&team.b, &json!({ "id": format!("T-{apart}"), "action": "submit", "note": "ok", "branch": "p" })));
+    eq!(board.ready("dev-a").unwrap().unwrap().id, first);
+    assert!(board.ready("dev-b").unwrap().is_none());
+    v(board.update(a, &json!({ "id": format!("T-{first}"), "action": "claim" })));
+    v(board.update(lead, &json!({ "id": format!("T-{first}"), "action": "cancel" })));
+    eq!(board.ready("dev-b").unwrap().unwrap().id, second);
+}
+
+#[test]
 fn a_free_developer_gets_a_task_of_any_project_but_only_after_the_coordinator_had_time() {
     let team = setup();
     let (board, lead, a) = (team.board(), &team.lead, &team.a);
