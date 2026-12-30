@@ -3317,3 +3317,93 @@ fn a_code_for_a_device_ends_after_minutes_and_a_device_that_nobody_uses_after_we
     eq!(v(board.devices()), json!([]));
     assert!(board.device("").unwrap().is_none());
 }
+
+#[test]
+fn a_misspelt_name_of_a_member_is_corrected_and_other_words_stay() {
+    let team = housed();
+    let board = team.board();
+    for name in ["anarquia", "matador", "meow"] {
+        v(board.open_seat(&LEADER, &json!({ "name": name, "role": "dev" })));
+    }
+    let said = |text: &str| {
+        let (input, corrected) = board.right_names(&json!({ "text": text })).unwrap();
+        (s(&input["text"]).to_string(), corrected)
+    };
+    for wrong in ["anabria", "anantia", "anatria", "anuaria", "anordia", "anharia"] {
+        eq!(said(&format!("Ask {wrong}.")), ("Ask anarquia.".to_string(), vec![format!("{wrong} is anarquia")]));
+    }
+    eq!(said("@anabria's turn, (Anabria: yes)").0, "@anarquia's turn, (anarquia: yes)");
+    for right in ["anarquia waits", "an angle, another anchor and anything", "the major matter of the mayor", "meows", "see agents/anabria/x.md and https://x.io/anabria", "anabria_2 = 1"] {
+        eq!(said(right), (right.to_string(), Vec::<String>::new()));
+    }
+    let (input, _) = board.right_names(&json!({ "to": "anabria", "branch": "anabria", "questions": ["Does anabria agree? | yes"] })).unwrap();
+    eq!(input, json!({ "to": "anarquia", "branch": "anabria", "questions": ["Does anarquia agree? | yes"] }));
+}
+
+#[test]
+fn who_saves_its_memory_all_the_time_hears_once_what_it_is_for() {
+    let team = housed();
+    let (board, a) = (team.board(), &team.a);
+    let save = |n: usize| {
+        let mut file = json!({ "path": "~/memory.md", "base64": bytes(&format!("note {n}")) });
+        if n > 1 {
+            file["base"] = json!(n - 1);
+        }
+        v(board.save_file(a, &file));
+    };
+    let told = || texts(&v(board.inbox(a))["messages"]).as_array().unwrap().iter().filter(|text| is(s(text), "saved your memory")).count();
+    v(board.inbox(a));
+    for n in 1..=8 {
+        team.pass(60);
+        save(n);
+    }
+    eq!(told(), 0, "once an hour is fine");
+    for n in 9..=20 {
+        team.pass(2);
+        save(n);
+    }
+    eq!(board.waiting("dev-a").unwrap(), 0, "it is not worth a run");
+    eq!(told(), 1);
+    matches(s(&v(board.inbox(a))["now"]), r"^\d{4}-\d\d-\d\d \d\d:\d\d UTC$");
+}
+
+#[test]
+fn a_coordinator_that_found_no_work_is_asked_again_only_when_something_is_finished_and_hears_which_file_is_the_queue() {
+    let team = housed();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    let c = &team.enter("dev-c", "dev");
+    v(board.add_vm(&LEADER, &json!({ "name": "agent-9", "address": "10.87.0.99" })));
+    let code = v(board.set_vm(&LEADER, &json!({ "seat": "dev-c", "vm": "agent-9" })))["code"].clone();
+    v(board.join(&json!({ "code": code, "thread": "vibe" }), Some("agent-9")));
+    let clear = || {
+        for who in [lead, a, b, c] {
+            v(board.inbox(who));
+            v(board.inbox(who));
+        }
+    };
+    let asked = || {
+        clear();
+        team.pass(6);
+        board.ask_for_work().unwrap();
+        let words = join(&texts(&v(board.inbox(lead))["messages"]), ",");
+        clear();
+        words
+    };
+    v(board.save_project(&LEADER, &json!({ "name": "Car", "about": "Make a car game." })));
+    for (title, path, who) in [("Lamps", "js/lamps.js", json!("dev-a")), ("Cars", "js/traffic.js", json!("dev-b")), ("Horns", "js/traffic.js", Value::Null), ("Lanes", "js/traffic.js", Value::Null)] {
+        v(board.create_task(&LEADER, &json!({ "title": title, "body": "x", "paths": [path], "assignee": who })));
+        if !who.is_null() {
+            let id = if title == "Lamps" { "T-1" } else { "T-2" };
+            v(board.update(if title == "Lamps" { a } else { b }, &json!({ "id": id, "action": "claim" })));
+        }
+    }
+    matches(&asked(), r"^dev-c has no assigned work[\s\S]*T-3, T-4 all change js/traffic\.js[\s\S]*split into parts");
+    v(board.report(lead, &json!({ "as": "waiting", "note": "For traffic.js.", "looked": "All of it." })));
+    v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "submit", "note": "ok" })));
+    for _ in 0..5 {
+        eq!(asked(), "", "one more is free, but nothing was finished");
+    }
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done" })));
+    matches(&asked(), "dev-a and dev-c have no assigned work");
+}

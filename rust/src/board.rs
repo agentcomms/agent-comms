@@ -682,6 +682,9 @@ struct Tidy {
     every: i64,
 }
 const TIDY: Tidy = Tidy { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
+/// Whoever saves its memory this often in an hour writes down what the board keeps already. It hears so once in a while.
+const OFTEN: i64 = 6;
+const OFTEN_AGAIN: i64 = 6 * 60 * 60_000;
 const QUIET_MS: i64 = 45 * 60_000;
 /// An agent whose last step is this recent is at work.
 const WORKING_MS: i64 = 10 * 60_000;
@@ -766,6 +769,45 @@ fn paragraphs(actor: &Actor, words: &str) -> Res<()> {
         refuse!("Hard to read: one paragraph is over 250 characters. Two short sentences are enough for one. Put an empty line between two thoughts, and use a list for three or more things. Send it from a file or with - to keep the lines.");
     }
     Ok(())
+}
+/// The parts of a call in which an agent speaks about others.
+const SPOKEN: [&str; 14] = ["text", "title", "body", "add", "summary", "note", "done", "next", "why", "looked", "questions", "decided", "odd", "to"];
+fn spelt(words: &str, names: &[String], corrected: &mut Vec<String>) -> String {
+    // A part of a path, a link or an identifier is no name.
+    re!(r"[\w./@:#=-]+").replace_all(words, |found: &regex::Captures| {
+        let all = &found[0];
+        let word = all.trim_start_matches('@').trim_end_matches(['.', ':', '-']);
+        if !re!(r"^[A-Za-z][a-z]+$").is_match(word) {
+            return all.to_string();
+        }
+        let low = word.to_lowercase();
+        let mut meant = names.iter().filter(|name| misspelt(&low, name));
+        match (names.contains(&low), meant.next(), meant.next()) {
+            (false, Some(name), None) => {
+                corrected.push(format!("{word} is {name}"));
+                all.replacen(word, name, 1)
+            }
+            _ => all.to_string(),
+        }
+    }).into_owned()
+}
+/// Models spell a rare name in several ways, but its start and its end stay.
+fn misspelt(word: &str, name: &str) -> bool {
+    let (a, b) = (word.as_bytes(), name.as_bytes());
+    if b.len() < 7 || a.len().abs_diff(b.len()) > 1 || a[..2] != b[..2] || a[a.len() - 2..] != b[b.len() - 2..] {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let next = (corner + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()] <= if b.len() > 7 { 3 } else { 2 }
 }
 /// The start of a text. It ends after a whole word, and a link stays whole, because half a link leads nowhere.
 fn start(words: &str, max: usize) -> String {
@@ -3649,7 +3691,27 @@ impl Board {
             return Ok(None);
         }
         // A report does not hold once more developers have nothing to do than it was about.
-        Ok(if how == "complete" || self.standing_still(name)?.len() as i64 <= free { Some(note) } else { None })
+        if how == "complete" || self.standing_still(name)?.len() as i64 <= free {
+            return Ok(Some(note));
+        }
+        // But when it looked for work for some already and found none, there is none for one more either, until something is finished.
+        let finished = self.exists("SELECT 1 FROM events WHERE kind IN ('task.done', 'task.close') AND at > ?", [at])?;
+        Ok(if how == "waiting" && free > 0 && !finished { Some(note) } else { None })
+    }
+    /// The file that most of these tasks wait for. Work on one file goes one after the other, however many are free.
+    fn queue(&self, waiting: &[TaskRow]) -> Option<String> {
+        let mut files: Vec<(String, Vec<&TaskRow>)> = Vec::new();
+        for task in waiting {
+            for path in unique(words_of(&task.paths)).into_iter().filter(|path| re!(r"\.\w+$").is_match(path)) {
+                match files.iter_mut().find(|(file, _)| *file == path) {
+                    Some((_, tasks)) => tasks.push(task),
+                    None => files.push((path, vec![task])),
+                }
+            }
+        }
+        let most = files.iter().map(|(_, tasks)| tasks.len()).max().filter(|most| *most > 1)?;
+        let (file, tasks) = files.into_iter().find(|(_, tasks)| tasks.len() == most)?;
+        Some(format!("{} all change {file}, so only one of them can go on at a time. If that file can be split into parts, make a task for it that comes before them: it is worth more than waiting.", refs(&tasks.into_iter().cloned().collect::<Vec<_>>())))
     }
     /// Wakes the coordinator when fewer tasks are lined up than it has developers. After its report, or when it does not react, the board waits for something to change instead of asking again.
     pub fn ask_for_work(&self) -> Res<()> {
@@ -3731,6 +3793,9 @@ impl Board {
             }
             if !free.is_empty() {
                 parts.push(format!("Tasks that wait, such as for a merge, are no reason to stop: {}", if later.is_empty() { "look for other work in all of the project.".into() } else { format!("{} cannot start yet, so {CUT_OFF}", refs(&later)) }));
+            }
+            if let Some(words) = self.queue(&later).filter(|_| !free.is_empty()) {
+                parts.push(words);
             }
             if !resting.is_empty() {
                 parts.push(format!("{} {} nothing to review, and one reviewer is enough until more is handed in. Make a developer of {} meanwhile: seat {} --role dev.", resting.join(" and "), plural(resting.len(), "have", "has"), plural(resting.len(), "each", "it"), resting[0]));
@@ -4279,7 +4344,8 @@ impl Board {
             if !messages.is_empty() {
                 self.log(&actor.name, "inbox", &json!({ "ids": messages.iter().map(|m| &m["id"]).collect::<Vec<_>>() }))?;
             }
-            Ok(json!({ "messages": messages, "more": self.count("SELECT count(*) n FROM inbox WHERE recipient = ? AND delivered_at IS NULL", [&actor.name])? }))
+            // Agents guess the time otherwise, and write it into their notes.
+            Ok(json!({ "now": format!("{} UTC", iso(self.now())[..16].replace('T', " ")), "messages": messages, "more": self.count("SELECT count(*) n FROM inbox WHERE recipient = ? AND delivered_at IS NULL", [&actor.name])? }))
         })
     }
 
@@ -7622,6 +7688,9 @@ impl Board {
             self.run("UPDATE files SET version = ? WHERE id = ?", [version, id])?;
             let saved = json!({ "path": path, "version": version });
             self.log(&actor.name, "file.saved", &saved)?;
+            if *path == memory_file(&actor.name) {
+                self.saves_too_often(&actor.name, id)?;
+            }
             if old.is_some() && (path == RULES_FILE || path == PACKAGES_FILE) {
                 let news = if path == RULES_FILE { "The rules for everyone changed" } else { "The list of packages changed" };
                 let hear = ["leader".to_string()].into_iter().chain(self.seats()?.into_iter().map(|s| s.name)).filter(|name| *name != actor.name).collect();
@@ -7629,6 +7698,35 @@ impl Board {
             }
             Ok(saved)
         })
+    }
+    /// Its memory is for what the board cannot tell it. A copy of the tasks is old at once, and costs a run each time.
+    fn saves_too_often(&self, name: &str, file: i64) -> Res<()> {
+        let saves = self.count("SELECT count(*) n FROM file_versions WHERE file_id = ? AND saved_by = ? AND saved_at > ?", params![file, name, self.now() - 60 * 60_000])?;
+        let told = self.exists("SELECT 1 FROM events WHERE kind = 'memory.often' AND at > ? AND json_extract(detail, '$.seat') = ?", params![self.now() - OFTEN_AGAIN, name])?;
+        if saves < OFTEN || told {
+            return Ok(());
+        }
+        self.log("board", "memory.often", &json!({ "seat": name, "saves": saves }))?;
+        let words = format!("You saved your memory {saves} times in an hour. It is for what the board cannot tell you: rules, decisions and what you learned. Who does what, and how far it is, stands in the tasks: tasks, and read T-3. Take that out of your memory, and save it again only when you learned something new.\n\nCheck no names or lengths before you send something: the board corrects a misspelt name of a member, and says when a text is too long. The time stands in every inbox.");
+        self.store(&BOARD, &dm("leader", name), &words, vec![name.to_string()], Extra { quiet: vec![name.to_string()], ..Default::default() }).map(drop)
+    }
+    /// What an agent wrote, with the names of members spelt right, and what was corrected. Short names are left alone, because they are too close to other words.
+    pub fn right_names(&self, input: &Value) -> Res<(Value, Vec<String>)> {
+        let names: Vec<String> = self.seats()?.into_iter().map(|s| s.name).collect();
+        let mut input = input.clone();
+        let mut corrected = Vec::new();
+        for key in SPOKEN {
+            match input.get_mut(key) {
+                Some(Value::String(words)) => *words = spelt(words, &names, &mut corrected),
+                Some(Value::Array(all)) => all.iter_mut().for_each(|one| {
+                    if let Value::String(words) = one {
+                        *words = spelt(words, &names, &mut corrected);
+                    }
+                }),
+                _ => {}
+            }
+        }
+        Ok((input, unique(corrected)))
     }
     fn attachments(&self) -> Res<Vec<Attachment>> {
         self.all("SELECT * FROM attachments", [])
