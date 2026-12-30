@@ -220,6 +220,10 @@ fn noted<T: Default>(result: Res<T>) -> T {
         T::default()
     })
 }
+/// Whether a model turned down a picture. It stays in the conversation, so each later turn fails the same way.
+fn picture_refused(error: &str) -> bool {
+    re!(r"(?i)(valid|corrupt|unsupported|not process|not load)( the)?[ _]image|image[ _](exceeds|dimensions|is too|too)").is_match(error)
+}
 fn cut(text: &str, max: usize) -> String {
     let all = len(text);
     if all > max { format!("{}\n[Shortened here: {} more characters. The agent got all of them.]", slice(text, 0, max), all - max) } else { text.into() }
@@ -1133,6 +1137,11 @@ impl Agents {
                 return;
             }
             self.note(seat, &format!("The turn failed: {error}"));
+            if picture_refused(&error)
+                && let Some(words) = noted(self.board().leave_conversation(seat))
+            {
+                return self.begin_again(seat, words, prompt);
+            }
             // A lost program starts again by itself, and then the board wakes the agent.
             if !end.truthy("died") {
                 noted(self.board().raise(seat, &format!("its last turn failed ({})", slice(&error, 0, 150)), "Open the member in Chat."));
@@ -1149,6 +1158,23 @@ impl Agents {
             return self.tell(seat);
         }
         self.ended(seat, held || away);
+    }
+    /// Leaves a conversation that cannot go on, and begins a new one with these words.
+    fn begin_again(&self, seat: &str, words: String, prompt: Option<Value>) {
+        if let Some(session) = self.live(seat, |live| live.session.clone()) {
+            noted(self.board().note_turn(&session, false));
+        }
+        self.note(seat, "Its model cannot read a picture in this conversation, so it begins a new one from its last save.");
+        self.with(|inner| {
+            let mut first = vec![Said { kind: "board".into(), text: words, id: inner.next() as i64, ..Said::default() }];
+            // What the leader wrote is not lost. What the board said, it finds in its inbox.
+            first.extend(prompt.map(|prompt| Said::read(&prompt["said"], inner.next() as i64)).filter(|said| said.kind == "you"));
+            let queue = inner.queue.entry(seat.into()).or_default();
+            first.into_iter().rev().for_each(|said| queue.push_front(said));
+        });
+        self.keep_queue();
+        self.close(seat);
+        self.flush(seat);
     }
     /// `goes_on` says that it stopped early, and counts as cut off, so that the board wakes it to go on.
     fn ended(&self, seat: &str, goes_on: bool) {

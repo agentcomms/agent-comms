@@ -324,6 +324,24 @@ fn an_agent_has_a_conversation_for_each_project_in_the_folder_of_its_code() {
     assert_eq!(team.said().iter().filter(|text| text.contains("another project")).count(), 1, "only a new conversation hears where it is");
 }
 #[test]
+fn a_picture_that_the_model_refuses_ends_the_conversation_and_not_the_work() {
+    let team = setup().ready();
+    team.ask("look");
+    let first = team.session();
+    let bad = || team.agents.say(ME, "board", "bad picture").unwrap();
+    bad();
+    team.until(|| team.session().is_some_and(|now| Some(&now) != first.as_ref()) && team.is("idle") && team.said().len() == 1);
+    let told = team.texts("board").pop().unwrap();
+    matches(&told, r"new conversation, because your model could not read a picture[\s\S]*Reading /tmp/b\.png[\s\S]*Run first: board me");
+    assert!(team.board.lock().seat(ME).unwrap().alert.is_none());
+    matches(&team.ask("hi"), "^mode");
+    // What the leader wrote is read in the new one. After that it is no accident any more, and the leader hears of it.
+    team.say("bad picture");
+    team.until(|| team.board.lock().seat(ME).unwrap().alert.is_some());
+    matches(team.board.lock().seat(ME).unwrap().alert.as_deref().unwrap(), "last turn failed");
+    assert_eq!(team.texts("you").iter().filter(|text| *text == "bad picture").count(), 1);
+}
+#[test]
 fn a_renamed_agent_goes_on_in_the_same_conversation() {
     let team = setup().ready();
     team.ask("hi");

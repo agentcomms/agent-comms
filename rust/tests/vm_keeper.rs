@@ -202,6 +202,17 @@ fn a_failed_move_leaves_the_member_where_it_was_with_the_reason() {
 }
 
 #[test]
+fn a_member_stays_in_its_vm_that_works_when_there_is_no_new_one_and_the_leader_hears_why() {
+    let kept = kept(|action| (action == "add").then_some("There are already 10 agent VMs."));
+    let dev = kept.member();
+    kept.note("agent-1", "ready", "");
+    kept.keeper.replace(&LEADER, &json!({ "seat": "dev-a" })).unwrap();
+    let alerts = || kept.board().history("#alerts", None, 30).unwrap().iter().map(|one| s(&one["text"]).to_string()).collect::<Vec<_>>().join("\n");
+    until(|| is(&alerts(), "could not get a new VM. There are already 10 agent VMs. It stays in agent-1, which is on"));
+    assert_eq!((kept.did(), kept.problem()), (vec!["add agent-1".to_string()], String::new()));
+    assert_eq!((kept.seat_vm().as_deref(), kept.board().seat(&dev.name).unwrap().duty.as_str()), (Some("agent-1"), "on"));
+}
+#[test]
 fn a_coordinator_gives_a_silent_member_a_clean_vm_only_after_several_looks_and_a_restart() {
     let kept = kept(|_| None);
     let (dev, lead) = (kept.member(), lead());
@@ -245,7 +256,8 @@ fn a_coordinator_gives_a_silent_member_a_clean_vm_only_after_several_looks_and_a
     look();
     reset().unwrap();
     until(|| kept.seat_vm().as_deref() == Some("agent-2"));
-    assert_eq!(kept.did(), ["stop agent-1", "add agent-1"], "the spare VM stays free");
+    until(|| kept.did().len() == 2);
+    assert_eq!(kept.did(), ["add agent-1", "stop agent-1"], "the spare VM stays free, and the old one runs until the new one is there");
     matches(s(&last(&v(kept.board().history("#alerts", None, 30)), 1)["text"]), "It hangs");
 }
 
