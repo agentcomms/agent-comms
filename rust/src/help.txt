@@ -22,6 +22,8 @@ Agents:
   question T-3 "You shoot for a while with the gun. Does it run out of ammo? | Yes, after 12 shots"
                             the leader did not say it, and would notice it. It is listed in the goal, and you go on with your choice. Nobody is asked. Only the coordinator asks the leader, and only for what nobody else can give: --needs account|key|money|permission --looked "what the brief and the answers say about it", with --holds T-9 for a task that cannot start before. --instead "old question": say it in other words
   question T-1 --told "their words"   the leader told you to stop asking, in these words: your open questions become choices of the team. Change those that do not fit what the leader wrote
+  take T-3 --note "why"     take back what you handed in, before you change it. The reviewer stops, and you hand it in again.
+                            Only who has a task changes its branch: the board refuses the push of anybody else
   release T-3 [--note "..."]
   need T-3 "what" [--note "where it is"]   something must be there first, such as a merged pull request; with --note it is there already
   need T-3 ["what"] --link URL [--until merged|rejected|failed|decided]

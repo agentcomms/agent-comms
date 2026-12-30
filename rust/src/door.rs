@@ -170,6 +170,11 @@ impl Call<'_> {
         let mut main = None;
         for one in moves {
             let branch = one.name.strip_prefix("refs/heads/");
+            if let Some(branch) = branch
+                && let Some(no) = self.board.lock().no_push(&self.actor.name, repo, branch)?
+            {
+                return Ok(Some(no));
+            }
             let from_nothing = one.old == NONE;
             let asked = match branch {
                 None => Some(format!("Push {} to {repo}", one.name)),

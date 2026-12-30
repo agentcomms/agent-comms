@@ -408,7 +408,7 @@ impl Cli {
                 count_looks(first_words, true, &looks())?;
                 Ok(claimed)
             }
-            "release" | "block" | "unblock" | "done" | "assign" | "reclaim" | "cancel" | "close" | "reopen" | "reject" => change(command),
+            "take" | "release" | "block" | "unblock" | "done" | "assign" | "reclaim" | "cancel" | "close" | "reopen" | "reject" => change(command),
             "merge" => {
                 let (task, _) = self.task(&id())?;
                 if task["status"] != "approved" {
