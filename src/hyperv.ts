@@ -12,7 +12,7 @@ const HELPER = join(process.env.ProgramFiles ?? "C:\\Program Files", "agent-comm
 const VM_FOLDER = join(import.meta.dirname, "..", "vm");
 const run = promisify(execFile);
 /** vm/helper.ps1 enforces it, over all boards on this PC. */
-const MOST = 10;
+const MOST = 50;
 /** How many more VMs fit on this PC. Every VM has a folder, also those of other boards. */
 function room(): number {
   try {

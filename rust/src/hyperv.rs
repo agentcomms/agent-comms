@@ -39,7 +39,7 @@ fn run(program: &str, args: &[&str], minutes: u64) -> Result<String, exec::Faile
     exec::run(command, None, Duration::from_secs(minutes * 60)).map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 /// vm/helper.ps1 enforces it, over all boards on this PC.
-const MOST: i64 = 10;
+const MOST: i64 = 50;
 /// How many more VMs fit on this PC. Every VM has a folder, also those of other boards.
 fn room() -> i64 {
     let used = || -> Option<i64> {
