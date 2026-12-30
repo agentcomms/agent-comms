@@ -144,7 +144,7 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
     }
     /// What somebody asks for on GitHub. Its state is new, approved or declined.
@@ -258,6 +258,7 @@ pub struct Project {
     /// Who may give members another role in it. Empty: as for the whole board.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub role_rule: String,
+    pub code_rule: String,
 }
 /// `may` is yes, ask or no.
 #[derive(Debug, Serialize, serde::Deserialize)]
@@ -590,6 +591,12 @@ const CODE_TRIES: i64 = 5;
 /// A device that was not used for so long has to sign in again.
 const DEVICE_MS: i64 = 60 * 24 * 3_600_000;
 /// Who may give members another role: only the leader, also the coordinator, or also the board by itself.
+fn known_code_rule(rule: &str) -> Res<()> {
+    if !["maker", "reviewer"].contains(&rule) {
+        refuse!("Choose maker or reviewer.");
+    }
+    Ok(())
+}
 fn known_role_rule(rule: &str) -> Res<()> {
     if !["leader", "coordinator", "board"].contains(&rule) {
         refuse!("Choose leader, coordinator or board.");
@@ -2456,6 +2463,53 @@ impl Board {
         }
     }
     /// The rule of the project goes before that of the whole board.
+    /// "maker": only who makes it changes the code of a task. "reviewer": its reviewer may take the task over to improve it, and then somebody else reviews it.
+    pub fn code_rule(&self) -> Res<String> {
+        Ok(or(&self.setting("code-rule")?, "maker").to_string())
+    }
+    pub fn set_code_rule(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let rule = input.string("may");
+        known_code_rule(&rule)?;
+        self.change(|| {
+            self.run("INSERT INTO settings (key, value) VALUES ('code-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [&rule])?;
+            self.log(&actor.name, "code.rule", &json!({ "may": rule }))
+        })
+    }
+    /// Whether this member may take over what it reviews. Somebody else has to be there who reviews it then.
+    fn may_take_over(&self, name: &str, task: &TaskRow) -> Res<bool> {
+        let rule = match self.project_of(task)? {
+            Some(project) if !project.code_rule.is_empty() => project.code_rule,
+            _ => self.code_rule()?,
+        };
+        Ok(rule == "reviewer" && task.status == "submitted" && task.reviewer.as_deref() == Some(name) && !is_empty(&task.branch) && self.reviewer_for(name, None)?.is_some())
+    }
+    /// Why this member may not push to a branch now, when it is the branch of a task.
+    pub fn no_push(&self, name: &str, repo: &str, branch: &str) -> Res<Option<String>> {
+        let id = re!(r"(?:^|/)T-(\d{1,12})(?:-[^/]*)?$").captures(branch).and_then(|found| found[1].parse::<i64>().ok());
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND (branch = ?1 OR id = ?2)", params![branch, id])? {
+            let its = task.branch.as_deref() == Some(branch) || self.work_branch(&task)?.as_deref() == Some(branch);
+            if !its || !self.target(&task)?.and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(repo)) {
+                continue;
+            }
+            let id = task_ref(task.id);
+            let holder = if task.status == "open" { &task.assignee } else { &task.owner };
+            let is_holder = holder.as_deref() == Some(name);
+            let back = format!("If something must change: reject {id} --note \"what, and the exact repair when you know it\".");
+            return Ok(match (task.status.as_str(), is_holder) {
+                ("claimed" | "blocked", true) => None,
+                ("approved", _) if is_holder || self.merger_of(&task)?.as_deref() == Some(name) => None,
+                ("submitted", true) => Some(format!("Not pushed. {id} is in review. To change it, first: take {id} --note \"why\". The reviewer stops then, and you hand it in again.")),
+                ("submitted", false) if self.may_take_over(name, &task)? => Some(format!("Not pushed. This branch belongs to {}, who has {id}. {back} Or improve it yourself, first: take {id} --note \"why\". Then it is yours, and somebody else reviews it.", holder.as_deref().unwrap_or("nobody"))),
+                ("open", true) => Some(format!("Not pushed. Claim it first: claim {id}.")),
+                _ => match holder {
+                    Some(holder) => Some(format!("Not pushed. This branch belongs to {holder}, who has {id}. Only {holder} changes it. {back}")),
+                    None => Some(format!("Not pushed. Nobody has {id} now. Only who claims it changes its branch.")),
+                },
+            });
+        }
+        Ok(None)
+    }
     fn role_rule_in(&self, project: Option<&ProjectRow>) -> Res<String> {
         match project {
             Some(project) if !project.role_rule.is_empty() => Ok(project.role_rule.clone()),
@@ -4467,6 +4521,7 @@ impl Board {
             publish: p.publish,
             checkout: p.checkout,
             role_rule: p.role_rule,
+            code_rule: p.code_rule,
         }
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
@@ -4517,7 +4572,7 @@ impl Board {
     pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
         let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
-        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule"].iter().any(|key| input.has(key)) {
+        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule"].iter().any(|key| input.has(key)) {
             self.leader(actor)?;
         }
         self.change(|| {
@@ -4572,6 +4627,13 @@ impl Board {
                     known_role_rule(&rule)?;
                 }
                 next.extend(change! { role_rule: rule });
+            }
+            if input.has("code_rule") {
+                let rule = input.string("code_rule");
+                if !rule.is_empty() {
+                    known_code_rule(&rule)?;
+                }
+                next.extend(change! { code_rule: rule });
             }
             if input.has("publish") {
                 next.extend(change! { publish: words("publish")? });
@@ -4803,8 +4865,12 @@ impl Board {
         let good = if upstream && opens { format!("open its pull request and run: pr {name} --link URL") } else { format!("approve {name}") };
         let over = if held { format!(" {}", self.hand_over(task)?) } else { ".".into() };
         let merges = if held || upstream { String::new() } else { " The board then says who merges it.".into() };
+        let takes = match &task.reviewer {
+            Some(reviewer) if self.may_take_over(reviewer, &TaskRow { status: "submitted".into(), ..task.clone() })? => format!(" Or improve it yourself: take {name} --note \"what and why\". Then it is yours, and somebody else reviews it."),
+            _ => String::new(),
+        };
         Ok(format!(
-            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject {name} --note \"what must change\". Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{}{again}{beside}",
+            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject {name} --note \"what must change\". Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{takes}{}{again}{beside}",
             goes_into(self.target(task)?.as_ref())
         ))
     }
@@ -7031,6 +7097,29 @@ impl Board {
                     self.set(id, if status == "blocked" { "claimed" } else { status }, fields)?;
                     self.tell(actor, id, &format!("{name} can go on. {said}"), everyone()?, if task.who().is_some() { coordinators()? } else { vec![] })?;
                 }
+                // Before anybody changes what was handed in, it leaves the review.
+                "take" => {
+                    if status != "submitted" {
+                        refuse!("{name} is {status}. Only what waits for a review can be taken.{}", if is_author && status == "approved" { format!(" Merge it, or let your coordinator send it back: reject {name} --note \"what must change\".") } else { String::new() });
+                    }
+                    let Some(note) = note else { refuse!("Say what you change: take {name} --note \"what and why\".") };
+                    if !is_author && !self.may_take_over(&actor.name, &task)? {
+                        refuse!("{name} stays with {}. If something must change: reject {name} --note \"what, and the exact repair when you know it\".", owner.unwrap_or("nobody"));
+                    }
+                    if let Some(held) = self.current(&actor.name)? {
+                        refuse!("Finish or release {} first: one task at a time.", task_ref(held.id));
+                    }
+                    let mut fields = change! { owner: actor.name, assignee: actor.name, claimed_at: self.now(), saved_at: None::<i64>, quiet_alert: 0 };
+                    if !is_author {
+                        fields.extend(change! { reviewer: NOBODY });
+                    }
+                    self.set(id, "claimed", fields)?;
+                    if is_author {
+                        self.tell(actor, id, &format!("{} changes {name} once more, so stop your review. It comes back to you: {note}", actor.name), vec![task.reviewer.clone()], vec![])?;
+                    } else {
+                        self.tell(actor, id, &format!("{} took {name} over from @{}, to improve it: {note} Its branch is theirs now, so do not change it.", actor.name, owner.unwrap_or("nobody")), vec![task.owner.clone()], vec![])?;
+                    }
+                }
                 "submit" => {
                     if let Some(by) = task.blocked_by.as_ref().filter(|by| **by != actor.name) {
                         refuse!("{by} blocked {name}: {}. Ask them to unblock it first.", task.blocked_why);
@@ -7048,7 +7137,7 @@ impl Board {
                     }
                     let no_code = input.truthy("no_code");
                     // Work that is only in the VM of its author cannot be checked, and nobody can open a pull request from it.
-                    let repo = self.target(&task)?.map(|code| code.repo).filter(|_| actor.is("dev") && !no_code);
+                    let repo = self.target(&task)?.map(|code| code.repo).filter(|_| (actor.is("dev") || actor.is("pr")) && !no_code);
                     if let Some(repo) = repo.as_ref().filter(|_| !(branch.is_some() && *input.at("pushed") == true)) {
                         refuse!("The work must be on GitHub first. Run in your clone: push {name}. That sends your branch to {repo}, which you may always do. Then hand in with --branch NAME. If this task changes no code, add --no-code.");
                     }
@@ -7281,7 +7370,7 @@ impl Board {
                     self.set(id, "open", change! { owner: NOBODY, assignee: NOBODY, closed_as: "", closed_by: NOBODY, closed_why: "" })?;
                     self.tell(actor, id, &format!("{name} is open again. {said}"), all_of(coordinators()?), vec![])?;
                 }
-                _ => refuse!("`action` is assign, claim, release, block, unblock, submit, approve, reject, pr, done, close, reopen, reclaim or cancel."),
+                _ => refuse!("`action` is assign, claim, take, release, block, unblock, submit, approve, reject, pr, done, close, reopen, reclaim or cancel."),
             }
             let mut detail = json!({ "id": name });
             if note.is_some() {

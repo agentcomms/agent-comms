@@ -516,6 +516,10 @@ UPDATE work_kinds SET name = 'Reviews' WHERE id = 2 AND NOT EXISTS (SELECT 1 FRO
 UPDATE work_kinds SET name = 'Planning' WHERE id = 3 AND NOT EXISTS (SELECT 1 FROM work_kinds WHERE name = 'Planning');
 UPDATE roles SET name = 'Coder' WHERE builtin = 1 AND kind = 'dev' AND NOT EXISTS (SELECT 1 FROM roles WHERE lower(name) = 'coder');
 `,
+  `
+-- Who may change the code of a task in this project. Empty: as the whole board.
+ALTER TABLE projects ADD COLUMN code_rule TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

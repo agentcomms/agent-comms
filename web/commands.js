@@ -5,7 +5,7 @@ const BOARD = {
   join: "Joined the board", me: "Read its instructions", inbox: "Checked its messages", tasks: "Looked at the tasks", projects: "Looked at the projects", roles: "Looked at the roles",
   files: "Looked at the shared files", pull: "Got the shared files", put: "Shared a file", read: "Read $1", search: "Searched the board", post: "Wrote to $1", note: "Added to its history",
   save: "Saved its progress on $1", claim: "Started $1", release: "Gave back $1", submit: "Handed in $1", block: "Blocked $1", unblock: "Unblocked $1", approve: "Approved $1", reject: "Asked for changes to $1",
-  task: "Created a task", edit: "Changed $1", assign: "Gave out $1", reclaim: "Took back $1", done: "Marked $1 as done", cancel: "Cancelled $1", close: "Closed $1", reopen: "Opened $1 again", step: "Added a step to $1", tick: "Ticked off a step",
+  task: "Created a task", edit: "Changed $1", assign: "Gave out $1", take: "Took $1 out of review", reclaim: "Took back $1", done: "Marked $1 as done", cancel: "Cancelled $1", close: "Closed $1", reopen: "Opened $1 again", step: "Added a step to $1", tick: "Ticked off a step",
   attach: "Gave a file to $1", project: "Changed project $1", clone: "Copied the repository of $1", pr: "Added the pull request of $1", seat: "Set up the agent $1", check: "Looked at how $1 is doing",
   restart: "Restarted $1", "new-vm": "Gave $1 a clean VM", help: "Read the help",
 };

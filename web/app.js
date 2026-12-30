@@ -1011,10 +1011,12 @@ const projectHere = () => {
 const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((p) => !p.closed || p.id === chosen).map((p) => p.id)], { "": "None", ...Object.fromEntries(state.projects.map((p) => [p.id, p.name])) }, chosen);
 /** Who may give an agent another role. */
 const ROLE_RULES = { leader: "Only me", coordinator: "The coordinator and me", board: "The coordinator, the board and me" };
+/** Who may change what was handed in. */
+const CODE_RULES = { maker: "Only who made it. A reviewer sends it back", reviewer: "The reviewer too, by taking the task over" };
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...($("j-roles") ? { role_rule: $("j-roles").value } : {}), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...($("j-roles") ? { role_rule: $("j-roles").value } : {}), ...($("j-code") ? { code_rule: $("j-code").value } : {}), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
     say("Saved.");
     await show(saved.id)();
@@ -1065,6 +1067,7 @@ function projectPage(project) {
         label("How finished work goes out", ways, "Nothing goes online before your yes when you choose the second or the third."),
         yours),
       state.role_rule ? label("Who may change roles", select("j-roles", ["", ...Object.keys(ROLE_RULES)], { "": `As the whole board: ${ROLE_RULES[state.role_rule]}`, ...ROLE_RULES }, project?.role_rule ?? ""), "Counts for an agent whose last task or review was in this project.") : null,
+      state.code_rule ? label("Who may change code in review", select("j-code", ["", ...Object.keys(CODE_RULES)], { "": `As the whole board: ${CODE_RULES[state.code_rule]}`, ...CODE_RULES }, project?.code_rule ?? "")) : null,
       project ? el("section", { className: "stack" }, el("h2", { textContent: "Shared files" }),
         el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
         ...files.map((f) => el("button", { type: "button", className: "link cut", textContent: f.path, onclick: openFile(f.path) })),
@@ -1383,7 +1386,7 @@ function drawTask() {
 const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
 const WORDS = {
   asked: "asked what is open", leaves: "leaves out or limits:", raised: "left this open:", clear: "understood it like this:", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
-  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", pause: "paused it", resume: "let it go on", cancel: "closed it", close: "closed it", reopen: "opened it again",
+  step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", take: "took it out of review to change it", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", pause: "paused it", resume: "let it go on", cancel: "closed it", close: "closed it", reopen: "opened it again",
   assign: "gave it to", attached: "added files", detached: "removed files",
 };
 /** Closes a task that nobody has to work on. What is in the note becomes the reason. */
@@ -2866,7 +2869,7 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", [page("work", "Permissions"), page("lineups", "Saved setups"), ...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
+    group("Roles", [page("work", "Permissions"), page("lineups", "Saved setups"), ...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...(state.code_rule ? [page("code rule", "Who may change code")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
@@ -2946,6 +2949,14 @@ function roleRulePage() {
   return [heading("Who may change roles", "For the whole board. A project can have its own choice, which goes first"),
     el("div", { className: "body stack" }, label("Who may change roles", choice),
       el("p", { className: "muted", textContent: "The board makes a free developer a reviewer when reviews pile up, and a reviewer with nothing to do a developer when a task waits. Without that, you or the coordinator do it." }))];
+}
+function codeRulePage() {
+  const choice = select("code-may", Object.keys(CODE_RULES), CODE_RULES, state.code_rule);
+  choice.onchange = act(async () => { await call("code_rule", { may: choice.value }); say("Saved."); await refresh(); });
+  return [heading("Who may change code", "For the whole board. A project can have its own choice, which goes first"),
+    el("div", { className: "body stack" }, label("Who may change code in review", choice),
+      el("p", { className: "muted", textContent: "Only the agent that has a task can change its branch. The board refuses everyone else." }),
+      el("p", { className: "muted", textContent: "A reviewer who takes a task over cannot approve it any more: another reviewer checks the change. So you need at least two. This suits a small model that codes and a strong one that improves it." }))];
 }
 function rolePage(role) {
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
@@ -3182,6 +3193,7 @@ function setupMain() {
   if (team.page === "lineups") return lineupsPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (team.page === "role rule" && state.role_rule) return roleRulePage();
+  if (team.page === "code rule" && state.code_rule) return codeRulePage();
   if (role) return rolePage(role);
   if (team.page.startsWith("role ")) team.page = "project";
   if (team.page === "tools") return toolsPage();

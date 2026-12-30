@@ -807,6 +807,7 @@ impl Hub {
                 self.streams.end(gone["deleted"].as_i64());
                 json(gone)
             }
+            "code_rule" => json(self.board().set_code_rule(actor, input)?),
             "role_rule" => json(self.board().set_role_rule(actor, input)?),
             "request" => {
                 let decided = self.board().decide_request(actor, input)?;
@@ -1130,6 +1131,7 @@ impl Hub {
                 "vm_helper_old": outdated,
                 "vm_rule": board.vm_rule()?,
                 "role_rule": board.role_rule()?,
+                "code_rule": board.code_rule()?,
                 "requests": board.requests()?,
                 "remote": { "address": board.remote_address()?, "port": self.port.get(), "devices": board.devices()? },
                 "vm_design": { "usual": board.usual_design()?, "limits": limits(), "packs": packs(), "pythons": PYTHONS },

@@ -1,6 +1,6 @@
 //! What agents may do on GitHub with the key of the board. A GitHub of this test's own answers.
 mod common;
-use agent_comms::board::LEADER;
+use agent_comms::board::{Actor, LEADER};
 use agent_comms::door::{Call, Move, Places, Reply, judge_graphql, read_push};
 use agent_comms::http::Headers;
 use common::*;
@@ -269,4 +269,70 @@ fn graphql_only_reads_and_not_what_others_say() {
     }
     assert!(judge_graphql(&json!([{ "query": "mutation { x }" }])).is_some());
     assert!(judge_graphql(&json!({ "id": "stored" })).is_some());
+}
+
+#[test]
+fn only_who_has_a_task_changes_its_branch_and_who_takes_it_over_does_not_review_it() {
+    let world = World::new();
+    let team = &world.team;
+    let board = || team.board();
+    let act = |actor: &Actor, action: &str, more: Value| board().update(actor, &merge_values(&json!({ "id": "T-1", "action": action, "note": "because" }), &more));
+    let hand_in = |actor: &Actor| {
+        v(board().save(actor, &json!({ "id": "T-1", "done": "x", "next": "y" })));
+        v(act(actor, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": "1", "pushed": true })))
+    };
+    let push = |actor: &Actor| read(Call { actor: actor.clone(), ..world.call("POST", "me/game/git-receive-pack", vec![]) }.git(&mut &push(&[(A, B, "refs/heads/T-1-boat")])[..]).unwrap());
+    let (monday, tuesday) = (team.enter("monday", "reviewer"), team.enter("tuesday", "reviewer"));
+    v(board().create_task(&team.lead, &json!({ "title": "Boat", "summary": "s", "body": "x", "assignee": "dev-a", "project": "P-1" })));
+    no(push(&team.a), "Claim it first");
+    v(act(&team.a, "claim", json!({})));
+    push(&team.a).unwrap();
+    no(push(&team.b), "belongs to dev-a");
+    no(push(&team.lead), "belongs to dev-a");
+    // Another branch, and the same name elsewhere, are free.
+    world.push("me/game", &[(A, B, "refs/heads/T-1-boot")]).unwrap();
+
+    let task = hand_in(&team.a);
+    let reviewer = if task["reviewer"] == "monday" { &monday } else { &tuesday };
+    let other = if task["reviewer"] == "monday" { &tuesday } else { &monday };
+    no(push(&team.a), "in review. To change it, first: take T-1");
+    no(push(reviewer), "Only dev-a changes it. If something must change: reject T-1");
+    throws(act(reviewer, "take", json!({})), "stays with dev-a");
+    // Its maker takes it back, and the same reviewer gets it again.
+    v(act(&team.a, "take", json!({})));
+    throws(act(reviewer, "approve", json!({})), "claimed, not submitted");
+    push(&team.a).unwrap();
+    eq!(hand_in(&team.a)["reviewer"], reviewer.name);
+
+    throws(board().set_code_rule(&team.lead, &json!({ "may": "reviewer" })), "leader");
+    throws(board().set_code_rule(&LEADER, &json!({ "may": "all" })), "Choose");
+    board().set_code_rule(&LEADER, &json!({ "may": "reviewer" })).unwrap();
+    // The project goes first.
+    v(board().save_project(&LEADER, &json!({ "id": "P-1", "code_rule": "maker" })));
+    throws(act(reviewer, "take", json!({})), "stays with dev-a");
+    v(board().save_project(&LEADER, &json!({ "id": "P-1", "code_rule": "" })));
+    throws(act(other, "take", json!({})), "stays with dev-a");
+    no(push(reviewer), "Or improve it yourself, first: take T-1");
+    eq!(v(act(reviewer, "take", json!({})))["assignee"], reviewer.name);
+    push(reviewer).unwrap();
+    no(push(&team.a), &format!("belongs to {}", reviewer.name));
+    eq!(hand_in(reviewer)["reviewer"], other.name, "nobody reviews their own change");
+    throws(act(reviewer, "approve", json!({})), &other.name);
+    v(act(other, "approve", json!({})));
+    push(reviewer).unwrap();
+    no(push(&team.a), "belongs to");
+}
+
+#[test]
+fn a_reviewer_takes_nothing_over_when_nobody_else_could_check_it() {
+    let world = World::new();
+    let team = &world.team;
+    let monday = team.enter("monday", "reviewer");
+    let act = |actor: &Actor, action: &str, more: Value| team.board().update(actor, &merge_values(&json!({ "id": "T-1", "action": action, "note": "because" }), &more));
+    team.board().set_code_rule(&LEADER, &json!({ "may": "reviewer" })).unwrap();
+    v(team.board().create_task(&team.lead, &json!({ "title": "Boat", "summary": "s", "body": "x", "assignee": "dev-a", "project": "P-1" })));
+    v(act(&team.a, "claim", json!({})));
+    v(team.board().save(&team.a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
+    v(act(&team.a, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": "1", "pushed": true })));
+    throws(act(&monday, "take", json!({})), "stays with dev-a");
 }
