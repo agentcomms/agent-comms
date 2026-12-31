@@ -6,7 +6,7 @@ title: How a task moves
 2. **To do.** A task says what to do and how to see that it is done. A task can wait for another one, and the last task of a goal can wait for all others. Whoever is free gets the next one.
 3. **In progress.** The developer works in its own clone, on its own branch, and saves where it is. If it has to be replaced, the next one starts from there.
 4. **In review.** The developer pushes the branch and hands it in, and says what looked odd or was not tried. A reviewer, never the author, uses it first and reads the code after that.
-5. **Merged, or back.** Good work is approved, and the developer merges its pull request when its tests pass. If they are away or at other work, the reviewer does. Otherwise it goes back with everything that is wrong.
+5. **Merged, or back.** Good work is approved, and [the board merges it](#how-work-is-merged). Otherwise it goes back with everything that is wrong.
 6. **Handed to you.** When the last task is done, the coordinator hands in the goal. Only you can close it.
 
 Some tasks need no code: the work was there already, a fault does not show any more, or you wanted a report. Whoever has such a task finishes it alone, with a note of what they found. No reviewer looks at it, and the coordinator can open it again. Whether to drop work is decided by the coordinator or you.
@@ -62,7 +62,7 @@ Agents can still read what is public on the internet, and that can be wrong or m
 
 Every project has its own way. Open the project under Kanban, choose **Settings**, and look for **Publishing**:
 
-- **It is merged after the review.** For work that nobody outside sees until you do something with it. The board merges it, or gives it to an agent when it clashes with other work.
+- **It is merged after the review.** For work that nobody outside sees until you do something with it.
 - **It is merged after my yes.** For a website that shows whatever is merged.
 - **After my yes, as I describe.** Write the steps, such as a release or a copy to another repository.
 
@@ -71,6 +71,16 @@ With the second and the third, the reviewer checks the work and the bell tells y
 Then press **Publish**, or write what is wrong and press **Ask for changes**. Work that was sent back needs a new yes. After your yes the agent does the rest, looks at the result online, and closes the task.
 
 The board does not let the agents finish the task without your yes, but it cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
+
+## How work is merged
+
+Choose this for the whole board under Settings, **How work is merged**, or for one project in its settings, under Publishing:
+
+- **The board, once the tests pass.** Every pull request is tested by itself. Work that clashes with other work, or changes the same files, goes to an agent.
+- **The board straight away, and tests run on main.** Nothing waits for its own tests, so several merges share one test run. For this, the tests on GitHub must run on every push to the main branch. The board asks the coordinator to set that up. Until then, the board merges as in the first choice.
+- **The agent who made it, or its reviewer.**
+
+When the tests on main fail, the board runs them once more. If they pass then, nobody is interrupted. If they fail again, the board makes a task to repair them, and merges nothing else in that project before the repair. If only one piece of work was merged since the last good run, its developer gets the task.
 
 ## Versions
 

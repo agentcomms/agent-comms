@@ -423,6 +423,9 @@ impl Cli {
                 if task.truthy("to_publish") {
                     return fail("The leader decides when this goes online, and has not said yes. The board tells you.");
                 }
+                if task.truthy("merge_waits") {
+                    return fail(task.words("merge_waits"));
+                }
                 let link = match task["link"].as_str() {
                     Some(link) => Some(link.to_string()),
                     None => repo::open_pull(&code(&task["target"]), &task.words("branch"), &task.words("title"), &task.words("summary"))?,

@@ -549,6 +549,10 @@ ALTER TABLE projects ADD COLUMN tests_task INTEGER REFERENCES tasks(id);
 ALTER TABLE projects ADD COLUMN tests_none TEXT NOT NULL DEFAULT '';
 ALTER TABLE projects ADD COLUMN tests_asked INTEGER;
 `,
+  `
+-- How approved work in this project is merged. Empty: as the whole board.
+ALTER TABLE projects ADD COLUMN merge_rule TEXT NOT NULL DEFAULT '';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

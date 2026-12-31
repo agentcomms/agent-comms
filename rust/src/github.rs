@@ -53,6 +53,18 @@ pub enum Tried {
     /// Somebody has to look at it.
     No(String),
 }
+/// The newest run of the tests on a main branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MainRun {
+    pub run: i64,
+    pub attempt: i64,
+    pub commit: String,
+    /// Whether they passed. None while they run.
+    pub ended: Option<bool>,
+    /// While they run: whether the ones before failed.
+    pub failed_before: bool,
+    pub link: String,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Checks {
     None,
@@ -81,6 +93,13 @@ pub fn send_reply(post: &Post, link: &str, text: &str, name: &str, key: &str) ->
         return Err(Error::Other(format!("GitHub answered {}.", answer.status)));
     }
     Ok(())
+}
+
+/// Asks GitHub to do the failed part of a run once more. Says whether it does.
+pub fn run_again(post: &Post, repo: &str, run: i64, key: &str) -> Res<bool> {
+    let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
+    let answer = post(&format!("https://api.github.com/repos/{repo}/actions/runs/{run}/rerun-failed-jobs"), &headers, b"{}", Duration::from_secs(20)).map_err(Error::Other)?;
+    Ok(answer.ok())
 }
 
 /// Closes a pull request when it comes from this branch. Says whether GitHub did it.
@@ -283,9 +302,32 @@ impl GitHub {
             Checks::Passed
         })
     }
+    /// The newest run of a workflow for a branch. None when there is none yet. What was cancelled made room for a newer one.
+    pub fn main_run(&self, repo: &str, branch: &str, file: &str, key: &str) -> Res<Option<MainRun>> {
+        let branch = if branch.is_empty() { self.get(repo, Some(key))?.words("default_branch") } else { branch.to_string() };
+        let all = self.get(&format!("{repo}/actions/workflows/{file}/runs?event=push&per_page=20&branch={}", encode(&branch)), Some(key))?;
+        let runs: Vec<&Value> = all["workflow_runs"].as_array().into_iter().flatten().filter(|run| !["cancelled", "skipped", "neutral", "stale"].contains(&run["conclusion"].as_str().unwrap_or(""))).collect();
+        let ended = |run: &Value| (run["status"] == "completed").then(|| run["conclusion"] == "success");
+        Ok(runs.first().map(|run| MainRun {
+            run: run["id"].as_i64().unwrap_or(0),
+            attempt: run["run_attempt"].as_i64().unwrap_or(1),
+            commit: run.words("head_sha"),
+            ended: ended(run),
+            failed_before: runs.get(1).is_some_and(|run| ended(run) == Some(false)),
+            link: run.words("html_url"),
+        }))
+    }
+    /// The pull requests that were merged between two commits.
+    pub fn merged_between(&self, repo: &str, from: &str, to: &str, key: &str) -> Res<Vec<u64>> {
+        if from.is_empty() {
+            return Ok(vec![]);
+        }
+        let compared = self.get(&format!("{repo}/compare/{}...{}", encode(from), encode(to)), Some(key))?;
+        Ok(compared["commits"].as_array().into_iter().flatten().filter_map(|one| re!(r"^Merge pull request #(\d+)").captures(&one["commit"].words("message"))?[1].parse().ok()).collect())
+    }
     /// Merges a pull request that was approved as this commit of this branch. When others changed the same files meanwhile, only tests can tell whether both work together.
     /// `brought` says how long ago the board put the main branch into it, in ms. GitHub needs a moment to show that, and to begin its tests.
-    pub fn merge(&self, put: &Post, post: &Post, link: &str, branch: &str, commit: &str, brought: Option<i64>, key: &str) -> Res<Tried> {
+    pub fn merge(&self, put: &Post, post: &Post, link: &str, branch: &str, commit: &str, brought: Option<i64>, on_main: bool, key: &str) -> Res<Tried> {
         let no = |why: &str| Ok(Tried::No(why.into()));
         let Some(Place { repo, number }) = place(link) else { return no("Its link is no pull request.") };
         let pull = self.get(&format!("{repo}/pulls/{number}"), Some(key))?;
@@ -312,6 +354,7 @@ impl GitHub {
         }
         let checks = self.checks(&repo, &head, Some(key))?;
         match checks {
+            Checks::Running | Checks::None if on_main => {}
             Checks::Running => return Ok(Tried::Later),
             Checks::None if brought.is_some_and(|ago| ago < 5 * 60_000) => return Ok(Tried::Later),
             Checks::None if brought.is_some() => return no("The board brought the newest main branch into it, and its tests on GitHub did not begin."),
@@ -324,7 +367,8 @@ impl GitHub {
             Ok(compared["files"].as_array().filter(|files| files.len() < 300).map(|files| files.iter().map(|file| file.words("filename")).collect()))
         };
         let (Some(mine), Some(theirs)) = (files(&main, &head)?, files(&head, &main)?) else { return no("It changes more files than the board can compare.") };
-        let both = both_changed(&mine, &theirs);
+        // Tests on the main branch show whether both work together.
+        let both = if on_main { vec![] } else { both_changed(&mine, &theirs) };
         let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
         let send = |way: &Post, path: &str, body: Value| -> Res<Answer> {
             let answer = way(&format!("https://api.github.com/repos/{repo}/{path}"), &headers, body.to_string().as_bytes(), Duration::from_secs(30)).map_err(Error::Other)?;

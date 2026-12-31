@@ -553,6 +553,10 @@ ALTER TABLE projects ADD COLUMN tests_task INTEGER REFERENCES tasks(id);
 ALTER TABLE projects ADD COLUMN tests_none TEXT NOT NULL DEFAULT '';
 ALTER TABLE projects ADD COLUMN tests_asked INTEGER;
 "#,
+    r#"
+-- How approved work in this project is merged. Empty: as the whole board.
+ALTER TABLE projects ADD COLUMN merge_rule TEXT NOT NULL DEFAULT '';
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.
