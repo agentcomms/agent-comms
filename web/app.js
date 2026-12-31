@@ -1036,7 +1036,7 @@ function projectPage(project) {
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
     await show("all")();
   });
-  const ways = select("j-live", ["", "yes", "steps"], { "": "The reviewer merges it", yes: "The reviewer merges it after my yes", steps: "After my yes, as I describe" }, project?.publish ? "steps" : project?.live ? "yes" : "");
+  const ways = select("j-live", ["", "yes", "steps"], { "": "The developer merges it after the review", yes: "It is merged after my yes", steps: "After my yes, as I describe" }, project?.publish ? "steps" : project?.live ? "yes" : "");
   const preview = label("How I can try it first", field("textarea", "j-preview", project?.preview ?? "", { rows: 3, placeholder: "Push it to the branch preview. It then shows at https://example.com/preview/" }), "The agents do this before they ask you, and give you the link. Leave it empty to use Playtest it on the task.");
   const steps = label("What to do after my yes", field("textarea", "j-publish", project?.publish ?? "", { rows: 4, placeholder: "1. Merge the pull request\n2. Make a release with the next number\n3. Check that the page shows it" }), "Do not write keys here.");
   const yours = el("div", { className: "stack" }, preview, steps);
@@ -1064,7 +1064,7 @@ function projectPage(project) {
       label("How to check it out", field("textarea", "j-checkout", project?.checkout ?? "", { rows: 3, placeholder: "git clone --recurse-submodules https://github.com/you/game .\nWhy: the engine is a submodule, and nothing builds without it." }), "Only if the usual clone is wrong for it. Write the commands and why. The agents do that instead. Do not write keys here."),
       label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
       el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Publishing" }),
-        label("How finished work goes out", ways, "Nothing goes online before your yes when you choose the second or the third."),
+        label("How finished work goes out", ways, "If the developer is away or at other work, the reviewer merges it. With the second or the third, nothing goes online before your yes."),
         yours),
       state.role_rule ? label("Who may change roles", select("j-roles", ["", ...Object.keys(ROLE_RULES)], { "": `As the whole board: ${ROLE_RULES[state.role_rule]}`, ...ROLE_RULES }, project?.role_rule ?? ""), "Counts for an agent whose last task or review was in this project.") : null,
       state.code_rule ? label("Who may change code in review", select("j-code", ["", ...Object.keys(CODE_RULES)], { "": `As the whole board: ${CODE_RULES[state.code_rule]}`, ...CODE_RULES }, project?.code_rule ?? "")) : null,
@@ -1633,7 +1633,7 @@ const PROJECT = ["What the team is working on", "The project, the goal, and file
 const MAY = {
   coordinator: "Can direct a team: add members, give out tasks and close them",
   dev: "Can take tasks and hand in work",
-  pr: "Can check handed-in work, merge it or send it back",
+  pr: "Can check handed-in work, approve it or send it back",
 };
 const RULES = "everyone/AGENTS.md";
 const PACKAGES = "everyone/packages.md";
