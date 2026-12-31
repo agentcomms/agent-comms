@@ -187,7 +187,9 @@ impl Call<'_> {
                     if main.is_none() {
                         main = Some(self.look(&format!("repos/{repo}"))?.words("default_branch"));
                     }
-                    (main.as_deref() == Some(branch) || self.board.lock().is_shared(repo, branch)?).then(|| format!("Push to {branch} of {repo} without a pull request"))
+                    let title = format!("Push to {branch} of {repo} without a pull request");
+                    let board = self.board.lock();
+                    (main.as_deref() == Some(branch) || (board.is_shared(repo, branch)? && !board.brings(&self.actor.name, repo, branch, &title)?)).then_some(title)
                 }
             };
             if let Some(title) = asked

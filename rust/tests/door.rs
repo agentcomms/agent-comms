@@ -180,6 +180,38 @@ fn a_yes_of_the_leader_counts_once_and_a_no_stays() {
 }
 
 #[test]
+fn who_brings_a_shared_branch_into_the_main_branch_pushes_there_without_asking() {
+    let world = World::new();
+    let team = &world.team;
+    let board = || team.board();
+    let rev = &team.enter("rev", "reviewer");
+    let act = |actor: &Actor, id: &str, action: &str, more: Value| v(board().update(actor, &merge_values(&json!({ "id": id, "action": action, "note": "ok" }), &more)));
+    let hand_in = |id: &str, branch: &str| {
+        v(board().save(&team.a, &json!({ "id": id, "done": "x", "next": "y" })));
+        act(&team.a, id, "submit", json!({ "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": branch }));
+        act(rev, id, "approve", json!({ "compared": "Everything that was asked is there, and works together." }));
+    };
+    v(board().create_task(&LEADER, &json!({ "kind": "goal", "title": "Car", "body": "x", "project": "P-1", "target": "https://github.com/me/game" })));
+    v(board().create_task(&team.lead, &json!({ "goal": "T-1", "title": "Paint", "summary": "s", "body": "x", "shared": "sedan", "assignee": "dev-a" })));
+    let shared = "refs/heads/T-1-car/sedan";
+    let push = |actor: &Actor, name: &str| read(Call { actor: actor.clone(), ..world.call("POST", "me/game/git-receive-pack", vec![]) }.git(&mut &push(&[(A, B, name)])[..]).unwrap());
+    act(&team.a, "T-2", "claim", json!({}));
+    no(push(&team.a, shared), "The leader has to allow this first");
+    hand_in("T-2", "paint");
+    act(&team.a, "T-2", "done", json!({ "link": "https://github.com/me/game/pull/1" }));
+    board().bring_shared().unwrap();
+    eq!(count(&v(board().requests())), 1);
+    act(&team.a, "T-3", "claim", json!({}));
+    push(&team.a, shared).unwrap();
+    push(&team.a, shared).unwrap();
+    eq!(v(board().requests()), json!([]), "what was asked before needs no answer");
+    no(push(&team.b, shared), "belongs to dev-a");
+    no(push(&team.a, "refs/heads/main"), "The leader has to allow this first");
+    hand_in("T-3", "T-1-car/sedan");
+    push(&team.a, shared).unwrap();
+}
+
+#[test]
 fn a_coordinator_cannot_lead_the_team_to_a_repository_that_the_leader_did_not_choose() {
     let world = World::new();
     let board = || world.team.board();
