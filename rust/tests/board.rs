@@ -2563,6 +2563,58 @@ fn the_task_of_a_developer_who_is_off_duty_goes_to_somebody_who_works() {
 }
 
 #[test]
+fn the_coordinator_hears_what_a_stopped_member_leaves_behind() {
+    let team = housed();
+    let board = team.board();
+    v(board.create_task(&LEADER, &json!({ "title": "Road", "body": "x", "assignee": "dev-a" })));
+    v(board.create_task(&LEADER, &json!({ "title": "Sky", "body": "x", "assignee": "dev-a" })));
+    v(board.update(&Actor::new("dev-a", "dev"), &json!({ "id": "T-1", "action": "claim" })));
+    let duty = |seat: &str, duty: &str| v(board.set_duty(&LEADER, &json!({ "seat": seat, "duty": duty })));
+    let told = || {
+        board.pass_on_work().unwrap();
+        filter(&v(board.history("dm:lead+leader", None, 50)), |m| is(s(&m["text"]), "is stopped"))
+    };
+    duty("dev-a", "off");
+    eq!(count(&told()), 0, "it may only be a moment");
+    duty("dev-a", "on");
+    team.pass(2);
+    eq!(count(&told()), 0);
+    duty("dev-a", "off");
+    team.pass(2);
+    let said = told();
+    eq!(count(&said), 1);
+    matches(s(&said[0]["text"]), r"^dev-a is stopped. It has:\n- T-1 Road: begun, [^\n]*branch \S+\n- T-2 Sky: not begun\nIf dev-a is not back 10 minutes[^\n]*assign T-1 --to NAME");
+    team.pass(1);
+    eq!(count(&told()), 1, "once is enough");
+    // Who does nothing leaves nothing behind.
+    duty("dev-b", "off");
+    team.pass(2);
+    eq!(count(&told()), 1);
+    duty("dev-b", "on");
+    // It can give a task on at once, also right after the last words of the one that stopped.
+    let lead = Actor::new("lead", "coordinator");
+    v(board.update(&lead, &json!({ "id": "T-1", "action": "assign", "to": "dev-b" })));
+    eq!(v(board.show_task(1, false))["assignee"], "dev-b");
+}
+
+#[test]
+fn what_a_stopped_reviewer_was_making_itself_goes_to_somebody_else_too() {
+    let team = housed();
+    let board = team.board();
+    v(board.place_seat(&Actor::new("lead", "coordinator"), &json!({ "name": "dev-a", "role": "pr" })));
+    v(board.create_task(&LEADER, &json!({ "title": "Road", "body": "x", "assignee": "dev-a" })));
+    v(board.update(&Actor::new("dev-a", "pr"), &json!({ "id": "T-1", "action": "claim" })));
+    team.pass(20);
+    board.pass_on_work().unwrap();
+    eq!(v(board.show_task(1, false))["owner"], "dev-a", "it finishes that first");
+    v(board.set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
+    team.pass(11);
+    board.pass_on_work().unwrap();
+    eq!(v(board.show_task(1, false))["owner"], Value::Null);
+    matches(&join(&texts(&v(board.history("task:1", None, 30))), " "), "dev-a is off duty, so T-1 is free");
+}
+
+#[test]
 fn an_agent_whose_plan_is_used_up_is_woken_after_the_reset_and_heard_of_once() {
     let team = housed();
     let board = team.board();

@@ -18,7 +18,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, ge
 use base64::{Engine, alphabet, prelude::BASE64_STANDARD};
 use regex::Regex;
 use rusqlite::types::{FromSql, Value as Sql};
-use rusqlite::{Connection, Params, Row, Rows, ToSql, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Params, Row, Rows, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -446,6 +446,8 @@ const UNCLAIMED_MS: i64 = 15_000;
 const DROPPED_MS: i64 = 10 * 60_000;
 /// Whoever is off duty this long comes back later than others can wait for the task.
 const AWAY_MS: i64 = 10 * 60_000;
+/// So long after a member was stopped its coordinator hears what it leaves behind.
+const STOPPED_MS: i64 = 60_000;
 /// How long a reviewer may leave something that it approved, once it has stopped working.
 const MERGE_MS: i64 = 60_000;
 /// So long the board tries to merge by itself. After that a member does it.
@@ -5982,14 +5984,58 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let placed: Option<String> = self.value("SELECT actor FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&seat.name])?;
         Ok(seat.role == "pr" && (!suits(&self.does(seat)?, "dev") || placed.as_deref() == Some("leader")))
     }
-    /// The leader took a developer off duty in the middle of a task, or made it a reviewer. Others wait for it, so it goes to somebody who works.
+    /// Tells the coordinator once what a stopped member leaves behind, before the board gives it to others. A moment later, so that a quick stop and start says nothing.
+    fn tell_stopped(&self) -> Res<()> {
+        let seats = self.seats()?;
+        // With nobody on duty the leader stopped the work.
+        if !seats.iter().any(|s| s.role != "coordinator" && s.duty == "on" && s.vm.is_some() && s.alert.is_none()) {
+            return Ok(());
+        }
+        for Seat { name, .. } in seats.iter().filter(|s| s.role != "coordinator" && s.duty == "off") {
+            let last: Option<(i64, i64, String)> = self.db.query_row("SELECT seq, at, actor FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+            let Some((seq, at, by)) = last.filter(|(_, at, _)| self.now() - at >= STOPPED_MS) else { continue };
+            // Long ago, the tasks were passed on already.
+            if self.now() - at >= AWAY_MS || self.exists("SELECT 1 FROM events WHERE kind = 'seat.stopped' AND seq > ? AND json_extract(detail, '$.seat') = ?", params![seq, name])? {
+                continue;
+            }
+            let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY status, id", [name])?;
+            // The board gave the others to another reviewer by now.
+            let reviews: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE status = 'submitted' AND blocked_by IS NULL AND reviewer = ? ORDER BY id", [name])?;
+            let hear: Vec<String> = self.bosses(name)?.into_iter().filter(|boss| *boss != by).collect();
+            if (tasks.is_empty() && reviews.is_empty()) || hear.is_empty() {
+                continue;
+            }
+            let mut words = format!("{name} is stopped.");
+            if let Some(first) = tasks.first() {
+                let mut lines = Vec::new();
+                for task in &tasks {
+                    let begun = if task.status == "claimed" { format!("begun, and what it pushed is on the branch {}", self.work_branch(task)?.unwrap_or_default()) } else { "not begun".into() };
+                    lines.push(format!("- {} {}: {begun}", task_ref(task.id), task.title));
+                }
+                words += &format!(" It has:\n{}\nIf {name} is not back {} minutes after it stopped, the board gives them to whoever is free. If one cannot wait, give it to somebody now: assign {} --to NAME.", lines.join("\n"), AWAY_MS / 60_000, task_ref(first.id));
+            }
+            if !reviews.is_empty() {
+                words += &format!("\n{} {} for its review, and no other reviewer can do it now. Make somebody a reviewer: seat NAME --role reviewer.", refs(&reviews), plural(reviews.len(), "waits", "wait"));
+            }
+            self.change(|| {
+                self.log("board", "seat.stopped", &json!({ "seat": name, "tasks": tasks.iter().chain(&reviews).map(|t| task_ref(t.id)).collect::<Vec<_>>() }))?;
+                for boss in &hear {
+                    self.store(&BOARD, &dm("leader", boss), &words, vec![boss.clone()], Extra::default())?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    /// The leader took a member off duty in the middle of a task, or made it a reviewer. Others wait for it, so it goes to somebody who works.
     pub fn pass_on_work(&self) -> Res<()> {
+        self.tell_stopped()?;
         let (devs, others): (Vec<Seat>, Vec<Seat>) = self.seats()?.into_iter().partition(|s| s.role == "dev");
         // With nobody on duty the leader stopped the work, and everybody goes on with their own later.
         if !devs.iter().any(|s| s.duty == "on" && s.vm.is_some() && s.alert.is_none()) {
             return Ok(());
         }
-        for Seat { name, .. } in devs.iter().filter(|s| s.duty == "off") {
+        for Seat { name, .. } in devs.iter().chain(&others).filter(|s| s.duty == "off" && s.role != "coordinator") {
             let since: Option<i64> = self.value("SELECT max(at) at FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ?", [name])?;
             if since.is_none_or(|since| self.now() - since < AWAY_MS) {
                 continue;
@@ -8197,7 +8243,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                         self.may_give(actor, &to)?;
                     }
                     if let Some(owner) = owner {
-                        if status == "claimed" && task.blocked_by.is_none() && !actor.is("leader") && !nobody && self.now() - self.last_output(owner)? < AT_IT_MS {
+                        if status == "claimed" && task.blocked_by.is_none() && !actor.is("leader") && !nobody && (self.seat(owner)?.duty == "on" || self.turn_open(owner)?) && self.now() - self.last_output(owner)? < AT_IT_MS {
                             refuse!("{owner} works on {name} right now. Leave it there, and give {to} something else. When it goes wrong, write to {owner}.");
                         }
                         // The last save stays, so the next one goes on from there.
