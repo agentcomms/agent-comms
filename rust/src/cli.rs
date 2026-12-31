@@ -408,7 +408,13 @@ impl Cli {
                 count_looks(first_words, true, &looks())?;
                 Ok(claimed)
             }
-            "take" | "release" | "block" | "unblock" | "done" | "assign" | "reclaim" | "cancel" | "close" | "reopen" | "reject" => change(command),
+            // It is over, or a review is, so the next look is not counted for it.
+            "done" | "release" | "reject" | "close" | "cancel" => {
+                let answer = change(command)?;
+                end_looks(&looks())?;
+                Ok(answer)
+            }
+            "take" | "block" | "unblock" | "assign" | "reclaim" | "reopen" => change(command),
             "merge" => {
                 let (task, _) = self.task(&id())?;
                 if task["status"] != "approved" {
@@ -423,6 +429,7 @@ impl Cli {
                 };
                 let Some(link) = link else { return fail(format!("Nothing to merge was found for {first_words}. Give its pull request to the reviewer.")) };
                 repo::merge_pull(&link, first_words)?;
+                end_looks(&looks())?;
                 BEGUN.store(true, Ordering::Relaxed);
                 act("task_update", object([("id", id()), ("action", Some("done".into())), ("link", Some(link.into())), ("note", self.words("note"))]))
             }
@@ -432,6 +439,7 @@ impl Cli {
                     return fail(format!("The leader cannot open this preview yet:\n{}\nIt can need a few minutes. Open it yourself, then run this again. If it opens only for the leader, add --anyway.", dead.join("\n")));
                 }
                 let answer = change(command)?;
+                end_looks(&looks())?;
                 if command == "approve" {
                     let (task, _) = self.task(&id())?;
                     if task.truthy("link") {

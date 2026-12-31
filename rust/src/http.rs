@@ -43,6 +43,9 @@ pub fn load(url: &str, headers: &Headers, timeout: Duration) -> Result<Answer, S
 pub fn post(url: &str, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Answer, String> {
     send(AGENT.post(url), headers, body, timeout)
 }
+pub fn put(url: &str, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Answer, String> {
+    send(AGENT.put(url), headers, body, timeout)
+}
 pub fn patch(url: &str, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Answer, String> {
     send(AGENT.patch(url), headers, body, timeout)
 }

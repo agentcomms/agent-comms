@@ -1,8 +1,8 @@
 //! Watches pull requests and issues on GitHub: src/watcher.ts.
 
-use crate::board::Dropped;
+use crate::board::{Dropped, Ready};
 use crate::error::Res;
-use crate::github::{GitHub, Place, Standing, place};
+use crate::github::{GitHub, Place, Standing, Tried, place};
 use crate::timer::{Timer, every};
 use crate::waker::Shared;
 use serde_json::json;
@@ -51,6 +51,21 @@ pub fn dropped_round(board: &Shared, standing: &dyn Fn(&Place, &str) -> Res<Stan
         };
         // GitHub or the network may be away. The next round asks again.
         let _ = look();
+    }
+    Ok(())
+}
+
+/// Merges what was approved, as it was reviewed. What others wait for goes first. What needs somebody goes to one member, with the reason.
+pub fn merge_round(board: &Shared, tried: &dyn Fn(&Ready, &str) -> Res<Tried>, open: &mut dyn FnMut(&str) -> Res<String>) -> Res<()> {
+    let ready = board.lock().ready_to_merge()?;
+    for one in ready {
+        let mut merge = || -> Res<()> {
+            let key = open(&one.key)?;
+            let tried = tried(&one, &key)?;
+            board.lock().saw_merge(&one, &tried)
+        };
+        // GitHub or the network may be away. The next round tries again, and after a while a member does it.
+        let _ = merge();
     }
     Ok(())
 }
@@ -120,6 +135,26 @@ pub fn start_watcher(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Tim
         }
         if let Err(error) = watch_round(&board, &standing, &mut open).and_then(|()| news_round(&board, &github, &mut open)) {
             eprintln!("Looking at GitHub failed: {error}");
+        }
+    })
+}
+
+/// Merges by itself, apart from the watcher: that one can take long, and others wait for what is merged.
+pub fn start_merger(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Timer {
+    let github = GitHub::new(Box::new(crate::http::load));
+    let mut opened: HashMap<String, String> = HashMap::new();
+    every(Duration::from_secs(5), Duration::from_secs(5), move || {
+        let mut open = |sealed: &str| -> Res<String> {
+            if let Some(key) = opened.get(sealed) {
+                return Ok(key.clone());
+            }
+            let key = unseal(sealed)?;
+            opened.insert(sealed.into(), key.clone());
+            Ok(key)
+        };
+        let tried = |one: &Ready, key: &str| github.merge(&crate::http::put, &crate::http::post, &one.link, &one.branch, &one.commit, one.brought, key);
+        if let Err(error) = merge_round(&board, &tried, &mut open) {
+            eprintln!("Merging failed: {error}");
         }
     })
 }
