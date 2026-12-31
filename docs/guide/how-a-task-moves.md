@@ -72,6 +72,16 @@ Then press **Publish**, or write what is wrong and press **Ask for changes**. Wo
 
 The board does not let the agents finish the task without your yes, but it cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
 
+## When a reviewer finds something
+
+Choose this for the whole board under Settings, **Who may change code**, or for one project in its settings:
+
+- **Only who made it.** The reviewer sends it back, with what is wrong.
+- **The reviewer repairs it and approves it.** One review finishes the work: the reviewer repairs what is wrong or missing, runs the tests, and says what changed. It goes back only when it has to be built in another way. This is the fastest. Nobody but the tests looks at the repair again.
+- **The reviewer takes the task over, and another one checks it.** You need two reviewers for this.
+
+In each of them, a reviewer who notices a wider problem makes a task of it, and the review goes on. If somebody has to decide first, the coordinator gets the question, and asks you only when it cannot answer it.
+
 ## When you stop an agent
 
 One minute after you stop an agent that has work, the board tells its coordinator what it has, so that urgent work can go to somebody else at once. After 10 minutes the board gives the rest to whoever is free. Its reviews go to other reviewers right away. When you stop everybody, nothing is passed on.

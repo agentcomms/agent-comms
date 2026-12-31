@@ -2610,7 +2610,7 @@ fn the_coordinator_hears_what_a_stopped_member_leaves_behind() {
     let duty = |seat: &str, duty: &str| v(board.set_duty(&LEADER, &json!({ "seat": seat, "duty": duty })));
     let told = || {
         board.pass_on_work().unwrap();
-        filter(&v(board.history("dm:lead+leader", None, 50)), |m| is(s(&m["text"]), "is stopped"))
+        filter(&v(board.history("dm:lead+leader", None, 50)), |m| is(s(&m["text"]), "stopped dev-"))
     };
     duty("dev-a", "off");
     eq!(count(&told()), 0, "it may only be a moment");
@@ -2621,16 +2621,19 @@ fn the_coordinator_hears_what_a_stopped_member_leaves_behind() {
     team.pass(2);
     let said = told();
     eq!(count(&said), 1);
-    matches(s(&said[0]["text"]), r"^dev-a is stopped. It has:\n- T-1 Road: begun, [^\n]*branch \S+\n- T-2 Sky: not begun\nIf dev-a is not back 10 minutes[^\n]*assign T-1 --to NAME");
+    matches(s(&said[0]["text"]), r"^The leader stopped dev-a on purpose. Nothing is wrong with it, so do not restart it. It has:\n- T-1 Road: begun, [^\n]*branch \S+\n- T-2 Sky: not begun\nIf dev-a is not back 10 minutes[^\n]*assign T-1 --to NAME");
     team.pass(1);
     eq!(count(&told()), 1, "once is enough");
+    let lead = Actor::new("lead", "coordinator");
+    throws(board.restarted(&lead, &json!({ "seat": "dev-a" })), "Not restarted. The leader stopped dev-a on purpose");
+    throws(board.set_duty(&lead, &json!({ "seat": "dev-a", "duty": "on" })), "only the leader starts it again");
+    matches(s(&v(board.check(&lead, &json!({ "seat": "dev-a" }), None))["advice"]), "stopped it on purpose");
     // Who does nothing leaves nothing behind.
     duty("dev-b", "off");
     team.pass(2);
     eq!(count(&told()), 1);
     duty("dev-b", "on");
     // It can give a task on at once, also right after the last words of the one that stopped.
-    let lead = Actor::new("lead", "coordinator");
     v(board.update(&lead, &json!({ "id": "T-1", "action": "assign", "to": "dev-b" })));
     eq!(v(board.show_task(1, false))["assignee"], "dev-b");
 }

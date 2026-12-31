@@ -368,6 +368,7 @@ impl Hub {
             "tasks" => json(self.board().tasks(input.truthy("all"))?),
             "finished" => json(self.board().finished(input)?),
             "task_create" => json(self.board().create_task(actor, input)?),
+            "issue" => json(self.board().raise_issue(actor, input)?),
             "task_update" => {
                 if let Some(leaks) = leaks
                     && ["submit", "pr", "approve", "publish"].contains(&input.string("action").as_str())
@@ -1481,8 +1482,8 @@ impl Hub {
 /// What a proxy adds to a call.
 const FORWARDED: [&str; 5] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "tailscale-funnel-request"];
 const SIGN_IN: &str = "Sign in with a code from the PC of the board.";
-const AGENT_ACTIONS: [&str; 44] = [
-    "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "reply", "met",
+const AGENT_ACTIONS: [&str; 45] = [
+    "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "issue", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "reply", "met",
     "roles", "role_make", "projects", "project_save", "milestone", "testing", "project_text", "files", "file_read", "file_save", "file_move", "file_delete", "attach", "channel", "duty", "new_vm", "check", "restart", "seat",
 ];
 enum Answer {
