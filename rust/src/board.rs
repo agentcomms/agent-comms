@@ -454,6 +454,8 @@ const MERGE_MS: i64 = 60_000;
 const BOARD_MERGES_MS: i64 = 30 * 60_000;
 /// A developer with nothing to do for so long gets a review, or the coordinator is asked for work.
 const NOTHING_TO_DO_MS: i64 = 5 * 60_000;
+/// A developer who handed in and got nothing new takes a review off somebody who has several so soon.
+const SPARE_MS: i64 = 60_000;
 /// So many submissions for each reviewer are too many.
 const FLOOD: usize = 3;
 /// So long the board does not tell a coordinator again that reviews pile up.
@@ -6297,7 +6299,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     /// Whether this developer has had nothing to do for a while.
     fn long_free(&self, name: &str) -> Res<bool> {
-        Ok(!self.turn_open(name)? && self.now() - self.last_output(name)? >= NOTHING_TO_DO_MS && self.to_merge(name)?.is_empty() && self.waiting(name)? == 0)
+        self.free_for(name, NOTHING_TO_DO_MS)
+    }
+    fn free_for(&self, name: &str, time: i64) -> Res<bool> {
+        Ok(!self.turn_open(name)? && self.now() - self.last_output(name)? >= time && self.to_merge(name)?.is_empty() && self.waiting(name)? == 0)
     }
     /// Whether a review by somebody else waits behind another one, and the board may let this member do it.
     fn could_review(&self, seat: &Seat) -> Res<bool> {
@@ -6355,10 +6360,6 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             if can.is_empty() {
                 let need = self.needs(&task.work)?;
                 let who = self.can_do(need)?;
-                // It waits for whoever does such work.
-                if need != CODER && who.iter().any(|s| s.role == "dev") {
-                    continue;
-                }
                 if who.is_empty() {
                     self.tell_nobody(&task)?;
                     continue;
@@ -6390,7 +6391,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         // Who got nothing takes a review off somebody who has several. One at a time, so that not all of them do.
         for seat in free.iter().filter(|s| s.vm.is_some()) {
-            if self.long_free(&seat.name)? && self.could_review(seat)? {
+            if self.free_for(&seat.name, SPARE_MS)? && self.could_review(seat)? {
                 self.change(|| self.becomes(&seat.name, "pr"))?;
                 return self.share_reviews();
             }

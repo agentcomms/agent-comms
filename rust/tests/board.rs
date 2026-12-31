@@ -1512,6 +1512,33 @@ fn a_reviewer_with_nothing_to_do_takes_a_task_that_waits_and_what_it_approved_ge
 }
 
 #[test]
+fn a_reviewer_with_nothing_to_do_takes_a_hard_task_while_the_developers_are_busy() {
+    let team = housed();
+    let (board, lead) = (team.board(), &team.lead);
+    for (n, name) in ["rev-a", "rev-b"].into_iter().enumerate() {
+        let vm = format!("agent-{}", n + 20);
+        v(board.open_seat(&LEADER, &json!({ "name": name, "role": "pr", "reports_to": "lead" })));
+        v(board.add_vm(&LEADER, &json!({ "name": vm, "address": format!("10.87.0.{}", n + 20) })));
+        v(board.join(&json!({ "code": v(board.set_vm(&LEADER, &json!({ "seat": name, "vm": vm })))["code"], "thread": "vibe" }), Some(&vm)));
+        board.note_vm(&vm, "ready", "").unwrap();
+    }
+    let add = |title: &str, more: Value| v(board.create_task(lead, &merge(&[&json!({ "summary": "s", "title": title, "body": "x" }), &more])))["id"].clone();
+    for (who, title) in [(&team.a, "One"), (&team.b, "Two")] {
+        let id = add(title, json!({ "assignee": who.name }));
+        v(board.update(who, &json!({ "id": id, "action": "claim" })));
+    }
+    let hard = add("Three", json!({ "work": "hard", "work_why": "Shapes" }));
+    team.pass(1);
+    for name in ["rev-a", "rev-b"] {
+        v(board.inbox(&Actor::new(name, "pr")));
+    }
+    board.offer_tasks().unwrap();
+    let taken = &find(&v(board.tasks(false)), |t| t["id"] == hard)["assignee"];
+    assert!(s(taken).starts_with("rev-"), "{taken}");
+    eq!(v(board.seat(s(taken)))["role"], "dev");
+}
+
+#[test]
 fn the_leader_sees_the_text_of_a_role_as_the_member_gets_it() {
     let team = setup();
     let board = team.board();
@@ -3365,10 +3392,9 @@ fn a_developer_with_nothing_to_do_for_a_while_takes_a_review_that_waits_behind_a
     }
     v(board.inbox(&team.b));
     board.add_output("dev-b", &Piece { kind: "agent", key: Some("k"), title: None, text: "Done.", ..Piece::default() }).unwrap();
-    team.pass(4);
     board.offer_tasks().unwrap();
     eq!(v(board.seat("dev-b"))["role"], "dev", "it may still get a task");
-    team.pass(2);
+    team.pass(1);
     board.offer_tasks().unwrap();
     eq!(v(board.seat("dev-b"))["role"], "pr");
     eq!(v(board.to_review("dev-b")), json!(["T-2"]));
