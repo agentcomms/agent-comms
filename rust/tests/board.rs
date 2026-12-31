@@ -3801,7 +3801,10 @@ fn the_coordinator_is_asked_once_a_day_to_let_github_run_the_tests() {
     team.pass(25 * 60);
     eq!(asked(), 1, "somebody does it");
     v(board.update(lead, &json!({ "id": made["id"], "action": "cancel", "note": "Later." })));
-    eq!(asked(), 2);
+    v(board.update(lead, &json!({ "id": "T-1", "action": "submit", "note": "Open the page.", "short": "nothing" })));
+    eq!(asked(), 1, "the goal is handed in, and nobody works on it");
+    v(board.create_task(lead, &json!({ "title": "Horn", "summary": "s", "body": "x", "goal": "T-1", "assignee": "dev-a" })));
+    eq!(asked(), 2, "work goes on after it was handed in");
     throws(board.no_tests(a, &json!({ "project": "P-1", "what": "none", "why": "x" })), "coordinator|leader");
     v(board.no_tests(lead, &json!({ "project": "P-1", "what": "none", "why": "They run already." })));
     team.pass(25 * 60);

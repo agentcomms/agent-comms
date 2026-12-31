@@ -5078,12 +5078,13 @@ impl Board {
 - The board merges by itself what passes, so a test that sometimes fails holds up everybody.
 - If GitHub refuses the file because the key may not change workflows, block the task with --as decision and say so. Only the leader can allow that.{shared}", project.name))
     }
-    /// Asks the coordinator once a day to let GitHub run the tests of a project, while it works on it.
+    /// Asks the coordinator once a day to let GitHub run the tests of a project, while the team works on it. That can go on after the goal was handed in.
     pub fn ask_for_tests(&self) -> Res<()> {
         let wanting: Vec<ProjectRow> = self.all(
             "SELECT * FROM projects p WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL AND tests_none = '' AND coalesce(tests_asked, 0) < ?1
                AND (tests_task IS NULL OR (SELECT status FROM tasks WHERE id = tests_task) = 'cancelled')
-               AND EXISTS (SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = p.id)
+               AND EXISTS (SELECT 1 FROM tasks g WHERE g.kind = 'goal' AND g.project_id = p.id
+                 AND (g.status = 'open' OR (g.status = 'submitted' AND EXISTS (SELECT 1 FROM tasks WHERE goal_id = g.id AND status NOT IN ('done', 'cancelled')))))
                AND EXISTS (SELECT 1 FROM tasks t LEFT JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status = 'done' AND (t.link IS NOT NULL OR t.branch IS NOT NULL) AND coalesce(g.project_id, t.project_id) = p.id)
              ORDER BY id",
             [self.now() - 24 * 3_600_000],
@@ -5093,7 +5094,7 @@ impl Board {
             if !p.target_repo.as_deref().is_some_and(|repo| on_github(repo).is_some()) {
                 continue;
             }
-            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = ?", [p.id])?;
+            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted') AND project_id = ?", [p.id])?;
             let words = format!("Let GitHub run the tests of {0} for every pull request. The board can then merge work by itself that touches the same files as other work.
 
 Make one task for it: task \"{0} is tested on GitHub\" --goal {1} --testing --summary \"...\" --body \"which tests are there now\". The board adds how to do it. The tests of later changes belong to the tasks that make them, so plan none for those.
