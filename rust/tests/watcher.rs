@@ -149,7 +149,7 @@ fn the_board_closes_the_pull_request_of_a_dropped_task_in_its_own_repository_onl
     let hand_in = |id: &str, link: &str| {
         v(board().update(&team.a, &json!({ "id": id, "action": "claim" })));
         v(board().save(&team.a, &json!({ "id": id, "done": "x", "next": "y" })));
-        v(board().update(&team.a, &json!({ "id": id, "action": "submit", "note": "ok", "branch": id, "pushed": true, "odd": "nothing", "link": link })));
+        v(board().update(&team.a, &json!({ "id": id, "action": "submit", "note": "ok", "branch": id, "pushed": true, "tests": "none: x", "odd": "nothing", "link": link })));
     };
     make("Proof");
     hand_in("T-1", LINK);
@@ -241,7 +241,7 @@ fn approved_work_is_merged_by_the_board_first_what_others_wait_for_and_else_by_o
         v(board().create_task(&team.lead, &json!({ "title": title, "summary": "s", "body": "x", "project": "Game", "assignee": "dev-a", "allow_overlap": true })));
         v(board().update(&team.a, &json!({ "id": id, "action": "claim" })));
         v(board().save(&team.a, &json!({ "id": id, "done": "x", "next": "y" })));
-        v(board().update(&team.a, &json!({ "id": id, "action": "submit", "note": "ok", "branch": id, "commit": HEAD, "pushed": true, "odd": "nothing", "link": format!("https://github.com/o/r/pull/{}", n + 1) })));
+        v(board().update(&team.a, &json!({ "id": id, "action": "submit", "note": "ok", "branch": id, "commit": HEAD, "pushed": true, "tests": "none: x", "odd": "nothing", "link": format!("https://github.com/o/r/pull/{}", n + 1) })));
     }
     v(board().create_task(&team.lead, &json!({ "title": "Puddles", "summary": "s", "body": "x", "project": "Game", "depends_on": ["T-2"] })));
     v(board().inbox(&team.a));
