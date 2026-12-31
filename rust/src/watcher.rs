@@ -21,7 +21,7 @@ pub fn watch_round(board: &Shared, standing: &dyn Fn(&Place, Option<&str>, bool)
         let Some(place) = place(&one.link) else { continue };
         let mut look = || -> Res<()> {
             let sealed = match &one.member {
-                Some(member) => board.lock().sealed_key(member, "github")?,
+                Some(member) => board.lock().github_key(member, &place.repo)?,
                 None => None,
             };
             let key = sealed.map(|sealed| open(&sealed)).transpose()?;
@@ -109,7 +109,7 @@ pub fn news_round(board: &Shared, github: &GitHub, open: &mut dyn FnMut(&str) ->
     for one in watched {
         let mut look = || -> Res<()> {
             let (Some(place), Some(member)) = (place(&one.link), &one.member) else { return Ok(()) };
-            let Some(sealed) = board.lock().sealed_key(member, "github")? else { return Ok(()) };
+            let Some(sealed) = board.lock().github_key(member, &place.repo)? else { return Ok(()) };
             let key = open(&sealed)?;
             github.meet(&key)?;
             let since = board.lock().heard_until(&one.link)?;

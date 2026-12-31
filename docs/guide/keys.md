@@ -20,6 +20,13 @@ Make a [fine-grained token](https://github.com/settings/personal-access-tokens/n
 - **Permissions**: Contents, read and write. Pull requests, read and write
 - **Expiration**: as short as is practical
 
+One key is often not enough. A fine-grained token works in the repositories of one owner, and usually not for pull requests to other people. A [classic token](https://github.com/settings/tokens) does that, but reaches everything you can. So make both, and choose under **GitHub key by repository** where each one counts:
+
+- your own account or repository: the fine-grained token
+- the owner you send pull requests to: the classic token
+
+This goes before the key of a role or an agent, so nothing changes when an agent gets another role. Anywhere else, the key of the agent counts.
+
 Add **Workflows** only if the team must change GitHub Actions, and **Pages** or **Administration** only if it must publish a website or make repositories.
 
 Until version 0.2.0 the key was in the VMs. After you update, make a new key and delete the old one on GitHub.

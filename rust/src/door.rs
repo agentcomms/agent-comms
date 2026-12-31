@@ -31,7 +31,9 @@ pub struct Call<'a> {
     pub github: &'a Places,
     pub board: &'a Shared,
     pub actor: Actor,
+    /// Chosen when it is known which repository this is about.
     pub key: String,
+    pub key_for: &'a dyn Fn(&str) -> Res<String>,
     pub method: String,
     /// Behind the name of the door, with the question.
     pub path: String,
@@ -108,8 +110,9 @@ impl Call<'_> {
 
     // ---- git ----
 
-    pub fn git(&self, body: &mut dyn Read) -> Res<Reply> {
-        let (path, question) = self.path.split_once('?').unwrap_or((&self.path, ""));
+    pub fn git(&mut self, body: &mut dyn Read) -> Res<Reply> {
+        let whole = self.path.clone();
+        let (path, question) = whole.split_once('?').unwrap_or((&whole, ""));
         let Some(found) = re!(r"^([\w.-]+/[\w.-]+?)(?:\.git)?/(info/refs|git-upload-pack|git-receive-pack|info/lfs/objects/batch)$").captures(path) else { return text_no("This is no part of a repository on GitHub.") };
         let (repo, what) = (found[1].to_string(), found[2].to_string());
         if repo.split('/').any(|part| part.trim_matches('.').is_empty()) {
@@ -122,6 +125,7 @@ impl Call<'_> {
         if !good {
             return text_no("The board does not know this question of git.");
         }
+        self.key = (self.key_for)(&repo)?;
         // Git's own way to log in with a token. Only the API takes the other one.
         let login = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, format!("x-access-token:{}", self.key));
         let mut headers = self.passed(&["accept", "content-type", "content-encoding", "git-protocol"]);
@@ -203,8 +207,9 @@ impl Call<'_> {
 
     // ---- the API ----
 
-    pub fn api(&self, uploads: bool, body: &mut dyn Read) -> Res<Reply> {
-        let (raw, question) = self.path.split_once('?').unwrap_or((&self.path, ""));
+    pub fn api(&mut self, uploads: bool, body: &mut dyn Read) -> Res<Reply> {
+        let whole = self.path.clone();
+        let (raw, question) = whole.split_once('?').unwrap_or((&whole, ""));
         let path = decode(raw).unwrap_or_else(|| "%".into());
         // Nothing may look like one place here and be another one there.
         if path.contains(['%', '\\', '#', '?']) || path.split('/').any(|part| part.is_empty() && !path.is_empty() || part == "." || part == "..") || path.chars().any(|c| c.is_control()) {
@@ -213,6 +218,8 @@ impl Call<'_> {
         let lower = path.to_lowercase();
         let mut all = vec![];
         body.take(MOST).read_to_end(&mut all)?;
+        let (repo, what) = re!(r"^repos/([\w.-]+/[\w.-]+)(?:/(.+))?$").captures(&path).map_or((String::new(), String::new()), |found| (found[1].into(), found.get(2).map_or(String::new(), |what| what.as_str().to_lowercase())));
+        self.key = (self.key_for)(&if lower == "graphql" { asked_about(&serde_json::from_slice(&all).unwrap_or_default()) } else { repo.clone() })?;
         let mut kind = self.passed(&["content-type"]);
         let reads = ["GET", "HEAD"].contains(&self.method.as_str());
         let refused = if reads {
@@ -237,7 +244,6 @@ impl Call<'_> {
         let url = format!("{}/{raw}{}{question}", if uploads { &self.github.uploads } else { &self.github.api }, if question.is_empty() { "" } else { "?" });
         let mut all = Cursor::new(all);
         let flow = pass(&self.method, &url, &headers, if reads { None } else { Some(&mut all) }).map_err(Error::Other)?;
-        let (repo, what) = re!(r"^repos/([\w.-]+/[\w.-]+)(?:/(.+))?$").captures(&path).map_or((String::new(), String::new()), |found| (found[1].into(), found.get(2).map_or(String::new(), |what| what.as_str().to_lowercase())));
         let does = match (self.method.as_str(), what.as_str()) {
             ("POST", "pulls") => "open a pull request".to_string(),
             ("PUT", what) if what.ends_with("/merge") => "merge a pull request".into(),
@@ -304,6 +310,27 @@ fn shown(read: Option<&Value>, body: &[u8]) -> String {
 /// Where people talk on GitHub.
 fn holds_talk(path: &str) -> bool {
     re!(r"(?:^|/)(?:comments|reviews|timeline|events|received_events|reactions|discussions|notifications)(?:/|$)").is_match(path)
+}
+
+/// The repository that a question to GraphQL is about: `gh` names it beside the question, others in it. Empty when there is none, or several.
+pub fn asked_about(body: &Value) -> String {
+    let (names, query) = (&body["variables"], body.words("query"));
+    let given = |found: Option<regex::Match>| -> Option<String> {
+        let word = found?.as_str();
+        match word.strip_prefix('$') {
+            Some(name) => names[name].as_str().map(String::from),
+            None => Some(word.trim_matches('"').to_string()),
+        }
+    };
+    let mut found: Vec<String> = vec![];
+    for one in re!(r#"\brepository\s*\(([^)]*)\)"#).captures_iter(&query) {
+        let owner = given(re!(r#"\bowner\s*:\s*("[\w.-]+"|\$\w+)"#).captures(&one[1]).and_then(|all| all.get(1)));
+        let name = given(re!(r#"\bname\s*:\s*("[\w.-]+"|\$\w+)"#).captures(&one[1]).and_then(|all| all.get(1)));
+        let (Some(owner), Some(name)) = (owner, name) else { return String::new() };
+        found.push(format!("{owner}/{name}").to_lowercase());
+    }
+    found.dedup();
+    if found.len() == 1 { found.remove(0) } else { String::new() }
 }
 
 /// Whether a question to GraphQL only reads, and no talk of others.

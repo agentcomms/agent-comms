@@ -1844,8 +1844,28 @@ function keyForm(kind, old) {
     el("p", { className: "muted", textContent: "Paste it here only. The board encrypts it and never shows it again." }),
     old ? null : label("Name", name, "So you can tell your keys apart."), label("Key", value));
 }
+/** The GitHub key for a repository or an owner. It goes before what a member has. */
+function keyPlaceForm(old) {
+  const known = [...new Set(state.projects.flatMap((p) => [p.repo, p.upstream]).filter(Boolean).map((link) => link.match(/github\.com\/([^/]+\/[^/#]+)/)?.[1]).filter(Boolean))];
+  const offers = [...new Set(known.flatMap((repo) => [repo.split("/")[0], repo]))].filter((place) => !state.keys.places.some((one) => one.place.toLowerCase() === place.toLowerCase()));
+  const place = el("input", { required: true, maxLength: 200, value: old?.place ?? "", readOnly: !!old, placeholder: "owner or owner/repository", autocomplete: "off" });
+  place.setAttribute("list", "key-places");
+  const key = select("p-key", keysOf("github").map((k) => String(k.id)), Object.fromEntries(keysOf("github").map((k) => [k.id, k.name])), String(old?.key ?? keysOf("github")[0].id));
+  form(old ? `Key for ${old.place}` : "Choose a key for a repository", "Save", async () => { await call("key_place", { place: place.value, key: key.value }); say("Saved. It counts from now on."); },
+    label("Owner or repository", place, "An owner stands for all of their repositories. A repository goes before its owner."), el("datalist", { id: "key-places" }, ...offers.map((value) => el("option", { value }))), label("Key", key));
+}
+function placesPanel() {
+  return el("section", { className: "panel" },
+    el("div", { className: "row spread" }, el("h2", { textContent: "GitHub key by repository" }), el("button", { textContent: "Add", onclick: () => keyPlaceForm() })),
+    el("p", { className: "muted", textContent: "Every member uses this key there, whatever its role. Elsewhere, the key of the member counts. Only a member with \"No key\" has none here either." }),
+    ...state.keys.places.map((one) => el("div", { className: "row spread key" },
+      el("div", {}, el("strong", { textContent: one.place }), el("p", { className: "muted", textContent: `${one.place.includes("/") ? "" : "All repositories. "}${keyName(one.key)}` })),
+      el("div", { className: "row" }, el("button", { textContent: "Change", onclick: () => keyPlaceForm(one) }),
+        el("button", { className: "plain", textContent: "Remove", onclick: act(async () => { await call("key_place", { place: one.place, key: "" }); await refresh(); }) })))));
+}
 function whoHas(id) {
-  return state.keys.uses.filter((u) => u.key === id).map((u) => (u.scope === "everyone" ? "everyone" : u.scope === "role" ? `role ${state.roles.find((r) => String(r.id) === u.target)?.name}` : u.target));
+  const places = (state.keys.places ?? []).filter((one) => one.key === id).map((one) => one.place);
+  return [...places, ...state.keys.uses.filter((u) => u.key === id).map((u) => (u.scope === "everyone" ? "everyone" : u.scope === "role" ? `role ${state.roles.find((r) => String(r.id) === u.target)?.name}` : u.target))];
 }
 /** What one member gets of each kind. */
 function keyRow(seat) {
@@ -1878,9 +1898,9 @@ function keysPage() {
         }) })))),
     keyChoice("everyone", "", kind));
   return [heading("Keys", "Paste a key once, then choose who gets it", el("button", { textContent: "How to make a GitHub key", onclick: githubGuide })),
-    el("div", { className: "body stack", "data-scroll": "setup" }, table("github"), table("mistral"),
+    el("div", { className: "body stack", "data-scroll": "setup" }, table("github"), state.keys.places && keysOf("github").length ? placesPanel() : null, table("mistral"),
       el("section", { className: "panel" }, el("h2", { textContent: "Who gets what" }),
-        el("p", { className: "muted", textContent: "A key for everyone goes to every member. A role or a member can have a different one." }),
+        el("p", { className: "muted", textContent: "A key for everyone goes to every member. A role or a member can have a different one. For GitHub, the key of a repository goes before these." }),
         el("table", {}, el("thead", {}, el("tr", {}, ...["Member", "Runs in", "GitHub", "Mistral"].map((t) => el("th", { textContent: t })))),
           el("tbody", {}, ...state.seats.map(keyRow)))),
       el("p", { className: "muted", textContent: "An agent can read the key that works in its own VM, so give each key only the access that member needs." }))];
