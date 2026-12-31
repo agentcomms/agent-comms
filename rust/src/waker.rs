@@ -209,6 +209,7 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
             board.bring_shared()?;
             board.end_limits()?;
             board.pass_on_work()?;
+            board.untangle()?;
             board.tell_new_keys()?;
             board.offer_tasks()?;
             board.remind_checks()?;

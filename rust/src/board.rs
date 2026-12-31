@@ -691,6 +691,10 @@ macro_rules! change {
 const NOBODY: Option<String> = None;
 /// Tasks whose goal the leader has not paused. A paused goal has the status `blocked`.
 const GOES_ON: &str = "coalesce(goal_id, 0) NOT IN (SELECT id FROM tasks WHERE kind = 'goal' AND status = 'blocked')";
+/// Whether it was handed in and a review sent it back.
+fn came_back(task: &TaskRow) -> bool {
+    task.status == "open" && !is_empty(&task.branch) && !is_empty(&task.evidence)
+}
 fn free() -> Change {
     change! { blocked_by: NOBODY, blocked_why: "", blocked_as: "" }
 }
@@ -5644,7 +5648,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     /// Whether somebody who is free was given a task in the same files before, and is about to start it.
     fn about_to_clash(&self, task: &TaskRow) -> Res<bool> {
-        if task.allow_overlap != 0 || words_of(&task.paths).is_empty() {
+        if task.allow_overlap != 0 || came_back(task) || words_of(&task.paths).is_empty() {
             return Ok(false);
         }
         for other in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND assignee IS NOT NULL AND assignee <> '' AND id <> ? ORDER BY id", [task.id])? {
@@ -6203,6 +6207,44 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     self.store(&BOARD, &dm("leader", boss), &words, vec![boss.clone()], Extra::default())?;
                 }
                 Ok(())
+            })?;
+        }
+        Ok(())
+    }
+    /// Nobody holds a task that waits, and nobody waits for what is there already.
+    pub fn untangle(&self) -> Res<()> {
+        for seat in keep(self.seats()?, |s| Ok(s.role == "dev" && s.duty == "on" && s.vm.is_some() && s.alert.is_none() && self.out_until(&s.name)?.is_none()))? {
+            let name = &seat.name;
+            for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND status = 'claimed' AND owner = ? AND {GOES_ON}"), [name])? {
+                let waits = self.waits_for(&task)?;
+                if waits.is_empty() || self.now() - task.updated_at < SPARE_MS || !self.free_for(name, SPARE_MS)? {
+                    continue;
+                }
+                let id = task_ref(task.id);
+                let begun = task.saved_at.is_some();
+                self.change(|| {
+                    self.set(task.id, "open", change! { owner: NOBODY, assignee: if begun { Some(name.clone()) } else { None } })?;
+                    self.log("board", "task.put_aside", &json!({ "id": id, "from": name }))?;
+                    let then = if begun { "It stays yours, and the board tells you when it can go on." } else { "The board gives it to whoever is free when it can start." };
+                    self.tell(&BOARD, task.id, &format!("{id} waits, so {name} does something else meanwhile: {}. {then}", waits.join("; ")), vec![Some(name.clone())], vec![name.clone()])
+                })?;
+            }
+        }
+        for need in self.all::<NeedRow>("SELECT * FROM needs WHERE met_at IS NULL AND link = '' AND task_id IN (SELECT id FROM tasks WHERE status NOT IN ('done', 'cancelled'))", [])? {
+            let mut named = Vec::new();
+            for id in unique(re!(r"\bT-(\d{1,12})\b").captures_iter(&need.title).map(|found| found[1].parse::<i64>().expect("at most 12 digits"))) {
+                named.extend(self.get::<TaskRow>("SELECT * FROM tasks WHERE id = ?", [id])?);
+            }
+            let number = format!("N-{}", need.id);
+            if named.is_empty() || named.iter().any(|t| !is_over(&t.status)) || self.exists("SELECT 1 FROM events WHERE kind = 'need.checked' AND json_extract(detail, '$.need') = ?", [&number])? {
+                continue;
+            }
+            let task = self.task(need.task_id)?;
+            let (id, all) = (task_ref(task.id), refs(&named));
+            self.change(|| {
+                self.log("board", "need.checked", &json!({ "id": id, "need": number }))?;
+                let words = format!("{id} still waits for this ({number}): {}. But {all} {} over. Look whether it is there now. If it is: met {number} --note \"where\". If something is missing, make a task for that, let {id} wait for it with edit {id} --after T-3, and mark {number} as met.", need.title, plural(named.len(), "are", "is"));
+                self.tell(&BOARD, task.id, &words, all_of(self.leaders_of(&task, None)?), vec![])
             })?;
         }
         Ok(())
@@ -7596,6 +7638,25 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             if !linked && let Some(known) = numbers(&task.depends_on).into_iter().map(task_ref).find(|t| crate::js::pattern(&format!(r"\b{t}\b")).is_match(&title)) {
                 refuse!("{} waits for {known} already, and starts by itself when that is done.", task_ref(id));
             }
+            // A task that is all it waits for goes into the order of the tasks, so that nobody has to mark it either.
+            if !linked && how.is_none() && let Some(found) = re!(r"(?i)^T-(\d{1,12})(?: (?:is )?(?:done|finished|approved|merged)(?: (?:in)?to main)?)?\.?$").captures(&title) {
+                let before = self.task(found[1].parse::<i64>().expect("at most 12 digits"))?;
+                let (name, other) = (task_ref(id), task_ref(before.id));
+                if is_over(&before.status) {
+                    refuse!("{other} is {}, so {name} does not wait for it.", before.status);
+                }
+                if before.kind == "goal" || self.leads_to(before.id, id, &mut HashSet::new())? {
+                    refuse!("{name} cannot wait for {other}: {}.", if before.kind == "goal" { "that is a goal" } else { "that one waits for it already" });
+                }
+                let mut order = numbers(&task.depends_on);
+                order.push(before.id);
+                self.run("UPDATE tasks SET depends_on = ?, updated_at = ? WHERE id = ?", params![json!(order).to_string(), self.now(), id])?;
+                self.log(&actor.name, "task.need_added", &json!({ "id": name, "title": other }))?;
+                let mut to = vec![task.who()];
+                to.extend(all_of(self.hear_of(actor, &task)?));
+                self.tell(actor, id, &format!("{name} waits for {other} now, and starts by itself when that is done."), to.clone(), to.into_iter().flatten().collect())?;
+                return Ok(json!({ "after": other, "title": title, "met": false }));
+            }
             let news = if linked || how.is_some() || task.owner.as_ref() != Some(&actor.name) { 0 } else { self.waiting(&actor.name)? };
             if news > 0 {
                 refuse!("You have {news} new board item{}, and what you wait for may be there. Run inbox first.", if news > 1 { "s" } else { "" });
@@ -8164,7 +8225,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             found.push(format!("{by} blocked it: {}", task.blocked_why));
         }
         found.extend(self.waits_for(task)?);
-        if task.allow_overlap == 0 {
+        // What came back from a review is made already, so it goes before new work in the same files.
+        if task.allow_overlap == 0 && !came_back(task) {
             found.extend(self.overlapping(task)?);
         }
         Ok(found)
