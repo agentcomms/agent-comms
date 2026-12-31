@@ -1,8 +1,8 @@
 //! Watches pull requests and issues on GitHub: src/watcher.ts.
 
-use crate::board::{Dropped, Ready};
+use crate::board::{Dropped, MainNext, Ready, TestedMain};
 use crate::error::Res;
-use crate::github::{GitHub, Place, Standing, Tried, place};
+use crate::github::{GitHub, MainRun, Place, Standing, Tried, place};
 use crate::timer::{Timer, every};
 use crate::waker::Shared;
 use serde_json::json;
@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const EVERY: Duration = Duration::from_secs(3 * 60);
+/// An answer that did not change costs nothing of what GitHub allows.
+const MAIN_EVERY: Duration = Duration::from_secs(15);
 
 /// Looks at each pull request and issue that a task waits for or has handed in, and tells the board how it stands.
 pub fn watch_round(board: &Shared, standing: &dyn Fn(&Place, Option<&str>, bool) -> Res<Standing>, open: &mut dyn FnMut(&str) -> Res<String>) -> Res<()> {
@@ -51,6 +53,34 @@ pub fn dropped_round(board: &Shared, standing: &dyn Fn(&Place, &str) -> Res<Stan
         };
         // GitHub or the network may be away. The next round asks again.
         let _ = look();
+    }
+    Ok(())
+}
+
+/// Looks at the tests on the main branches, before something new goes in there.
+pub fn main_round(
+    board: &Shared, look: &dyn Fn(&TestedMain, &str) -> Res<Option<MainRun>>, again: &dyn Fn(&TestedMain, i64, &str) -> Res<bool>, between: &dyn Fn(&TestedMain, &str, &str) -> Res<Vec<u64>>, open: &mut dyn FnMut(&str) -> Res<String>,
+) -> Res<()> {
+    let tested = board.lock().tested_on_main()?;
+    for one in tested {
+        let mut see = || -> Res<()> {
+            let key = open(&one.key)?;
+            let Some(run) = look(&one, &key)? else { return Ok(()) };
+            let next = board.lock().saw_main(&one, &run)?;
+            match next {
+                MainNext::Nothing => Ok(()),
+                MainNext::RunAgain if again(&one, run.run, &key).unwrap_or(false) => Ok(()),
+                MainNext::RunAgain => board.lock().not_again(&one),
+                MainNext::Broken => {
+                    let pulls = between(&one, &run.commit, &key)?;
+                    board.lock().main_broke(&one, &run, &pulls)
+                }
+            }
+        };
+        if let Err(error) = see() {
+            // GitHub or the network may be away. The next round looks again.
+            eprintln!("Looking at the tests on the main branch failed: {error}");
+        }
     }
     Ok(())
 }
@@ -143,6 +173,7 @@ pub fn start_watcher(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Tim
 pub fn start_merger(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Timer {
     let github = GitHub::new(Box::new(crate::http::load));
     let mut opened: HashMap<String, String> = HashMap::new();
+    let mut last: Option<Instant> = None;
     every(Duration::from_secs(5), Duration::from_secs(5), move || {
         let mut open = |sealed: &str| -> Res<String> {
             if let Some(key) = opened.get(sealed) {
@@ -152,7 +183,16 @@ pub fn start_merger(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Time
             opened.insert(sealed.into(), key.clone());
             Ok(key)
         };
-        let tried = |one: &Ready, key: &str| github.merge(&crate::http::put, &crate::http::post, &one.link, &one.branch, &one.commit, one.brought, key);
+        let tried = |one: &Ready, key: &str| github.merge(&crate::http::put, &crate::http::post, &one.link, &one.branch, &one.commit, one.brought, one.on_main, key);
+        if last.is_none_or(|last| last.elapsed() >= MAIN_EVERY) {
+            last = Some(Instant::now());
+            let look = |one: &TestedMain, key: &str| github.main_run(&one.repo, &one.branch, &one.file, key);
+            let again = |one: &TestedMain, run: i64, key: &str| crate::github::run_again(&crate::http::post, &one.repo, run, key);
+            let between = |one: &TestedMain, commit: &str, key: &str| github.merged_between(&one.repo, &one.good, commit, key);
+            if let Err(error) = main_round(&board, &look, &again, &between, &mut open) {
+                eprintln!("Looking at the main branches failed: {error}");
+            }
+        }
         if let Err(error) = merge_round(&board, &tried, &mut open) {
             eprintln!("Merging failed: {error}");
         }

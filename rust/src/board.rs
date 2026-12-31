@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Res};
 use crate::files::{EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, clean_path, within};
-use crate::github::{Place, Standing, Tried, place};
+use crate::github::{MainRun, Place, Standing, Tried, place};
 use crate::js::{Fields, cut, iso, json_number, keep, len, month_start, string, slice, trim, trim_end, truthy, unique};
 use crate::leaks::{LeakCheck, find_leaks, leak_list, on_github};
 use crate::outside::{Deed, Said, Voice, quoted};
@@ -144,7 +144,7 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>, testing: String, other_tests: String, tests_task: Option<i64>, tests_none: String, tests_asked: Option<i64>,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>, testing: String, other_tests: String, tests_task: Option<i64>, tests_none: String, tests_asked: Option<i64>, merge_rule: String,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
     }
     /// What a version holds, one thing in a line. It is reached when its task is done.
@@ -268,6 +268,12 @@ pub struct Project {
     pub testing: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub other_tests: Vec<OtherTest>,
+    /// How its approved work is merged. Empty: as for the whole board.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub merge_rule: String,
+    /// The task that repairs its main branch, while the tests fail there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_broken: Option<String>,
     /// The task that makes it show its version, or why it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub versioning: Option<String>,
@@ -365,7 +371,50 @@ pub struct Ready {
     pub commit: String,
     /// How long ago the board brought the main branch into it, in ms.
     pub brought: Option<i64>,
+    /// Whether the tests run after merging, so that nothing waits for them.
+    pub on_main: bool,
     pub key: String,
+}
+/// The main branch of a project that is tested after merging.
+#[derive(Debug)]
+pub struct TestedMain {
+    pub project: i64,
+    pub repo: String,
+    /// Empty: the one that GitHub opens first.
+    pub branch: String,
+    pub file: String,
+    /// The last commit that passed.
+    pub good: String,
+    pub key: String,
+}
+/// What the board remembers of it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct OnMain {
+    /// `good`, `suspect` after a first failure, `broken` after the second.
+    state: String,
+    good: String,
+    run: i64,
+    attempt: i64,
+    /// The run that GitHub was asked to do again, and when.
+    asked: i64,
+    asked_at: i64,
+    refused: bool,
+    /// The task that repairs it.
+    task: Option<i64>,
+    /// When it worked again.
+    back_at: i64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainNext {
+    Nothing,
+    RunAgain,
+    Broken,
+}
+const HOW_TESTS: &str = "How the tests run:";
+/// The board finds the tests of a project by this name.
+fn test_file(project: &ProjectRow) -> String {
+    format!("test-{}.yml", project.folder)
 }
 
 /// The board itself, when it has something to say.
@@ -694,6 +743,12 @@ fn version_of(version: &str) -> (String, Vec<u64>) {
 /// Whether the title of a task says that it does nothing but raise a version.
 fn only_a_number(title: &str) -> bool {
     re!(r"(?i)\bversion\b.*\bbump|\bbump\b.*\bversion|\b(raise|increase|set|update)\b.*\bversion( number)? to\b").is_match(title)
+}
+fn known_merge_rule(rule: &str) -> Res<()> {
+    if !["tests", "main", "agent"].contains(&rule) {
+        refuse!("Choose tests, main or agent.");
+    }
+    Ok(())
 }
 fn known_code_rule(rule: &str) -> Res<()> {
     if !["maker", "reviewer"].contains(&rule) {
@@ -2637,6 +2692,26 @@ impl Board {
             self.log(&actor.name, "code.rule", &json!({ "may": rule }))
         })
     }
+    /// How approved work is merged, unless its project says otherwise.
+    /// "tests": the board does it, and waits for the tests of the pull request. "main": the board does it at once, and GitHub tests the main branch after it. "agent": who made it, or its reviewer.
+    pub fn merge_rule(&self) -> Res<String> {
+        Ok(or(&self.setting("merge-rule")?, "tests").to_string())
+    }
+    fn merge_rule_of(&self, project: &ProjectRow) -> Res<String> {
+        if project.merge_rule.is_empty() { self.merge_rule() } else { Ok(project.merge_rule.clone()) }
+    }
+    pub fn set_merge_rule(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let (rule, before) = (input.string("may"), self.merge_rule()?);
+        known_merge_rule(&rule)?;
+        self.change(|| {
+            self.run("INSERT INTO settings (key, value) VALUES ('merge-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [&rule])?;
+            for id in self.column::<i64>("SELECT id FROM projects WHERE merge_rule = '' AND closed_at IS NULL", [])? {
+                self.other_test_time(id, &before)?;
+            }
+            self.log(&actor.name, "merge.rule", &json!({ "may": rule }))
+        })
+    }
     /// Whether this member may take over what it reviews. Somebody else has to be there who reviews it then.
     fn may_take_over(&self, name: &str, task: &TaskRow) -> Res<bool> {
         let rule = match self.project_of(task)? {
@@ -3748,7 +3823,7 @@ impl Board {
         let who = |t: &TaskRow| -> Res<String> {
             Ok(match t.status.as_str() {
                 "submitted" => format!("{} reviews it", t.reviewer.as_deref().unwrap_or("Nobody yet")),
-                "approved" => if self.held(t)? { "the leader decides when it goes online" } else { "it is approved and gets merged" }.into(),
+                "approved" => if self.held(t)? { "the leader decides when it goes online" } else if self.waits_for_main(t)?.is_some() { "it is approved and waits until the tests pass on the main branch" } else { "it is approved and gets merged" }.into(),
                 _ => match (&t.owner, &t.blocked_by) {
                     (Some(owner), _) => format!("{owner} works on it"),
                     (_, Some(by)) => format!("{by} blocked it"),
@@ -4757,6 +4832,7 @@ impl Board {
     fn show_project(&self, p: ProjectRow) -> Res<Project> {
         let link = |repo: Option<String>, branch: Option<String>| repo.filter(|repo| !repo.is_empty()).map_or(String::new(), |repo| format!("{repo}{}", branch.filter(|branch| !branch.is_empty()).map_or(String::new(), |branch| format!("#{branch}"))));
         let milestones = self.milestones(p.id)?.into_iter().map(|m| Milestone { version: m.version, holds: m.holds.lines().map(String::from).collect(), last: m.task_id.map(task_ref), reached: m.reached_at.map(iso) }).collect();
+        let main_broken = self.tested_after(&p)?.filter(|on| on.state == "broken").and_then(|on| on.task).map(task_ref);
         Ok(Project {
             milestones,
             versioning: p.version_task.map(task_ref).or(Some(p.version_none).filter(|why| !why.is_empty())),
@@ -4775,6 +4851,8 @@ impl Board {
             code_rule: p.code_rule,
             testing: p.testing,
             other_tests: serde_json::from_str(&p.other_tests)?,
+            main_broken,
+            merge_rule: p.merge_rule,
         })
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
@@ -4825,7 +4903,7 @@ impl Board {
     pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
         let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
-        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule", "testing", "other_tests"].iter().any(|key| input.has(key)) {
+        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule", "testing", "other_tests", "merge_rule"].iter().any(|key| input.has(key)) {
             self.leader(actor)?;
         }
         self.change(|| {
@@ -4895,6 +4973,14 @@ impl Board {
                 let new = words("testing")?;
                 next.extend(change! { testing: if trim(&new) == TESTING { String::new() } else { new } });
             }
+            let before = old.as_ref().map(|old| self.merge_rule_of(old)).transpose()?;
+            if input.has("merge_rule") {
+                let rule = input.string("merge_rule");
+                if !rule.is_empty() {
+                    known_merge_rule(&rule)?;
+                }
+                next.extend(change! { merge_rule: rule });
+            }
             if input.has("other_tests") {
                 let mut tests = vec![];
                 for one in input.at("other_tests").as_array().into_iter().flatten() {
@@ -4915,6 +5001,9 @@ impl Board {
             }
             let columns = joined(&next, ", ", |(column, _)| format!("{column} = ?"));
             self.run(&format!("UPDATE projects SET {columns} WHERE id = ?"), params_from_iter(next.into_iter().map(|(_, value)| value).chain([Sql::Integer(id)])))?;
+            if let Some(before) = before {
+                self.other_test_time(id, &before)?;
+            }
             if let Some(about) = about.filter(|about| *about != old.as_ref().map_or("", |old| &old.about)) {
                 self.run("INSERT INTO project_texts SELECT ?1, coalesce(max(version), 0) + 1, ?2, ?3, ?4 FROM project_texts WHERE project_id = ?1", params![id, about, actor.name, self.now()])?;
                 // It can mean new work, and that is for the coordinator to see. The others hear it when they work again.
@@ -5068,14 +5157,22 @@ impl Board {
     fn how_to_test(&self, project: &ProjectRow) -> Res<String> {
         let others = self.beside(project)?;
         let shared = if others.is_empty() { String::new() } else {
-            format!("\n- This repository also holds {}. The workflow is only for {}: run it when its folder changes, with paths, and leave the others alone.", others.join(", "), project.name)
+            format!("\n- This repository also holds {}. The workflow is only for {}: run it when its folder or the workflow itself changes, with paths, and leave the others alone.", others.join(", "), project.name)
         };
-        Ok(format!("How the tests run:
+        let file = test_file(project);
+        let (when, see) = if self.merge_rule_of(project)? == "main" {
+            let main = or(project.target_branch.as_deref().unwrap_or(""), "main").to_string();
+            (format!("The file .github/workflows/{file} runs that command after merging: on push to the branch {main}, not for pull requests. The board looks for this name. So that one run tests all that was merged meanwhile, give it concurrency with the group {file} and cancel-in-progress: false."),
+             format!("See it work before you hand in: add your own branch beside {main} in the file for a moment, break one test on purpose, see it fail there, and put both back.\n- When it fails on {main}, the board runs it once more. Fails it again, somebody repairs it, and nothing else is merged meanwhile. So a test that sometimes fails holds up everybody."))
+        } else {
+            (format!("The file .github/workflows/{file} runs that command for every pull request."),
+             "See it work on your own pull request: break one test on purpose, see it fail there, and put it back.\n- The board merges by itself what passes, so a test that sometimes fails holds up everybody.".to_string())
+        };
+        Ok(format!("{HOW_TESTS}
 - Write three to ten small tests of what must never break in {}, and use tests that are there already. Take the test tool that comes with the language, unless the project has another one.
 - One command runs all of them, in under about a minute. Write it in the README.
-- A file in .github/workflows runs that command for every pull request. Give it a limit of five minutes and only the right to read: permissions, contents: read. It needs no key.
-- See it work on your own pull request: break one test on purpose, see it fail there, and put it back.
-- The board merges by itself what passes, so a test that sometimes fails holds up everybody.
+- {when} Give it a limit of five minutes and only the right to read: permissions, contents: read. It needs no key.
+- {see}
 - If GitHub refuses the file because the key may not change workflows, block the task with --as decision and say so. Only the leader can allow that.{shared}", project.name))
     }
     /// Asks the coordinator once a day to let GitHub run the tests of a project, while the team works on it. That can go on after the goal was handed in.
@@ -5095,7 +5192,8 @@ impl Board {
                 continue;
             }
             let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted') AND project_id = ?", [p.id])?;
-            let words = format!("Let GitHub run the tests of {0} for every pull request. The board can then merge work by itself that touches the same files as other work.
+            let when = if self.merge_rule_of(&p)? == "main" { "on its main branch, after merging" } else { "for every pull request" };
+            let words = format!("Let GitHub run the tests of {0} {when}. The board can then merge work by itself that touches the same files as other work.
 
 Make one task for it: task \"{0} is tested on GitHub\" --goal {1} --testing --summary \"...\" --body \"which tests are there now\". The board adds how to do it. The tests of later changes belong to the tasks that make them, so plan none for those.
 
@@ -5108,6 +5206,205 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         }
         Ok(())
     }
+    /// The leader chose another time for the tests. Whoever sets them up hears it, or somebody has to change them.
+    fn other_test_time(&self, id: i64, before: &str) -> Res<()> {
+        let project = self.project(&format!("P-{id}"))?;
+        if (self.merge_rule_of(&project)? == "main") == (before == "main") {
+            return Ok(());
+        }
+        let task = project.tests_task.map(|task| self.task(task)).transpose()?;
+        let Some(task) = task.filter(|task| !is_over(&task.status)) else {
+            return self.run("UPDATE projects SET tests_task = NULL, tests_none = '', tests_asked = NULL WHERE id = ?", [id]).map(drop);
+        };
+        let how = self.how_to_test(&project)?;
+        let body = task.body.split(HOW_TESTS).next().unwrap_or("").to_string();
+        self.run("UPDATE tasks SET body = ? WHERE id = ?", params![format!("{body}{how}"), task.id])?;
+        self.tell(&BOARD, task.id, &format!("The leader chose when the tests of {} run. For {} this counts now:\n\n{how}", project.name, task_ref(task.id)), vec![task.who()], self.top()?)
+    }
+
+    // ---- the main branch, tested after merging ----
+
+    /// How its main branch stands, when it is tested there and GitHub does that already.
+    fn tested_after(&self, project: &ProjectRow) -> Res<Option<OnMain>> {
+        if self.merge_rule_of(project)? == "main" { self.on_main(project.id) } else { Ok(None) }
+    }
+    fn on_main(&self, project: i64) -> Res<Option<OnMain>> {
+        let kept = self.setting(&format!("main:{project}"))?;
+        Ok(if kept.is_empty() { None } else { Some(serde_json::from_str(&kept)?) })
+    }
+    fn keep_main(&self, project: i64, on: &OnMain) -> Res<()> {
+        self.run("INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", params![format!("main:{project}"), json!(on).to_string()]).map(drop)
+    }
+    /// How the main branch of a task stands, when its project tests there and GitHub does it already.
+    fn main_of(&self, task: &TaskRow) -> Res<Option<OnMain>> {
+        match self.project_of(task)? {
+            Some(project) => self.tested_after(&project),
+            None => Ok(None),
+        }
+    }
+    /// Why this is not merged now: the tests fail on the main branch, and only the repair goes in.
+    fn waits_for_main(&self, task: &TaskRow) -> Res<Option<String>> {
+        Ok(self.main_of(task)?.filter(|on| on.state != "good" && on.task != Some(task.id)).map(|on| match on.task {
+            Some(repair) => format!("The tests fail on the main branch, so nothing is merged before {} repairs them. The board tells you when you can. Go on with other work.", task_ref(repair)),
+            None => "The tests failed on the main branch, and the board runs them once more. It tells you when you can merge. Go on with other work.".into(),
+        }))
+    }
+    fn repairs_main(&self, id: i64) -> Res<bool> {
+        self.exists("SELECT 1 FROM settings WHERE key LIKE 'main:%' AND json_extract(value, '$.state') = 'broken' AND json_extract(value, '$.task') = ?", [id])
+    }
+    /// The projects whose main branch GitHub tests.
+    pub fn tested_on_main(&self) -> Res<Vec<TestedMain>> {
+        if self.paused()? {
+            return Ok(vec![]);
+        }
+        let mut found = vec![];
+        for p in self.all::<ProjectRow>("SELECT * FROM projects WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL ORDER BY id", [])? {
+            let Some(repo) = p.target_repo.as_deref().and_then(on_github) else { continue };
+            if self.merge_rule_of(&p)? != "main" {
+                continue;
+            }
+            for name in self.top()?.into_iter().chain(self.seats()?.into_iter().map(|seat| seat.name)) {
+                if let Some(key) = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty()) {
+                    found.push(TestedMain { project: p.id, repo, branch: p.target_branch.clone().unwrap_or_default(), file: test_file(&p), good: self.on_main(p.id)?.map_or(String::new(), |on| on.good), key });
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+    /// What the newest run of the tests says, and what has to happen now. A failure counts when it comes twice.
+    pub fn saw_main(&self, one: &TestedMain, run: &MainRun) -> Res<MainNext> {
+        let project = self.project(&format!("P-{}", one.project))?;
+        if self.merge_rule_of(&project)? != "main" {
+            return Ok(MainNext::Nothing);
+        }
+        let old = self.on_main(one.project)?;
+        let mut on = old.clone().unwrap_or_default();
+        let same = (on.run, on.attempt) == (run.run, run.attempt);
+        let busy = match on.task {
+            Some(id) => Some(self.task(id)?).filter(|task| !is_over(&task.status)),
+            None => None,
+        };
+        let next = match run.ended {
+            // Nothing new is known. One that failed before it is not forgotten.
+            None if run.failed_before && on.state == "good" => {
+                on.state = "suspect".into();
+                MainNext::Nothing
+            }
+            None => return Ok(MainNext::Nothing),
+            Some(true) => {
+                if on.state == "good" && same {
+                    return Ok(MainNext::Nothing);
+                }
+                let (was, repair) = (std::mem::replace(&mut on.state, "good".into()), on.task.take());
+                (on.good, on.run, on.attempt) = (run.commit.clone(), run.run, run.attempt);
+                if old.is_some() && was != "good" {
+                    on.back_at = self.now();
+                }
+                self.change(|| {
+                    self.keep_main(one.project, &on)?;
+                    if old.is_none() || was == "good" {
+                        return Ok(());
+                    }
+                    self.log("board", "main.good", &json!({ "project": project.name, "link": run.link }))?;
+                    if was == "suspect" && run.attempt > 1 {
+                        self.fluke(&project, run)?;
+                    }
+                    if let Some(repair) = busy.as_ref().filter(|task| Some(task.id) == repair) {
+                        self.tell(&BOARD, repair.id, &format!("The tests of {} pass on the main branch again. If nothing is left to do here, finish {} without code: done {1} --note \"what it was\".", project.name, task_ref(repair.id)), vec![repair.who()], vec![])?;
+                    }
+                    // They were told to wait.
+                    for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' ORDER BY id", [])? {
+                        if self.project_of(&task)?.map(|p| p.id) == Some(project.id) && !self.held(&task)? && let Some(to) = self.merge_given(task.id)?.filter(|to| !to.is_empty()) {
+                            self.tell(&BOARD, task.id, &format!("The tests pass on the main branch again, so {to}, merge it now: merge {}.", task_ref(task.id)), vec![Some(to)], vec![])?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                return Ok(MainNext::Nothing);
+            }
+            // Somebody repairs it already.
+            Some(false) if on.state == "broken" && busy.is_some() => return Ok(MainNext::Nothing),
+            Some(false) if on.state == "broken" && same => {
+                // The repair is over, but the tests did not run since. They may need a moment to begin.
+                let over = on.task.map_or(0, |id| self.task(id).map_or(0, |task| task.updated_at));
+                if self.now() - over.max(on.asked_at) < 3 * 60_000 {
+                    return Ok(MainNext::Nothing);
+                }
+                on.asked_at = self.now();
+                MainNext::RunAgain
+            }
+            Some(false) if run.attempt < 2 && on.asked != run.run => {
+                (on.run, on.attempt, on.asked, on.asked_at) = (run.run, run.attempt, run.run, self.now());
+                if on.state != "broken" {
+                    on.state = "suspect".into();
+                }
+                MainNext::RunAgain
+            }
+            // GitHub needs a moment to begin the second run.
+            Some(false) if run.attempt < 2 && !on.refused && self.now() - on.asked_at < 10 * 60_000 => return Ok(MainNext::Nothing),
+            Some(false) => return Ok(MainNext::Broken),
+        };
+        self.change(|| self.keep_main(one.project, &on))?;
+        Ok(next)
+    }
+    /// GitHub did not run the tests again, so the first failure has to do.
+    pub fn not_again(&self, one: &TestedMain) -> Res<()> {
+        let Some(mut on) = self.on_main(one.project)? else { return Ok(()) };
+        on.refused = true;
+        self.change(|| self.keep_main(one.project, &on))
+    }
+    /// They failed once and passed the second time. One such test is no reason to call somebody, but three are.
+    fn fluke(&self, project: &ProjectRow, run: &MainRun) -> Res<()> {
+        self.log("board", "main.fluke", &json!({ "project": project.name, "link": run.link }))?;
+        let since = self.now() - 7 * 24 * 3_600_000;
+        let asked = self.count("SELECT coalesce(max(at), 0) FROM events WHERE kind = 'main.flaky' AND json_extract(detail, '$.project') = ?", [&project.name])?;
+        let links: Vec<String> = self.column("SELECT json_extract(detail, '$.link') FROM events WHERE kind = 'main.fluke' AND json_extract(detail, '$.project') = ? AND at > ? ORDER BY seq", params![project.name, since.max(asked)])?;
+        let Some(boss) = self.top()?.into_iter().next().filter(|_| links.len() >= 3) else { return Ok(()) };
+        self.log("board", "main.flaky", &json!({ "project": project.name }))?;
+        self.store(&BOARD, &dm("leader", &boss), &format!("The tests of {} failed and then passed without a change, {} times in a week. Make a task that finds the test that sometimes fails and repairs it:\n{}", project.name, links.len(), unique(links).join("\n")), vec![boss.clone()], Extra::default()).map(drop)
+    }
+    /// The failure is real. `pulls` are the numbers of what was merged since the tests passed last.
+    pub fn main_broke(&self, one: &TestedMain, run: &MainRun, pulls: &[u64]) -> Res<()> {
+        let project = self.project(&format!("P-{}", one.project))?;
+        let Some(boss) = self.top()?.into_iter().next() else { return Ok(()) };
+        let mut since: Vec<TaskRow> = vec![];
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'done' AND link IS NOT NULL ORDER BY id", [])? {
+            let its = task.link.as_deref().and_then(place).is_some_and(|pull| pull.repo.eq_ignore_ascii_case(&one.repo) && pulls.contains(&pull.number));
+            if its && self.project_of(&task)?.map(|p| p.id) == Some(project.id) {
+                since.push(task);
+            }
+        }
+        let goal: i64 = self.count("SELECT coalesce(max(id), 0) FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted') AND project_id = ?", [project.id])?;
+        let came = if since.is_empty() { "The board does not know which change did it.".into() } else {
+            format!("Merged since they passed last:\n{}", joined(&since, "\n", |t| format!("- {} {}, by {}: {}", task_ref(t.id), t.title, t.owner.as_deref().unwrap_or("nobody"), t.link.as_deref().unwrap_or(""))))
+        };
+        let mut input = json!({
+            "anyway": true, "allow_overlap": true,
+            "title": format!("{}: Repair the tests on the main branch", project.name),
+            "summary": "The tests fail there, so nothing else is merged before this is repaired.",
+            "body": format!("GitHub ran the tests twice, and they failed both times: {}\nCommit {}.\n\n{came}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. If that takes longer than about 20 minutes, take the change that did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
+        });
+        if goal > 0 { input["goal"] = json!(task_ref(goal)) } else { input["project"] = json!(format!("P-{}", project.id)) }
+        let made = self.create_task(&Actor::new(&boss, "coordinator"), &input)?;
+        let id = reference(&made.words("id"), 'T')?;
+        let mut on = self.on_main(one.project)?.unwrap_or_default();
+        (on.state, on.run, on.attempt, on.task, on.refused) = ("broken".into(), run.run, run.attempt, Some(id), false);
+        self.change(|| {
+            self.keep_main(one.project, &on)?;
+            self.log("board", "main.broke", &json!({ "project": project.name, "id": task_ref(id), "link": run.link }))?;
+            // Whoever made the only change knows it best, when they can begin at once.
+            if let [only] = &since[..]
+                && let Some(maker) = &only.owner
+                && self.seats()?.iter().any(|s| s.name == *maker && s.role == "dev" && s.duty == "on" && s.alert.is_none())
+                && self.current(maker)?.is_none()
+            {
+                self.give_to(&BOARD, id, maker)?;
+            }
+            Ok(())
+        })
+    }
+
     /// The coordinator says why no task has to make GitHub run the tests.
     pub fn no_tests(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
@@ -5208,6 +5505,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     /// How many tasks cannot go on before this one is done.
     fn holds_up(&self, id: i64) -> Res<usize> {
+        // Nothing is merged before it.
+        if self.repairs_main(id)? {
+            return Ok(usize::MAX);
+        }
         let others: Vec<i64> = self.column("SELECT id FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND id <> ? AND depends_on <> '[]'", [id])?;
         Ok(keep(others, |other| self.leads_to(*other, id, &mut HashSet::new()))?.len())
     }
@@ -5557,14 +5858,26 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     /// What is approved, and this member has to merge.
     fn to_merge(&self, name: &str) -> Res<Vec<TaskRow>> {
         keep(self.all(&format!("SELECT * FROM tasks WHERE status = 'approved' AND (link IS NOT NULL OR branch IS NOT NULL) AND {GOES_ON} ORDER BY id"), [])?, |t: &TaskRow| {
-            Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)? && self.merge_key(t)?.is_none())
+            Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)? && self.merge_key(t)?.is_none() && self.waits_for_main(t)?.is_none())
         })
     }
     /// The key with which the board merges this by itself. None when a member does it.
     fn merge_key(&self, task: &TaskRow) -> Res<Option<String>> {
         let none = |words: &Option<String>| words.as_deref().unwrap_or("").is_empty();
         // What the leader publishes has steps of its own.
-        if task.status != "approved" || task.kind != "task" || task.go_live != 0 || none(&task.branch) || none(&task.commit_id) || self.now() - task.updated_at >= BOARD_MERGES_MS || self.held(task)? {
+        if task.status != "approved" || task.kind != "task" || task.go_live != 0 || none(&task.branch) || none(&task.commit_id) || self.held(task)? {
+            return Ok(None);
+        }
+        let rule = match self.project_of(task)? {
+            Some(project) => self.merge_rule_of(&project)?,
+            None => self.merge_rule()?,
+        };
+        if rule == "agent" {
+            return Ok(None);
+        }
+        // Waiting for the main branch is no reason to give it to somebody.
+        let since = task.updated_at.max(self.main_of(task)?.map_or(0, |on| on.back_at));
+        if self.now() - since >= BOARD_MERGES_MS && self.waits_for_main(task)?.is_none() {
             return Ok(None);
         }
         let Some(pull) = task.link.as_deref().and_then(place) else { return Ok(None) };
@@ -5597,9 +5910,13 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let mut found = vec![];
         for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE status = 'approved' AND link IS NOT NULL AND {GOES_ON} ORDER BY id"), [])? {
             let Some(key) = self.merge_key(&task)? else { continue };
+            if self.waits_for_main(&task)?.is_some() {
+                continue;
+            }
+            let on_main = self.main_of(&task)?.is_some();
             let brought: Option<i64> = self.value("SELECT max(at) FROM events WHERE kind = 'merge.brought' AND json_extract(detail, '$.id') = ?1 AND json_extract(detail, '$.commit') = ?2", params![task_ref(task.id), task.commit_id])?;
             let brought = brought.map(|at| self.now() - at);
-            found.push((self.holds_up(task.id)?, Ready { task: task.id, link: task.link.unwrap_or_default(), branch: task.branch.unwrap_or_default(), commit: task.commit_id.unwrap_or_default(), brought, key }));
+            found.push((self.holds_up(task.id)?, Ready { task: task.id, link: task.link.unwrap_or_default(), branch: task.branch.unwrap_or_default(), commit: task.commit_id.unwrap_or_default(), brought, on_main, key }));
         }
         found.sort_by_key(|(holds, _)| std::cmp::Reverse(*holds));
         Ok(found.into_iter().map(|(_, one)| one).collect())
@@ -5966,6 +6283,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             "changes": task.changes,
             "leaks": task.leaks,
             "to_publish": to_publish,
+            "merge_waits": if task.status == "approved" { self.waits_for_main(&task)? } else { None },
             "merger": if task.status != "approved" { None } else if self.merge_key(&task)?.is_some() { Some("board".into()) } else { self.merger_of(&task)? },
             "last_checkpoint": last.into_iter().next(),
         })))
@@ -7360,7 +7678,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 None => !branch.is_empty() && task.branch.as_deref() == Some(branch) && self.target(&task)?.and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(repo)),
             };
             if same {
-                return Ok(!self.held(&task)?);
+                return Ok(!self.held(&task)? && self.waits_for_main(&task)?.is_none());
             }
         }
         Ok(false)

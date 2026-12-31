@@ -1,9 +1,9 @@
 //! test/watcher.test.ts
 mod common;
 use agent_comms::board::{Actor, LEADER};
-use agent_comms::github::{GitHub, Place, Standing, Tried, close_pull, place};
+use agent_comms::github::{GitHub, MainRun, Place, Standing, Tried, close_pull, place};
 use agent_comms::http::Load;
-use agent_comms::watcher::{dropped_round, merge_round, news_round, watch_round};
+use agent_comms::watcher::{dropped_round, main_round, merge_round, news_round, watch_round};
 use common::*;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -186,7 +186,7 @@ fn pull(more: Value) -> Value {
 #[test]
 fn the_board_merges_what_was_reviewed_and_what_clashes_in_a_file_only_with_tests() {
     let ran = |conclusion: &str| json!({ "check_runs": [{ "status": if conclusion.is_empty() { "queued" } else { "completed" }, "conclusion": conclusion }] });
-    let tried = |pull: Value, checks: Value, theirs: Value, brought: Option<i64>| {
+    let try_it = |pull: Value, checks: Value, theirs: Value, brought: Option<i64>, on_main: bool| {
         let mut answers = json!({ "o/r/pulls/5": pull, "o/r/compare/main...aaaaaaa1": { "files": [{ "filename": "a.js" }] }, "o/r/compare/aaaaaaa1...main": { "files": theirs } });
         answers[format!("o/r/commits/{HEAD}/check-runs?per_page=100")] = checks;
         let sent = Arc::new(Mutex::new(vec![]));
@@ -198,10 +198,11 @@ fn the_board_merges_what_was_reviewed_and_what_clashes_in_a_file_only_with_tests
             }
         };
         let (load, _) = fake(answers);
-        let done = GitHub::new(load).merge(&way(200, "{}"), &way(201, r#"{"sha":"bbbbbbb2"}"#), LINK, "t-1", HEAD, brought, "key").unwrap();
+        let done = GitHub::new(load).merge(&way(200, "{}"), &way(201, r#"{"sha":"bbbbbbb2"}"#), LINK, "t-1", HEAD, brought, on_main, "key").unwrap();
         let sent = sent.lock().join("|");
         (done, sent)
     };
+    let tried = |pull: Value, checks: Value, theirs: Value, brought: Option<i64>| try_it(pull, checks, theirs, brought, false);
     let (other, same) = (json!([{ "filename": "b.js" }]), json!([{ "filename": "a.js" }]));
     let no = |tried: (Tried, String), why: &str| {
         let Tried::No(said) = tried.0 else { panic!("{:?}", tried.0) };
@@ -222,6 +223,9 @@ fn the_board_merges_what_was_reviewed_and_what_clashes_in_a_file_only_with_tests
     no(tried(pushed.clone(), json!({}), other.clone(), None), "not the one that was reviewed");
     assert_eq!(tried(pushed, json!({}), other.clone(), Some(5_000)), later, "GitHub does not show it yet");
     no(tried(pull(json!({})), json!({}), same.clone(), None), "same files.*no tests.*a.js");
+    // When main is tested after merging, nothing waits, except for what clashes.
+    assert_eq!(try_it(pull(json!({})), ran(""), same.clone(), None, true).0, Tried::Merged);
+    no(try_it(pull(json!({ "mergeable": false })), json!({}), same.clone(), None, true), "clashes");
     let brought = tried(pull(json!({})), ran("success"), same, None);
     assert_eq!(brought.0, Tried::Brought("bbbbbbb2".into()));
     matches(&brought.1, r#"^merges .*"base":"t-1","head":"main""#);
@@ -276,6 +280,131 @@ fn approved_work_is_merged_by_the_board_first_what_others_wait_for_and_else_by_o
     team.pass(31);
     assert_eq!(round(&|_| Tried::Merged), "");
     eq!(v(board().show_task(3, false))["merger"], "dev-a");
+}
+
+#[test]
+fn github_says_how_the_newest_tests_on_main_ended_and_what_was_merged_since() {
+    let run = |id: i64, status: &str, conclusion: Value| json!({ "id": id, "run_attempt": 1, "head_sha": format!("sha{id}"), "status": status, "conclusion": conclusion, "html_url": "link" });
+    let ask = |runs: Value| {
+        let (load, _) = fake(json!({
+            "o/r": { "default_branch": "trunk" },
+            "o/r/actions/workflows/test-game.yml/runs?event=push&per_page=20&branch=trunk": { "workflow_runs": runs },
+            "o/r/compare/a...b": { "commits": [{ "commit": { "message": "Merge pull request #7 from o/x\n\nMore" } }, { "commit": { "message": "Rain, see #9" } }] },
+        }));
+        let github = GitHub::new(load);
+        assert_eq!(github.merged_between("o/r", "a", "b", "key").unwrap(), [7]);
+        github.main_run("o/r", "", "test-game.yml", "key").unwrap()
+    };
+    assert_eq!(ask(json!([])), None);
+    let newest = ask(json!([run(4, "completed", json!("cancelled")), run(3, "queued", json!(null)), run(2, "completed", json!("failure"))])).unwrap();
+    assert_eq!((newest.run, newest.ended, newest.failed_before), (3, None, true));
+    assert_eq!(ask(json!([run(2, "completed", json!("timed_out"))])).unwrap().ended, Some(false));
+    assert_eq!(ask(json!([run(2, "completed", json!("success"))])).unwrap().ended, Some(true));
+}
+
+#[test]
+fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_is_merged() {
+    let team = setup();
+    let board = || team.board();
+    give_key(&team);
+    let rev = &team.enter("rev", "reviewer");
+    v(board().save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/o/r", "merge_rule": "main" })));
+    let approve = |id: i64| {
+        let name = format!("T-{id}");
+        v(board().update(&team.a, &json!({ "id": name, "action": "claim" })));
+        v(board().save(&team.a, &json!({ "id": name, "done": "x", "next": "y" })));
+        v(board().update(&team.a, &json!({ "id": name, "action": "submit", "note": "ok", "branch": name, "commit": HEAD, "pushed": true, "tests": "one", "odd": "nothing", "link": format!("https://github.com/o/r/pull/{id}") })));
+        v(board().update(rev, &json!({ "id": name, "action": "approve", "note": "Good." })));
+    };
+    let make = |title: &str| v(board().create_task(&team.lead, &json!({ "title": title, "summary": "s", "body": "x", "project": "Game", "assignee": "dev-a", "allow_overlap": true })));
+    let merged = || {
+        let seen = Mutex::new(vec![]);
+        merge_round(&team.shared, &|one, _| {
+            seen.lock().push((one.task, one.on_main));
+            Ok(Tried::Merged)
+        }, &mut |sealed| Ok(sealed.into())).unwrap();
+        seen.into_inner()
+    };
+    let asked = Mutex::new(0);
+    let look = |run: i64, attempt: i64, ended: Option<bool>| {
+        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, failed_before: false, link: format!("https://github.com/o/r/actions/runs/{run}") };
+        main_round(&team.shared, &|one, _| {
+            assert_eq!(one.file, "test-game.yml");
+            Ok(Some(found.clone()))
+        }, &|_, _, _| {
+            *asked.lock() += 1;
+            Ok(true)
+        }, &|one, to, _| {
+            assert_eq!((one.good.as_str(), to), ("sha1", "sha2"));
+            Ok(vec![1])
+        }, &mut |sealed| Ok(sealed.into())).unwrap();
+        *asked.lock()
+    };
+    make("Rain");
+    approve(1);
+    assert_eq!(merged(), [(1, false)], "GitHub does not test main yet");
+    look(1, 1, Some(true));
+    make("Horn");
+    approve(2);
+    assert_eq!(look(2, 1, None), 0);
+    assert_eq!(look(2, 1, Some(false)), 1);
+    assert_eq!(look(2, 1, Some(false)), 1, "it is asked once");
+    assert_eq!(merged(), [], "nobody knows yet whether it is real");
+    matches(s(&v(board().show_task(2, false))["merge_waits"]), "runs them once more");
+    // The second time they pass, so nobody is called.
+    look(2, 2, Some(true));
+    eq!(v(board().show_task(3, false).map_or(Ok(Value::Null), Ok::<_, agent_comms::error::Error>)), Value::Null);
+    assert_eq!(merged(), [(2, true)]);
+    look(1, 1, Some(true));
+    make("Map");
+    approve(3);
+    look(2, 1, Some(false));
+    team.pass(40);
+    assert_eq!(merged(), [], "also when it takes long, nobody is told to merge it");
+    look(2, 2, Some(false));
+    let repair = v(board().show_task(4, false));
+    matches(s(&repair["title"]), "Game: Repair the tests on the main branch");
+    matches(s(&repair["body"]), r"T-1 Rain, by dev-a[\s\S]*git revert");
+    eq!(repair["assignee"], "dev-a", "who made the only change");
+    look(2, 2, Some(false));
+    eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 1);
+    matches(s(&v(board().show_task(3, false))["merge_waits"]), "before T-4 repairs them");
+    assert!(!board().may_merge("https://github.com/o/r/pull/3", "o/r", "T-3").unwrap());
+    approve(4);
+    assert_eq!(merged(), [(4, true)], "only the repair");
+    look(5, 1, None);
+    assert_eq!(merged(), []);
+    look(5, 1, Some(true));
+    assert_eq!(merged(), [(3, true)]);
+}
+
+#[test]
+fn the_leader_chooses_how_work_is_merged_for_the_board_and_for_each_project() {
+    let team = setup();
+    let board = || team.board();
+    give_key(&team);
+    let rev = &team.enter("rev", "reviewer");
+    v(board().save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/o/r" })));
+    v(board().create_task(&team.lead, &json!({ "title": "Rain", "summary": "s", "body": "x", "project": "Game", "assignee": "dev-a" })));
+    v(board().update(&team.a, &json!({ "id": "T-1", "action": "claim" })));
+    v(board().save(&team.a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
+    v(board().update(&team.a, &json!({ "id": "T-1", "action": "submit", "note": "ok", "branch": "T-1", "commit": HEAD, "pushed": true, "tests": "one", "odd": "nothing", "link": "https://github.com/o/r/pull/1" })));
+    throws(board().set_merge_rule(&team.lead, &json!({ "may": "agent" })), "leader");
+    throws(board().set_merge_rule(&LEADER, &json!({ "may": "all" })), "Choose");
+    throws(board().save_project(&team.lead, &json!({ "id": "P-1", "merge_rule": "main" })), "leader");
+    board().set_merge_rule(&LEADER, &json!({ "may": "agent" })).unwrap();
+    eq!(v(board().update(rev, &json!({ "id": "T-1", "action": "approve", "note": "Good." })))["merger"], "dev-a");
+    assert_eq!(board().ready_to_merge().unwrap().len(), 0);
+    // The choice of the project goes first. Whoever sets the tests up hears of it.
+    let tests = v(board().create_task(&team.lead, &json!({ "title": "Tests", "summary": "s", "body": "None yet.", "project": "Game", "assignee": "dev-b", "testing": true })));
+    matches(s(&tests["body"]), "None yet[\\s\\S]*test-game.yml runs that command for every pull request");
+    v(board().inbox(&team.b));
+    v(board().save_project(&LEADER, &json!({ "id": "P-1", "merge_rule": "main" })));
+    matches(&last_text(&team, &team.b), "The leader chose when[\\s\\S]*after merging: on push to the branch main");
+    let body = v(board().show_task(2, false))["body"].clone();
+    matches(s(&body), "None yet[\\s\\S]*after merging");
+    assert!(!s(&body).contains("for every pull request"));
+    eq!(v(board().projects())[0]["merge_rule"], "main");
 }
 
 #[test]
