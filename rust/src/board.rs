@@ -6975,6 +6975,16 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let all: Vec<String> = self.column("SELECT target_repo FROM tasks WHERE target_branch = ?1 AND target_repo IS NOT NULL UNION SELECT target_repo FROM projects WHERE target_branch = ?1 AND target_repo IS NOT NULL", [branch])?;
         Ok(all.iter().filter_map(|known| on_github(known)).any(|known| known.eq_ignore_ascii_case(repo)))
     }
+    /// Whether this member holds the task that brings a shared branch into the main branch, so that pushing there is the task itself.
+    /// What the leader was asked about it before needs no answer any more.
+    pub fn brings(&self, name: &str, repo: &str, branch: &str, asked: &str) -> Res<bool> {
+        let tasks: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status IN ('claimed', 'blocked', 'approved') AND owner = ? AND branch = ? AND target_branch IS NOT branch", [name, branch])?;
+        let its = !keep(tasks, |task| Ok(self.target(task)?.and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(repo))))?.is_empty();
+        if its && self.exists("SELECT 1 FROM requests WHERE kind = 'write' AND state = 'new' AND seat = ? AND title = ?", [name, asked])? {
+            self.change(|| self.run("UPDATE requests SET state = 'used' WHERE kind = 'write' AND state = 'new' AND seat = ? AND title = ?", [name, asked]).map(drop))?;
+        }
+        Ok(its)
+    }
     /// Whether a task handed this pull request in.
     pub fn is_ours(&self, pull: &Place) -> Res<bool> {
         let links: Vec<String> = self.column("SELECT link FROM tasks WHERE link IS NOT NULL", [])?;
