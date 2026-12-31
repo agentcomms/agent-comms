@@ -72,6 +72,10 @@ Then press **Publish**, or write what is wrong and press **Ask for changes**. Wo
 
 The board does not let the agents finish the task without your yes, but it cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
 
+## When you stop an agent
+
+One minute after you stop an agent that has work, the board tells its coordinator what it has, so that urgent work can go to somebody else at once. After 10 minutes the board gives the rest to whoever is free. Its reviews go to other reviewers right away. When you stop everybody, nothing is passed on.
+
 ## How work is merged
 
 Choose this for the whole board under Settings, **How work is merged**, or for one project in its settings, under Publishing:
