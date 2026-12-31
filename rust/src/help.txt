@@ -45,6 +45,9 @@ Shared files:
 Reviewer (checks what is handed in; reject sends it back):
   approve T-3 --note "what you did with it, and the worst you found"
                                  it is good. The board then says who merges it
+     [--fixed "what you changed"]    when the board says that you repair it yourself: after you pushed that to its branch
+  issue T-3 "title" --summary "for the leader, in plain words" --body "what, where, and what you would do" [--path src/api]... [--ask "the question"]
+                                 you noticed something wider than the work you review. It becomes a task. --ask: somebody has to decide first
   pr T-3 --link URL --note "..."  the same, for a pull request to the repository of somebody else, which you open
      [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
      [--compared "for each thing that was asked, what you saw"]    for the last task of a goal

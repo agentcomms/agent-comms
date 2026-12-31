@@ -1012,7 +1012,7 @@ const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((
 /** Who may give an agent another role. */
 const ROLE_RULES = { leader: "Only me", coordinator: "The coordinator and me", board: "The coordinator, the board and me" };
 /** Who may change what was handed in. */
-const CODE_RULES = { maker: "Only who made it. A reviewer sends it back", reviewer: "The reviewer too, by taking the task over" };
+const CODE_RULES = { maker: "Only who made it. A reviewer sends it back", fix: "The reviewer too: repairs it and approves it", reviewer: "The reviewer too: takes the task over, and another one checks it" };
 /** How approved work is merged. */
 const MERGE_RULES = { tests: "The board, once the tests pass", main: "The board straight away, and tests run on main", agent: "The agent who made it, or its reviewer" };
 const MERGE_HINT = "Straight away is faster: one test run covers all that was merged meanwhile. If it fails twice, somebody repairs it, and nothing else is merged before that. Without tests on GitHub, work in the same files goes to an agent.";
@@ -3041,7 +3041,8 @@ function codeRulePage() {
   return [heading("Who may change code", "For the whole board. A project can have its own choice, which goes first"),
     el("div", { className: "body stack" }, label("Who may change code in review", choice),
       el("p", { className: "muted", textContent: "Only the agent that has a task can change its branch. The board refuses everyone else." }),
-      el("p", { className: "muted", textContent: "A reviewer who takes a task over cannot approve it any more: another reviewer checks the change. So you need at least two. This suits a small model that codes and a strong one that improves it." }))];
+      el("p", { className: "muted", textContent: "Repairs it and approves it: the reviewer finishes the work in one go, says what changed, and makes a task of anything wider. Fastest, and nobody looks at the repair again but the tests." }),
+      el("p", { className: "muted", textContent: "Takes the task over: that reviewer cannot approve it any more, so another one checks the change. You need at least two. This suits a small model that codes and a strong one that improves it." }))];
 }
 function mergeRulePage() {
   const choice = select("merge-may", Object.keys(MERGE_RULES), MERGE_RULES, state.merge_rule);
@@ -3554,6 +3555,7 @@ const HAPPENED = {
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
   "seat.fresh": (d) => `began a new conversation for ${d.seat}, because of a ${d.what ?? "picture"} its model cannot read`,
   "version.wanted": (d) => `asked ${d.seat} to set up versions for ${d.project}`,
+  "task.repaired": (d) => `repaired ${d.id} in the review: ${d.note}`,
   "merge.rule": (d) => `chose how work is merged: ${MERGE_RULES[d.may]?.toLowerCase()}`,
   "main.good": (d) => `saw the tests of ${d.project} pass on main again`,
   "main.fluke": (d) => `saw the tests of ${d.project} fail on main, and pass the second time`,

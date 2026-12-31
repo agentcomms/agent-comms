@@ -378,6 +378,55 @@ fn only_who_has_a_task_changes_its_branch_and_who_takes_it_over_does_not_review_
 }
 
 #[test]
+fn a_reviewer_repairs_the_work_in_the_same_review_and_makes_a_task_of_what_is_wider() {
+    let world = World::new();
+    let team = &world.team;
+    let board = || team.board();
+    let act = |actor: &Actor, action: &str, more: Value| board().update(actor, &merge_values(&json!({ "id": "T-1", "action": action, "note": "because" }), &more));
+    let push = |actor: &Actor| read(Call { actor: actor.clone(), ..world.call("POST", "me/game/git-receive-pack", vec![]) }.git(&mut &push(&[(A, B, "refs/heads/T-1-boat")])[..]).unwrap());
+    let (monday, tuesday) = (team.enter("monday", "reviewer"), team.enter("tuesday", "reviewer"));
+    v(board().create_task(&team.lead, &json!({ "title": "Boat", "summary": "s", "body": "x", "assignee": "dev-a", "project": "P-1" })));
+    v(act(&team.a, "claim", json!({})));
+    v(board().save(&team.a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
+    let task = v(act(&team.a, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": A, "pushed": true, "tests": "one" })));
+    let (reviewer, other) = if task["reviewer"] == "monday" { (&monday, &tuesday) } else { (&tuesday, &monday) };
+    let told = |place: &str| join(&texts(&v(board().history(place, None, 50))), "\n\n");
+    assert!(!told("task:1").contains("--fixed"));
+    no(push(reviewer), "Only dev-a changes it");
+
+    v(board().save_project(&LEADER, &json!({ "id": "P-1", "code_rule": "fix" })));
+    push(reviewer).unwrap();
+    no(push(other), "belongs to dev-a");
+    no(push(&team.a), "is in review");
+    throws(act(reviewer, "take", json!({})), "stays with dev-a");
+    throws(act(reviewer, "approve", json!({ "commit": B })), "say what you changed");
+    throws(act(reviewer, "approve", json!({ "commit": A, "fixed": "The mast" })), "not on the branch");
+    let done = v(act(reviewer, "approve", json!({ "commit": B, "fixed": "The mast was missing" })));
+    eq!(json!([done["status"], done["commit"], done["owner"]]), json!(["approved", B, "dev-a"]));
+    matches(&told("task:1"), "because\n\nRepaired in the review: The mast was missing");
+    // The words of the next review say how it goes.
+    v(board().create_task(&team.lead, &json!({ "title": "Sea", "summary": "s", "body": "x", "assignee": "dev-b", "project": "P-1" })));
+    let sea = |actor: &Actor, action: &str, more: Value| board().update(actor, &merge_values(&json!({ "id": "T-2", "action": action, "note": "because" }), &more));
+    v(sea(&team.b, "claim", json!({})));
+    v(board().save(&team.b, &json!({ "id": "T-2", "done": "x", "next": "y" })));
+    v(sea(&team.b, "submit", json!({ "odd": "nothing", "branch": "T-2-sea", "commit": A, "pushed": true, "tests": "one" })));
+    matches(&told("task:2"), "repair yourself, in this same review(.|\n)*Keep how it is built(.|\n)*issue T-2");
+
+    let issue = |actor: &Actor, title: &str, more: Value| board().raise_issue(actor, &merge_values(&json!({ "id": "T-1", "title": title, "summary": "Saving is slow.", "body": "Every wave saves." }), &more));
+    let made = v(issue(reviewer, "Waves save too often", json!({})));
+    eq!(json!([made["id"], made["status"], made["blocked"], made["project"]["id"]]), json!(["T-3", "open", null, "P-1"]));
+    matches(s(&made["body"]), "Every wave saves.\n\n\\w+ noticed this in the review of T-1");
+    throws(issue(reviewer, "waves SAVE too often", json!({})), "T-3 says that already");
+    let asks = v(issue(reviewer, "The sea needs another engine", json!({ "ask": "Replace it now, or after the first version?" })));
+    assert!(!asks["blocked"].is_null());
+    matches(&told("task:4"), "T-4 needs a decision before anybody starts: Replace it now");
+    team.pass(1);
+    board().offer_tasks().unwrap();
+    eq!(v(board().show_task(4, false))["assignee"], Value::Null, "it waits for the answer");
+    throws(issue(&team.a, "x", json!({})), "Only a reviewer");
+}
+
+#[test]
 fn a_reviewer_takes_nothing_over_when_nobody_else_could_check_it() {
     let world = World::new();
     let team = &world.team;

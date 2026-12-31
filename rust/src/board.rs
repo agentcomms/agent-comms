@@ -753,8 +753,8 @@ fn known_merge_rule(rule: &str) -> Res<()> {
     Ok(())
 }
 fn known_code_rule(rule: &str) -> Res<()> {
-    if !["maker", "reviewer"].contains(&rule) {
-        refuse!("Choose maker or reviewer.");
+    if !["maker", "fix", "reviewer"].contains(&rule) {
+        refuse!("Choose maker, fix or reviewer.");
     }
     Ok(())
 }
@@ -2682,6 +2682,7 @@ impl Board {
     }
     /// The rule of the project goes before that of the whole board.
     /// "maker": only who makes it changes the code of a task. "reviewer": its reviewer may take the task over to improve it, and then somebody else reviews it.
+    /// "maker": a reviewer sends back what is wrong. "fix": the reviewer repairs it in the same review and approves it. "reviewer": the reviewer takes the task over, and another one checks it.
     pub fn code_rule(&self) -> Res<String> {
         Ok(or(&self.setting("code-rule")?, "maker").to_string())
     }
@@ -2716,11 +2717,73 @@ impl Board {
     }
     /// Whether this member may take over what it reviews. Somebody else has to be there who reviews it then.
     fn may_take_over(&self, name: &str, task: &TaskRow) -> Res<bool> {
-        let rule = match self.project_of(task)? {
-            Some(project) if !project.code_rule.is_empty() => project.code_rule,
-            _ => self.code_rule()?,
-        };
-        Ok(rule == "reviewer" && task.status == "submitted" && task.reviewer.as_deref() == Some(name) && !is_empty(&task.branch) && self.reviewer_for(name, None)?.is_some())
+        Ok(self.code_rule_in(task)? == "reviewer" && task.status == "submitted" && task.reviewer.as_deref() == Some(name) && !is_empty(&task.branch) && self.reviewer_for(name, None)?.is_some())
+    }
+    fn code_rule_in(&self, task: &TaskRow) -> Res<String> {
+        match self.project_of(task)? {
+            Some(project) if !project.code_rule.is_empty() => Ok(project.code_rule),
+            _ => self.code_rule(),
+        }
+    }
+    /// Whether this member repairs what it reviews, on the branch of the task and without taking it over.
+    fn may_repair(&self, name: &str, task: &TaskRow) -> Res<bool> {
+        Ok(task.status == "submitted" && task.reviewer.as_deref() == Some(name) && !is_empty(&task.branch) && self.code_rule_in(task)? == "fix")
+    }
+    /// The reviewer approves. When its branch moved since it was handed in, that was the reviewer, who says what changed. Gives those words.
+    fn repaired(&self, actor: &Actor, task: &TaskRow, input: &Value) -> Res<Option<String>> {
+        let fixed = optional(input.at("fixed"), "fixed")?;
+        if !self.may_repair(&actor.name, task)? {
+            return Ok(None);
+        }
+        brief(actor, fixed.as_deref(), BRIEF.comment)?;
+        let name = task_ref(task.id);
+        let (now, before) = (input.string("commit").to_lowercase(), task.commit_id.clone().unwrap_or_default().to_lowercase());
+        let moved = !now.is_empty() && !before.is_empty() && !now.starts_with(&before) && !before.starts_with(&now);
+        match (moved, fixed) {
+            (true, None) => refuse!("You changed the branch of {name}. Run its tests once more, and say what you changed: add --fixed \"...\"."),
+            (false, Some(_)) if !now.is_empty() => refuse!("What you repaired is not on the branch of {name} yet. Commit it, run: push {name} - and then approve again."),
+            (true, Some(fixed)) => {
+                self.run("UPDATE tasks SET commit_id = ? WHERE id = ?", params![now, task.id])?;
+                self.log(&actor.name, "task.repaired", &json!({ "id": name, "note": fixed }))?;
+                Ok(Some(fixed))
+            }
+            (_, fixed) => Ok(fixed),
+        }
+    }
+    /// Something wider that a reviewer notices becomes a task of its own, so that the review does not wait for it. With a question, somebody decides first.
+    pub fn raise_issue(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        if !actor.is("pr") {
+            refuse!("Only a reviewer uses this. Tell your coordinator what you noticed.");
+        }
+        let from = self.task(reference(&input.string("id"), 'T')?)?;
+        let (name, title) = (task_ref(from.id), text(input.at("title"), "title", 200)?);
+        let question = optional(input.at("ask"), "ask")?;
+        brief(actor, question.as_deref(), BRIEF.reason)?;
+        let goal = from.goal_id.map(|goal| self.task(goal)).transpose()?.filter(|goal| !is_over(&goal.status));
+        let project = self.project_of(&from)?.map(|project| project.id);
+        for other in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND lower(title) = lower(?)", [&title])? {
+            if self.project_of(&other)?.map(|project| project.id) == project {
+                refuse!("{} says that already. Add what you know there: post {} \"...\".", task_ref(other.id), task_ref(other.id));
+            }
+        }
+        let mut new = json!({ "title": title, "summary": input.at("summary"), "body": format!("{}\n\n{} noticed this in the review of {name}.", text(input.at("body"), "body", LONG)?, actor.name), "paths": input.at("paths"), "anyway": input.at("anyway") });
+        match (&goal, project) {
+            (Some(goal), _) => new["goal"] = json!(task_ref(goal.id)),
+            (None, Some(project)) => new["project"] = json!(format!("P-{project}")),
+            _ => {}
+        }
+        let id = reference(&self.make_task(actor, &new)?.words("id"), 'T')?;
+        self.change(|| {
+            let bosses = self.leaders_of(&from, None)?;
+            if let Some(question) = question {
+                self.set(id, "open", change! { blocked_by: actor.name, blocked_why: question, blocked_as: "decision" })?;
+                self.tell(actor, id, &format!("{} needs a decision before anybody starts: {question}", task_ref(id)), all_of(bosses), vec![])?;
+            } else {
+                // Whoever is free gets it, so nobody has to be woken for it.
+                self.tell(actor, id, &format!("New task {} from the review of {name}: {title}", task_ref(id)), all_of(bosses.clone()), bosses)?;
+            }
+            self.show_task(id, false)
+        })
     }
     /// Why this member may not push to a branch now, when it is the branch of a task.
     pub fn no_push(&self, name: &str, repo: &str, branch: &str) -> Res<Option<String>> {
@@ -2737,6 +2800,7 @@ impl Board {
             return Ok(match (task.status.as_str(), is_holder) {
                 ("claimed" | "blocked", true) => None,
                 ("approved", _) if is_holder || self.merger_of(&task)?.as_deref() == Some(name) => None,
+                ("submitted", false) if self.may_repair(name, &task)? => None,
                 ("submitted", true) => Some(format!("Not pushed. {id} is in review. To change it, first: take {id} --note \"why\". The reviewer stops then, and you hand it in again.")),
                 ("submitted", false) if self.may_take_over(name, &task)? => Some(format!("Not pushed. This branch belongs to {}, who has {id}. {back} Or improve it yourself, first: take {id} --note \"why\". Then it is yours, and somebody else reviews it.", holder.as_deref().unwrap_or("nobody"))),
                 ("open", true) => Some(format!("Not pushed. Claim it first: claim {id}.")),
@@ -2986,6 +3050,14 @@ impl Board {
         let (checks, first) = count("seat.checked", life + QUIET)?;
         Ok(Silence { checks, since: first.unwrap_or_else(|| self.now()), restarted: count("seat.restarted", life)?.0 > 0 })
     }
+    /// Who took this member off duty, when it is. That is no fault, and only a member that is on can be restarted.
+    fn taken_off(&self, seat: &Seat) -> Res<Option<String>> {
+        if seat.duty != "off" {
+            return Ok(None);
+        }
+        let by: Option<String> = self.value("SELECT actor FROM events WHERE kind = 'seat.duty' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&seat.name])?;
+        Ok(Some(by.filter(|by| by != "board").unwrap_or_else(|| "leader".into())))
+    }
     /// A look at a member, for whoever directs it. The board reminds a coordinator to look again while there is no sign of life.
     pub fn check(&self, actor: &Actor, input: &Value, now: Option<&Doing>) -> Res<Value> {
         let seat = self.seat(&member(input, "seat"))?;
@@ -3002,7 +3074,10 @@ impl Board {
             let last = self.map("SELECT at, title FROM output WHERE seat = ? AND kind IN ('agent', 'thought', 'tool', 'plan') ORDER BY id DESC LIMIT 1", [&seat.name], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?.pop();
             let unread = self.waiting(&seat.name)?;
             let works = now.is_some_and(|now| now.state == "busy" || now.state == "starting");
-            let advice = if checks == 0 {
+            let off = self.taken_off(&seat)?;
+            let advice = if let Some(by) = off {
+                format!("{} stopped it on purpose. Nothing is wrong with it, so do not restart it. It comes back when {} starts it.", if by == "leader" { "The leader" } else { &by }, if by == "leader" { "the leader" } else { &by })
+            } else if checks == 0 {
                 "It is alive.".into()
             } else if task.is_none() && unread == 0 && !works {
                 "It has nothing to do, so it sleeps. Send it a message or a task and it wakes.".into()
@@ -3036,8 +3111,12 @@ impl Board {
         })
     }
     pub fn restarted(&self, actor: &Actor, input: &Value) -> Res<String> {
-        let name = self.seat(&member(input, "seat"))?.name;
-        self.must_direct(actor, &name)?;
+        let seat = self.seat(&member(input, "seat"))?;
+        self.must_direct(actor, &seat.name)?;
+        if !actor.is("leader") && let Some(by) = self.taken_off(&seat)? {
+            refuse!("Not restarted. {} stopped {} on purpose, and nothing is wrong with it. Its work goes to others.", if by == "leader" { "The leader" } else { &by }, seat.name);
+        }
+        let name = seat.name;
         self.change(|| {
             // The board may wake it again: the restart may have helped.
             self.run("UPDATE seats SET alert = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0 WHERE name = ?", [&name])?;
@@ -3636,6 +3715,9 @@ impl Board {
         let duty = input.at("duty").as_str().unwrap_or("");
         if duty != "on" && duty != "off" {
             refuse!("`duty` is on or off.");
+        }
+        if duty == "on" && !actor.is("leader") && self.taken_off(&seat)?.is_some_and(|by| by == "leader") {
+            refuse!("The leader stopped {}, so only the leader starts it again. Give its work to somebody else.", seat.name);
         }
         let done = json!({ "seat": seat.name, "duty": duty });
         self.change(|| {
@@ -5718,12 +5800,16 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         Ok(self.target(task)?.is_some_and(|code| code.upstream.is_some()))
     }
     fn how_to_review(&self, task: &TaskRow) -> Res<String> {
+        let repairs = match &task.reviewer {
+            Some(reviewer) => self.may_repair(reviewer, &TaskRow { status: "submitted".into(), ..task.clone() })?,
+            None => false,
+        };
         let name = task_ref(task.id);
         let Some(_) = task.branch.as_ref().filter(|branch| !branch.is_empty()) else {
             return Ok(format!("\n\nCheck it. Wrong: reject {name} --note \"what must change\". Good: done {name} --note \"what you checked\"."));
         };
         let again = if self.exists("SELECT 1 FROM events WHERE kind = 'task.reject' AND actor = ? AND json_extract(detail, '$.id') = ?", params![task.reviewer, name])? {
-            "\n\nYou sent this back before. Check what you asked for and what that change can have broken, not everything once more. Only what is wrong for the person who uses it sends it back again: the rest is a new task, so tell the coordinator."
+            "\n\nYou sent this back before. Check what you asked for and what that change can have broken, not everything once more. Only what is wrong for the person who uses it sends it back again: the rest is a task of its own: issue."
         } else {
             ""
         };
@@ -5736,7 +5822,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         };
         let mut tests = String::new();
         if task.evidence.as_deref().is_some_and(|said| said.contains("\n\nTests: ")) {
-            tests.push_str("\n\nRead what they say about tests. A change to how something works without a test that would notice when it breaks goes back.");
+            tests.push_str("\n\nRead what they say about tests. A change to how something works without a test that would notice when it breaks ");
+            tests.push_str(if repairs { "gets one from you." } else { "goes back." });
         }
         let own = self.tests_for(task, "pr")?;
         if !own.is_empty() {
@@ -5754,8 +5841,14 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             Some(reviewer) if self.may_take_over(reviewer, &TaskRow { status: "submitted".into(), ..task.clone() })? => format!(" Or improve it yourself: take {name} --note \"what and why\". Then it is yours, and somebody else reviews it."),
             _ => String::new(),
         };
+        let wrong = if repairs {
+            format!("What is wrong or missing in this work, repair yourself, in this same review: clone {name}, switch to its branch, commit, run its tests, push {name}, and approve it with --fixed \"what you changed\" added. Keep how it is built. Only when it has to be built in another way: reject {name} --note \"what must change\".")
+        } else {
+            format!("Wrong: reject {name} --note \"what must change\".")
+        };
+        let wrong = format!("{wrong} A problem that is wider than this work does not hold it up: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If somebody has to decide first, add --ask \"the question\".");
         Ok(format!(
-            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject {name} --note \"what must change\". Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{takes}{}{tests}{again}{beside}",
+            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{takes}{}{tests}{again}{beside}",
             goes_into(self.target(task)?.as_ref())
         ))
     }
@@ -6068,7 +6161,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             if (tasks.is_empty() && reviews.is_empty()) || hear.is_empty() {
                 continue;
             }
-            let mut words = format!("{name} is stopped.");
+            let mut words = format!("{} stopped {name} on purpose. Nothing is wrong with it, so do not restart it.", if by == "leader" || by == "board" { "The leader" } else { &by });
             if let Some(first) = tasks.first() {
                 let mut lines = Vec::new();
                 for task in &tasks {
@@ -6494,6 +6587,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     pub fn create_task(&self, actor: &Actor, input: &Value) -> Res<Value> {
         self.lead(actor)?;
+        self.make_task(actor, input)
+    }
+    fn make_task(&self, actor: &Actor, input: &Value) -> Res<Value> {
         let is_goal = *input.at("kind") == "goal";
         let kind = if is_goal { "goal" } else { "task" };
         if is_goal {
@@ -8260,6 +8356,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 "block" => BRIEF.reason,
                 _ => BRIEF.comment,
             })?;
+            let fixed = if ["approve", "pr"].contains(&action) && actor.is("pr") { self.repaired(actor, &task, input)? } else { None };
+            let task = if fixed.is_some() { self.task(id)? } else { task };
+            let (status, owner) = (task.status.as_str(), task.owner.as_deref());
+            let with_repair = note.zip(fixed).map(|(note, fixed)| format!("{note}\n\nRepaired in the review: {fixed}"));
+            let note = with_repair.as_deref().or(note);
             let said = note.unwrap_or("");
             let coordinators = || self.hear_of(actor, &task);
             // Who is at it, and the coordinators.

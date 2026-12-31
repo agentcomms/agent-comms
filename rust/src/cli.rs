@@ -441,7 +441,20 @@ impl Cli {
                 if !dead.is_empty() && !self.is("anyway") {
                     return fail(format!("The leader cannot open this preview yet:\n{}\nIt can need a few minutes. Open it yourself, then run this again. If it opens only for the leader, add --anyway.", dead.join("\n")));
                 }
-                let answer = change(command)?;
+                // The reviewer may have repaired something there, and that is what gets approved.
+                let (task, _) = self.task(&id())?;
+                let stands = match (self.text("commit"), task["branch"].as_str().filter(|branch| !branch.is_empty()), task["target"]["repo"].as_str()) {
+                    (Some(commit), ..) => Some(commit),
+                    (None, Some(branch), Some(repo)) => repo::pushed(repo, branch, None).ok().map(Value::from),
+                    _ => None,
+                };
+                let answer = act(
+                    "task_update",
+                    object([
+                        ("id", id()), ("action", Some(command.into())), ("note", self.words("note")), ("fixed", self.words("fixed")), ("commit", stands), ("link", self.text("link")),
+                        ("preview", self.text("preview")), ("changes", self.words("changes")), ("compared", self.words("compared")), ("not_secret", self.words("not-secret")),
+                    ]),
+                )?;
                 end_looks(&looks())?;
                 if command == "approve" {
                     let (task, _) = self.task(&id())?;
@@ -504,6 +517,7 @@ impl Cli {
                 let questions = second.filter(|words| !words.is_empty()).map(|words| json!([words])).or_else(|| self.list("question"));
                 act("raise", object([("id", id()), ("questions", questions), ("holds", self.list("holds")), ("needs", self.text("needs")), ("looked", self.words("looked")), ("instead", self.words("instead"))]))
             }
+            "issue" => act("issue", object([("id", id()), ("title", also()), ("summary", self.words("summary")), ("body", self.words("body")), ("paths", self.list("path")), ("ask", self.words("ask")), ("anyway", self.on("anyway"))])),
             "step" => act("step", object([("id", id()), ("title", also())])),
             "need" => act("need", object([("id", id()), ("title", also()), ("met", self.words("note")), ("link", self.text("link")), ("until", self.text("until"))])),
             "met" => act("met", object([("id", id()), ("note", self.words("note")), ("done", Some((!self.is("undo")).into()))])),
