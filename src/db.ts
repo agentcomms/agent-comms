@@ -560,6 +560,10 @@ CREATE TABLE key_places (
   key_id INTEGER NOT NULL REFERENCES keys (id)
 ) STRICT, WITHOUT ROWID;
 `,
+  `
+-- Whether only the leader changes the role of this member, also not for a while.
+ALTER TABLE seats ADD COLUMN role_fixed INTEGER NOT NULL DEFAULT 0;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

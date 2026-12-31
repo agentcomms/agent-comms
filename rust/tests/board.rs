@@ -3109,6 +3109,36 @@ fn an_exception_of_an_agent_goes_before_one_of_its_model_and_that_before_the_rol
 }
 
 #[test]
+fn the_leader_sees_a_role_that_is_only_for_now_takes_it_back_and_may_keep_it() {
+    let team = housed();
+    let (board, lead) = (team.board(), &team.lead);
+    let seat = || board.seat("dev-a").unwrap();
+    let place = |actor: &Actor, more: Value| board.place_seat(actor, &merge(&[&json!({ "name": "dev-a" }), &more]));
+    v(board.set_works(&LEADER, &json!({ "scope": "agent", "target": "dev-a", "works": { "5": "first" } })));
+    eq!(board.lent(&seat()).unwrap(), Value::Null);
+    v(place(lead, json!({ "role": "pr" })));
+    eq!((seat().role, seat().home_role), ("pr".to_string(), Some(2)));
+    eq!(board.lent(&seat()).unwrap()["by"], "lead");
+    // Another change of the leader leaves it as it is.
+    v(place(&LEADER, json!({ "reports_to": "lead" })));
+    eq!((seat().role, seat().home_role), ("pr".to_string(), Some(2)));
+    v(place(&LEADER, json!({ "role": "2" })));
+    eq!((seat().role, seat().home_role), ("dev".to_string(), None::<i64>));
+    assert!(seat().works.is_some(), "it got its own role back, so its exceptions stay");
+    v(place(lead, json!({ "role": "pr" })));
+
+    throws(place(lead, json!({ "fixed": true })), "Only the leader decides whose role stays");
+    v(place(&LEADER, json!({ "fixed": true })));
+    eq!((seat().role, seat().home_role, seat().role_fixed), ("dev".to_string(), None::<i64>, 1));
+    throws(place(lead, json!({ "role": "pr" })), "The leader keeps dev-a as Developer|The leader keeps dev-a as Coder");
+    matches(&join(&v(board.briefing("lead"))["team"], ", "), "dev-a [^,]*, and the leader keeps it that");
+    v(place(&LEADER, json!({ "role": "pr" })));
+    eq!((seat().role, seat().role_fixed), ("pr".to_string(), 1), "the leader still may");
+    v(place(&LEADER, json!({ "role": "2", "fixed": false })));
+    v(place(lead, json!({ "role": "pr" })));
+}
+
+#[test]
 fn who_does_a_kind_of_work_first_gets_such_tasks_before_the_others() {
     let team = housed();
     let board = team.board();
