@@ -41,7 +41,13 @@ pub fn load(url: &str, headers: &Headers, timeout: Duration) -> Result<Answer, S
     answer(ask.call())
 }
 pub fn post(url: &str, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Answer, String> {
-    let mut ask = AGENT.post(url).config().timeout_global(Some(timeout)).build();
+    send(AGENT.post(url), headers, body, timeout)
+}
+pub fn patch(url: &str, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Answer, String> {
+    send(AGENT.patch(url), headers, body, timeout)
+}
+fn send(ask: ureq::RequestBuilder<ureq::typestate::WithBody>, headers: &Headers, body: &[u8], timeout: Duration) -> Result<Answer, String> {
+    let mut ask = ask.config().timeout_global(Some(timeout)).build();
     for (key, value) in headers {
         ask = ask.header(*key, value);
     }

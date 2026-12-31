@@ -1,5 +1,6 @@
 //! Watches pull requests and issues on GitHub: src/watcher.ts.
 
+use crate::board::Dropped;
 use crate::error::Res;
 use crate::github::{GitHub, Place, Standing, place};
 use crate::timer::{Timer, every};
@@ -24,6 +25,29 @@ pub fn watch_round(board: &Shared, standing: &dyn Fn(&Place, Option<&str>, bool)
             let key = sealed.map(|sealed| open(&sealed)).transpose()?;
             let stands = standing(&place, key.as_deref(), one.checks)?;
             board.lock().saw_link(&one.link, stands)
+        };
+        // GitHub or the network may be away. The next round asks again.
+        let _ = look();
+    }
+    Ok(())
+}
+
+/// Closes the pull requests of dropped tasks. Left open, they look as if somebody still works in those files.
+pub fn dropped_round(board: &Shared, standing: &dyn Fn(&Place, &str) -> Res<Standing>, close: &dyn Fn(&Dropped, &str) -> Res<bool>, open: &mut dyn FnMut(&str) -> Res<String>) -> Res<()> {
+    let dropped = board.lock().dropped_pulls()?;
+    for one in dropped {
+        let mut look = || -> Res<()> {
+            let Some(place) = place(&one.link) else { return Ok(()) };
+            let key = open(&one.key)?;
+            let stands = standing(&place, &key)?;
+            if stands == Standing::Unseen {
+                return Ok(());
+            }
+            if ![Standing::Open, Standing::Failing].contains(&stands) {
+                return board.lock().saw_dropped(&one, stands, None);
+            }
+            let closed = close(&one, &key)?;
+            board.lock().saw_dropped(&one, if closed { Standing::Closed } else { stands }, Some(closed))
         };
         // GitHub or the network may be away. The next round asks again.
         let _ = look();
@@ -90,6 +114,10 @@ pub fn start_watcher(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Tim
         };
         // Failed checks matter for what an agent opened. For the others that would only cost questions.
         let standing = |place: &Place, key: Option<&str>, checks: bool| github.standing(place, key, checks || (key.is_some() && github.is_own(place)));
+        let close = |one: &Dropped, key: &str| crate::github::close_pull(&crate::http::load, &crate::http::patch, &one.link, &one.branch, key);
+        if let Err(error) = dropped_round(&board, &|place, key| github.standing(place, Some(key), false), &close, &mut open) {
+            eprintln!("Closing dropped pull requests failed: {error}");
+        }
         if let Err(error) = watch_round(&board, &standing, &mut open).and_then(|()| news_round(&board, &github, &mut open)) {
             eprintln!("Looking at GitHub failed: {error}");
         }

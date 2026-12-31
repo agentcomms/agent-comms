@@ -1,9 +1,9 @@
 //! test/watcher.test.ts
 mod common;
 use agent_comms::board::{Actor, LEADER};
-use agent_comms::github::{GitHub, Place, Standing, place};
+use agent_comms::github::{GitHub, Place, Standing, close_pull, place};
 use agent_comms::http::Load;
-use agent_comms::watcher::{news_round, watch_round};
+use agent_comms::watcher::{dropped_round, news_round, watch_round};
 use common::*;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -137,6 +137,63 @@ fn the_team_hears_when_the_pull_request_of_a_task_itself_is_merged() {
     board().saw_link(LINK, Standing::Merged).unwrap();
     matches(&last_text(&team, &team.lead), "The pull request of T-1 is merged.*done T-1");
     eq!(v(board().watched()), json!([]));
+}
+
+#[test]
+fn the_board_closes_the_pull_request_of_a_dropped_task_in_its_own_repository_only() {
+    let team = setup();
+    let board = || team.board();
+    give_key(&team);
+    v(board().save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/o/r" })));
+    let make = |title: &str| v(board().create_task(&team.lead, &json!({ "title": title, "summary": "s", "body": "x", "project": "Game", "assignee": "dev-a" })));
+    let hand_in = |id: &str, link: &str| {
+        v(board().update(&team.a, &json!({ "id": id, "action": "claim" })));
+        v(board().save(&team.a, &json!({ "id": id, "done": "x", "next": "y" })));
+        v(board().update(&team.a, &json!({ "id": id, "action": "submit", "note": "ok", "branch": id, "pushed": true, "odd": "nothing", "link": link })));
+    };
+    make("Proof");
+    hand_in("T-1", LINK);
+    make("Elsewhere");
+    hand_in("T-2", "https://github.com/up/stream/pull/9");
+    make("Waits");
+    v(board().add_need(&team.lead, &json!({ "id": "T-3", "link": LINK, "until": "decided" })));
+    for id in ["T-1", "T-2"] {
+        v(board().update(&team.lead, &json!({ "id": id, "action": "cancel" })));
+    }
+    let closed = Mutex::new(vec![]);
+    let see = |stands: Standing, done: bool| {
+        let close = |one: &agent_comms::board::Dropped, key: &str| {
+            closed.lock().push(json!([one.link, one.branch, key]));
+            Ok(done)
+        };
+        dropped_round(&team.shared, &|_, _| Ok(stands), &close, &mut |sealed| Ok(sealed.into())).unwrap();
+    };
+    see(Standing::Open, true);
+    eq!(*closed.lock(), json!([]).as_array().unwrap().clone(), "whoever dropped it may think again");
+    team.pass(11);
+    see(Standing::Unseen, true);
+    eq!(v(board().show_task(3, false))["needs"][0]["met"], false);
+    see(Standing::Open, true);
+    see(Standing::Open, true);
+    eq!(*closed.lock(), [json!([LINK, "T-1", "key"])], "once, and never in the repository of others");
+    eq!(v(board().show_task(3, false))["needs"][0]["met"], true);
+}
+
+#[test]
+fn a_pull_request_from_another_branch_is_never_closed() {
+    let sent = Mutex::new(0);
+    let sent = Arc::new(sent);
+    let count = sent.clone();
+    let patch = move |_: &str, _: &agent_comms::http::Headers, body: &[u8], _| {
+        assert_eq!(body, br#"{"state":"closed"}"#);
+        *count.lock() += 1;
+        Ok(answer(200, "{}"))
+    };
+    let (load, _) = fake(json!({ "o/r/pulls/5": { "head": { "ref": "t-1" } } }));
+    assert!(!close_pull(&load, &patch, LINK, "t-2", "key").unwrap());
+    assert_eq!(*sent.lock(), 0);
+    assert!(close_pull(&load, &patch, LINK, "t-1", "key").unwrap());
+    assert_eq!(*sent.lock(), 1);
 }
 
 #[test]

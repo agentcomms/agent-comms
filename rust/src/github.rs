@@ -63,6 +63,26 @@ pub fn send_reply(post: &Post, link: &str, text: &str, name: &str, key: &str) ->
     Ok(())
 }
 
+/// Closes a pull request when it comes from this branch. Says whether GitHub did it.
+pub fn close_pull(load: &Load, patch: &Post, link: &str, branch: &str, key: &str) -> Res<bool> {
+    let Some(Place { repo, number }) = place(link) else { return Ok(false) };
+    let url = format!("https://api.github.com/repos/{repo}/pulls/{number}");
+    let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
+    let away = |status: u16| status == 429 || status >= 500;
+    let pull = load(&url, &headers, Duration::from_secs(15)).map_err(Error::Other)?;
+    if away(pull.status) {
+        return Err(Error::Other(format!("GitHub answered {}.", pull.status)));
+    }
+    if !pull.ok() || serde_json::from_slice::<Value>(&pull.body)?["head"].words("ref") != branch {
+        return Ok(false);
+    }
+    let answer = patch(&url, &headers, br#"{"state":"closed"}"#, Duration::from_secs(20)).map_err(Error::Other)?;
+    if away(answer.status) {
+        return Err(Error::Other(format!("GitHub answered {}.", answer.status)));
+    }
+    Ok(answer.ok())
+}
+
 /// Asks GitHub. It remembers the last answers, because an unchanged one costs nothing of what GitHub allows for each hour.
 pub struct GitHub {
     known: Mutex<HashMap<String, (String, Value)>>,

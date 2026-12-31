@@ -326,11 +326,21 @@ pub struct Watched {
     pub member: Option<String>,
 }
 
+/// A pull request that nobody wants any more, and the key to close it with.
+#[derive(Debug)]
+pub struct Dropped {
+    pub task: i64,
+    pub link: String,
+    pub branch: String,
+    pub key: String,
+}
+
 /// The board itself, when it has something to say.
 static BOARD: LazyLock<Actor> = LazyLock::new(|| Actor::new("board", "leader"));
 const NEWS: &str = "#announcements";
 /// How long a coordinator has to give a task to someone, before the board gives it to a developer who is free.
 const UNCLAIMED_MS: i64 = 15_000;
+const DROPPED_MS: i64 = 10 * 60_000;
 /// Whoever is off duty this long comes back later than others can wait for the task.
 const AWAY_MS: i64 = 10 * 60_000;
 /// How long a reviewer may leave something that it approved, once it has stopped working.
@@ -4985,11 +4995,29 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     /// Work this seat could start now.
     pub fn ready(&self, name: &str) -> Res<Option<TaskRow>> {
         for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND assignee = ? ORDER BY id", [name])? {
-            if self.obstacles(&task)?.is_empty() {
+            if self.obstacles(&task)?.is_empty() && !self.about_to_clash(&task)? {
                 return Ok(Some(task));
             }
         }
         Ok(None)
+    }
+    /// Whether somebody who is free was given a task in the same files before, and is about to start it.
+    fn about_to_clash(&self, task: &TaskRow) -> Res<bool> {
+        if task.allow_overlap != 0 || words_of(&task.paths).is_empty() {
+            return Ok(false);
+        }
+        for other in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'open' AND assignee IS NOT NULL AND assignee <> '' AND id <> ? ORDER BY id", [task.id])? {
+            let name = other.assignee.as_deref().unwrap_or_default();
+            let later = task.assignee.is_some() && (other.updated_at, other.id) > (task.updated_at, task.id);
+            if later || task.assignee == other.assignee || self.shared_paths(task, &other)?.is_empty() {
+                continue;
+            }
+            let Some(seat) = self.seats()?.into_iter().find(|seat| seat.name == name) else { continue };
+            if seat.duty != "off" && seat.alert.is_none() && self.current(name)?.is_none() && self.obstacles(&other)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     fn handed_in(&self, name: &str) -> Res<Vec<TaskRow>> {
         if self.role_of(name)? != "pr" {
@@ -5457,6 +5485,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         first.sort_by_key(|(holds, _)| std::cmp::Reverse(*holds));
         for (_, task) in first {
+            // Also what was given a moment ago, in this same round.
+            if self.about_to_clash(&task)? {
+                continue;
+            }
             let maker = Some(task.created_by.as_str()).filter(|maker| self.names("coordinator").is_ok_and(|all| all.iter().any(|n| n == maker)));
             let can = keep(free.clone(), |s| Ok(self.in_reach(maker, &s.name)? && self.unfit(s, &task)?.is_none()))?;
             let best = self.first(&can, &task)?;
@@ -6709,6 +6741,44 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         Ok(found)
     }
+    /// The pull requests of tasks that were dropped, in the team's own repositories. Whoever closed a task may think again for some minutes.
+    pub fn dropped_pulls(&self) -> Res<Vec<Dropped>> {
+        let mut found = vec![];
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'cancelled' AND link IS NOT NULL AND branch IS NOT NULL AND branch <> '' AND link_standing NOT IN ('merged', 'closed', 'invalid', 'refused') AND updated_at < ? ORDER BY id", [self.now() - DROPPED_MS])? {
+            let (link, branch) = (task.link.clone().unwrap_or_default(), task.branch.clone().unwrap_or_default());
+            let Some(pull) = place(&link) else { continue };
+            let own = self.target(&task)?.and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(&pull.repo));
+            // Another task may go on with it.
+            if !own || self.exists("SELECT 1 FROM tasks WHERE status <> 'cancelled' AND (link = ? OR branch = ?)", [&link, &branch])? {
+                continue;
+            }
+            let mut key = None;
+            for name in task.owner.clone().into_iter().chain(self.top()?) {
+                key = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty());
+                if key.is_some() {
+                    break;
+                }
+            }
+            if let Some(key) = key {
+                found.push(Dropped { task: task.id, link, branch, key });
+            }
+        }
+        Ok(found)
+    }
+    /// How the pull request of a dropped task stands now. `closed` says that the board closed it, or that GitHub refused that.
+    pub fn saw_dropped(&self, one: &Dropped, standing: Standing, closed: Option<bool>) -> Res<()> {
+        let word = if closed == Some(false) { "refused" } else { standing.name() };
+        self.change(|| {
+            self.run("UPDATE tasks SET link_standing = ? WHERE id = ? AND status = 'cancelled'", params![word, one.task])?;
+            let (name, link) = (task_ref(one.task), &one.link);
+            match closed {
+                Some(true) => self.tell(&BOARD, one.task, &format!("{name} was dropped, so its pull request is closed too: {link}. Its branch is still there."), vec![], vec![]),
+                Some(false) => self.tell(&BOARD, one.task, &format!("{name} was dropped, but GitHub does not let the board close its pull request: {link}. Close it there."), vec![Some("leader".into())], vec![]),
+                None => Ok(()),
+            }
+        })?;
+        self.saw_link(&one.link, standing)
+    }
     /// What GitHub says about a link now. The agents hear it when it changes something for them.
     pub fn saw_link(&self, link: &str, standing: Standing) -> Res<()> {
         let (word, says) = (standing.name(), format!("{link} {}", stands(standing)));
@@ -7185,26 +7255,31 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         Ok(found)
     }
     fn overlapping(&self, task: &TaskRow) -> Res<Vec<String>> {
-        let mine = words_of(&task.paths);
         let mut found = Vec::new();
-        if mine.is_empty() {
+        if words_of(&task.paths).is_empty() {
             return Ok(found);
         }
-        let repo = self.target(task)?.map(|code| code.repo);
         for other in self.all::<TaskRow>("SELECT * FROM tasks WHERE status IN ('claimed', 'blocked', 'submitted', 'approved') AND id <> ?", [task.id])? {
-            let paths = words_of(&other.paths);
-            let shared: Vec<&String> = mine.iter().filter(|a| paths.iter().any(|b| overlaps(a, b))).collect();
-            if shared.is_empty() {
-                continue;
+            let shared = self.shared_paths(task, &other)?;
+            if !shared.is_empty() {
+                found.push(format!("{} ({}) is already changing {}", task_ref(other.id), other.owner.as_deref().unwrap_or("null"), shared.join(", ")));
             }
-            // The same path in another repository is another file.
-            let theirs = self.target(&other)?.map(|code| code.repo);
-            if repo.is_some() && theirs.is_some() && repo != theirs {
-                continue;
-            }
-            found.push(format!("{} ({}) is already changing {}", task_ref(other.id), other.owner.as_deref().unwrap_or("null"), joined(shared, ", ", String::clone)));
         }
         Ok(found)
+    }
+    /// The paths of a task that another one changes too.
+    fn shared_paths(&self, task: &TaskRow, other: &TaskRow) -> Res<Vec<String>> {
+        let theirs = words_of(&other.paths);
+        let mut shared = words_of(&task.paths);
+        shared.retain(|a| theirs.iter().any(|b| overlaps(a, b)));
+        if !shared.is_empty()
+            && let (Some(mine), Some(theirs)) = (self.target(task)?, self.target(other)?)
+            && mine.repo != theirs.repo
+        {
+            // The same path in another repository is another file.
+            return Ok(vec![]);
+        }
+        Ok(shared)
     }
 
     fn mine(&self, actor: &Actor, id: i64, statuses: &[&str]) -> Res<TaskRow> {
