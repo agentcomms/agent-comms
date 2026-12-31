@@ -2563,6 +2563,117 @@ fn the_task_of_a_developer_who_is_off_duty_goes_to_somebody_who_works() {
 }
 
 #[test]
+fn an_agent_whose_plan_is_used_up_is_woken_after_the_reset_and_heard_of_once() {
+    let team = housed();
+    let board = team.board();
+    let runs = runs(json!({}));
+    v(board.create_task(&LEADER, &json!({ "title": "Road", "body": "x", "assignee": "dev-a" })));
+    v(board.update(&team.a, &json!({ "id": "T-1", "action": "claim" })));
+    let alert = || v(board.seat("dev-a"))["alert"].clone();
+    let told = || count(&filter(&v(board.history("#alerts", None, 30)), |m| is(s(&m["text"]), "used up")));
+    let at = |minutes: i64| agent_comms::js::iso(board.now() + minutes * 60_000);
+    let clock = |at: &str| {
+        let hour: u32 = at[11..13].parse().unwrap();
+        format!("{}:{}{}", (hour + 11) % 12 + 1, &at[14..16], if hour < 12 { "am" } else { "pm" })
+    };
+    let limit = |minutes: i64| format!("You've hit your 5-hour limit · resets {} (UTC)", clock(&at(minutes)));
+    board.used_up("dev-a", &limit(60)).unwrap();
+    matches(s(&alert()), &format!("^it used up its plan until {} UTC$", &at(61)[11..16]));
+    let woken = |runs: &Runs| runs.sent().iter().filter(|text| text.starts_with("dev-a: ")).count();
+    team.pass(30);
+    wake_round(&team.shared, &runs, &options()).unwrap();
+    assert_eq!(woken(&runs), 0, "it is still out");
+    team.pass(32);
+    wake_round(&team.shared, &runs, &options()).unwrap();
+    assert_eq!(woken(&runs), 1);
+    // The limit was not over after all, and nobody can read when it is. That is not news.
+    board.used_up("dev-a", "You've hit your weekly limit · resets Jan 9, 5am (UTC)").unwrap();
+    matches(s(&alert()), "tries again every half hour");
+    team.pass(31);
+    wake_round(&team.shared, &runs, &options()).unwrap();
+    assert_eq!(woken(&runs), 2);
+    eq!(told(), 1);
+    // Another program has a plan of its own.
+    board.used_up("dev-a", &limit(60)).unwrap();
+    v(board.set_program(&LEADER, &json!({ "seat": "dev-a", "program": "claude" })));
+    eq!(alert(), Value::Null);
+}
+
+#[test]
+fn work_of_an_agent_whose_plan_is_used_up_goes_to_somebody_who_is_free() {
+    let team = housed();
+    let board = team.board();
+    v(board.save_project(&LEADER, &json!({ "name": "Game", "about": "x", "target": "https://github.com/me/game" })));
+    for title in ["Road", "Sky"] {
+        v(board.create_task(&LEADER, &json!({ "title": title, "body": "x", "assignee": "dev-a", "project": "P-1" })));
+    }
+    v(board.update(&team.a, &json!({ "id": "T-1", "action": "claim" })));
+    let limit = "You've hit your usage limit.";
+    let fails = Runs { push_work: Some(Box::new(|_| Err(agent_comms::error::Error::Other("no way in".into())))), ..runs(json!({})) };
+    board.used_up("dev-a", limit).unwrap();
+    wake_round(&team.shared, &fails, &options()).unwrap();
+    // What it had not begun is free at once.
+    let sky = || filter(&v(board.tasks(false)), |t| t["id"] == "T-2")[0].clone();
+    assert_ne!(sky()["assignee"], "dev-a");
+    team.pass(3);
+    wake_round(&team.shared, &fails, &options()).unwrap();
+    eq!(sky()["assignee"], "dev-b");
+    assert_eq!(v(board.current("dev-a"))["id"], 1, "dev-b has something to do");
+    v(board.update(&team.b, &json!({ "id": "T-2", "action": "claim" })));
+    v(board.update(&team.b, &json!({ "id": "T-2", "action": "done", "note": "It is there already." })));
+    // Now dev-b is free. What cannot be pushed stays.
+    wake_round(&team.shared, &fails, &options()).unwrap();
+    assert_eq!(v(board.current("dev-a"))["id"], 1);
+    let pushed = Arc::new(Mutex::new(Vec::new()));
+    let seen = pushed.clone();
+    let works = Runs { push_work: Some(Box::new(move |work| { seen.lock().push(format!("{} {} {}", work.vm, work.folder, work.branch)); Ok(()) })), ..runs(json!({})) };
+    wake_round(&team.shared, &works, &options()).unwrap();
+    eq!(pushed.lock().len(), 0, "not again and again");
+    board.used_up("dev-a", limit).unwrap();
+    team.pass(29);
+    board.used_up("dev-a", limit).unwrap();
+    team.pass(2);
+    wake_round(&team.shared, &works, &options()).unwrap();
+    eq!(pushed.lock().len(), 1);
+    matches(&pushed.lock()[0], "^agent-2 game T-1-road$");
+    eq!(v(board.current("dev-a")), Value::Null);
+    matches(&join(&texts(&v(board.history("task:1", None, 30))), " "), "dev-a used up its plan for now, so T-1 is free[^\n]*pushed is on the branch");
+    team.pass(3);
+    board.offer_tasks().unwrap();
+    v(board.update(&team.b, &json!({ "id": "T-1", "action": "claim" })));
+}
+
+#[test]
+fn another_reviewer_merges_when_neither_the_author_nor_the_reviewer_can() {
+    let team = setup();
+    let (board, a) = (team.board(), &team.a);
+    let rev = &team.enter("rev", "reviewer");
+    let two = &team.enter("two", "reviewer");
+    for (i, seat) in ["dev-a", "rev", "two"].iter().enumerate() {
+        let vm = format!("agent-{}", i + 1);
+        v(board.add_vm(&LEADER, &json!({ "name": vm, "address": format!("10.87.0.{}", 11 + i) })));
+        let code = v(board.set_vm(&LEADER, &json!({ "seat": seat, "vm": vm })))["code"].clone();
+        board.note_vm(&vm, "ready", "").unwrap();
+        v(board.join(&json!({ "code": code, "thread": "vibe" }), Some(&vm)));
+    }
+    let link = "https://github.com/me/game/pull/1";
+    v(board.create_task(&team.lead, &json!({ "title": "Rain", "summary": "s", "body": "x", "target": "https://github.com/me/game" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": "T-1", "link": link })));
+    let first = s(&v(board.show_task(1, false))["reviewer"]).to_string();
+    let (one, other) = if first == "two" { (two, rev) } else { (rev, two) };
+    v(board.update(one, &json!({ "id": "T-1", "action": "approve", "note": "It rains." })));
+    let merger = || s(&v(board.show_task(1, false))["merger"]).to_string();
+    assert_eq!(merger(), "dev-a");
+    board.used_up("dev-a", "You've hit your usage limit.").unwrap();
+    assert_eq!(merger(), one.name);
+    board.used_up(&one.name, "You've hit your usage limit.").unwrap();
+    assert_eq!(merger(), other.name);
+    v(board.update(other, &json!({ "id": "T-1", "action": "done", "link": link })));
+}
+
+#[test]
 fn work_that_is_sent_back_to_somebody_who_only_reviews_now_goes_to_a_developer() {
     let team = housed();
     let board = team.board();

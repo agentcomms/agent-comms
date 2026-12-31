@@ -13,7 +13,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use parking_lot::{Condvar, Mutex, ReentrantMutexGuard};
 use serde_json::{Map, Value, json};
 
-use crate::board::{Actor, Board, CHOICES, Piece, account_at};
+use crate::board::{Actor, Board, CHOICES, Piece, Unfinished, account_at};
 use crate::error::{Error, Res};
 use crate::hold::{CLOSED, Link, Way};
 use crate::js::{Fields, len, slice, string, trim, truthy};
@@ -219,6 +219,10 @@ fn noted<T: Default>(result: Res<T>) -> T {
         eprintln!("agents: {error}");
         T::default()
     })
+}
+/// Whether the plan has nothing left for now. A provider that is only busy says "rate limit", and that passes at once.
+fn plan_used_up(error: &str) -> bool {
+    re!(r"(?i)hit your .{0,40}limit|usage limit|out of (?:extra )?usage").is_match(error)
 }
 /// What a model turned down: a picture or a sound. It stays in the conversation, so each later turn fails the same way.
 fn refused(error: &str) -> Option<&'static str> {
@@ -1149,7 +1153,9 @@ impl Agents {
                 return self.begin_again(seat, what, words, prompt);
             }
             // A lost program starts again by itself, and then the board wakes the agent.
-            if !end.truthy("died") {
+            if plan_used_up(&error) {
+                noted(self.board().used_up(seat, &error));
+            } else if !end.truthy("died") {
                 noted(self.board().raise(seat, &format!("its last turn failed ({})", slice(&error, 0, 150)), "Open the member in Chat."));
             }
         } else if end["stopReason"] == "cancelled" {
@@ -1754,6 +1760,7 @@ impl crate::server::Agents for Agents {
 pub struct Woken {
     pub agents: Arc<Agents>,
     pub end_sleep: Box<dyn Fn(&str) -> Res<()> + Send + Sync>,
+    pub push_work: Box<dyn Fn(&Unfinished) -> Res<()> + Send + Sync>,
 }
 impl Runner for Woken {
     fn state(&self, seat: &str) -> Res<Seen> {
@@ -1779,5 +1786,8 @@ impl Runner for Woken {
     }
     fn end_sleep(&self, vm: &str) -> Res<()> {
         (self.end_sleep)(vm)
+    }
+    fn push_work(&self, work: &Unfinished) -> Res<()> {
+        (self.push_work)(work)
     }
 }

@@ -24,7 +24,7 @@ use agent_comms::usage::{Members, Plan, UsageWatch, Window};
 use agent_comms::viewer::{Driver, ThreeD, ViewerHost, ViewerWatch};
 use agent_comms::vm_keeper::{KeeperOptions, VmKeeper};
 use agent_comms::vms::{self, VmOptions, Vms};
-use agent_comms::waker::{Shared, WakerOptions, start_waker};
+use agent_comms::waker::{Shared, WakerOptions, push_command, start_waker};
 use agent_comms::watcher::start_watcher;
 use parking_lot::ReentrantMutex;
 use serde_json::{Value, json};
@@ -489,6 +489,10 @@ fn start() -> Res<()> {
                     move |vm| {
                         ask_vm(&board, vm, "pkill -x -u \"$(id -u)\" -O 60 sleep || true", 60).map(drop)
                     }
+                }),
+                push_work: Box::new({
+                    let board = board.clone();
+                    move |work| ask_vm(&board, &work.vm, &push_command(&work.folder, &work.branch), 60).map(drop)
                 }),
             };
             let watching = vms::start_vms(

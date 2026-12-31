@@ -1,8 +1,8 @@
 //! Wakes the agents that have something to do: src/waker.ts.
 
-use crate::board::{Board, SILENT, Seat};
+use crate::board::{Board, SILENT, Seat, Unfinished};
 use crate::brief::command;
-use crate::error::Res;
+use crate::error::{Error, Res};
 use crate::re;
 use crate::timer::{Timer, every};
 use parking_lot::ReentrantMutex;
@@ -46,6 +46,21 @@ pub trait Runner: Send + Sync {
     fn end_sleep(&self, _vm: &str) -> Res<()> {
         Ok(())
     }
+    /// Pushes what is in the folder of this project in its VM to the branch of a task. It fails when that cannot be done safely.
+    fn push_work(&self, _work: &Unfinished) -> Res<()> {
+        Err(Error::Other("nothing here can push it".into()))
+    }
+}
+/// What `push_work` runs in the VM. With another branch checked out, only a clean folder is safe: the changes may belong to something else.
+pub fn push_command(folder: &str, branch: &str) -> String {
+    let quote = |words: &str| format!("'{}'", words.replace('\'', r"'\''"));
+    format!(
+        r#"set -e; cd ~/src/{}; b={}
+if [ "$(git branch --show-current)" = "$b" ]; then git add -A; git diff --cached --quiet || git commit -qm "Unfinished work, saved by the board"; elif [ -n "$(git status --porcelain)" ]; then echo "other work is open there" >&2; exit 3; fi
+if git rev-parse -q --verify "refs/heads/$b" >/dev/null; then git push -q origin "refs/heads/$b:refs/heads/$b"; fi"#,
+        quote(folder),
+        quote(branch)
+    )
 }
 
 const SECOND: i64 = 1000;
@@ -173,6 +188,17 @@ fn visit(shared: &Shared, runner: &dyn Runner, seat: &Seat, options: &WakerOptio
     runner.send(name, &format!("[agent-comms board] You are {name}. {} All commands: {} help", why.words, command(&options.cli, seat.vm.as_deref())))
 }
 
+/// Who used up its plan for a while hands its task to somebody who is free, with what is only in its VM.
+fn hand_over(shared: &Shared, runner: &dyn Runner) -> Res<()> {
+    let all = shared.lock().unfinished()?;
+    for work in all {
+        // Pushing takes a moment, so it does not hold the board.
+        let pushed = runner.push_work(&work);
+        shared.lock().let_go(&work, pushed.err().map(|error| error.to_string()).as_deref())?;
+    }
+    Ok(())
+}
+
 /// One round over all seats. One seat's failure does not stop the others.
 pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) -> Res<()> {
     let (paused, seats) = {
@@ -181,6 +207,7 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
         if !paused {
             board.raise_quiet_tasks()?;
             board.bring_shared()?;
+            board.end_limits()?;
             board.pass_on_work()?;
             board.offer_tasks()?;
             board.remind_checks()?;
@@ -193,6 +220,9 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
         }
         (paused, board.seats()?)
     };
+    if !paused {
+        hand_over(shared, runner)?;
+    }
     for seat in &seats {
         // Whoever sleeps could not stop for the pause.
         let roused = rouse(shared, runner, seat);

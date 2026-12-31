@@ -355,6 +355,17 @@ fn a_sound_that_the_model_refuses_ends_the_conversation_too() {
     matches(&team.ask("hi"), "^mode");
 }
 #[test]
+fn a_used_up_plan_is_no_broken_turn_and_the_conversation_stays() {
+    let team = setup().ready();
+    team.ask("look");
+    let session = team.session();
+    team.say("too much");
+    team.until(|| team.board.lock().seat(ME).unwrap().alert.is_some());
+    matches(team.board.lock().seat(ME).unwrap().alert.as_deref().unwrap(), "^it used up its plan, and the board tries again every half hour$");
+    matches(&team.ask("hi"), "^mode");
+    assert_eq!(team.session(), session);
+}
+#[test]
 fn a_renamed_agent_goes_on_in_the_same_conversation() {
     let team = setup().ready();
     team.ask("hi");

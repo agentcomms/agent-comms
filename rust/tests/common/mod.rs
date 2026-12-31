@@ -1,7 +1,7 @@
 //! What the tests share. Everything that the board gives is compared as JSON, the way agents and the page see it.
 #![allow(dead_code)]
 
-use agent_comms::board::{Actor, Board, LEADER};
+use agent_comms::board::{Actor, Board, LEADER, Unfinished};
 use agent_comms::db::open_database;
 use agent_comms::error::Res;
 use agent_comms::http::{Answer, Headers};
@@ -83,6 +83,7 @@ pub struct Runs {
     pub restart: Option<Hook>,
     pub doing: Option<fn(&str) -> &'static str>,
     pub end_sleep: Option<Hook>,
+    pub push_work: Option<Box<dyn Fn(&Unfinished) -> Res<()> + Send + Sync>>,
     pub reachable: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 impl Runs {
@@ -120,6 +121,9 @@ impl Runner for Runs {
     fn end_sleep(&self, vm: &str) -> Res<()> {
         self.end_sleep.iter().for_each(|hook| hook(vm));
         Ok(())
+    }
+    fn push_work(&self, work: &Unfinished) -> Res<()> {
+        self.push_work.as_ref().map_or(Ok(()), |push| push(work))
     }
 }
 pub fn options() -> WakerOptions {
