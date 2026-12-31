@@ -40,14 +40,14 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 58] = {
+const OPTIONS: [(&str, Kind); 60] = {
     use Kind::{List, Switch, Text};
     [
         ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
         ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
         ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
-        ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List),
+        ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List), ("fixed", Text), ("ask", Text),
     ]
 };
 const MORE_OPTIONS: [(&str, Kind); 5] = [("autostart", Kind::Switch), ("restart", Kind::Switch), ("now", Kind::Switch), ("help", Kind::Switch), ("open", Kind::Switch)];
@@ -684,4 +684,23 @@ pub fn main(args: Vec<String>, line: Line) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_option_that_is_told_or_read_is_known() {
+        let told = regex::Regex::new(r"(?:^|[\s\[(|])--([a-z][a-z-]+)").unwrap();
+        let read = regex::Regex::new(r#"self\.(?:words|text|list|on|is)\("([a-z-]+)"\)"#).unwrap();
+        let source = include_str!("cli.rs");
+        for (words, find) in [(HELP, told), (source, read)] {
+            let names: Vec<&str> = find.captures_iter(words).map(|found| found.get(1).unwrap().as_str()).collect();
+            assert!(names.len() > 20);
+            for name in names {
+                assert!(OPTIONS.iter().chain(&MORE_OPTIONS).any(|(known, _)| *known == name), "--{name} is not known");
+            }
+        }
+    }
 }

@@ -1512,6 +1512,33 @@ fn a_reviewer_with_nothing_to_do_takes_a_task_that_waits_and_what_it_approved_ge
 }
 
 #[test]
+fn a_reviewer_with_nothing_to_do_takes_a_hard_task_while_the_developers_are_busy() {
+    let team = housed();
+    let (board, lead) = (team.board(), &team.lead);
+    for (n, name) in ["rev-a", "rev-b"].into_iter().enumerate() {
+        let vm = format!("agent-{}", n + 20);
+        v(board.open_seat(&LEADER, &json!({ "name": name, "role": "pr", "reports_to": "lead" })));
+        v(board.add_vm(&LEADER, &json!({ "name": vm, "address": format!("10.87.0.{}", n + 20) })));
+        v(board.join(&json!({ "code": v(board.set_vm(&LEADER, &json!({ "seat": name, "vm": vm })))["code"], "thread": "vibe" }), Some(&vm)));
+        board.note_vm(&vm, "ready", "").unwrap();
+    }
+    let add = |title: &str, more: Value| v(board.create_task(lead, &merge(&[&json!({ "summary": "s", "title": title, "body": "x" }), &more])))["id"].clone();
+    for (who, title) in [(&team.a, "One"), (&team.b, "Two")] {
+        let id = add(title, json!({ "assignee": who.name }));
+        v(board.update(who, &json!({ "id": id, "action": "claim" })));
+    }
+    let hard = add("Three", json!({ "work": "hard", "work_why": "Shapes" }));
+    team.pass(1);
+    for name in ["rev-a", "rev-b"] {
+        v(board.inbox(&Actor::new(name, "pr")));
+    }
+    board.offer_tasks().unwrap();
+    let taken = &find(&v(board.tasks(false)), |t| t["id"] == hard)["assignee"];
+    assert!(s(taken).starts_with("rev-"), "{taken}");
+    eq!(v(board.seat(s(taken)))["role"], "dev");
+}
+
+#[test]
 fn the_leader_sees_the_text_of_a_role_as_the_member_gets_it() {
     let team = setup();
     let board = team.board();
@@ -1841,6 +1868,42 @@ fn a_change_that_is_told_never_cuts_a_link_in_two() {
     assert!(includes(&last(&v(board.history("task:1", None, 30)), 1)["text"], &json!(format!("\"The statement is in {} ...\"", link))));
     v(board.edit_task(lead, &json!({ "id": "T-1", "body": "word ".repeat(60) })));
     matches(s(&last(&v(board.history("task:1", None, 30)), 1)["text"]), r#"Added: "(word )+\.\.\.""#);
+}
+
+#[test]
+fn the_coordinator_hears_of_developers_with_nothing_to_do_also_when_the_goal_is_handed_in_and_gets_more_tasks() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let asked = || {
+        for name in ["dev-a", "dev-b"] {
+            v(board.inbox(&Actor::new(name, "dev")));
+        }
+        v(board.inbox(lead));
+        board.ask_for_work().unwrap();
+        join(&texts(&v(board.inbox(lead))["messages"]), ",")
+    };
+    let add = |title: &str, more: Value| v(board.create_task(lead, &merge(&[&json!({ "summary": "s", "goal": "T-1", "title": title, "body": "x" }), &more])))["id"].clone();
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "Add guns.", "target": "https://github.com/me/game" })));
+    let first = add("Guns", json!({ "assignee": "dev-a" }));
+    v(board.update(&LEADER, &json!({ "id": first, "action": "done" })));
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "submit", "note": "It is all there." })));
+    eq!(v(board.show_task(1, false))["status"], "submitted");
+    team.pass(5);
+    eq!(asked(), "", "nothing is wanted any more");
+    let more = add("Police", json!({ "assignee": "dev-a", "paths": ["js/police.js"] }));
+    v(board.update(a, &json!({ "id": more, "action": "claim" })));
+    team.pass(5);
+    eq!(asked(), "", "no task waits, and none is made up");
+    add("Search", json!({ "paths": ["js/police.js"] }));
+    team.pass(5);
+    matches(&asked(), r"^dev-b has no assigned work, and T-4 cannot start yet[^,]*[\s\S]*make no other work up");
+    team.pass(2);
+    eq!(asked(), "", "asked a moment ago");
+    team.pass(4);
+    matches(&asked(), "dev-b has no assigned work");
+    v(board.report(lead, &json!({ "as": "waiting", "note": "Police first.", "looked": "Both change one file." })));
+    team.pass(30);
+    eq!(asked(), "", "it looked and found none");
 }
 
 #[test]
@@ -3365,10 +3428,9 @@ fn a_developer_with_nothing_to_do_for_a_while_takes_a_review_that_waits_behind_a
     }
     v(board.inbox(&team.b));
     board.add_output("dev-b", &Piece { kind: "agent", key: Some("k"), title: None, text: "Done.", ..Piece::default() }).unwrap();
-    team.pass(4);
     board.offer_tasks().unwrap();
     eq!(v(board.seat("dev-b"))["role"], "dev", "it may still get a task");
-    team.pass(2);
+    team.pass(1);
     board.offer_tasks().unwrap();
     eq!(v(board.seat("dev-b"))["role"], "pr");
     eq!(v(board.to_review("dev-b")), json!(["T-2"]));
