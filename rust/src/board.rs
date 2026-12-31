@@ -373,6 +373,10 @@ const REVIEWS_AGAIN: i64 = 20 * 60_000;
 pub const SILENT: &str = "it does not react to wake-ups";
 /// How the alert of an agent begins whose plan has nothing left for now.
 pub const USED_UP: &str = "it used up its plan";
+/// Whether the plan has nothing left for now. A provider that is only busy says "rate limit", and that passes at once.
+pub fn plan_used_up(error: &str) -> bool {
+    re!(r"(?i)hit your .{0,40}limit|usage limit|out of (?:extra )?usage").is_match(error)
+}
 /// When nobody says when the plan has something left again, the board tries this often.
 const TRY_AGAIN: i64 = 30 * 60_000;
 /// Work that was begun changes hands only when its agent is out for at least this long. Somebody else has to read into it first.
@@ -8420,8 +8424,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     /// Whose plan has something left again can be woken, and gets work.
     pub fn end_limits(&self) -> Res<()> {
-        for Seat { name, .. } in self.seats()? {
-            if self.out_until(&name)?.is_some_and(|until| until <= self.now()) {
+        for Seat { name, alert, .. } in self.seats()? {
+            // An older board wrote this as a failed turn, without the time. Its next turn shows whether the plan has something left.
+            let older = alert.is_some_and(|alert| alert.starts_with("its last turn failed") && plan_used_up(&alert));
+            if older || self.out_until(&name)?.is_some_and(|until| until <= self.now()) {
                 self.run("UPDATE seats SET alert = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0 WHERE name = ?", [&name])?;
             }
         }

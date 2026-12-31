@@ -13,7 +13,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use parking_lot::{Condvar, Mutex, ReentrantMutexGuard};
 use serde_json::{Map, Value, json};
 
-use crate::board::{Actor, Board, CHOICES, Piece, Unfinished, account_at};
+use crate::board::{Actor, Board, CHOICES, Piece, Unfinished, account_at, plan_used_up};
 use crate::error::{Error, Res};
 use crate::hold::{CLOSED, Link, Way};
 use crate::js::{Fields, len, slice, string, trim, truthy};
@@ -219,10 +219,6 @@ fn noted<T: Default>(result: Res<T>) -> T {
         eprintln!("agents: {error}");
         T::default()
     })
-}
-/// Whether the plan has nothing left for now. A provider that is only busy says "rate limit", and that passes at once.
-fn plan_used_up(error: &str) -> bool {
-    re!(r"(?i)hit your .{0,40}limit|usage limit|out of (?:extra )?usage").is_match(error)
 }
 /// What a model turned down: a picture or a sound. It stays in the conversation, so each later turn fails the same way.
 fn refused(error: &str) -> Option<&'static str> {

@@ -2600,6 +2600,18 @@ fn an_agent_whose_plan_is_used_up_is_woken_after_the_reset_and_heard_of_once() {
 }
 
 #[test]
+fn a_used_up_plan_that_an_older_board_wrote_as_a_failed_turn_is_tried_again() {
+    let team = housed();
+    let board = team.board();
+    let runs = runs(json!({}));
+    board.raise("dev-a", "its last turn failed (You've hit your 5-hour limit · resets 5:10am (UTC))", "").unwrap();
+    board.raise("dev-b", "its last turn failed (the model is gone)", "").unwrap();
+    wake_round(&team.shared, &runs, &options()).unwrap();
+    eq!(v(board.seat("dev-a"))["alert"], Value::Null);
+    matches(s(&v(board.seat("dev-b"))["alert"]), "the model is gone");
+}
+
+#[test]
 fn work_of_an_agent_whose_plan_is_used_up_goes_to_somebody_who_is_free() {
     let team = housed();
     let board = team.board();
