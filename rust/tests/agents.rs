@@ -342,6 +342,19 @@ fn a_picture_that_the_model_refuses_ends_the_conversation_and_not_the_work() {
     assert_eq!(team.texts("you").iter().filter(|text| *text == "bad picture").count(), 1);
 }
 #[test]
+fn a_sound_that_the_model_refuses_ends_the_conversation_too() {
+    let team = setup().ready();
+    team.ask("look");
+    let first = team.session();
+    team.agents.say(ME, "board", "bad sound").unwrap();
+    team.until(|| team.session().is_some_and(|now| Some(&now) != first.as_ref()) && team.is("idle") && team.said().len() == 1);
+    let told = team.texts("board").pop().unwrap();
+    matches(&told, r"new conversation, because your model could not read a sound[\s\S]*Do not print a recording as text[\s\S]*Run first: board me");
+    assert!(!told.contains("b.png"), "a picture had no part in it");
+    assert!(team.board.lock().seat(ME).unwrap().alert.is_none());
+    matches(&team.ask("hi"), "^mode");
+}
+#[test]
 fn a_renamed_agent_goes_on_in_the_same_conversation() {
     let team = setup().ready();
     team.ask("hi");

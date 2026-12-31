@@ -6,7 +6,7 @@ const chosen = { model: "large", thinking: "high", mode: "ask" };
 const configOptions = () => [["model", ["large", "small"]], ["thinking", ["low", "high"]], ["mode", ["ask", "auto-approve"]]]
   .map(([id, values]) => ({ id, name: id, type: "select", currentValue: chosen[id], options: values.map((value) => ({ value, name: value })) }));
 let turn = null;
-let refused = false;
+let refused = "";
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") return say({ id, result: { protocolVersion: 1 } });
@@ -31,10 +31,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const s = params.sessionId;
     turn = id;
     // A picture that the model refuses stays in the conversation.
-    if (text === "bad picture") refused = true;
+    if (text === "bad picture") refused = `API error occurred: Status 400. Body: {"message":"Image, 'data:image/png;base64,iVBO', could not be loaded as a valid image."}`;
+    if (text === "bad sound") refused = "We couldn't read the audio input. Please remove or replace the affected audio attachment and try again.";
     if (refused) {
       turn = null;
-      return say({ id, error: { code: -1, message: `API error occurred: Status 400. Body: {"message":"Image, 'data:image/png;base64,iVBO', could not be loaded as a valid image."}` } });
+      return say({ id, error: { code: -1, message: refused } });
     }
     if (text === "hang") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "sleep", status: "in_progress", rawInput: { command: "sleep" } });
     if (text === "wait") return update(s, { sessionUpdate: "tool_call", toolCallId: `t-${id}`, title: "Waiting for background work", status: "in_progress" });

@@ -2944,9 +2944,9 @@ impl Board {
             self.store(&BOARD, "#alerts", &format!("{words} {}", if works { format!("It stays in {vm}, which is on.") } else { format!("Its VM {vm} is still broken.") }), hear, Extra::default()).map(drop)
         })
     }
-    /// A picture that its model refuses stays in the conversation, so no turn in it can work any more. It begins a new one, from its last save, but not again and again.
+    /// A picture or a sound (`what`) that its model refuses stays in the conversation, so no turn in it can work any more. It begins a new one, from its last save, but not again and again.
     /// Gives what the agent has to know, or None when it did that a moment ago.
-    pub fn leave_conversation(&self, name: &str) -> Res<Option<String>> {
+    pub fn leave_conversation(&self, name: &str, what: &str) -> Res<Option<String>> {
         if self.count("SELECT count(*) n FROM events WHERE kind = 'seat.fresh' AND at > ? AND json_extract(detail, '$.seat') = ?", params![self.now() - 60 * 60_000, name])? >= 2 {
             return Ok(None);
         }
@@ -2956,10 +2956,10 @@ impl Board {
         all.remove(&folder);
         self.change(|| {
             self.run("UPDATE seats SET session_id = NULL, sessions = ?, alert = NULL WHERE name = ?", [&json!(all).to_string(), name])?;
-            self.log("board", "seat.fresh", &json!({ "seat": name }))
+            self.log("board", "seat.fresh", &json!({ "seat": name, "what": what }))
         })?;
-        let pictures = if seen.is_empty() { String::new() } else { format!(" It was one of these, so do not open them again before you have made them anew: {}.", unique(seen).join(", ")) };
-        Ok(Some(format!("[agent-comms board] You are {name}. This is a new conversation, because your model could not read a picture in the last one.{pictures}\n\nRun first: board me - it has your memory, your team and your task with its last save. Your files are as you left them, also what you did not save.")))
+        let advice = if what == "sound" { " Do not print a recording as text, such as base64: your model takes it for a sound. Leave it in its file and measure it there.".into() } else if seen.is_empty() { String::new() } else { format!(" It was one of these, so do not open them again before you have made them anew: {}.", unique(seen).join(", ")) };
+        Ok(Some(format!("[agent-comms board] You are {name}. This is a new conversation, because your model could not read a {what} in the last one.{advice}\n\nRun first: board me - it has your memory, your team and your task with its last save. Your files are as you left them, also what you did not save.")))
     }
 
     // ---- agents that the board runs itself ----

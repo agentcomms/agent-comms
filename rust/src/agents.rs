@@ -220,9 +220,15 @@ fn noted<T: Default>(result: Res<T>) -> T {
         T::default()
     })
 }
-/// Whether a model turned down a picture. It stays in the conversation, so each later turn fails the same way.
-fn picture_refused(error: &str) -> bool {
-    re!(r"(?i)(valid|corrupt|unsupported|not process|not load)( the)?[ _]image|image[ _](exceeds|dimensions|is too|too)").is_match(error)
+/// What a model turned down: a picture or a sound. It stays in the conversation, so each later turn fails the same way.
+fn refused(error: &str) -> Option<&'static str> {
+    if re!(r"(?i)(valid|corrupt|unsupported|not process|not load|n.t read|not read)( the)?[ _]image|image[ _](exceeds|dimensions|is too|too)").is_match(error) {
+        Some("picture")
+    } else if re!(r"(?i)(valid|corrupt|unsupported|not process|not load|n.t read|not read)( the)?[ _]audio|audio[ _](exceeds|is too|too)").is_match(error) {
+        Some("sound")
+    } else {
+        None
+    }
 }
 fn cut(text: &str, max: usize) -> String {
     let all = len(text);
@@ -1137,8 +1143,8 @@ impl Agents {
                 return;
             }
             self.note(seat, &format!("The turn failed: {error}"));
-            if picture_refused(&error)
-                && let Some(words) = noted(self.board().leave_conversation(seat))
+            if let Some(what) = refused(&error)
+                && let Some(words) = noted(self.board().leave_conversation(seat, what))
             {
                 return self.begin_again(seat, words, prompt);
             }
