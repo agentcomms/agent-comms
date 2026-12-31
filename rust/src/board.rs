@@ -3517,12 +3517,13 @@ impl Board {
             Ok(json!({ "saved": true }))
         })
     }
-    /// GitHub did not let a member do something with its key. Said once for each key, so that nobody works around it unseen.
+    /// GitHub did not let a member do something with its key. Said once, and again when it had another key meanwhile, as with another role.
     pub fn key_refused(&self, name: &str, repo: &str, what: &str, said: &str) -> Res<()> {
         let Some(key) = self.key_for(&self.seat(name)?, "github")? else { return Ok(()) };
         // A key that was replaced keeps its number.
         let mark = format!("{}/{}", key.id, key.changed_at);
-        if self.exists("SELECT 1 FROM events WHERE kind = 'key.refused' AND actor = ?1 AND json_extract(detail, '$.mark') = ?2 AND json_extract(detail, '$.repo') = ?3 AND json_extract(detail, '$.what') = ?4", [name, &mark, repo, what])? {
+        if self.exists("SELECT 1 FROM events WHERE kind = 'key.refused' AND actor = ?1 AND json_extract(detail, '$.mark') = ?2 AND json_extract(detail, '$.repo') = ?3 AND json_extract(detail, '$.what') = ?4
+           AND seq > (SELECT coalesce(max(seq), 0) FROM events WHERE kind = 'key.renewed' AND actor = ?1)", [name, &mark, repo, what])? {
             return Ok(());
         }
         self.change(|| {
@@ -3532,8 +3533,8 @@ impl Board {
             self.store(&BOARD, "#alerts", &words, vec!["leader".into(), name.into()], Extra::default()).map(drop)
         })
     }
-    /// Those whose key was refused, and who have another one now.
-    fn tell_new_keys(&self) -> Res<()> {
+    /// Those whose key was refused, and who have another one now: the leader chose it, or it came with another role.
+    pub fn tell_new_keys(&self) -> Res<()> {
         for seat in self.seats()? {
             let last: Vec<(String, String)> = self.map("SELECT kind, json_extract(detail, '$.mark') FROM events WHERE actor = ? AND kind IN ('key.refused', 'key.renewed') ORDER BY seq DESC LIMIT 1", [&seat.name], |row| Ok((row.get(0)?, row.get(1)?)))?;
             let Some((_, old)) = last.into_iter().next().filter(|(kind, _)| kind == "key.refused") else { continue };
@@ -5163,7 +5164,7 @@ impl Board {
         };
         let file = test_file(project);
         let (when, see) = if self.merge_rule_of(project)? == "main" {
-            let main = or(project.target_branch.as_deref().unwrap_or(""), "main").to_string();
+            let main = self.main_branch(project)?.map_or("main".into(), |(_, branch)| or(&branch, "main").to_string());
             (format!("The file .github/workflows/{file} runs that command after merging: on push to the branch {main}, not for pull requests. The board looks for this name. So that one run tests all that was merged meanwhile, give it concurrency with the group {file} and cancel-in-progress: false."),
              format!("See it work before you hand in: add your own branch beside {main} in the file for a moment, break one test on purpose, see it fail there, and put both back.\n- When it fails on {main}, the board runs it once more. Fails it again, somebody repairs it, and nothing else is merged meanwhile. So a test that sometimes fails holds up everybody."))
         } else {
@@ -5226,6 +5227,13 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
 
     // ---- the main branch, tested after merging ----
 
+    /// Where the work of a project is merged now, as repository and branch. Its goal can say another place than the project. An empty branch is the one that GitHub opens first.
+    fn main_branch(&self, project: &ProjectRow) -> Res<Option<(String, String)>> {
+        let goal: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted') AND project_id = ? ORDER BY id DESC LIMIT 1", [project.id])?;
+        let code = goal.map(|goal| self.target(&goal)).transpose()?.flatten();
+        Ok(code.map(|code| (code.repo, code.branch)).or(project.target_repo.clone().map(|repo| (repo, project.target_branch.clone()))).map(|(repo, branch)| (repo, branch.unwrap_or_default())))
+    }
+
     /// How its main branch stands, when it is tested there and GitHub does that already.
     fn tested_after(&self, project: &ProjectRow) -> Res<Option<OnMain>> {
         if self.merge_rule_of(project)? == "main" { self.on_main(project.id) } else { Ok(None) }
@@ -5261,13 +5269,13 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         }
         let mut found = vec![];
         for p in self.all::<ProjectRow>("SELECT * FROM projects WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL ORDER BY id", [])? {
-            let Some(repo) = p.target_repo.as_deref().and_then(on_github) else { continue };
+            let Some((repo, branch)) = self.main_branch(&p)?.and_then(|(repo, branch)| Some((on_github(&repo)?, branch))) else { continue };
             if self.merge_rule_of(&p)? != "main" {
                 continue;
             }
             for name in self.top()?.into_iter().chain(self.seats()?.into_iter().map(|seat| seat.name)) {
                 if let Some(key) = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty()) {
-                    found.push(TestedMain { project: p.id, repo, branch: p.target_branch.clone().unwrap_or_default(), file: test_file(&p), good: self.on_main(p.id)?.map_or(String::new(), |on| on.good), key });
+                    found.push(TestedMain { project: p.id, repo, branch, file: test_file(&p), good: self.on_main(p.id)?.map_or(String::new(), |on| on.good), key });
                     break;
                 }
             }
