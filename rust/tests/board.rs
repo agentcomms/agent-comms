@@ -1512,6 +1512,78 @@ fn a_reviewer_with_nothing_to_do_takes_a_task_that_waits_and_what_it_approved_ge
 }
 
 #[test]
+fn nobody_holds_a_task_that_waits_and_nobody_waits_for_what_is_there() {
+    let team = housed();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    let add = |title: &str, more: Value| v(board.create_task(lead, &merge(&[&json!({ "summary": "s", "title": title, "body": "x" }), &more])))["id"].clone();
+    let task = |n: i64| v(board.show_task(n, false));
+    let quiet = || {
+        for who in [a, b, lead] {
+            v(board.inbox(who));
+            v(board.inbox(who));
+        }
+    };
+    add("One", json!({ "assignee": "dev-b" }));
+    add("Two", json!({ "assignee": "dev-a" }));
+    v(board.update(a, &json!({ "id": "T-2", "action": "claim" })));
+    quiet();
+    v(board.add_need(a, &json!({ "id": "T-2", "title": "T-1 is merged" })));
+    eq!(task(2)["depends_on"], json!(["T-1"]), "it goes into the order");
+    eq!(count(&task(2)["needs"]), 0);
+    throws(board.add_need(lead, &json!({ "id": "T-1", "title": "T-2" })), "T-1 cannot wait for T-2");
+    quiet();
+    board.untangle().unwrap();
+    eq!(task(2)["status"], "claimed", "it may still save");
+    v(board.save(a, &json!({ "id": "T-2", "done": "half", "next": "the rest" })));
+    team.pass(2);
+    quiet();
+    board.untangle().unwrap();
+    eq!(task(2)["status"], "open");
+    eq!(task(2)["assignee"], "dev-a", "it began, so it stays there");
+    eq!(v(board.current("dev-a")), Value::Null, "and it is free for other work");
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done" })));
+    eq!(v(board.ready("dev-a"))["title"], "Two");
+
+    // Words that name tasks: the coordinator hears once that those are over.
+    add("Three", json!({}));
+    v(board.add_need(lead, &json!({ "id": "T-2", "title": "The wheels from T-3" })));
+    quiet();
+    board.untangle().unwrap();
+    eq!(count(&v(board.inbox(lead))["messages"]), 0);
+    v(board.update(&LEADER, &json!({ "id": "T-3", "action": "cancel", "note": "x" })));
+    throws(board.add_need(lead, &json!({ "id": "T-2", "title": "T-3" })), "T-3 is cancelled, so T-2 does not wait");
+    quiet();
+    board.untangle().unwrap();
+    matches(&join(&texts(&v(board.inbox(lead))["messages"]), ","), r"T-2 still waits for this \(N-1\): The wheels from T-3\. But T-3 is over[^\n]*met N-1");
+    quiet();
+    board.untangle().unwrap();
+    eq!(count(&v(board.inbox(lead))["messages"]), 0, "once");
+}
+
+#[test]
+fn work_that_came_back_goes_before_new_work_in_the_same_files() {
+    let team = housed();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    for (title, who) in [("One", "dev-a"), ("Two", "dev-b")] {
+        v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "x", "assignee": who, "paths": ["js/police.js"] })));
+    }
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    throws(board.update(b, &json!({ "id": "T-2", "action": "claim" })), "already changing js/police.js");
+    v(board.save(a, &json!({ "id": "T-1", "done": "all", "next": "hand in" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "submit", "note": "ran it", "branch": "b-1" })));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Other", "body": "x", "assignee": "dev-a" })));
+    v(board.update(a, &json!({ "id": "T-3", "action": "claim" })));
+    v(board.open_seat(&LEADER, &json!({ "name": "rev", "role": "reviewer" })));
+    v(board.update(&Actor::new("rev", "pr"), &json!({ "id": "T-1", "action": "reject", "note": "The lights are wrong." })));
+    eq!(v(board.show_task(1, false))["status"], "open");
+    v(board.update(b, &json!({ "id": "T-2", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-3", "done": "x", "next": "y" })));
+    v(board.update(a, &json!({ "id": "T-3", "action": "release", "note": "later" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    eq!(v(board.show_task(1, false))["owner"], "dev-a");
+}
+
+#[test]
 fn a_reviewer_with_nothing_to_do_takes_a_hard_task_while_the_developers_are_busy() {
     let team = housed();
     let (board, lead) = (team.board(), &team.lead);
