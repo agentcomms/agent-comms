@@ -898,6 +898,7 @@ impl Hub {
                 json(self.keys_changed()?)
             }
             "mcp_retry" => json(self.board().retry_mcp(actor, input)?),
+            "key_place" => json(self.board().place_key(actor, input)?),
             "key_use" => json(self.board().use_key(actor, input)?),
             "channel_edit" => json(self.board().edit_channel(actor, input)?),
             "pause" => {
@@ -1425,15 +1426,14 @@ impl Hub {
                 Some(("Bearer" | "token", token)) => Some(token.to_string()),
                 _ => None,
             };
-            let (actor, sealed) = {
-                let board = self.board();
-                let actor = board.login(&token.unwrap_or_default(), Some(vm))?;
-                let sealed = board.sealed_key(&actor.name, "github")?;
-                (actor, sealed)
+            let actor = self.board().login(&token.unwrap_or_default(), Some(vm))?;
+            let key_for = |repo: &str| -> Res<String> {
+                let sealed = self.board().github_key(&actor.name, repo)?;
+                let Some(sealed) = sealed else { refuse!("You have no GitHub key{}.", if repo.is_empty() { String::new() } else { format!(" for {repo}") }) };
+                unseal(&sealed)
             };
-            let Some(sealed) = sealed.filter(|key| !key.is_empty()) else { refuse!("You have no GitHub key.") };
             let headers = PASSED.iter().filter_map(|name| Some((*name, field(&request, name)?))).collect();
-            let call = Call { github: self.options.github.as_ref().unwrap_or(&GITHUB), board: &self.board, actor, key: unseal(&sealed)?, method: request.method().to_string(), path: path.into(), headers };
+            let mut call = Call { github: self.options.github.as_ref().unwrap_or(&GITHUB), board: &self.board, actor: actor.clone(), key: String::new(), key_for: &key_for, method: request.method().to_string(), path: path.into(), headers };
             match door {
                 "" => call.git(request.as_reader()),
                 "-api" => call.api(false, request.as_reader()),

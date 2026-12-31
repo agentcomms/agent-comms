@@ -557,6 +557,13 @@ ALTER TABLE projects ADD COLUMN tests_asked INTEGER;
 -- How approved work in this project is merged. Empty: as the whole board.
 ALTER TABLE projects ADD COLUMN merge_rule TEXT NOT NULL DEFAULT '';
 "#,
+    r#"
+-- Which GitHub key counts in a repository, or in all of an owner. It goes before the choice for a member.
+CREATE TABLE key_places (
+  place TEXT PRIMARY KEY COLLATE NOCASE,
+  key_id INTEGER NOT NULL REFERENCES keys (id)
+) STRICT, WITHOUT ROWID;
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

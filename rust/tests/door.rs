@@ -1,7 +1,7 @@
 //! What agents may do on GitHub with the key of the board. A GitHub of this test's own answers.
 mod common;
 use agent_comms::board::{Actor, LEADER};
-use agent_comms::door::{Call, Move, Places, Reply, judge_graphql, read_push};
+use agent_comms::door::{Call, Move, Places, Reply, asked_about, judge_graphql, read_push};
 use agent_comms::http::Headers;
 use common::*;
 use parking_lot::Mutex;
@@ -55,7 +55,7 @@ impl World {
         World { team, github: github() }
     }
     fn call(&self, method: &str, path: &str, headers: Headers) -> Call<'_> {
-        Call { github: &self.github.places, board: &self.team.shared, actor: self.team.a.clone(), key: "secret".into(), method: method.into(), path: path.into(), headers }
+        Call { github: &self.github.places, board: &self.team.shared, actor: self.team.a.clone(), key: String::new(), key_for: &|_| Ok("secret".into()), method: method.into(), path: path.into(), headers }
     }
     /// Why it was refused, or what GitHub said.
     fn api(&self, method: &str, path: &str, body: &str) -> Result<String, String> {
@@ -159,6 +159,28 @@ fn the_leader_hears_once_that_github_refused_a_key_and_the_agent_when_there_is_a
     assert_eq!(told().len(), 5);
     world.api("POST", "repos/me/game/pulls", "{}").unwrap();
     assert_eq!(told().len(), 6, "the other one is refused too");
+}
+
+#[test]
+fn a_question_and_a_push_take_the_key_of_the_repository_they_are_about() {
+    let world = World::new();
+    let key_for = |repo: &str| Ok(if repo.eq_ignore_ascii_case("me/game") { "mine" } else if repo.is_empty() { "any" } else { "theirs" }.to_string());
+    let used = |path: &str, body: &str| {
+        world.github.seen.lock().clear();
+        read(Call { key_for: &key_for, ..world.call(if body.is_empty() { "GET" } else { "POST" }, path, vec![]) }.api(false, &mut body.as_bytes()).unwrap()).unwrap();
+        world.github.seen.lock()[0].1.clone()
+    };
+    eq!(used("repos/me/game", ""), "Bearer mine");
+    eq!(used("repos/you/lib/commits", ""), "Bearer theirs");
+    eq!(used("user", ""), "Bearer any");
+    let ask = |query: &str, names: Value| json!({ "query": query, "variables": names });
+    eq!(used("graphql", &ask("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }", json!({ "owner": "Me", "name": "Game" })).to_string()), "Bearer mine");
+    eq!(asked_about(&ask("{ repository(name: \"lib\", owner: \"you\") { id } }", json!({}))), "you/lib");
+    eq!(asked_about(&ask("{ a: repository(owner: \"you\", name: \"lib\") { id } b: repository(owner: \"me\", name: \"game\") { id } }", json!({}))), "");
+    eq!(asked_about(&ask("{ viewer { login } }", json!({}))), "");
+    world.github.seen.lock().clear();
+    read(Call { key_for: &key_for, ..world.call("GET", "me/game.git/info/refs?service=git-upload-pack", vec![]) }.git(&mut &b""[..]).unwrap()).unwrap();
+    eq!(world.github.seen.lock()[0].1, "Basic eC1hY2Nlc3MtdG9rZW46bWluZQ==");
 }
 
 #[test]

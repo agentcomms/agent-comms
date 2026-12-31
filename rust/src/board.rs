@@ -3436,11 +3436,12 @@ impl Board {
         let list = self.map("SELECT id, name, kind, changed_at FROM keys ORDER BY kind, name", [], |row| {
             Ok(json!({ "id": row.get::<_, i64>(0)?, "name": row.get::<_, String>(1)?, "kind": row.get::<_, String>(2)?, "changed_at": row.get::<_, i64>(3)? }))
         })?;
-        Ok(json!({ "list": list, "uses": uses.iter().map(|u| json!({ "scope": u.scope, "target": u.target, "kind": u.kind, "key": u.key_id })).collect::<Vec<_>>() }))
+        let places = self.map("SELECT place, key_id FROM key_places ORDER BY place", [], |row| Ok(json!({ "place": row.get::<_, String>(0)?, "key": row.get::<_, i64>(1)? })))?;
+        Ok(json!({ "list": list, "places": places, "uses": uses.iter().map(|u| json!({ "scope": u.scope, "target": u.target, "kind": u.kind, "key": u.key_id })).collect::<Vec<_>>() }))
     }
     /// The names and values of the keys of this kind that somebody uses, still sealed.
     pub fn used_keys(&self, kind: &str) -> Res<Vec<(String, String)>> {
-        self.map("SELECT name, sealed FROM keys WHERE kind = ? AND id IN (SELECT key_id FROM key_uses) ORDER BY name", [kind], |row| Ok((row.get(0)?, row.get(1)?)))
+        self.map("SELECT name, sealed FROM keys WHERE kind = ? AND (id IN (SELECT key_id FROM key_uses) OR id IN (SELECT key_id FROM key_places)) ORDER BY name", [kind], |row| Ok((row.get(0)?, row.get(1)?)))
     }
     fn key(&self, id: &Value) -> Res<KeyRow> {
         let id = Some(crate::js::number(id)).filter(|id| !id.is_nan()).unwrap_or(0.0);
@@ -3478,6 +3479,7 @@ impl Board {
         self.change(|| {
             let key = self.key(input.at("id"))?;
             self.run("DELETE FROM key_uses WHERE key_id = ?", [key.id])?;
+            self.run("DELETE FROM key_places WHERE key_id = ?", [key.id])?;
             self.run("DELETE FROM keys WHERE id = ?", [key.id])?;
             self.log(&actor.name, "key.deleted", &json!({ "key": key.name }))?;
             Ok(json!({ "deleted": key.name }))
@@ -3517,9 +3519,32 @@ impl Board {
             Ok(json!({ "saved": true }))
         })
     }
+    /// Chooses the GitHub key for a repository, or for everything of an owner. Without a key, that choice is taken away.
+    pub fn place_key(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.leader(actor)?;
+        let typed = input.words("place");
+        let Some(found) = re!(r"(?i)^(?:(?:https?://)?(?:www\.)?github\.com/)?([a-z\d][a-z\d-]*(?:/[\w.-]+?)?)(?:\.git)?/?$").captures(trim(&typed)) else {
+            refuse!("Write the owner, such as \"mozilla\", or the repository, such as \"mozilla/pdf.js\".");
+        };
+        let (place, choice) = (found[1].to_string(), input.words("key"));
+        self.change(|| {
+            let key = if choice.is_empty() { None } else { Some(self.key(&json!(choice))?) };
+            if let Some(key) = &key {
+                if key.kind != "github" {
+                    refuse!("{} is a {} key.", key.name, key.kind);
+                }
+                self.run("INSERT INTO key_places VALUES (?, ?) ON CONFLICT DO UPDATE SET key_id = excluded.key_id", params![place, key.id])?;
+            } else {
+                self.run("DELETE FROM key_places WHERE place = ?", [&place])?;
+            }
+            self.log(&actor.name, "key.placed", &json!({ "place": place, "key": key.map(|key| key.name) }))?;
+            self.tell_new_keys()?;
+            Ok(json!({ "saved": true }))
+        })
+    }
     /// GitHub did not let a member do something with its key. Said once, and again when it had another key meanwhile, as with another role.
     pub fn key_refused(&self, name: &str, repo: &str, what: &str, said: &str) -> Res<()> {
-        let Some(key) = self.key_for(&self.seat(name)?, "github")? else { return Ok(()) };
+        let Some(key) = self.key_in(&self.seat(name)?, repo)? else { return Ok(()) };
         // A key that was replaced keeps its number.
         let mark = format!("{}/{}", key.id, key.changed_at);
         if self.exists("SELECT 1 FROM events WHERE kind = 'key.refused' AND actor = ?1 AND json_extract(detail, '$.mark') = ?2 AND json_extract(detail, '$.repo') = ?3 AND json_extract(detail, '$.what') = ?4
@@ -3528,21 +3553,51 @@ impl Board {
         }
         self.change(|| {
             self.log(name, "key.refused", &json!({ "mark": mark, "key": key.name, "repo": repo, "what": what }))?;
-            let place = if repo.is_empty() { String::new() } else { format!(" in {repo}") };
-            let words = format!("GitHub did not let {name} {what}{place} with the key \"{}\". It said: {said}\n\nLeader: choose a key for {name} that may do this, in Settings under Keys. Until then this work waits.\n\n{name}: the leader knows it now. Do not hand this to somebody with another key. Go on with other work, and the board tells you when you have another key.", key.name);
+            let (place, for_it) = if repo.is_empty() { (String::new(), format!(" for {name}")) } else { (format!(" in {repo}"), format!(" for {repo}")) };
+            let words = format!("GitHub did not let {name} {what}{place} with the key \"{}\". It said: {said}\n\nLeader: choose a key that may do this{for_it}, in Settings under Keys. Until then this work waits.\n\n{name}: the leader knows it now. Do not hand this to somebody with another key. Go on with other work, and the board tells you when you have another key.", key.name);
             self.store(&BOARD, "#alerts", &words, vec!["leader".into(), name.into()], Extra::default()).map(drop)
         })
     }
     /// Those whose key was refused, and who have another one now: the leader chose it, or it came with another role.
     pub fn tell_new_keys(&self) -> Res<()> {
         for seat in self.seats()? {
-            let last: Vec<(String, String)> = self.map("SELECT kind, json_extract(detail, '$.mark') FROM events WHERE actor = ? AND kind IN ('key.refused', 'key.renewed') ORDER BY seq DESC LIMIT 1", [&seat.name], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            let Some((_, old)) = last.into_iter().next().filter(|(kind, _)| kind == "key.refused") else { continue };
-            let Some(key) = self.key_for(&seat, "github")?.filter(|key| format!("{}/{}", key.id, key.changed_at) != old) else { continue };
+            let last: Vec<(String, String, String)> = self.map("SELECT kind, json_extract(detail, '$.mark'), coalesce(json_extract(detail, '$.repo'), '') FROM events WHERE actor = ? AND kind IN ('key.refused', 'key.renewed') ORDER BY seq DESC LIMIT 1", [&seat.name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let Some((_, old, repo)) = last.into_iter().next().filter(|(kind, ..)| kind == "key.refused") else { continue };
+            let Some(key) = self.key_in(&seat, &repo)?.filter(|key| format!("{}/{}", key.id, key.changed_at) != old) else { continue };
             self.log(&seat.name, "key.renewed", &json!({ "mark": format!("{}/{}", key.id, key.changed_at) }))?;
             self.store(&BOARD, "#alerts", &format!("{}, you have another GitHub key now. Do again what GitHub refused.", seat.name), vec![seat.name.clone()], Extra::default())?;
         }
         Ok(())
+    }
+    /// Which key a member uses in this repository. The place decides, and then who it is. Empty: no certain repository.
+    fn key_in(&self, seat: &Seat, repo: &str) -> Res<Option<KeyRow>> {
+        for (scope, target) in [("seat", seat.name.clone()), ("role", seat.role_id.to_string()), ("everyone", String::new())] {
+            // Whoever is to have none gets none here either.
+            if let Some(used) = self.get::<KeyUse>("SELECT * FROM key_uses WHERE scope = ? AND target = ? AND kind = 'github'", [scope, &target])? {
+                if used.key_id.is_none() {
+                    return Ok(None);
+                }
+                break;
+            }
+        }
+        let owner = repo.split('/').next().unwrap_or("");
+        if let Some(key) = self.get("SELECT k.* FROM key_places p JOIN keys k ON k.id = p.key_id WHERE p.place IN (?, ?) ORDER BY length(p.place) DESC LIMIT 1", [repo, owner])? {
+            return Ok(Some(key));
+        }
+        self.key_for(seat, "github")
+    }
+    /// The encrypted GitHub key of a member for this repository, written OWNER/NAME.
+    pub fn github_key(&self, name: &str, repo: &str) -> Res<Option<String>> {
+        Ok(self.key_in(&self.seat(name)?, repo)?.map(|key| key.sealed).filter(|key| !key.is_empty()))
+    }
+    /// Whether a member can use GitHub anywhere.
+    pub fn has_github(&self, name: &str) -> Res<bool> {
+        for place in self.column::<String>("SELECT '' UNION SELECT place FROM key_places", [])? {
+            if self.github_key(name, &place)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     fn key_for(&self, seat: &Seat, kind: &str) -> Res<Option<KeyRow>> {
         for (scope, target) in [("seat", seat.name.clone()), ("role", seat.role_id.to_string()), ("everyone", String::new())] {
@@ -3564,7 +3619,7 @@ impl Board {
 
     /// Tells a member whether it can use GitHub, and how.
     pub fn github_note(&self, name: &str) -> Res<String> {
-        Ok(if self.sealed_key(name, "github")?.is_some_and(|key| !key.is_empty()) {
+        Ok(if self.has_github(name)? {
             "You can use GitHub, and the board has the key: git and gh go there through the board, with https links. There is no token in this VM, so do not look for one, do not run gh auth login, and do not call api.github.com in another way than with gh. You may read, push your own branches and open pull requests in the repositories of the projects. push, submit and merge do that for you. gh refuses GraphQL that changes something, so gh pr create, gh pr merge and gh release create do not work: use the board's commands, or gh api -X POST with REST. What needs the leader's yes says so, and the board tells you when you may do it again. To look something up, use gh, not git, because it may ask far more often. REST gets one thing: gh api repos/OWNER/NAME/commits/main --jq .sha for the newest commit, or gh api repos/OWNER/NAME/contents/PATH for one file. GraphQL gets many things in one request: gh api graphql -f query='{ repository(owner: \"OWNER\", name: \"NAME\") { pullRequests(first: 20, states: OPEN) { nodes { number title reviewDecision } } } }'. Agents with keys of one account share the limit of 5000 an hour for each API, and searches have a much lower one, so do not ask in a loop. Use git to clone, fetch and push, and to read many files. When GitHub answers 429, git waits and tries again by itself, so let it run."
         } else {
             "You have no key. git reads public repositories only, and GitHub soon answers 429. If you need more, ask the leader to choose a GitHub key for you, in your settings in Chat. Do not run gh auth login, and do not use SSH links."
@@ -5274,7 +5329,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
                 continue;
             }
             for name in self.top()?.into_iter().chain(self.seats()?.into_iter().map(|seat| seat.name)) {
-                if let Some(key) = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty()) {
+                if let Some(key) = self.github_key(&name, &repo)? {
                     found.push(TestedMain { project: p.id, repo, branch, file: test_file(&p), good: self.on_main(p.id)?.map_or(String::new(), |on| on.good), key });
                     break;
                 }
@@ -5896,7 +5951,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             return Ok(None);
         }
         for name in task.owner.clone().into_iter().chain(task.reviewer.clone()).chain(self.top()?) {
-            if let Some(key) = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty()) {
+            if let Some(key) = self.github_key(&name, &pull.repo)? {
                 return Ok(Some(key));
             }
         }
@@ -7487,7 +7542,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             }
             let mut key = None;
             for name in task.owner.clone().into_iter().chain(self.top()?) {
-                key = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty());
+                key = self.github_key(&name, &pull.repo)?;
                 if key.is_some() {
                     break;
                 }
@@ -7571,18 +7626,15 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     pub fn own_repos(&self) -> Res<Vec<(String, i64, String)>> {
         let mut names = self.top()?;
         names.extend(self.seats()?.into_iter().map(|seat| seat.name));
-        let mut key = None;
-        for name in names {
-            key = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty());
-            if key.is_some() {
-                break;
-            }
-        }
-        let Some(key) = key else { return Ok(vec![]) };
         let mut found: Vec<(String, i64, String)> = vec![];
         for project in self.all::<ProjectRow>("SELECT * FROM projects WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL ORDER BY id", [])? {
             if let Some(repo) = project.target_repo.as_deref().and_then(on_github).filter(|repo| !found.iter().any(|(known, ..)| known.eq_ignore_ascii_case(repo))) {
-                found.push((repo, project.id, key.clone()));
+                for name in &names {
+                    if let Some(key) = self.github_key(name, &repo)? {
+                        found.push((repo, project.id, key));
+                        break;
+                    }
+                }
             }
         }
         Ok(found)
@@ -7801,7 +7853,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             });
         }
         if let Some(seat) = &one.seat {
-            let Some(key) = self.sealed_key(seat, "github")? else { refuse!("{seat} has no GitHub key, so the board cannot send it.") };
+            let repo = place(&one.link).map_or(String::new(), |place| place.repo);
+            let Some(key) = self.github_key(seat, &repo)? else { refuse!("{seat} has no GitHub key, so the board cannot send it.") };
             self.change(|| decided("approved"))?;
             return Ok(json!({ "send": { "id": one.id, "link": one.link, "text": one.text, "seat": seat, "key": key } }));
         }

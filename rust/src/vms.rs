@@ -442,12 +442,11 @@ fn deliver(board: &Shared, vm: &Vm, sent: &str) -> Res<String> {
     let (member, github, mistral, files) = {
         let board = board.lock();
         match board.member_in(&vm.name)? {
-            Some(member) => (Some(member.clone()), board.sealed_key(&member, "github")?, board.sealed_key(&member, "mistral")?, board.guide(&member)?),
-            None => (None, None, None, Map::new()),
+            Some(member) => (Some(member.clone()), board.has_github(&member)?, board.sealed_key(&member, "mistral")?, board.guide(&member)?),
+            None => (None, false, None, Map::new()),
         }
     };
-    // Another GitHub key changes nothing there.
-    let github = github.is_some_and(|key| !key.is_empty());
+    // Only whether it can use GitHub counts there, not with which key.
     let wanted = digest(&json!([member, github, mistral, files]).to_string());
     if wanted == sent {
         return Ok(wanted);

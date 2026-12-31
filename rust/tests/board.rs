@@ -926,6 +926,44 @@ fn a_members_own_key_goes_before_that_of_its_role_and_that_before_everyones() {
 }
 
 #[test]
+fn the_key_of_a_repository_goes_before_that_of_a_member_and_a_role_changes_nothing_there() {
+    let team = setup();
+    let board = team.board();
+    let add = |name: &str| {
+        v(board.save_key(&LEADER, &json!({ "name": name, "kind": "github", "sealed": name })))["id"].clone()
+    };
+    let (new, classic) = (add("new"), add("classic"));
+    let place = |place: &str, key: Value| board.place_key(&LEADER, &json!({ "place": place, "key": key }));
+    let key = |repo: &str| json!(board.github_key("dev-a", repo).unwrap());
+    let who = |target: &str, key: &Value| v(board.use_key(&LEADER, &json!({ "scope": if target.is_empty() { "everyone" } else { "seat" }, "target": target, "kind": "github", "key": key })));
+    eq!(board.has_github("dev-a").unwrap(), false);
+    v(place("https://github.com/Me/game.git", new.clone()));
+    eq!(key("me/Game"), "new");
+    eq!(key("me/other"), Value::Null);
+    eq!(board.has_github("dev-a").unwrap(), true);
+    who("", &classic);
+    v(place("you", classic.clone()));
+    v(place("you/lib", new.clone()));
+    eq!(json!([key("me/game"), key("me/other"), key("you/x"), key("you/lib"), key("")]), json!(["new", "classic", "classic", "new", "classic"]));
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-a", "role": "pr" })));
+    eq!(key("me/game"), "new");
+    // Whoever is to have none has none anywhere.
+    who("dev-a", &json!("none"));
+    eq!(json!([key("me/game"), key("")]), json!([null, null]));
+    eq!(board.has_github("dev-a").unwrap(), false);
+    who("dev-a", &json!(""));
+    // Refused in one place, and another key there: it hears that.
+    board.key_refused("dev-a", "me/game", "push", "no").unwrap();
+    v(place("me/game", classic.clone()));
+    matches(&join(&texts(&v(board.history("#alerts", None, 30))), " "), "choose a key that may do this for me/game(.|\n)*dev-a, you have another GitHub key now");
+    v(place("me/game", json!("")));
+    v(board.delete_key(&LEADER, &json!({ "id": new })));
+    eq!(v(board.keys())["places"], json!([{ "place": "you", "key": classic }]));
+    throws(place("two words", classic.clone()), "Write the owner");
+    throws(board.place_key(&team.lead, &json!({ "place": "me", "key": classic })), "Only the leader");
+}
+
+#[test]
 fn only_something_that_looks_like_a_key_is_accepted() {
     let good = format!("github_pat_{}", "a".repeat(40));
     eq!(v(key_value("github", &format!(" {good}\n"))), good);
