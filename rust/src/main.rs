@@ -25,7 +25,7 @@ use agent_comms::viewer::{Driver, ThreeD, ViewerHost, ViewerWatch};
 use agent_comms::vm_keeper::{KeeperOptions, VmKeeper};
 use agent_comms::vms::{self, VmOptions, Vms};
 use agent_comms::waker::{Shared, WakerOptions, push_command, start_waker};
-use agent_comms::watcher::start_watcher;
+use agent_comms::watcher::{start_merger, start_watcher};
 use parking_lot::ReentrantMutex;
 use serde_json::{Value, json};
 use std::fs;
@@ -532,6 +532,7 @@ fn start() -> Res<()> {
     let _timers = (
         updates.start(),
         start_watcher(board.clone(), unseal),
+        start_merger(board.clone(), unseal),
         usage.start(
             board.clone(),
             unseal,

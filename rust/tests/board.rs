@@ -2186,10 +2186,10 @@ fn the_reviewer_merges_at_once_when_who_made_it_is_at_other_work_already() {
     matches(&told(rev), "rev, dev-a cannot merge T-1 now, so you do it, before you go on: merge T-1");
     assert!(!told(a).contains("merge T-1"));
     matches(s(&v(board.idle("rev"))["why"]), "T-1 is approved, and it still has to merge it");
-    // Who made it got free meanwhile. The reviewer has merged it already, so that counts.
+    // Who made it got free meanwhile. The reviewer was told to merge it, and that stays so.
     v(board.save(a, &json!({ "id": horn, "done": "x", "next": "y" })));
     v(board.update(a, &json!({ "id": horn, "action": "release", "note": "later" })));
-    eq!(v(board.show_task(1, false))["merger"], "dev-a");
+    eq!(v(board.show_task(1, false))["merger"], "rev");
     eq!(v(board.update(rev, &json!({ "id": rain, "action": "done", "link": link })))["status"], "done");
     // Who has nothing else to do merges it, as before.
     hand_in(&map);
@@ -3253,6 +3253,35 @@ fn when_reviews_pile_up_the_board_asks_for_no_more_work_and_a_free_developer_rev
     board.add_output("dev-b", &Piece { kind: "tool", key: Some("k"), title: Some(&format!("bash: git checkout b-{}", number(&third))), text: "", ..Piece::default() }).unwrap();
     eq!(v(board.reviewing("dev-b")), third);
     eq!(or(&v(board.show_task(number(&next), false))["owner"], &v(board.show_task(number(&next), false))["assignee"]), "dev-a");
+}
+
+#[test]
+fn a_developer_with_nothing_to_do_for_a_while_takes_a_review_that_waits_behind_another_one() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.open_seat(&LEADER, &json!({ "name": "rev", "role": "reviewer" })));
+    v(board.add_vm(&LEADER, &json!({ "name": "agent-9", "address": "10.87.0.19" })));
+    let code = v(board.set_vm(&LEADER, &json!({ "seat": "rev", "vm": "agent-9" })))["code"].clone();
+    board.note_vm("agent-9", "ready", "").unwrap();
+    v(board.join(&json!({ "code": code, "thread": "vibe" }), Some("agent-9")));
+    for title in ["One", "Two"] {
+        let id = v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "x", "allow_overlap": true, "assignee": "dev-a" })))["id"].clone();
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "all", "next": "hand in" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ran it", "branch": id })));
+    }
+    v(board.inbox(&team.b));
+    board.add_output("dev-b", &Piece { kind: "agent", key: Some("k"), title: None, text: "Done.", ..Piece::default() }).unwrap();
+    team.pass(4);
+    board.offer_tasks().unwrap();
+    eq!(v(board.seat("dev-b"))["role"], "dev", "it may still get a task");
+    team.pass(2);
+    board.offer_tasks().unwrap();
+    eq!(v(board.seat("dev-b"))["role"], "pr");
+    eq!(v(board.to_review("dev-b")), json!(["T-2"]));
+    eq!(v(board.to_review("rev")), json!(["T-1"]));
+    board.offer_tasks().unwrap();
+    eq!(v(board.seat("dev-a"))["role"], "dev", "it cannot review its own work");
 }
 
 #[test]

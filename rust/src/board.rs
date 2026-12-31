@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Res};
 use crate::files::{EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, clean_path, within};
-use crate::github::{Place, Standing, place};
+use crate::github::{Place, Standing, Tried, place};
 use crate::js::{Fields, cut, iso, json_number, keep, len, month_start, string, slice, trim, trim_end, truthy, unique};
 use crate::leaks::{LeakCheck, find_leaks, leak_list, on_github};
 use crate::outside::{Deed, Said, Voice, quoted};
@@ -335,6 +335,19 @@ pub struct Dropped {
     pub key: String,
 }
 
+/// What was approved and the board merges by itself, and the key to do it with.
+#[derive(Debug)]
+pub struct Ready {
+    pub task: i64,
+    pub link: String,
+    pub branch: String,
+    /// What was reviewed.
+    pub commit: String,
+    /// How long ago the board brought the main branch into it, in ms.
+    pub brought: Option<i64>,
+    pub key: String,
+}
+
 /// The board itself, when it has something to say.
 const USED_UP_WORDS: &str = "used up its plan for now";
 /// A task that was begun and that only its agent has, as far as it is not pushed.
@@ -366,6 +379,10 @@ const DROPPED_MS: i64 = 10 * 60_000;
 const AWAY_MS: i64 = 10 * 60_000;
 /// How long a reviewer may leave something that it approved, once it has stopped working.
 const MERGE_MS: i64 = 60_000;
+/// So long the board tries to merge by itself. After that a member does it.
+const BOARD_MERGES_MS: i64 = 30 * 60_000;
+/// A developer with nothing to do for so long gets a review, or the coordinator is asked for work.
+const NOTHING_TO_DO_MS: i64 = 5 * 60_000;
 /// So many submissions for each reviewer are too many.
 const FLOOD: usize = 3;
 /// So long the board does not tell a coordinator again that reviews pile up.
@@ -3858,10 +3875,14 @@ impl Board {
             let mine = |role: &str| -> Res<Vec<Seat>> { keep(seats.clone(), |s| Ok(s.role == role && self.bosses(&s.name)?.contains(name))) };
             let team: Vec<String> = keep(mine("dev")?, |s| Ok(self.does(s)?.contains(&CODER)))?.into_iter().map(|s| s.name).collect();
             let lined = ready.iter().filter(|t| t.assignee.as_ref().is_none_or(|n| team.contains(n))).count();
-            if team.is_empty() || lined >= team.len() || self.flooded()? {
+            if team.is_empty() || lined >= team.len() {
                 continue;
             }
             let free = self.standing_still(name)?;
+            // More work only makes the queue of reviews longer, unless somebody has nothing to do and can take no review either.
+            if self.flooded()? && keep(free.clone(), |n| Ok(self.long_free(n)? && !self.could_review(&self.seat(n)?)?))?.is_empty() {
+                continue;
+            }
             let changed = self.last_change()?;
             let (asked, at) = self.map("SELECT count(*) n, max(at) at FROM events WHERE kind = 'work.wanted' AND at > ? AND json_extract(detail, '$.seat') = ? AND json_extract(detail, '$.free') >= ?", params![changed, name, free.len() as i64], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?[0];
             if self.resting(name)?.is_some_and(|note| !note.is_empty()) {
@@ -5411,8 +5432,77 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     /// What is approved, and this member has to merge.
     fn to_merge(&self, name: &str) -> Res<Vec<TaskRow>> {
         keep(self.all(&format!("SELECT * FROM tasks WHERE status = 'approved' AND (link IS NOT NULL OR branch IS NOT NULL) AND {GOES_ON} ORDER BY id"), [])?, |t: &TaskRow| {
-            Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)?)
+            Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)? && self.merge_key(t)?.is_none())
         })
+    }
+    /// The key with which the board merges this by itself. None when a member does it.
+    fn merge_key(&self, task: &TaskRow) -> Res<Option<String>> {
+        let none = |words: &Option<String>| words.as_deref().unwrap_or("").is_empty();
+        // What the leader publishes has steps of its own.
+        if task.status != "approved" || task.kind != "task" || task.go_live != 0 || none(&task.branch) || none(&task.commit_id) || self.now() - task.updated_at >= BOARD_MERGES_MS || self.held(task)? {
+            return Ok(None);
+        }
+        let Some(pull) = task.link.as_deref().and_then(place) else { return Ok(None) };
+        let own = self.target(task)?.filter(|code| code.upstream.is_none()).and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(&pull.repo));
+        if !own || self.merge_given(task.id)?.is_some() {
+            return Ok(None);
+        }
+        for name in task.owner.clone().into_iter().chain(task.reviewer.clone()).chain(self.top()?) {
+            if let Some(key) = self.sealed_key(&name, "github")?.filter(|key| !key.is_empty()) {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
+    }
+    /// Who was told to merge this. It stays with them, also when somebody else gets free.
+    fn merge_given(&self, id: i64) -> Res<Option<String>> {
+        self.value("SELECT json_extract(detail, '$.to') FROM events WHERE kind = 'merge.given' AND json_extract(detail, '$.id') = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM events WHERE kind = 'task.submit' AND json_extract(detail, '$.id') = ?1) ORDER BY seq DESC LIMIT 1", [task_ref(id)])
+    }
+    fn give_merge(&self, id: i64, to: &str) -> Res<()> {
+        if self.merge_given(id)?.as_deref() == Some(to) {
+            return Ok(());
+        }
+        self.log("board", "merge.given", &json!({ "id": task_ref(id), "to": to }))
+    }
+    /// What the board merges by itself now. What most others wait for goes first.
+    pub fn ready_to_merge(&self) -> Res<Vec<Ready>> {
+        if self.paused()? {
+            return Ok(vec![]);
+        }
+        let mut found = vec![];
+        for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE status = 'approved' AND link IS NOT NULL AND {GOES_ON} ORDER BY id"), [])? {
+            let Some(key) = self.merge_key(&task)? else { continue };
+            let brought: Option<i64> = self.value("SELECT max(at) FROM events WHERE kind = 'merge.brought' AND json_extract(detail, '$.id') = ?1 AND json_extract(detail, '$.commit') = ?2", params![task_ref(task.id), task.commit_id])?;
+            let brought = brought.map(|at| self.now() - at);
+            found.push((self.holds_up(task.id)?, Ready { task: task.id, link: task.link.unwrap_or_default(), branch: task.branch.unwrap_or_default(), commit: task.commit_id.unwrap_or_default(), brought, key }));
+        }
+        found.sort_by_key(|(holds, _)| std::cmp::Reverse(*holds));
+        Ok(found.into_iter().map(|(_, one)| one).collect())
+    }
+    /// What came of it. The task can have moved on meanwhile.
+    pub fn saw_merge(&self, one: &Ready, tried: &Tried) -> Res<()> {
+        let task = self.task(one.task)?;
+        if task.status != "approved" || task.commit_id.as_ref() != Some(&one.commit) || self.merge_given(task.id)?.is_some() {
+            return Ok(());
+        }
+        let name = task_ref(task.id);
+        match tried {
+            Tried::Later => Ok(()),
+            Tried::Merged => self.update(&BOARD, &json!({ "id": name, "action": "done", "link": one.link })).map(drop),
+            Tried::Brought(commit) => self.change(|| {
+                self.run("UPDATE tasks SET commit_id = ? WHERE id = ?", params![commit, task.id])?;
+                self.log("board", "merge.brought", &json!({ "id": name, "commit": commit }))
+            }),
+            Tried::No(why) => self.change(|| {
+                let merger = self.merger_of(&task)?.unwrap_or_default();
+                self.give_merge(task.id, &merger)?;
+                if merger.is_empty() {
+                    return Ok(());
+                }
+                let words = format!("{merger}, {} approved {name}, and the board could not merge it by itself. {why}\n\nDo it now, before you go on with other work: merge {name}. It says what must happen first, and it also finishes the task.", task.reviewer.as_deref().unwrap_or("the leader"));
+                self.tell(&BOARD, task.id, &words, vec![Some(merger)], vec![])
+            }),
+        }
     }
     /// Something can come between the approval and the merge, such as a restart. It says so once, because some projects leave the merge to the leader.
     pub fn remind_merges(&self) -> Res<()> {
@@ -5423,6 +5513,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     continue;
                 }
                 self.change(|| {
+                    self.give_merge(task.id, &seat.name)?;
                     self.log("board", "merge.reminded", &json!({ "id": id, "to": seat.name }))?;
                     let what = task.link.as_ref().or(task.branch.as_ref()).map_or("", String::as_str);
                     self.tell(&BOARD, task.id, &format!("{}, {id} is approved and not merged yet: {what}. Run: merge {id}. Leave it only if the project says that the leader merges.", seat.name), vec![Some(seat.name.clone())], vec![])
@@ -5557,6 +5648,27 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             self.tell(&BOARD, task.id, &format!("{name} {why}, so {id} is free for somebody else.{begun}{marks}"), all_of(hear), vec![])
         })
     }
+    /// Whether this developer has had nothing to do for a while.
+    fn long_free(&self, name: &str) -> Res<bool> {
+        Ok(!self.turn_open(name)? && self.now() - self.last_output(name)? >= NOTHING_TO_DO_MS && self.to_merge(name)?.is_empty() && self.waiting(name)? == 0)
+    }
+    /// Whether a review by somebody else waits behind another one, and the board may let this member do it.
+    fn could_review(&self, seat: &Seat) -> Res<bool> {
+        if !self.both(seat)? || !self.board_may_place(&seat.name)? {
+            return Ok(false);
+        }
+        for name in self.reviewers()? {
+            let queue = self.handed_in(&name)?;
+            if queue.len() < 2 || self.seat(&name)?.reports_to != seat.reports_to {
+                continue;
+            }
+            let doing = self.named_in(&name, &queue)?.unwrap_or(queue[0].id);
+            if queue.iter().any(|t| t.id != doing && t.owner.as_ref() != Some(&seat.name) && self.now() - t.updated_at >= UNCLAIMED_MS) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     /// Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before.
     pub fn offer_tasks(&self) -> Res<()> {
         let mut free = keep(self.seats()?, |s| Ok(s.role == "dev" && s.duty == "on" && s.thread_id.is_some() && s.alert.is_none() && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none()))?;
@@ -5628,6 +5740,13 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             let name = knows.first().unwrap_or(&can[0]);
             self.change(|| self.give_to(&BOARD, task.id, name))?;
             free.retain(|s| s.name != *name);
+        }
+        // Who got nothing takes a review off somebody who has several. One at a time, so that not all of them do.
+        for seat in free.iter().filter(|s| s.vm.is_some()) {
+            if self.long_free(&seat.name)? && self.could_review(seat)? {
+                self.change(|| self.becomes(&seat.name, "pr"))?;
+                return self.share_reviews();
+            }
         }
         Ok(())
     }
@@ -5715,7 +5834,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             "changes": task.changes,
             "leaks": task.leaks,
             "to_publish": to_publish,
-            "merger": if task.status == "approved" { self.merger_of(&task)? } else { None },
+            "merger": if task.status != "approved" { None } else if self.merge_key(&task)?.is_some() { Some("board".into()) } else { self.merger_of(&task)? },
             "last_checkpoint": last.into_iter().next(),
         })))
     }
@@ -7494,7 +7613,13 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             self.tell(&BOARD, id, &format!("{name} is checked and ready to go online: {}. {try_it}, then press Publish, or send it back.\n\nWhat is new: {changes}", task.title), vec![Some("leader".into())], vec![])?;
             return self.tell(&BOARD, id, &format!("{}, do not merge {name}. It goes online only when the leader says yes. The board tells who merges it, so go on with other work or end your turn.", actor.name), vec![Some(actor.name.clone())], vec![]);
         }
+        if self.merge_key(&now)?.is_some() {
+            return Ok(());
+        }
         let merger = self.merger_of(&now)?.filter(|_| !upstream);
+        if let Some(merger) = &merger {
+            self.give_merge(id, merger)?;
+        }
         if actor.is("pr") && merger.as_ref() == Some(&actor.name) && let Some(owner) = &task.owner {
             self.tell(&BOARD, id, &format!("{}, {owner} cannot merge {name} now, so you do it, before you go on: merge {name}. That also finishes it.", actor.name), vec![Some(actor.name.clone())], vec![])?;
         } else if let Some(merger) = merger.filter(|merger| *merger != actor.name) {
@@ -7502,9 +7627,15 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         Ok(())
     }
-    /// Who merges an approved task: who made it, or its reviewer when that member is gone, off duty or at other work already.
+    /// Who merges an approved task when the board does not: who made it, or its reviewer when that member is gone, off duty or at other work already. Whoever was told so keeps it while they can do it.
     fn merger_of(&self, task: &TaskRow) -> Res<Option<String>> {
         let seats = self.seats()?;
+        if task.status == "approved"
+            && let Some(given) = self.merge_given(task.id)?
+            && seats.iter().any(|s| s.name == given && s.duty == "on" && s.alert.is_none() && (s.role == "pr" || (s.role != "coordinator" && Some(&given) == task.owner.as_ref())))
+        {
+            return Ok(Some(given));
+        }
         let reviews = |s: &&Seat| Some(&s.name) == task.reviewer.as_ref() && s.role == "pr" && s.duty == "on" && s.alert.is_none();
         if task.status == "approved"
             && let Some(owner) = &task.owner
@@ -7865,7 +7996,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     let publish = self.project_of(&task)?.map_or(String::new(), |project| project.publish);
                     let how = if publish.is_empty() { format!("Merge it: merge {name} --note \"where it is online\". Then look") } else { format!("The leader wrote how:\n{publish}\n\nIts pull request: {}\nThen look", task.link.as_deref().unwrap_or("null")) };
                     let to = match self.merger_of(&task)? {
-                        Some(merger) => Some(merger),
+                        Some(merger) => {
+                            self.give_merge(id, &merger)?;
+                            Some(merger)
+                        }
                         None => self.leaders_of(&task, None)?.into_iter().next(),
                     };
                     self.tell(&BOARD, id, &format!("The leader says yes to {name}: put it online now. {how} at it online yourself, and run: done {name} --note \"where it is online, and what you saw there\"."), vec![to], vec![])?;
@@ -7923,14 +8057,15 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     self.set(id, "done", fields)?;
                     self.first_to_try(&task)?;
                     self.reached(&task)?;
-                    let last = match task.goal_id.filter(|_| actor.is("pr")) {
+                    let by_board = actor.name == BOARD.name;
+                    let last = match task.goal_id.filter(|_| actor.is("pr") || by_board) {
                         Some(goal) if !self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", [goal])? => Some(task_ref(goal)),
                         _ => None,
                     };
-                    let over = last.as_ref().map_or(String::new(), |goal| format!("\n\nThat was the last task of {goal}. {} tried it, so do not try it again. If nothing that the leader asked for is missing, submit {goal} now.", actor.name));
+                    let over = last.as_ref().map_or(String::new(), |goal| format!("\n\nThat was the last task of {goal}. {} tried it, so do not try it again. If nothing that the leader asked for is missing, submit {goal} now.", if by_board { task.reviewer.as_deref().unwrap_or("A reviewer") } else { &actor.name }));
                     // The coordinator need not wake for each one while others go on. It hears of the last.
                     let mut to = vec![task.owner.clone()];
-                    if !(actor.is("pr") && last.is_none() && !self.moving()?.is_empty()) {
+                    if !((actor.is("pr") || by_board) && last.is_none() && !self.moving()?.is_empty()) {
                         to.extend(all_of(coordinators()?));
                     }
                     let shown = if input.truthy("link") { format!(" {}", input.string("link")) } else { String::new() };

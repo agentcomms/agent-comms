@@ -1,9 +1,9 @@
 //! test/watcher.test.ts
 mod common;
 use agent_comms::board::{Actor, LEADER};
-use agent_comms::github::{GitHub, Place, Standing, close_pull, place};
+use agent_comms::github::{GitHub, Place, Standing, Tried, close_pull, place};
 use agent_comms::http::Load;
-use agent_comms::watcher::{dropped_round, news_round, watch_round};
+use agent_comms::watcher::{dropped_round, merge_round, news_round, watch_round};
 use common::*;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -177,6 +177,105 @@ fn the_board_closes_the_pull_request_of_a_dropped_task_in_its_own_repository_onl
     see(Standing::Open, true);
     eq!(*closed.lock(), [json!([LINK, "T-1", "key"])], "once, and never in the repository of others");
     eq!(v(board().show_task(3, false))["needs"][0]["met"], true);
+}
+
+const HEAD: &str = "aaaaaaa1";
+fn pull(more: Value) -> Value {
+    merge(&[&json!({ "state": "open", "mergeable": true, "head": { "ref": "t-1", "sha": HEAD, "repo": { "full_name": "o/r" } }, "base": { "ref": "main" } }), &more])
+}
+#[test]
+fn the_board_merges_what_was_reviewed_and_what_clashes_in_a_file_only_with_tests() {
+    let ran = |conclusion: &str| json!({ "check_runs": [{ "status": if conclusion.is_empty() { "queued" } else { "completed" }, "conclusion": conclusion }] });
+    let tried = |pull: Value, checks: Value, theirs: Value, brought: Option<i64>| {
+        let mut answers = json!({ "o/r/pulls/5": pull, "o/r/compare/main...aaaaaaa1": { "files": [{ "filename": "a.js" }] }, "o/r/compare/aaaaaaa1...main": { "files": theirs } });
+        answers[format!("o/r/commits/{HEAD}/check-runs?per_page=100")] = checks;
+        let sent = Arc::new(Mutex::new(vec![]));
+        let way = |status: u16, body: &'static str| {
+            let sent = sent.clone();
+            move |url: &str, _: &agent_comms::http::Headers, said: &[u8], _| {
+                sent.lock().push(format!("{} {}", url.rsplit('/').next().unwrap(), String::from_utf8_lossy(said)));
+                Ok(answer(status, body))
+            }
+        };
+        let (load, _) = fake(answers);
+        let done = GitHub::new(load).merge(&way(200, "{}"), &way(201, r#"{"sha":"bbbbbbb2"}"#), LINK, "t-1", HEAD, brought, "key").unwrap();
+        let sent = sent.lock().join("|");
+        (done, sent)
+    };
+    let (other, same) = (json!([{ "filename": "b.js" }]), json!([{ "filename": "a.js" }]));
+    let no = |tried: (Tried, String), why: &str| {
+        let Tried::No(said) = tried.0 else { panic!("{:?}", tried.0) };
+        matches(&said, why);
+        assert_eq!(tried.1, "", "nothing was sent");
+    };
+    let merged = tried(pull(json!({})), json!({}), other.clone(), None);
+    assert_eq!(merged.0, Tried::Merged);
+    matches(&merged.1, r#"^merge .*"sha":"aaaaaaa1""#);
+    assert_eq!(tried(pull(json!({ "merged_at": "now", "state": "closed" })), json!({}), other.clone(), None), (Tried::Merged, String::new()));
+    let later = (Tried::Later, String::new());
+    assert_eq!(tried(pull(json!({ "mergeable": null })), json!({}), other.clone(), None), later);
+    assert_eq!(tried(pull(json!({})), ran(""), other.clone(), None), later);
+    no(tried(pull(json!({ "mergeable": false })), json!({}), other.clone(), None), "clashes");
+    no(tried(pull(json!({ "state": "closed" })), json!({}), other.clone(), None), "closed without");
+    no(tried(pull(json!({})), ran("failure"), other.clone(), None), "tests on GitHub fail");
+    let pushed = pull(json!({ "head": { "ref": "t-1", "sha": "ccccccc3", "repo": { "full_name": "o/r" } } }));
+    no(tried(pushed.clone(), json!({}), other.clone(), None), "not the one that was reviewed");
+    assert_eq!(tried(pushed, json!({}), other.clone(), Some(5_000)), later, "GitHub does not show it yet");
+    no(tried(pull(json!({})), json!({}), same.clone(), None), "same files.*no tests.*a.js");
+    let brought = tried(pull(json!({})), ran("success"), same, None);
+    assert_eq!(brought.0, Tried::Brought("bbbbbbb2".into()));
+    matches(&brought.1, r#"^merges .*"base":"t-1","head":"main""#);
+    assert_eq!(tried(pull(json!({})), json!({}), other.clone(), Some(5_000)), later, "its tests did not begin yet");
+    no(tried(pull(json!({})), json!({}), other, Some(6 * 60_000)), "did not begin");
+}
+
+#[test]
+fn approved_work_is_merged_by_the_board_first_what_others_wait_for_and_else_by_one_member() {
+    let team = setup();
+    let board = || team.board();
+    give_key(&team);
+    let rev = &team.enter("rev", "reviewer");
+    v(board().save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/o/r" })));
+    for (n, title) in ["Rain", "Horn", "Map"].iter().enumerate() {
+        let id = format!("T-{}", n + 1);
+        v(board().create_task(&team.lead, &json!({ "title": title, "summary": "s", "body": "x", "project": "Game", "assignee": "dev-a", "allow_overlap": true })));
+        v(board().update(&team.a, &json!({ "id": id, "action": "claim" })));
+        v(board().save(&team.a, &json!({ "id": id, "done": "x", "next": "y" })));
+        v(board().update(&team.a, &json!({ "id": id, "action": "submit", "note": "ok", "branch": id, "commit": HEAD, "pushed": true, "odd": "nothing", "link": format!("https://github.com/o/r/pull/{}", n + 1) })));
+    }
+    v(board().create_task(&team.lead, &json!({ "title": "Puddles", "summary": "s", "body": "x", "project": "Game", "depends_on": ["T-2"] })));
+    v(board().inbox(&team.a));
+    for id in ["T-1", "T-2", "T-3"] {
+        eq!(v(board().update(rev, &json!({ "id": id, "action": "approve", "note": "Good." })))["merger"], "board");
+    }
+    let told = |actor: &Actor| join(&texts(&v(board().inbox(actor))["messages"]), "\n");
+    assert!(!told(&team.a).contains("merge T-"), "nobody is asked to merge");
+    let order = Mutex::new(vec![]);
+    let round = |answer: &dyn Fn(i64) -> Tried| {
+        order.lock().clear();
+        merge_round(&team.shared, &|one, key| {
+            order.lock().push(format!("{} {} {key}", one.task, one.commit));
+            Ok(answer(one.task))
+        }, &mut |sealed| Ok(sealed.into())).unwrap();
+        order.lock().join(", ")
+    };
+    v(board().pause(&LEADER, true));
+    assert_eq!(round(&|_| Tried::Merged), "", "not while the leader paused the work");
+    v(board().pause(&LEADER, false));
+    let first = round(&|task| match task {
+        1 => Tried::No("It clashes with what others merged meanwhile.".into()),
+        2 => Tried::Merged,
+        _ => Tried::Brought("bbbbbbb2".into()),
+    });
+    assert_eq!(first, "2 aaaaaaa1 key, 1 aaaaaaa1 key, 3 aaaaaaa1 key");
+    eq!(v(board().show_task(2, false))["status"], "done");
+    eq!(v(board().show_task(1, false))["merger"], "dev-a");
+    matches(&told(&team.a), r"dev-a, rev approved T-1, and the board could not merge it by itself\. It clashes[\s\S]*merge T-1");
+    assert_eq!(round(&|_| Tried::Later), "3 bbbbbbb2 key", "what a member merges, the board leaves alone");
+    // After half an hour without an answer a member does it.
+    team.pass(31);
+    assert_eq!(round(&|_| Tried::Merged), "");
+    eq!(v(board().show_task(3, false))["merger"], "dev-a");
 }
 
 #[test]

@@ -1,10 +1,11 @@
 //! How a pull request or an issue on GitHub stands: src/github.ts.
 
 use crate::error::{Error, Res};
-use crate::http::{Load, Post};
+use crate::http::{Answer, Load, Post, encode};
 use crate::js::{Fields, trim, truthy};
 use crate::outside::{Deed, Said, Voice, clean, is_signed, one_line, signed};
 use crate::re;
+use crate::repo::both_changed;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -39,6 +40,25 @@ impl Standing {
 pub struct Place {
     pub repo: String,
     pub number: u64,
+}
+
+/// What came of a merge that the board tried by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tried {
+    Merged,
+    /// GitHub or the tests need more time.
+    Later,
+    /// The main branch is in it now, as this commit. Its tests run again.
+    Brought(String),
+    /// Somebody has to look at it.
+    No(String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checks {
+    None,
+    Running,
+    Failed,
+    Passed,
 }
 
 const TURNED_DOWN: [&str; 3] = ["invalid", "duplicate", "wontfix"];
@@ -117,7 +137,8 @@ impl GitHub {
             return Err(Error::Other(format!("GitHub answered {}.", answer.status)));
         }
         let body: Value = serde_json::from_slice(&answer.body)?;
-        if let Some(tag) = answer.header("etag") {
+        // What two branches changed can be large, and is asked once.
+        if let Some(tag) = answer.header("etag").filter(|_| !path.contains("/compare/")) {
             let mut known = self.known.lock().unwrap();
             // The question changes with the time, and an old one never comes back.
             if let Some((start, _)) = path.split_once("&since=") {
@@ -243,15 +264,89 @@ impl GitHub {
         if !truthy(&pull) {
             return Ok(Standing::Open);
         }
-        let sha = pull["head"].words("sha");
+        Ok(if self.checks(repo, &pull["head"].words("sha"), key)? == Checks::Failed { Standing::Failing } else { Standing::Open })
+    }
+    fn checks(&self, repo: &str, sha: &str, key: Option<&str>) -> Res<Checks> {
         let runs = self.get(&format!("{repo}/commits/{sha}/check-runs?per_page=100"), key)?;
         let older = self.get(&format!("{repo}/commits/{sha}/status"), key)?;
         let all = runs["check_runs"].as_array().cloned().unwrap_or_default();
         // While some still run, the result can change.
         if all.iter().any(|run| run["status"] != "completed") || (older.truthy("total_count") && older["state"] == "pending") {
-            return Ok(Standing::Open);
+            return Ok(Checks::Running);
         }
         let failed = all.iter().any(|run| FAILED.contains(&run["conclusion"].as_str().unwrap_or(""))) || (older.truthy("total_count") && ["failure", "error"].contains(&older["state"].as_str().unwrap_or("")));
-        Ok(if failed { Standing::Failing } else { Standing::Open })
+        Ok(if failed {
+            Checks::Failed
+        } else if all.is_empty() && !older.truthy("total_count") {
+            Checks::None
+        } else {
+            Checks::Passed
+        })
+    }
+    /// Merges a pull request that was approved as this commit of this branch. When others changed the same files meanwhile, only tests can tell whether both work together.
+    /// `brought` says how long ago the board put the main branch into it, in ms. GitHub needs a moment to show that, and to begin its tests.
+    pub fn merge(&self, put: &Post, post: &Post, link: &str, branch: &str, commit: &str, brought: Option<i64>, key: &str) -> Res<Tried> {
+        let no = |why: &str| Ok(Tried::No(why.into()));
+        let Some(Place { repo, number }) = place(link) else { return no("Its link is no pull request.") };
+        let pull = self.get(&format!("{repo}/pulls/{number}"), Some(key))?;
+        if !truthy(&pull) {
+            return no("The board cannot see its pull request.");
+        }
+        if pull.truthy("merged_at") {
+            return Ok(Tried::Merged);
+        }
+        if pull["state"] != "open" {
+            return no("Its pull request was closed without a merge.");
+        }
+        let (head, main) = (pull["head"].words("sha"), pull["base"].words("ref"));
+        if brought.is_some_and(|ago| ago < 60_000) && head != commit {
+            return Ok(Tried::Later);
+        }
+        if !pull["head"]["repo"].words("full_name").eq_ignore_ascii_case(&repo) || pull["head"].words("ref") != branch || commit.len() < 7 || !head.starts_with(commit) {
+            return no("Its branch is not the one that was reviewed any more.");
+        }
+        match pull["mergeable"].as_bool() {
+            None => return Ok(Tried::Later),
+            Some(false) => return no("It clashes with what others merged meanwhile."),
+            Some(true) => {}
+        }
+        let checks = self.checks(&repo, &head, Some(key))?;
+        match checks {
+            Checks::Running => return Ok(Tried::Later),
+            Checks::None if brought.is_some_and(|ago| ago < 5 * 60_000) => return Ok(Tried::Later),
+            Checks::None if brought.is_some() => return no("The board brought the newest main branch into it, and its tests on GitHub did not begin."),
+            Checks::Failed => return no("Its tests on GitHub fail."),
+            Checks::None | Checks::Passed => {}
+        }
+        // GitHub names at most 300 files.
+        let files = |from: &str, to: &str| -> Res<Option<Vec<String>>> {
+            let compared = self.get(&format!("{repo}/compare/{}...{}", encode(from), encode(to)), Some(key))?;
+            Ok(compared["files"].as_array().filter(|files| files.len() < 300).map(|files| files.iter().map(|file| file.words("filename")).collect()))
+        };
+        let (Some(mine), Some(theirs)) = (files(&main, &head)?, files(&head, &main)?) else { return no("It changes more files than the board can compare.") };
+        let both = both_changed(&mine, &theirs);
+        let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
+        let send = |way: &Post, path: &str, body: Value| -> Res<Answer> {
+            let answer = way(&format!("https://api.github.com/repos/{repo}/{path}"), &headers, body.to_string().as_bytes(), Duration::from_secs(30)).map_err(Error::Other)?;
+            if answer.status == 429 || answer.status >= 500 {
+                return Err(Error::Other(format!("GitHub answered {}.", answer.status)));
+            }
+            Ok(answer)
+        };
+        if !both.is_empty() {
+            let shown = both.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+            if checks == Checks::None {
+                return no(&format!("Others changed the same files meanwhile, and no tests on GitHub show whether both work together: {shown}."));
+            }
+            let answer = send(post, "merges", json!({ "base": branch, "head": main }))?;
+            let sha = serde_json::from_slice::<Value>(&answer.body).unwrap_or_default().words("sha");
+            return if answer.status == 201 && !sha.is_empty() { Ok(Tried::Brought(sha)) } else { no(&format!("The board could not bring the newest main branch into it. Others changed the same files: {shown}.")) };
+        }
+        let answer = send(put, &format!("pulls/{number}/merge"), json!({ "merge_method": "merge", "sha": head }))?;
+        if answer.ok() {
+            return Ok(Tried::Merged);
+        }
+        let said = serde_json::from_slice::<Value>(&answer.body).unwrap_or_default().words("message");
+        no(&format!("GitHub did not merge it: {}", if said.is_empty() { format!("it answered {}.", answer.status) } else { said.chars().take(300).collect() }))
     }
 }
