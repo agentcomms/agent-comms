@@ -405,6 +405,35 @@ fn the_leader_chooses_how_work_is_merged_for_the_board_and_for_each_project() {
     matches(s(&body), "None yet[\\s\\S]*after merging");
     assert!(!s(&body).contains("for every pull request"));
     eq!(v(board().projects())[0]["merge_rule"], "main");
+    // The tests run where the work goes, also when the goal says another branch than the project.
+    v(board().save_project(&LEADER, &json!({ "id": "P-1", "target": "https://github.com/o/r/tree/old" })));
+    assert_eq!(board().tested_on_main().unwrap()[0].branch, "old");
+    v(board().create_task(&LEADER, &json!({ "kind": "goal", "title": "Snow", "body": "x", "project": "Game", "target": "https://github.com/o/r" })));
+    assert_eq!(board().tested_on_main().unwrap()[0].branch, "");
+}
+
+#[test]
+fn a_refused_key_is_reported_again_after_another_one_was_used_meanwhile() {
+    let team = setup();
+    let board = team.board();
+    let key = |name: &str| { v(board.save_key(&LEADER, &json!({ "name": name, "kind": "github", "sealed": "key" }))); find(&v(board.keys())["list"], |k| k["name"] == name)["id"].clone() };
+    let (good, bad) = (key("good"), key("bad"));
+    v(board.use_key(&LEADER, &json!({ "scope": "everyone", "kind": "github", "key": good })));
+    v(board.use_key(&LEADER, &json!({ "scope": "role", "target": "Reviewer", "kind": "github", "key": bad })));
+    let told = |words: &str| count(&filter(&v(board.history("#alerts", None, 50)), |m| is(s(&m["text"]), words)));
+    let refused = || board.key_refused("dev-a", "o/r", "push", "no").unwrap();
+    let role = |role: &str| v(board.place_seat(&LEADER, &json!({ "name": "dev-a", "role": role })));
+    role("pr");
+    refused();
+    refused();
+    eq!(told("GitHub did not let dev-a push"), 1);
+    role("dev");
+    board.tell_new_keys().unwrap();
+    board.tell_new_keys().unwrap();
+    eq!(told("another GitHub key now"), 1, "it came with the role");
+    role("pr");
+    refused();
+    eq!(told("GitHub did not let dev-a push"), 2);
 }
 
 #[test]
