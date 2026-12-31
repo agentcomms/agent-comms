@@ -2698,16 +2698,30 @@ function activityPanel(seat) {
     // The newest stands at the bottom, as in the chat and under Commands.
     live.events.length ? el("div", { className: "follow", "data-scroll": "happened" }, timeline(live.events.toReversed(), seat.name)) : el("p", { className: "muted", textContent: "Nothing yet." }));
 }
+/** Under the role of an agent: the role that somebody gave it for a while, and whether only you change it. */
+function roleNow(seat, place) {
+  if (seat.role === "coordinator") return null;
+  const own = homeRole(seat)?.name;
+  const fixed = el("input", { type: "checkbox", id: `m-fixed-${seat.name}`, checked: !!seat.role_fixed });
+  fixed.onchange = place(() => ({ fixed: fixed.checked }));
+  const by = seat.lent?.by === "board" ? "The board" : seat.lent?.by;
+  return el("div", { className: "stack role-now" },
+    seat.lent ? el("div", { className: "notice ask" }, el("p", {}, by ? `${by} made it ` : "It is ", el("strong", { textContent: seat.role_name }), " for now", seat.lent.at ? `, ${new Date(seat.lent.at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}.` : "."),
+      el("div", { className: "row" }, el("button", { type: "button", textContent: `Make it ${own} now`, onclick: place(() => ({ role: String(seat.home_role) })) }))) : null,
+    el("label", { className: "check" }, fixed, el("span", {}, "Only I change its role", el("span", { className: "muted", textContent: seat.role_fixed ? "" : ` ${seat.lent ? `This also makes it ${own} now.` : "Otherwise the coordinator and the board may, as the work needs."}` }))));
+}
 /** Everything about one agent, and what it was told. */
 function agentSettings(seat) {
-  const [role, boss] = [roleField(`m-role-${seat.name}`, seat.role_id), bossField(`m-boss-${seat.name}`, seat)];
-  const place = act(async () => {
+  // The role that you chose. The one that it has for a while stands below it.
+  const [role, boss] = [roleField(`m-role-${seat.name}`, seat.home_role ?? seat.role_id), bossField(`m-boss-${seat.name}`, seat)];
+  const place = (what) => act(async () => {
     for (const node of [role, boss]) node.dataset.original = node.value;
-    await call("seat_place", { name: seat.name, role: role.value, reports_to: boss.value });
+    await call("seat_place", { name: seat.name, ...what() });
     say("Saved.");
     await refresh();
   });
-  role.onchange = boss.onchange = place;
+  role.onchange = place(() => ({ role: role.value }));
+  boss.onchange = place(() => ({ reports_to: boss.value }));
   const { started } = seat;
   const picks = modelChoices(seat, "m-pick");
   // A role that runs another program has no model for this one.
@@ -2718,7 +2732,7 @@ function agentSettings(seat) {
         !seat.vm || seat.chooses || seat.access.state === "out" || !started ? null : el("button", { textContent: seat.duty === "on" ? "Stop" : "Start", title: seat.duty === "on" ? "Ends its turn now, and the board does not wake it" : "On duty: the board wakes it when there is work", onclick: dutyRun(seat) }),
         seat.vm && started ? el("button", { textContent: "Restart", title: "For an agent that hangs. The conversation goes on", onclick: agentRun(seat, "agent_restart") }) : null,
         seat.vm && started ? el("button", { textContent: "Start over", title: "A new conversation will begin from the last save", onclick: agentRun(seat, "agent_start") }) : null),
-      el("section", { className: "sizes" }, nameForm(seat), label("Role", role, seat.role === "coordinator" ? "" : "The coordinator changes this as the work needs."), label("Reports to", boss), placeForm(seat),
+      el("section", { className: "sizes" }, nameForm(seat), label("Role", role), roleNow(seat, place), label("Reports to", boss), placeForm(seat),
         useField(seat),
         label("Program", el("span", { className: "row" }, programPick(seat, "m-pick"))),
         seat.next ? el("p", { className: "muted" }, `Changes to ${state.programs[JSON.parse(seat.next).program].name} when its turn is over. `, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: act(async () => { await call("agent_program", { seat: seat.name, program: seat.program }); await refresh(); }) })) : null,
@@ -3519,6 +3533,7 @@ const HAPPENED = {
   "work.deleted": (d) => `deleted the kind of work ${d.work}`,
   "work.nobody": (d) => `found nobody for ${d.id}`,
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
+  "seat.fixed": (d) => (d.fixed ? `keeps ${d.seat} as ${d.role}` : `lets others change the role of ${d.seat}`),
   "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
   "lineup.saved": (d) => `saved the setup ${d.name}`,
   "lineup.deleted": (d) => `deleted the setup ${d.name}`,

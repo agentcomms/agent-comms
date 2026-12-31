@@ -1081,6 +1081,7 @@ impl Hub {
                 one["chooses"] = json!(glance.chooses);
                 one["reviews"] = json!(board.reviewing(&seat.name)?);
                 one["role_text"] = json!(board.role_text(&seat.name)?);
+                one["lent"] = board.lent(&seat)?;
                 one["unread"] = json!(board.unread(&seat.name)?);
                 one["access"] = glance.access;
                 one["agent"] = glance.agent;

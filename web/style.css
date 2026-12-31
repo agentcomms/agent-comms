@@ -506,6 +506,7 @@ dialog > * + * { margin-top: 14px; }
 .agent { gap: 20px; }
 .agent .panel.prose { max-width: none; }
 .agent .notice { margin: 0; }
+.sizes .role-now .check { display: flex; flex-direction: row; gap: 8px; align-items: baseline; }
 .agent .body { overflow: visible; padding: 0; }
 .beside .body { flex: none; overflow: visible; padding: 0; }
 .with-icon { display: inline-flex; align-items: center; gap: 6px; }

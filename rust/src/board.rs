@@ -125,6 +125,8 @@ rows! {
         works: Option<String>,
         /// The role that it was given, while the board has it in another one.
         home_role: Option<i64>,
+        /// Only the leader changes its role.
+        role_fixed: i64,
         /// The model that it ran on last.
         runs_model: String,
         /// The program and choices that it changes to when its turn is over, as JSON.
@@ -1445,7 +1447,7 @@ impl Board {
     }
     pub fn seat(&self, name: &str) -> Res<Seat> {
         let seat = self.get(
-            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.runs_model, s.next, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.role_fixed, s.runs_model, s.next, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?",
             [name],
@@ -1871,13 +1873,27 @@ impl Board {
         self.change(|| {
             let name = input.string("name");
             let seat = self.seat(&name.strip_prefix('@').unwrap_or(&name).to_lowercase())?;
-            let role = if input.has("role") { self.role(&input.words("role"))? } else { self.role_by(seat.role_id)? };
+            // The role that the leader gave it, and the one that somebody gave it for a while.
+            let given = seat.home_role.unwrap_or(seat.role_id);
+            let fixed = if input.has("fixed") { *input.at("fixed") == true } else { seat.role_fixed != 0 };
+            let role = if input.has("role") {
+                self.role(&input.words("role"))?
+            } else {
+                // Who fixes the role means the one that they gave it.
+                self.role_by(if input.has("fixed") && fixed { given } else { seat.role_id })?
+            };
             if !actor.is("leader") {
                 self.must_direct(actor, &seat.name)?;
+                if input.has("fixed") {
+                    refuse!("Only the leader decides whose role stays.");
+                }
                 if input.has("reports_to") || role.kind == "coordinator" || seat.role == "coordinator" {
                     refuse!("Only the leader decides who coordinates, and who reports to whom.");
                 }
                 if role.id != seat.role_id {
+                    if fixed {
+                        refuse!("The leader keeps {} as {}. Plan with that, or take somebody else.", seat.name, seat.role_name);
+                    }
                     let project = self.last_project(&seat.name)?;
                     if self.role_rule_in(project.as_ref())? == "leader" {
                         let place = project.filter(|project| !project.role_rule.is_empty()).map_or(String::new(), |project| format!(" in {}", project.name));
@@ -1901,11 +1917,15 @@ impl Board {
             }
             let boss = if input.has("reports_to") { self.boss_for(&input.words("reports_to"), Some(&seat.name))? } else { seat.reports_to.clone() };
             // A coordinator that moves it between coding and reviewing does so for a time: it still does what its own role does.
-            let given = seat.home_role.unwrap_or(seat.role_id);
-            let home = if !actor.is("leader") && role.builtin && role.id != given && suits(&self.does(&seat)?, &role.kind) { Some(given) } else { None };
-            self.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ?, home_role = ? WHERE name = ?", params![role.kind, role.id, boss, home, seat.name])?;
-            // With another role the leader gives it other work, so its exceptions say nothing any more.
-            if role.kind != seat.role && actor.is("leader") {
+            // Only the leader changes that one, and naming no role leaves both as they are.
+            let lends = !actor.is("leader") || (!input.has("role") && role.id == seat.role_id);
+            let home = if lends && role.id != given { Some(given) } else { None };
+            self.run("UPDATE seats SET role = ?, role_id = ?, reports_to = ?, home_role = ?, role_fixed = ? WHERE name = ?", params![role.kind, role.id, boss, home, fixed && role.kind != "coordinator", seat.name])?;
+            if fixed != (seat.role_fixed != 0) && role.kind != "coordinator" {
+                self.log(&actor.name, "seat.fixed", &json!({ "seat": seat.name, "role": role.name, "fixed": fixed }))?;
+            }
+            // With another role the leader gives it other work, so its exceptions say nothing any more. Getting its own role back is no other work.
+            if actor.is("leader") && !lends && role.kind != self.role_by(given)?.kind {
                 self.run("UPDATE seats SET works = NULL WHERE name = ?", [&seat.name])?;
                 // Its model may not do that, but this one may.
                 if !suits(&self.does(&self.seat(&seat.name)?)?, &role.kind) {
@@ -1961,7 +1981,22 @@ impl Board {
             .collect())
     }
     pub fn works_of(&self, seat: &Seat) -> Res<Vec<Does>> {
-        self.works_from(seat, seat.home_role.unwrap_or(seat.role_id))
+        self.works_from(seat, self.works_by(seat)?)
+    }
+    /// The role that says what a member does: its own, also while it has a built-in one for a while. But a role that the leader never chose the work of forbids nothing.
+    fn works_by(&self, seat: &Seat) -> Res<i64> {
+        Ok(match seat.home_role {
+            Some(home) if self.role_by(seat.role_id)?.builtin && (self.role_by(home)?.ticked || suits(&doing_any(&self.works_from(seat, home)?), &seat.role)) => home,
+            _ => seat.role_id,
+        })
+    }
+    /// The role that a member has for a while, who gave it that, and since when. Null: it has its own.
+    pub fn lent(&self, seat: &Seat) -> Res<Value> {
+        if seat.home_role.is_none() {
+            return Ok(Value::Null);
+        }
+        let last = self.map("SELECT actor, at FROM events WHERE kind = 'seat.placed' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&seat.name], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+        Ok(last.into_iter().next().map_or(json!({}), |(by, at)| json!({ "by": by, "at": at })))
     }
     pub fn does(&self, seat: &Seat) -> Res<Vec<i64>> {
         Ok(doing_any(&self.works_of(seat)?))
@@ -1974,7 +2009,10 @@ impl Board {
     }
     /// Whether it can have this role with what the leader chose for it. A role that the leader changed is a choice too.
     fn may_become(&self, seat: &Seat, role: &Role) -> Res<bool> {
-        Ok(role.kind == seat.role || suits(&self.does(seat)?, &role.kind) || (!self.role_by(seat.home_role.unwrap_or(seat.role_id))?.ticked && suits(&doing_any(&self.works_from(seat, role.id)?), &role.kind)))
+        Ok(role.kind == seat.role || (seat.role_fixed == 0 && self.its_works_allow(seat, role)?))
+    }
+    fn its_works_allow(&self, seat: &Seat, role: &Role) -> Res<bool> {
+        Ok(suits(&self.does(seat)?, &role.kind) || (!self.role_by(seat.home_role.unwrap_or(seat.role_id))?.ticked && suits(&doing_any(&self.works_from(seat, role.id)?), &role.kind)))
     }
     /// Whether the board may move it between coding and reviewing.
     fn both(&self, seat: &Seat) -> Res<bool> {
@@ -2826,7 +2864,7 @@ impl Board {
     }
     /// Whether the board may give this member another role by itself.
     fn board_may_place(&self, name: &str) -> Res<bool> {
-        Ok(self.role_rule_in(self.last_project(name)?.as_ref())? == "board")
+        Ok(self.seat(name)?.role_fixed == 0 && self.role_rule_in(self.last_project(name)?.as_ref())? == "board")
     }
     /// Notes what a VM is made of. Its programs are installed, or tried again, after this.
     pub fn set_design(&self, actor: &Actor, name: &str, next: &Design) -> Res<()> {
@@ -4583,8 +4621,9 @@ impl Board {
             "your_history": self.file_rows()?.into_iter().map(|f| f.path).filter(|path| within(path, &history_folder(name))).collect::<Vec<_>>(),
             "team": self.seats()?.iter().map(|s| {
                 let (boss, does) = (s.reports_to.as_ref().map_or(String::new(), |boss| format!("reports to {boss}, ")), self.does(s)?);
-                let own = s.role != "coordinator" && does != self.role_by(s.home_role.unwrap_or(s.role_id))?.works;
-                Ok(format!("{} ({}, {boss}{} duty{})", s.name, s.role_name, s.duty, if own { format!(", does {}", self.doing(s)?) } else { String::new() }))
+                let own = s.role != "coordinator" && does != self.role_by(self.works_by(s)?)?.works;
+                let stays = if s.role_fixed != 0 { ", and the leader keeps it that" } else { "" };
+                Ok(format!("{} ({}{stays}, {boss}{} duty{})", s.name, s.role_name, s.duty, if own { format!(", does {}", self.doing(s)?) } else { String::new() }))
             }).collect::<Res<Vec<_>>>()?,
             "current_task": match &task { Some(task) => self.show_task(task.id, true)?, None => Value::Null },
         });
@@ -5808,7 +5847,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             if left.is_empty() || self.role_of(&boss)? != "coordinator" {
                 continue;
             }
-            let idle = self.standing_still(&boss)?;
+            let reviews = self.role("pr")?;
+            let idle = keep(self.standing_still(&boss)?, |n| self.may_become(&self.seat(n)?, &reviews))?;
             let told = self.count("SELECT max(at) at FROM events WHERE kind = 'review.queue' AND json_extract(detail, '$.seat') = ?", [name])?;
             if idle.is_empty() || self.now() - told < REVIEWS_AGAIN {
                 continue;

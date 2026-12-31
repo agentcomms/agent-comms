@@ -564,6 +564,10 @@ CREATE TABLE key_places (
   key_id INTEGER NOT NULL REFERENCES keys (id)
 ) STRICT, WITHOUT ROWID;
 "#,
+    r#"
+-- Whether only the leader changes the role of this member, also not for a while.
+ALTER TABLE seats ADD COLUMN role_fixed INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.
