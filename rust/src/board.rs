@@ -570,8 +570,15 @@ pub struct Question {
     /// The words that the leader did not understand, when these came in their place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
+    /// What a yes publishes: each task with the commit that was approved when it was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<Vec<(i64, String)>>,
 }
 impl Question {
+    /// Only a plain yes publishes. Anything else is for the coordinator to read.
+    fn says_yes(&self) -> bool {
+        re!(r"(?i)^\W*(?:yes|yep|yeah|ok|okay|sure|approved?|allowed|go ahead|do it|publish)(?:\W+(?:please|publish|do it|go ahead|it|them|all))*\W*$").is_match(&self.answer)
+    }
     fn is_unclear(&self) -> bool {
         self.unclear == Some(true)
     }
@@ -2810,6 +2817,10 @@ impl Board {
                 refuse!("{} says that already. Add what you know there: post {} \"...\".", task_ref(other.id), task_ref(other.id));
             }
         }
+        // A small goal holds only what the leader named. What else somebody notices is not started before the leader wants it.
+        if input.truthy("outside") || goal.as_ref().is_some_and(|goal| goal.scale == "quick") {
+            return self.note_idea(actor, &from, goal.as_ref(), project, &title, question.as_deref(), input);
+        }
         let mut new = json!({ "title": title, "summary": input.at("summary"), "body": format!("{}\n\n{} noticed this in the review of {name}.", text(input.at("body"), "body", LONG)?, actor.name), "paths": input.at("paths"), "anyway": input.at("anyway") });
         match (&goal, project) {
             (Some(goal), _) => new["goal"] = json!(task_ref(goal.id)),
@@ -2828,6 +2839,39 @@ impl Board {
             }
             self.show_task(id, false)
         })
+    }
+    /// What a reviewer noticed that the goal does not ask for waits in a list for the leader. It is no task yet, so nobody can start it.
+    fn note_idea(&self, actor: &Actor, from: &TaskRow, goal: Option<&TaskRow>, project: Option<i64>, title: &str, question: Option<&str>, input: &Value) -> Res<Value> {
+        let summary = text(input.at("summary"), "summary", 1000)?;
+        let mut words = format!("{summary}\n\n{}", text(input.at("body"), "body", LONG)?);
+        if let Some(question) = question {
+            words += &format!("\n\nTo decide: {question}");
+        }
+        words += &format!("\n\n{} noticed this in the review of {}.", actor.name, task_ref(from.id));
+        self.change(|| {
+            if self.exists("SELECT 1 FROM requests WHERE kind = 'idea' AND lower(title) = lower(?1) AND project_id IS ?2", params![title, project])? {
+                refuse!("The leader has heard of that already. Leave it, and go on with your review.");
+            }
+            let place = goal.map_or(String::new(), |goal| task_ref(goal.id));
+            self.run("INSERT INTO requests (project_id, kind, seat, link, title, text, author, created_at) VALUES (?1, 'idea', ?2, ?3, ?4, ?5, ?2, ?6)", params![project, actor.name, place, title, words, self.now()])?;
+            self.log(&actor.name, "request.idea", &json!({ "id": task_ref(from.id), "note": title }))?;
+            Ok(json!("It is outside this goal, so it waits in a list for the leader. It is no task: do not work on it, and give it to nobody. Go on with your review."))
+        })
+    }
+    /// The cancelled task that this branch belongs to, when no other task goes on with it.
+    pub fn dropped_branch(&self, repo: &str, branch: &str) -> Res<Option<String>> {
+        let id = re!(r"(?:^|/)T-(\d{1,12})(?:-[^/]*)?$").captures(branch).and_then(|found| found[1].parse::<i64>().ok());
+        if self.exists("SELECT 1 FROM tasks WHERE status <> 'cancelled' AND branch = ?", [branch])? {
+            return Ok(None);
+        }
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'cancelled' AND (branch = ?1 OR id = ?2)", params![branch, id])? {
+            let its = task.branch.as_deref() == Some(branch) || self.work_branch(&task)?.as_deref() == Some(branch);
+            if its && self.target(&task)?.and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(repo)) {
+                let id = task_ref(task.id);
+                return Ok(Some(format!("Not done. {id} was cancelled{}, so nothing more comes of its branch. Stop work on it.", if task.closed_why.is_empty() { String::new() } else { format!(": {}", task.closed_why.trim_end_matches('.')) })));
+            }
+        }
+        Ok(None)
     }
     /// Why this member may not push to a branch now, when it is the branch of a task.
     pub fn no_push(&self, name: &str, repo: &str, branch: &str) -> Res<Option<String>> {
@@ -3933,7 +3977,7 @@ impl Board {
                 "SELECT 1 FROM events WHERE kind IN ('work.none', 'work.wanted') AND at >= ? AND json_extract(detail, '$.free') > 0 AND coalesce(json_extract(detail, '$.seat'), actor) = ?",
                 params![self.last_change()?.min(self.now() - HEARD_MS), actor.name],
             )?;
-            if !free.is_empty() && !(looked.is_some() && heard) {
+            if !free.is_empty() && !(looked.is_some() && heard) && !self.only_named()? {
                 self.log(&actor.name, "work.none", &json!({ "free": free.len() }))?;
                 let wait = if later.is_empty() { String::new() } else { format!(" {} cannot start yet, so {CUT_OFF}", refs(&later)) };
                 refuse!(
@@ -3955,6 +3999,11 @@ impl Board {
             let looked = looked.as_ref().map_or(String::new(), |looked| format!("\n\nLooked for other work: {looked}"));
             self.store(actor, &dm("leader", &actor.name), &format!("{}: {why}{looked}", if how == "complete" { "The work is complete" } else { "Everything is blocked" }), vec!["leader".into()], Extra::default())
         })
+    }
+    /// Whether every open goal is a small one whose work is under way. Then no more work is wanted, also when somebody is free.
+    fn only_named(&self) -> Res<bool> {
+        Ok(self.exists("SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open'", [])?
+            && !self.exists("SELECT 1 FROM tasks g WHERE kind = 'goal' AND status = 'open' AND (scale <> 'quick' OR NOT EXISTS (SELECT 1 FROM tasks WHERE goal_id = g.id AND status NOT IN ('done', 'cancelled')))", [])?)
     }
     /// The open tasks of these that nothing holds up.
     fn can_start(&self, tasks: &[TaskRow]) -> Res<Vec<TaskRow>> {
@@ -4146,6 +4195,7 @@ impl Board {
         let seats: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none()).collect();
         let tasks: Vec<TaskRow> = self.all(&format!("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND {GOES_ON} ORDER BY id"), [])?;
         let ready = self.can_start(&tasks)?;
+        let only_named = self.only_named()?;
         for Seat { name, .. } in keep(seats.clone(), |s| Ok(s.role == "coordinator" && self.waiting(&s.name)? == 0))? {
             // It may be planning right now. Thinking about a plan can take minutes.
             if self.now() - self.seat(&name)?.last_seen.unwrap_or(0) < if self.turn_open(&name)? { 10 * 60_000 } else { 30_000 } {
@@ -4163,7 +4213,7 @@ impl Board {
             if self.flooded()? && keep(free.clone(), |n| Ok(self.long_free(n)? && !self.could_review(&self.seat(n)?)?))?.is_empty() {
                 continue;
             }
-            if handed_in {
+            if handed_in || only_named {
                 self.ask_to_split(name, &free, &self.cannot_start(&tasks)?)?;
                 continue;
             }
@@ -4244,7 +4294,7 @@ impl Board {
         let mut parts = vec![format!("{} {} no assigned work, and {} cannot start yet, so {CUT_OFF}", free.join(" and "), plural(free.len(), "have", "has"), refs(later))];
         parts.push("Does a task only wait because it names more files than it changes? Then name fewer: edit T-3 --path FILE.".into());
         parts.extend(self.queue(later));
-        parts.push("The goal is handed in, so make no other work up. If nothing can start now: report waiting \"what must happen first\" --looked \"what you checked\".".into());
+        parts.push("Nothing else is wanted now, so make no other work up. If nothing can start now: report waiting \"what must happen first\" --looked \"what you checked\".".into());
         self.change(|| {
             self.log("board", "work.wanted", &json!({ "seat": name, "free": free.len() }))?;
             self.store(&BOARD, &dm("leader", name), &parts.join("\n\n"), vec![name.to_string()], Extra::default())
@@ -4699,6 +4749,12 @@ impl Board {
                 }
                 let place = format!("#{channel}");
                 self.must_write(actor, &place)?;
+                // What a coordinator says to all concerns its team. Who is at work hears it now, the others with their next work.
+                if actor.is("coordinator") && channel == "general" {
+                    let team = keep(self.seats()?, |s| Ok(s.name != actor.name && self.directs(actor, &s.name)?))?;
+                    let quiet = keep(team.clone(), |s| Ok(!self.turn_open(&s.name)?))?.into_iter().map(|s| s.name).collect();
+                    return self.store(actor, &place, &body, team.into_iter().map(|s| s.name).collect(), Extra { quiet, ..extra });
+                }
                 return self.store(actor, &place, &body, vec![], extra);
             }
             if re!(r"(?i)^M-\d+$").is_match(to) {
@@ -5387,7 +5443,7 @@ impl Board {
         let wanting: Vec<ProjectRow> = self.all(
             "SELECT * FROM projects p WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL AND tests_none = '' AND coalesce(tests_asked, 0) < ?1
                AND (tests_task IS NULL OR (SELECT status FROM tasks WHERE id = tests_task) = 'cancelled')
-               AND EXISTS (SELECT 1 FROM tasks g WHERE g.kind = 'goal' AND g.project_id = p.id
+               AND EXISTS (SELECT 1 FROM tasks g WHERE g.kind = 'goal' AND g.scale <> 'quick' AND g.project_id = p.id
                  AND (g.status = 'open' OR (g.status = 'submitted' AND EXISTS (SELECT 1 FROM tasks WHERE goal_id = g.id AND status NOT IN ('done', 'cancelled')))))
                AND EXISTS (SELECT 1 FROM tasks t LEFT JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status = 'done' AND (t.link IS NOT NULL OR t.branch IS NOT NULL) AND coalesce(g.project_id, t.project_id) = p.id)
              ORDER BY id",
@@ -5398,7 +5454,7 @@ impl Board {
             if !p.target_repo.as_deref().is_some_and(|repo| on_github(repo).is_some()) {
                 continue;
             }
-            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted') AND project_id = ?", [p.id])?;
+            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted') AND scale <> 'quick' AND project_id = ?", [p.id])?;
             let when = if self.merge_rule_of(&p)? == "main" { "on its main branch, after merging" } else { "for every pull request" };
             let words = format!("Let GitHub run the tests of {0} {when}. The board can then merge work by itself that touches the same files as other work.
 
@@ -5638,14 +5694,14 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
     pub fn ask_for_versions(&self) -> Res<()> {
         let wanting: Vec<ProjectRow> = self.all(
             "SELECT * FROM projects p WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL AND version_task IS NULL AND version_none = '' AND coalesce(version_asked, 0) < ?1
-               AND EXISTS (SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = p.id)
+               AND EXISTS (SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' AND scale <> 'quick' AND project_id = p.id)
                AND EXISTS (SELECT 1 FROM tasks t LEFT JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status = 'done' AND (t.link IS NOT NULL OR t.branch IS NOT NULL) AND coalesce(g.project_id, t.project_id) = p.id)
              ORDER BY id",
             [self.now() - 24 * 3_600_000],
         )?;
         for p in wanting {
             let Some(boss) = self.top()?.into_iter().next() else { return Ok(()) };
-            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = ?", [p.id])?;
+            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status = 'open' AND scale <> 'quick' AND project_id = ?", [p.id])?;
             let others = self.beside(&p)?;
             let shared = if others.is_empty() { String::new() } else { format!("\n\nIts repository also holds {}. Each has its own numbers, so this is only about {}.", others.join(", "), p.name) };
             let words = format!("Set up versions for {0}. A version stands for a milestone that the leader notices. Nobody raises it after a merge: the build, which Git fills in, tells those apart. This replaces every other rule about version numbers, also in your plan and memory.
@@ -6933,6 +6989,25 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             self.tell(actor, task.id, &words, all_of(bosses.clone()), bosses)?;
             return self.show_task(goal.id, false);
         };
+        // A yes in words publishes nothing by itself, so the question names what it is about.
+        let mut publish = Vec::new();
+        for one in list(input.at("publish"), "publish")? {
+            let one = self.task(reference(&one, 'T')?)?;
+            if one.goal_id != Some(goal.id) || one.status != "approved" || !self.held(&one)? {
+                refuse!("{} does not wait to go online in {name}.", task_ref(one.id));
+            }
+            publish.push((one.id, one.commit_id.unwrap_or_default()));
+        }
+        if !publish.is_empty() && (needs != "permission" || more.len() != 1) {
+            refuse!("--publish goes with one question and --needs permission.");
+        }
+        if publish.is_empty() && needs == "permission" && more.iter().any(|q| re!(r"(?i)\b(?:merg(?:e|es|ed|ing)|publish\w*|online|live)\b").is_match(&q.question)) {
+            let held = keep(self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'approved' AND goal_id = ?", [goal.id])?, |t| self.held(t))?;
+            if !held.is_empty() {
+                refuse!("{} {} for the leader to publish. Name in the question those that you mean, so that a yes counts: --publish {}. Leave out what the goal does not need.", refs(&held), plural(held.len(), "wait", "waits"), task_ref(held[0].id));
+            }
+        }
+        let publish = Some(publish).filter(|all| !all.is_empty());
         // The leader sees on the page who is not signed in or not started, and has reasons for it.
         let speaks_of = |s: &Seat| s.thread_id.is_none() && more.iter().any(|q| crate::js::pattern(&format!(r"(?i)\b{}\b", s.name)).is_match(&format!("{} {}", q.scene.as_deref().unwrap_or(""), q.question)));
         if needs == "account" && self.seats()?.iter().any(speaks_of) {
@@ -6946,7 +7021,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             refuse!("{open} questions wait for the leader already, and more than {OPEN} are too many. Go on with what does not need this.");
         }
         let holds = Some(holds).filter(|holds| !holds.is_empty());
-        self.leave_open(&goal, old, more.iter().map(|q| Question { needs: Some(needs.clone()), holds: holds.clone(), ..signed(q) }).collect())?;
+        self.leave_open(&goal, old, more.iter().map(|q| Question { needs: Some(needs.clone()), holds: holds.clone(), publish: publish.clone(), choice: if publish.is_some() { "Yes, publish".into() } else { q.choice.clone() }, ..signed(q) }).collect())?;
         self.log(&actor.name, "goal.raised", &json!({ "id": name, "note": joined(&more, " ", |q| q.question.clone()) }))?;
         let words = format!("{} from {}:\n\n{}\n\nThe work goes on with that. Answer in the goal, which is not finished before.", if more.len() == 1 { "An open question" } else { "Open questions" }, task_ref(task.id), joined(&more, "\n", |q| format!("- {} I chose: {}", q.whole(), q.choice)));
         self.tell(actor, goal.id, &words, vec![Some("leader".into())], vec![])?;
@@ -7319,7 +7394,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     /// Open questions are answered one by one.
     fn answer_some(&self, actor: &Actor, id: i64, mut asked: Questions, answers: Vec<String>) -> Res<Value> {
         for (q, answer) in asked.list.iter_mut().zip(answers) {
-            q.answer = answer;
+            // To go online needs a real yes.
+            q.answer = if q.publish.is_some() && answer == DISMISSED { "Not now".into() } else { answer };
         }
         let (said, open): (Vec<Question>, Vec<Question>) = asked.list.iter().cloned().partition(|q| !q.answer.is_empty());
         if said.is_empty() {
@@ -7352,6 +7428,14 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             format!("What was made so far chose otherwise here:\n{}\nCoordinator: change the plan and the tasks that are written, and make one for what is missing. Whoever works on it now: do it the new way.", joined(other, "\n", |q| format!("- {} It was: {}{}", q.question, q.choice, at(q))))
         };
         self.tell(actor, id, &format!("My answers about {name}:\n{words}\n\nThey stand in the goal now. {next}"), hear, vec![])?;
+        for (task, commit) in said.iter().filter(|q| q.says_yes()).flat_map(|q| q.publish.iter().flatten()) {
+            let task = self.task(*task)?;
+            // Only what was there when it was asked.
+            if task.status == "approved" && task.commit_id.as_deref().unwrap_or("") == commit && self.held(&task)? {
+                self.go_online(actor, &task, None)?;
+                self.log(&actor.name, "task.publish", &json!({ "id": task_ref(task.id) }))?;
+            }
+        }
         self.show_task(id, false)
     }
     /// Whether every open goal still waits for answers, so there is nothing to plan.
@@ -8052,6 +8136,20 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             self.log(&actor.name, &format!("request.{state}"), &json!({ "link": one.link }))
         };
         let added = note.as_ref().map_or(String::new(), |note| format!(" The leader adds: {note}"));
+        if one.kind == "idea" {
+            if *input.at("yes") == true {
+                let mut new = json!({ "title": one.title, "body": format!("{}{}", one.text, note.as_ref().map_or(String::new(), |note| format!("\n\nThe leader adds: {note}"))) });
+                match reference(&one.link, 'T').ok().map(|goal| self.task(goal)).transpose()?.filter(|goal| !is_over(&goal.status)) {
+                    Some(goal) => new["goal"] = json!(task_ref(goal.id)),
+                    None => new["project"] = json!(one.project_id.map(|id| format!("P-{id}"))),
+                }
+                self.create_task(actor, &new)?;
+            }
+            return self.change(|| {
+                decided(if *input.at("yes") == true { "approved" } else { "declined" })?;
+                Ok(json!({}))
+            });
+        }
         if *input.at("yes") != true {
             return self.change(|| {
                 decided("declined")?;
@@ -8790,18 +8888,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     if !self.still_open(task.goal_id)?.is_empty() {
                         refuse!("Answer the open questions of {} first. An answer can still change this.", task_ref(task.goal_id.unwrap_or(0)));
                     }
-                    self.set(id, "approved", change! { go_live: 1 })?;
-                    self.tell(actor, id, &format!("{name} may go online.{}", note.map_or(String::new(), |note| format!(" {note}"))), vec![], vec![])?;
-                    let publish = self.project_of(&task)?.map_or(String::new(), |project| project.publish);
-                    let how = if publish.is_empty() { format!("Merge it: merge {name} --note \"where it is online\". Then look") } else { format!("The leader wrote how:\n{publish}\n\nIts pull request: {}\nThen look", task.link.as_deref().unwrap_or("null")) };
-                    let to = match self.merger_of(&task)? {
-                        Some(merger) => {
-                            self.give_merge(id, &merger)?;
-                            Some(merger)
-                        }
-                        None => self.leaders_of(&task, None)?.into_iter().next(),
-                    };
-                    self.tell(&BOARD, id, &format!("The leader says yes to {name}: put it online now. {how} at it online yourself, and run: done {name} --note \"where it is online, and what you saw there\"."), vec![to], vec![])?;
+                    self.go_online(actor, &task, note)?;
                 }
                 "done" => {
                     let merges = is_author && status == "approved";
@@ -9028,6 +9115,23 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 refuse!("{name} is a goal. Split it into tasks: task \"title\" --goal {name} --body \"...\"");
             }
         }
+    }
+
+    /// The leader said yes to putting this online. Whoever merges it is told how.
+    fn go_online(&self, actor: &Actor, task: &TaskRow, note: Option<&str>) -> Res<()> {
+        let (id, name) = (task.id, task_ref(task.id));
+        self.set(id, "approved", change! { go_live: 1 })?;
+        self.tell(actor, id, &format!("{name} may go online.{}", note.map_or(String::new(), |note| format!(" {note}"))), vec![], vec![])?;
+        let publish = self.project_of(task)?.map_or(String::new(), |project| project.publish);
+        let how = if publish.is_empty() { format!("Merge it: merge {name} --note \"where it is online\". Then look") } else { format!("The leader wrote how:\n{publish}\n\nIts pull request: {}\nThen look", task.link.as_deref().unwrap_or("null")) };
+        let to = match self.merger_of(task)? {
+            Some(merger) => {
+                self.give_merge(id, &merger)?;
+                Some(merger)
+            }
+            None => self.leaders_of(task, None)?.into_iter().next(),
+        };
+        self.tell(&BOARD, id, &format!("The leader says yes to {name}: put it online now. {how} at it online yourself, and run: done {name} --note \"where it is online, and what you saw there\"."), vec![to], vec![])
     }
 
     /// Saves progress. The answer carries new messages, so an agent that saves cannot miss them.

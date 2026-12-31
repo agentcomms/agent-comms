@@ -1140,7 +1140,8 @@ function versionList(project) {
 function decideRequest(request) {
   const project = state.projects.find((p) => p.id === request.project);
   const who = `${request.author}${request.maintainer ? ", a maintainer," : ""}`;
-  const [lead, yes, no, done, hint] = request.kind === "reply" ? [`${request.author} wants to send this answer from the GitHub account of its key.`, "Send", "Do not send", "Sent.", `If you do not send it, ${request.author} gets this.`]
+  const [lead, yes, no, done, hint] = request.kind === "idea" ? [`${request.author} noticed this in a review${request.link ? ` for ${taskOf(request.link)?.title ?? request.link}` : ""}. The goal does not ask for it, so nobody works on it.`, "Make it a task", "Leave it", "It is a task now.", "If you make it a task, this is added to it."]
+    : request.kind === "reply" ? [`${request.author} wants to send this answer from the GitHub account of its key.`, "Send", "Do not send", "Sent.", `If you do not send it, ${request.author} gets this.`]
     : request.kind === "repo" ? [`${request.author} wants to work in this repository. If you allow it, the team can push branches there, open pull requests and merge approved work.`, "Allow", "Refuse", "Allowed.", `${request.author} gets this.`]
     : request.kind === "write" ? [`${request.author} wants to do this on GitHub. Your yes counts once.`, "Allow once", "Refuse", "Allowed.", `${request.author} gets this.`]
     : ["comment", "changes"].includes(request.kind) ? [`${who} wrote this. No agent has seen it.`, "Pass on", "Dismiss", "Passed on.", "If you pass it on, the agent gets this with it."]
@@ -1148,13 +1149,24 @@ function decideRequest(request) {
   const note = el("textarea", { rows: 2 });
   const decide = (agreed) => act(async () => { await call("request", { id: request.id, yes: agreed, note: note.value }); node.close(); say(agreed ? done : "Decided."); await refresh(); });
   const node = dialog("", el("h1", { textContent: requestTitle(request) }), el("div", { className: "stack" },
-    el("p", { className: "muted" }, `${lead} ${time(request.at)}. `, web(request.link, "Open it on GitHub")),
+    el("p", { className: "muted" }, `${lead} ${time(request.at)}. `, request.kind === "idea" ? null : web(request.link, "Open it on GitHub")),
     request.kind === "repo" ? null : el("blockquote", { className: "from-outside", textContent: request.text || "No text" }),
     label("Your note (optional)", note, hint),
     el("div", { className: "row" }, el("button", { type: "button", className: "main", textContent: yes, onclick: decide(true) }),
       el("button", { type: "button", textContent: no, onclick: decide(false) }), el("button", { type: "button", textContent: "Later", onclick: () => node.close() }))));
 }
-const requestTitle = (request) => request.kind === "reply" ? `Answer by ${request.author}` : request.title || `Comment by ${request.author}`;
+const requestTitle = (request) => {
+  const pull = request.kind === "write" && /^PATCH \/repos\/[^/]+\/([^/]+)\/pulls\/(\d+)$/.exec(request.title);
+  if (pull && /^\{\s*"state": "closed"\s*\}$/.test(request.text)) return `Close PR ${pull[2]} in ${pull[1]}`;
+  return request.kind === "reply" ? `Answer by ${request.author}` : request.title || `Comment by ${request.author}`;
+};
+/** In the chat with an agent: what it may not do on GitHub before a yes. */
+const asksLeave = (seat) => (state.requests ?? []).filter((r) => r.author === seat.name && ["write", "repo"].includes(r.kind)).map((r) => {
+  const decide = (yes) => act(async () => { await call("request", { id: r.id, yes }); say(yes ? "Allowed." : "Decided."); await refresh(); });
+  return el("div", { className: "notice ask" }, el("p", {}, `${seat.name} asks for your yes: `, el("strong", { textContent: requestTitle(r) })),
+    el("div", { className: "row" }, el("button", { type: "button", className: "main", textContent: r.kind === "repo" ? "Allow" : "Allow once", onclick: decide(true) }),
+      el("button", { type: "button", textContent: "Refuse", onclick: decide(false) }), el("button", { type: "button", textContent: "Details", onclick: () => decideRequest(r) })));
+});
 
 function tasksSide() {
   const work = state.tasks.filter((t) => t.kind === "task" && !closed(t));
@@ -1165,7 +1177,7 @@ function tasksSide() {
       item("All tasks", board.filter === "all", show("all"), { after: count(work.length) }),
       item("Branches and PRs", board.filter === "flow", show("flow"), { after: count(flowing.length) }),
       item("Finished", board.filter === "finished", show("finished"))]),
-    group("GitHub", (state.requests ?? []).map((r) => item(requestTitle(r), false, () => decideRequest(r), { strong: true, after: el("span", { className: "count hot", textContent: "Decide" }) }))),
+    ...[["GitHub", (r) => r.kind !== "idea"], ["Noticed in reviews", (r) => r.kind === "idea"]].map(([title, fits]) => group(title, (state.requests ?? []).filter(fits).map((r) => item(requestTitle(r), false, () => decideRequest(r), { strong: true, after: el("span", { className: "count hot", textContent: "Decide" }) })))),
     group("Projects", sorted("projects", state.projects.filter((p) => !p.closed), (p) => state.tasks.filter((t) => t.project?.id === p.id)).map((p) => item(p.name, board.filter === p.id, show(p.id), { after: count(work.filter((t) => t.project?.id === p.id).length) })), ["New project", () => show("all", true)()], sorter("projects")),
     group("Goals", sorted("goals", goals().filter((g) => g.status !== "cancelled" && !old(g) && (!projectOf(board.filter) || g.project?.id === board.filter)), (g) => [g, ...inGoal(g.id)]).map((g) => {
       const parts = inGoal(g.id);
@@ -1956,7 +1968,7 @@ function questionsPart(goal) {
     field.dataset.original = "";
     return field;
   });
-  const about = (q) => [q.unclear && `Sent back${q.by ? ` to ${q.by}` : ""} to be asked in plain words. You can answer it now too`, q.was && `Before: ${q.was}`, q.by && `From ${q.by}`, q.at && q.at !== goal.id && `about ${taskOf(q.at)?.title ?? q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`].filter(Boolean).join(", ");
+  const about = (q) => [q.unclear && `Sent back${q.by ? ` to ${q.by}` : ""} to be asked in plain words. You can answer it now too`, q.was && `Before: ${q.was}`, q.by && `From ${q.by}`, q.at && q.at !== goal.id && `about ${taskOf(q.at)?.title ?? q.at}`, q.holds?.length && `${q.holds.map((id) => `T-${id}`).join(", ")} waits for it`, q.publish?.length && `A yes publishes: ${q.publish.map(([id]) => taskOf(`T-${id}`)?.title ?? `T-${id}`).join(", ")}`].filter(Boolean).join(", ");
   const title = questions.meanwhile ? `${goal.title}: ${count === 1 ? "an open question" : `${count} open questions`}` : leavesOut ? `The plan for ${goal.title} would leave something out` : again ? `${count === 1 ? "One more question" : `${count} more questions`} about ${goal.title}` : `${goal.title}: ${count === 1 ? "one question" : `${count} questions`} before anybody starts`;
   const done = async (sent, gone) => {
     await sent;
@@ -2662,6 +2674,7 @@ function agentPage(seat) {
     talkWith(
       el("div", { className: "main-part" },
         ...(seat.role === "coordinator" && !seat.reports_to ? goals().map(questionsHint) : []),
+        ...asksLeave(seat),
         needsVm(seat),
         vmProblem(seat),
         accessNotice(seat),
