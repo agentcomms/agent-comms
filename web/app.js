@@ -3466,6 +3466,7 @@ const HAPPENED = {
   "project.changed": (d) => `changed the project ${d.name}`,
   "channel.changed": (d) => `changed the settings of ${d.channel}`,
   "agent.revived": (d) => `restarted ${d.seat}, because it did not react`,
+  "task.kept": (d) => `could not push what ${d.seat} has of ${d.id}, so the task stays there: ${d.why}`,
   "review.shared": (d) => `gave the review of ${d.id} to ${d.to}`,
   "role.created": (d) => `made the role ${d.name ?? ""}`,
   "role.changed": (d) => `changed the role ${d.role}`,

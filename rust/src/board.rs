@@ -336,6 +336,27 @@ pub struct Dropped {
 }
 
 /// The board itself, when it has something to say.
+const USED_UP_WORDS: &str = "used up its plan for now";
+/// A task that was begun and that only its agent has, as far as it is not pushed.
+#[derive(Clone, Debug)]
+pub struct Unfinished {
+    pub seat: String,
+    pub vm: String,
+    pub task: i64,
+    pub folder: String,
+    pub branch: String,
+}
+/// When a plan has something left again, as its program says it: "resets 5:10am (UTC)". VMs run on UTC. Without a clear answer, or one that is far off, it is None.
+fn resets(error: &str, now: i64) -> Option<i64> {
+    let found = re!(r"(?i)(?:resets|again)(?: at)? (\d{1,2})(?::(\d\d))? ?(am|pm)\b").captures(error)?;
+    let number = |at: usize| found.get(at).map_or(Some(0), |one| one.as_str().parse::<i64>().ok());
+    let (hour, minute) = (number(1)?, number(2)?);
+    let hour = hour % 12 + if found[3].eq_ignore_ascii_case("pm") { 12 } else { 0 };
+    let at = now.div_euclid(86_400_000) * 86_400_000 + (hour * 60 + minute + 1) * 60_000;
+    let at = if at <= now { at + 86_400_000 } else { at };
+    // Such a part of a plan is five hours long. A longer wait means that it is over already, or that a day stands there too.
+    (at - now <= 6 * 60 * 60_000).then_some(at)
+}
 static BOARD: LazyLock<Actor> = LazyLock::new(|| Actor::new("board", "leader"));
 const NEWS: &str = "#announcements";
 /// How long a coordinator has to give a task to someone, before the board gives it to a developer who is free.
@@ -350,6 +371,16 @@ const FLOOD: usize = 3;
 /// So long the board does not tell a coordinator again that reviews pile up.
 const REVIEWS_AGAIN: i64 = 20 * 60_000;
 pub const SILENT: &str = "it does not react to wake-ups";
+/// How the alert of an agent begins whose plan has nothing left for now.
+pub const USED_UP: &str = "it used up its plan";
+/// Whether the plan has nothing left for now. A provider that is only busy says "rate limit", and that passes at once.
+pub fn plan_used_up(error: &str) -> bool {
+    re!(r"(?i)hit your .{0,40}limit|usage limit|out of (?:extra )?usage").is_match(error)
+}
+/// When nobody says when the plan has something left again, the board tries this often.
+const TRY_AGAIN: i64 = 30 * 60_000;
+/// Work that was begun changes hands only when its agent is out for at least this long. Somebody else has to read into it first.
+const WORTH_IT: i64 = 20 * 60_000;
 /// What became of a wish to write on GitHub.
 pub enum Asking {
     Yes,
@@ -2360,6 +2391,7 @@ impl Board {
         let Some(name) = name else { refuse!("You are not joined, or this seat was given to a new agent. If you have a code, run: join CODE. If not, stop work.") };
         self.must_come_from(&name, from)?;
         self.run("UPDATE seats SET last_seen = ?, silent_wakes = 0, alert = NULL WHERE name = ?", params![self.now(), name])?;
+        self.run("DELETE FROM settings WHERE key = ?", [format!("out:{name}")])?;
         Ok(Actor { role: self.role_of(&name)?, name })
     }
 
@@ -2902,7 +2934,7 @@ impl Board {
     /// Wakes a coordinator to look again at a member that was silent, so it does not have to wait for that.
     pub fn remind_checks(&self) -> Res<()> {
         for Seat { name, .. } in self.seats()? {
-            if self.silence(&name)?.checks == 0 || !(self.current(&name)?.is_some() || self.waiting(&name)? > 0) {
+            if self.out_until(&name)?.is_some() || self.silence(&name)?.checks == 0 || !(self.current(&name)?.is_some() || self.waiting(&name)? > 0) {
                 continue;
             }
             let last = self.map("SELECT seq, at, actor FROM events WHERE kind = 'seat.checked' AND json_extract(detail, '$.seat') = ? ORDER BY seq DESC LIMIT 1", [&name], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))?.pop();
@@ -2999,6 +3031,9 @@ impl Board {
         self.changing_works(actor, || {
             self.run("UPDATE seats SET runs_model = '' WHERE name = ?", [&seat.name])?;
             self.run("UPDATE seats SET program = ?, choices = ?, next = NULL, session_id = NULL, sessions = '{}' WHERE name = ?", [&program, &json!(choices).to_string(), &seat.name])?;
+            // The other program has a plan of its own.
+            self.run("UPDATE seats SET alert = NULL WHERE name = ? AND alert LIKE ? || '%'", [&seat.name, USED_UP])?;
+            self.run("DELETE FROM settings WHERE key = ?", [format!("out:{}", seat.name)])?;
             // A server may need something else for this program, so the VM tries them again.
             self.run("DELETE FROM vm_mcp WHERE vm = ?", [&seat.vm])?;
             self.log(&actor.name, "seat.program", &json!({ "seat": seat.name, "program": PROGRAMS.iter().find(|(id, _)| *id == program).map(|(_, name)| name) }))?;
@@ -5384,7 +5419,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         for seat in keep(self.seats()?, |s| Ok(s.duty == "on" && !self.turn_open(&s.name)?))? {
             for task in self.to_merge(&seat.name)? {
                 let id = task_ref(task.id);
-                if self.now() - task.updated_at < MERGE_MS || self.exists("SELECT 1 FROM events WHERE kind = 'merge.reminded' AND at >= ? AND json_extract(detail, '$.id') = ?", params![task.updated_at, id])? {
+                if self.now() - task.updated_at < MERGE_MS || self.exists("SELECT 1 FROM events WHERE kind = 'merge.reminded' AND at >= ? AND json_extract(detail, '$.id') = ? AND json_extract(detail, '$.to') = ?", params![task.updated_at, id, seat.name])? {
                     continue;
                 }
                 self.change(|| {
@@ -5425,6 +5460,12 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             }
             self.free_tasks_of(name, "is off duty", &devs)?;
         }
+        // What was begun has to be pushed first: see `unfinished`.
+        for Seat { name, .. } in keep(devs.clone(), |s| Ok(s.duty == "on" && self.out_until(&s.name)?.is_some()))? {
+            for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND status = 'open' AND assignee = ? ORDER BY id", [&name])? {
+                self.free_task(&name, &task, USED_UP_WORDS, &devs)?;
+            }
+        }
         // Also what came back to it with a review.
         for seat in keep(others, |s| self.only_reviews(s))? {
             self.free_tasks_of(&seat.name, "only reviews now", &devs)?;
@@ -5433,29 +5474,88 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     fn free_tasks_of(&self, name: &str, why: &str, devs: &[Seat]) -> Res<()> {
         for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND ((status = 'claimed' AND owner = ?1) OR (status = 'open' AND assignee = ?1)) ORDER BY id", [name])? {
-            self.change(|| {
-                let id = task_ref(task.id);
-                self.set(task.id, "open", change! { owner: NOBODY, assignee: NOBODY })?;
-                self.log("board", "task.passed_on", &json!({ "id": id, "from": name }))?;
-                // Work that was sent back is open when its author did something else meanwhile.
-                let begun = if task.status == "claimed" || task.reviewer.is_some() { format!(" What {name} pushed is on the branch {}: look there first, and go on from it if it is any good.", self.work_branch(&task)?.as_deref().unwrap_or("null")) } else { String::new() };
-                let there: Vec<&Seat> = devs.iter().filter(|s| s.name != name && s.duty == "on").collect();
-                let mut fits = false;
-                for seat in &there {
-                    fits = fits || self.unfit(seat, &task)?.is_none();
-                }
-                let mut kinds: Vec<String> = Vec::new();
-                for kind in self.work_kinds()?.iter().filter(|one| !NO_MARK.contains(&one.id)) {
-                    if !keep(there.clone(), |s| Ok(self.does(s)?.contains(&kind.id)))?.is_empty() {
-                        kinds.push(mark(kind));
-                    }
-                }
-                let marks = if fits || kinds.is_empty() { String::new() } else { format!(" No other developer does ordinary coding, so mark it, or nobody gets it: edit {id} --for {} --why \"why\".", kinds.join(" or ")) };
-                let hear = [name.to_string()].into_iter().chain(self.leaders_of(&task, None)?).collect();
-                self.tell(&BOARD, task.id, &format!("{name} {why}, so {id} is free for somebody else.{begun}{marks}"), all_of(hear), vec![])
-            })?;
+            self.free_task(name, &task, why, devs)?;
         }
         Ok(())
+    }
+    /// Tasks in the hands of agents whose plan has nothing left for a while, and that somebody who is free could go on with: one for each of them, first what others wait for.
+    pub fn unfinished(&self) -> Res<Vec<Unfinished>> {
+        let mut found = Vec::new();
+        for seat in keep(self.seats()?, |s| Ok(s.role != "coordinator" && s.duty == "on"))? {
+            let (Some(until), Some(vm)) = (self.out_until(&seat.name)?, seat.vm) else { continue };
+            if until - self.now() < WORTH_IT {
+                continue;
+            }
+            for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND blocked_by IS NULL AND status = 'claimed' AND owner = ?", [&seat.name])? {
+                let tried = "SELECT 1 FROM events WHERE kind = 'task.kept' AND at > ? AND json_extract(detail, '$.id') = ?";
+                if self.target(&task)?.is_none() || self.exists(tried, params![self.now() - TRY_AGAIN, task_ref(task.id)])? {
+                    continue;
+                }
+                let Some(folder) = self.project_of(&task)?.map(|project| project.folder) else { continue };
+                let Some(branch) = task.branch.clone().filter(|branch| !branch.is_empty()).or(self.work_branch(&task)?) else { continue };
+                found.push((self.holds_up(task.id)?, task, Unfinished { seat: seat.name.clone(), vm: vm.clone(), task: 0, folder, branch }));
+            }
+        }
+        if found.is_empty() {
+            return Ok(vec![]);
+        }
+        found.sort_by_key(|(holds, ..)| std::cmp::Reverse(*holds));
+        let mut free = keep(self.seats()?, |s| Ok(s.role == "dev" && s.duty == "on" && s.vm.is_some() && s.thread_id.is_some() && s.alert.is_none() && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none()))?;
+        // What nobody has yet goes to them first.
+        let open: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL ORDER BY id", [])?;
+        let mut all: Vec<(TaskRow, Option<Unfinished>)> = keep(open, |t| Ok(self.obstacles(t)?.is_empty()))?.into_iter().map(|t| (t, None)).collect();
+        all.extend(found.into_iter().map(|(_, task, work)| (task.clone(), Some(Unfinished { task: task.id, ..work }))));
+        let mut given = Vec::new();
+        for (task, work) in all {
+            let mut fits = None;
+            for (at, seat) in free.iter().enumerate() {
+                if self.unfit(seat, &task)?.is_none() {
+                    fits = Some(at);
+                    break;
+                }
+            }
+            if let Some(at) = fits {
+                free.remove(at);
+                given.extend(work);
+            }
+        }
+        Ok(given)
+    }
+    /// Its work was pushed, so the task is free. With an error it stays where it is.
+    pub fn let_go(&self, work: &Unfinished, error: Option<&str>) -> Res<()> {
+        let task = self.task(work.task)?;
+        // It may have gone on, or handed in, while its work was pushed.
+        if task.status != "claimed" || task.owner.as_deref() != Some(&work.seat) || self.out_until(&work.seat)?.is_none() {
+            return Ok(());
+        }
+        if let Some(error) = error {
+            return self.log("board", "task.kept", &json!({ "id": task_ref(task.id), "seat": work.seat, "why": slice(error, 0, 300) }));
+        }
+        let devs: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.role == "dev").collect();
+        self.free_task(&work.seat, &task, USED_UP_WORDS, &devs)
+    }
+    fn free_task(&self, name: &str, task: &TaskRow, why: &str, devs: &[Seat]) -> Res<()> {
+        self.change(|| {
+            let id = task_ref(task.id);
+            self.set(task.id, "open", change! { owner: NOBODY, assignee: NOBODY })?;
+            self.log("board", "task.passed_on", &json!({ "id": id, "from": name }))?;
+            // Work that was sent back is open when its author did something else meanwhile.
+            let begun = if task.status == "claimed" || task.reviewer.is_some() { format!(" What {name} pushed is on the branch {}: look there first, and go on from it if it is any good.", self.work_branch(&task)?.as_deref().unwrap_or("null")) } else { String::new() };
+            let there: Vec<&Seat> = devs.iter().filter(|s| s.name != name && s.duty == "on").collect();
+            let mut fits = false;
+            for seat in &there {
+                fits = fits || self.unfit(seat, &task)?.is_none();
+            }
+            let mut kinds: Vec<String> = Vec::new();
+            for kind in self.work_kinds()?.iter().filter(|one| !NO_MARK.contains(&one.id)) {
+                if !keep(there.clone(), |s| Ok(self.does(s)?.contains(&kind.id)))?.is_empty() {
+                    kinds.push(mark(kind));
+                }
+            }
+            let marks = if fits || kinds.is_empty() { String::new() } else { format!(" No other developer does ordinary coding, so mark it, or nobody gets it: edit {id} --for {} --why \"why\".", kinds.join(" or ")) };
+            let hear = [name.to_string()].into_iter().chain(self.leaders_of(&task, None)?).collect();
+            self.tell(&BOARD, task.id, &format!("{name} {why}, so {id} is free for somebody else.{begun}{marks}"), all_of(hear), vec![])
+        })
     }
     /// Gives tasks that nobody was chosen for to developers who are free, whatever project they worked on before.
     pub fn offer_tasks(&self) -> Res<()> {
@@ -7413,8 +7513,20 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         {
             return Ok(Some(reviewer.name.clone()));
         }
+        let out = seats.iter().any(|s| Some(&s.name) == task.reviewer.as_ref() && s.alert.as_deref().is_some_and(|alert| alert.starts_with(USED_UP)));
         let here = seats.into_iter().find(|s| Some(&s.name) == task.owner.as_ref());
-        Ok(here.filter(|s| s.duty == "on" && s.alert.is_none() && s.role != "coordinator").map(|s| s.name).or(task.reviewer.clone()))
+        if let Some(owner) = here.filter(|s| s.duty == "on" && s.alert.is_none() && s.role != "coordinator") {
+            return Ok(Some(owner.name));
+        }
+        // Neither of them can, so another reviewer does it.
+        if out && task.status == "approved" {
+            let there = self.reviewers()?;
+            let can: Vec<String> = self.pr_for(task.owner.as_deref())?.into_iter().filter(|n| there.contains(n)).collect();
+            if let Some(other) = self.least_to_check(can)? {
+                return Ok(Some(other));
+            }
+        }
+        Ok(task.reviewer.clone())
     }
     /// Whether who made it is there to merge it, so that the reviewer only approves.
     fn author_merges(&self, task: &TaskRow) -> Res<bool> {
@@ -8286,6 +8398,40 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             let hear = ["leader".to_string()].into_iter().chain(self.bosses(name)?).collect();
             self.store(&BOARD, "#alerts", &format!("{name}: {alert}. {advice}"), hear, Extra::default()).map(drop)
         })
+    }
+    /// The plan of this agent has nothing left. The leader and the coordinator hear it once, and not again when the board tried in vain.
+    pub fn used_up(&self, name: &str, error: &str) -> Res<()> {
+        let key = format!("out:{name}");
+        let before = self.setting(&key)?.parse::<i64>().ok().filter(|until| self.now() - until < 2 * TRY_AGAIN);
+        let known = resets(error, self.now());
+        let until = known.unwrap_or(self.now() + TRY_AGAIN);
+        let alert = match known {
+            Some(at) => format!("{USED_UP} until {} UTC", slice(&iso(at), 11, 16)),
+            None => format!("{USED_UP}, and the board tries again every half hour"),
+        };
+        self.run("INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", [&key, &until.to_string()])?;
+        if before.is_some() {
+            return self.run("UPDATE seats SET alert = ? WHERE name = ?", [&alert, name]).map(drop);
+        }
+        self.raise(name, &alert, "The board wakes it then. Meanwhile it gives its work to others who are free, so there is nothing to check.")
+    }
+    /// Until when its plan has nothing left.
+    fn out_until(&self, name: &str) -> Res<Option<i64>> {
+        if !self.seat(name)?.alert.is_some_and(|alert| alert.starts_with(USED_UP)) {
+            return Ok(None);
+        }
+        Ok(self.setting(&format!("out:{name}"))?.parse().ok())
+    }
+    /// Whose plan has something left again can be woken, and gets work.
+    pub fn end_limits(&self) -> Res<()> {
+        for Seat { name, alert, .. } in self.seats()? {
+            // An older board wrote this as a failed turn, without the time. Its next turn shows whether the plan has something left.
+            let older = alert.is_some_and(|alert| alert.starts_with("its last turn failed") && plan_used_up(&alert));
+            if older || self.out_until(&name)?.is_some_and(|until| until <= self.now()) {
+                self.run("UPDATE seats SET alert = NULL, silent_wakes = 0, work_wakes = 0, next_check = 0 WHERE name = ?", [&name])?;
+            }
+        }
+        Ok(())
     }
     /// When this agent last wrote, thought or ran something.
     pub fn last_output(&self, name: &str) -> Res<i64> {

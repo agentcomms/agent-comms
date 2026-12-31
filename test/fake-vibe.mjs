@@ -33,6 +33,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     // A picture that the model refuses stays in the conversation.
     if (text === "bad picture") refused = `API error occurred: Status 400. Body: {"message":"Image, 'data:image/png;base64,iVBO', could not be loaded as a valid image."}`;
     if (text === "bad sound") refused = "We couldn't read the audio input. Please remove or replace the affected audio attachment and try again.";
+    if (text === "too much") {
+      turn = null;
+      return say({ id, error: { code: -1, message: "You've hit your usage limit. Try again later." } });
+    }
     if (refused) {
       turn = null;
       return say({ id, error: { code: -1, message: refused } });
