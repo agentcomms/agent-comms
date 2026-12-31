@@ -1871,6 +1871,42 @@ fn a_change_that_is_told_never_cuts_a_link_in_two() {
 }
 
 #[test]
+fn the_coordinator_hears_of_developers_with_nothing_to_do_also_when_the_goal_is_handed_in_and_gets_more_tasks() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let asked = || {
+        for name in ["dev-a", "dev-b"] {
+            v(board.inbox(&Actor::new(name, "dev")));
+        }
+        v(board.inbox(lead));
+        board.ask_for_work().unwrap();
+        join(&texts(&v(board.inbox(lead))["messages"]), ",")
+    };
+    let add = |title: &str, more: Value| v(board.create_task(lead, &merge(&[&json!({ "summary": "s", "goal": "T-1", "title": title, "body": "x" }), &more])))["id"].clone();
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Game", "body": "Add guns.", "target": "https://github.com/me/game" })));
+    let first = add("Guns", json!({ "assignee": "dev-a" }));
+    v(board.update(&LEADER, &json!({ "id": first, "action": "done" })));
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "submit", "note": "It is all there." })));
+    eq!(v(board.show_task(1, false))["status"], "submitted");
+    team.pass(5);
+    eq!(asked(), "", "nothing is wanted any more");
+    let more = add("Police", json!({ "assignee": "dev-a", "paths": ["js/police.js"] }));
+    v(board.update(a, &json!({ "id": more, "action": "claim" })));
+    team.pass(5);
+    eq!(asked(), "", "no task waits, and none is made up");
+    add("Search", json!({ "paths": ["js/police.js"] }));
+    team.pass(5);
+    matches(&asked(), r"^dev-b has no assigned work, and T-4 cannot start yet[^,]*[\s\S]*make no other work up");
+    team.pass(2);
+    eq!(asked(), "", "asked a moment ago");
+    team.pass(4);
+    matches(&asked(), "dev-b has no assigned work");
+    v(board.report(lead, &json!({ "as": "waiting", "note": "Police first.", "looked": "Both change one file." })));
+    team.pass(30);
+    eq!(asked(), "", "it looked and found none");
+}
+
+#[test]
 fn the_coordinator_is_woken_when_its_developers_have_nothing_to_do_and_less_often_while_nothing_changes() {
     let team = housed();
     let board = team.board();

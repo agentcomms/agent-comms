@@ -4096,8 +4096,9 @@ impl Board {
         if self.only_asking()? {
             return Ok(());
         }
-        // Nothing is wanted any more: every goal is reached, or waits for the leader to look at it.
-        if !self.exists("SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' UNION SELECT 1 FROM projects WHERE closed_at IS NULL AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL)", [])? {
+        // With every goal handed in, no new work is wanted. But the leader may still add to one, and then its tasks go on.
+        let handed_in = !self.exists("SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' UNION SELECT 1 FROM projects WHERE closed_at IS NULL AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL)", [])?;
+        if handed_in && !self.exists("SELECT 1 FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND goal_id IN (SELECT id FROM tasks WHERE kind = 'goal' AND status = 'submitted')", [])? {
             return Ok(());
         }
         let seats: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none()).collect();
@@ -4118,6 +4119,10 @@ impl Board {
             let free = self.standing_still(name)?;
             // More work only makes the queue of reviews longer, unless somebody has nothing to do and can take no review either.
             if self.flooded()? && keep(free.clone(), |n| Ok(self.long_free(n)? && !self.could_review(&self.seat(n)?)?))?.is_empty() {
+                continue;
+            }
+            if handed_in {
+                self.ask_to_split(name, &free, &self.cannot_start(&tasks)?)?;
                 continue;
             }
             let changed = self.last_change()?;
@@ -4186,6 +4191,23 @@ impl Board {
             })?;
         }
         Ok(())
+    }
+    /// The goal is handed in and the leader added to it. Who has nothing to do for a minute gets a part of what waits, if there is one, but no work is made up.
+    fn ask_to_split(&self, name: &str, free: &[String], later: &[TaskRow]) -> Res<()> {
+        let free = keep(free.to_vec(), |n| self.free_for(n, SPARE_MS))?;
+        let last = self.count("SELECT max(at) at FROM events WHERE kind = 'work.wanted' AND json_extract(detail, '$.seat') = ?", [name])?;
+        if free.is_empty() || later.is_empty() || self.now() - last < IDLE.again || self.resting(name)?.is_some() {
+            return Ok(());
+        }
+        let mut parts = vec![format!("{} {} no assigned work, and {} cannot start yet, so {CUT_OFF}", free.join(" and "), plural(free.len(), "have", "has"), refs(later))];
+        parts.push("Does a task only wait because it names more files than it changes? Then name fewer: edit T-3 --path FILE.".into());
+        parts.extend(self.queue(later));
+        parts.push("The goal is handed in, so make no other work up. If nothing can start now: report waiting \"what must happen first\" --looked \"what you checked\".".into());
+        self.change(|| {
+            self.log("board", "work.wanted", &json!({ "seat": name, "free": free.len() }))?;
+            self.store(&BOARD, &dm("leader", name), &parts.join("\n\n"), vec![name.to_string()], Extra::default())
+        })
+        .map(drop)
     }
     /// What the agents set up in their VMs, and how far each VM is.
     pub fn setups(&self) -> Res<Vec<Value>> {
