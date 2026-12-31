@@ -40,11 +40,11 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 56] = {
+const OPTIONS: [(&str, Kind); 58] = {
     use Kind::{List, Switch, Text};
     [
-        ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("last", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
-        ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
+        ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
+        ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
         ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
         ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List),
@@ -453,7 +453,7 @@ impl Cli {
                 object([
                     ("title", id()), ("summary", self.words("summary")), ("body", self.words("body")), ("goal", self.text("goal")), ("project", self.text("project")), ("target", self.text("repo")), ("shared", self.words("shared")),
                     ("upstream", self.text("upstream")), ("work", self.text("for")), ("work_why", self.words("why")), ("checks", self.words("check")), ("steps", self.list("step")), ("attach", self.list("attach")), ("paths", self.list("path")), ("depends_on", self.list("after")),
-                    ("assignee", self.text("to")), ("allow_overlap", self.on("allow-overlap")), ("anyway", self.on("anyway")), ("versioning", self.on("versioning")),
+                    ("assignee", self.text("to")), ("allow_overlap", self.on("allow-overlap")), ("anyway", self.on("anyway")), ("versioning", self.on("versioning")), ("testing", self.on("testing")),
                 ]),
             ),
             "edit" => act(
@@ -507,6 +507,7 @@ impl Cli {
             "tick" => act("tick", object([("id", id()), ("done", Some((!self.is("undo")).into()))])),
             "project" => act("project_save", object([("id", id()), ("about", self.words("about")), ("target", self.text("repo")), ("upstream", self.text("upstream"))])),
             "milestone" => act("milestone", object([("project", id()), ("version", also()), ("holds", self.list("holds")), ("last", self.text("last")), ("why", self.words("why")), ("remove", self.on("undo"))])),
+            "testing" => act("testing", object([("project", id()), ("what", also()), ("why", self.words("why"))])),
             "projects" | "roles" | "files" => act(command, json!({})),
             "attach" => act("attach", object([("id", id()), ("path", also()), ("remove", self.on("undo"))])),
             "pull" => {
@@ -574,7 +575,7 @@ impl Cli {
             object([
                 ("id", id.clone()), ("action", Some("submit".into())), ("short", self.words("short")), ("note", note.map(Value::from)), ("commit", pushed.as_ref().map(|(_, commit)| commit.clone().into()).or_else(|| self.text("commit"))),
                 ("branch", pushed.as_ref().map(|(branch, _)| Value::from(*branch)).or_else(|| self.text("branch"))), ("link", link.map(Value::from)), ("pushed", Some(pushed.is_some().into())), ("no_code", self.on("no-code")),
-                ("odd", self.words("odd")), ("decided", self.list("decided")), ("not_secret", self.words("not-secret")),
+                ("odd", self.words("odd")), ("tests", self.words("tests")), ("decided", self.list("decided")), ("not_secret", self.words("not-secret")),
             ]),
         )?;
         end_looks(&looks())?;

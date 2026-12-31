@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 pub mod acp;
 pub mod agents;
 pub mod away;

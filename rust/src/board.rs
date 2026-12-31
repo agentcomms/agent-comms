@@ -144,7 +144,7 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>, testing: String, other_tests: String, tests_task: Option<i64>, tests_none: String, tests_asked: Option<i64>,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
     }
     /// What a version holds, one thing in a line. It is reached when its task is done.
@@ -263,11 +263,31 @@ pub struct Project {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub role_rule: String,
     pub code_rule: String,
+    /// How work in it is tested, when the leader changed that, and the other tests that they described.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub testing: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_tests: Vec<OtherTest>,
     /// The task that makes it show its version, or why it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub versioning: Option<String>,
     pub milestones: Vec<Milestone>,
 }
+/// A test in the words of the leader.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OtherTest {
+    pub what: String,
+    /// `dev` or `pr`.
+    pub who: String,
+    /// `change`, `version` or `asked`.
+    pub when: String,
+}
+/// How work is tested, unless the leader wrote something else for the project.
+pub const TESTING: &str = "- A change to how something works comes with a small test of it, in the same task. Test what must not break: rules, sums, saved data, and that the parts work together.
+- When you repair a fault, first write a test that shows it, and then repair it.
+- Use the tests and the tool that are there. Keep all of them together under about a minute, and make none that sometimes fails.
+- How something looks or feels, you judge by using it. Do not write a test for that, or a robot that plays the whole.
+- Run the tests before you hand in.";
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Milestone {
     pub version: String,
@@ -4753,6 +4773,8 @@ impl Board {
             checkout: p.checkout,
             role_rule: p.role_rule,
             code_rule: p.code_rule,
+            testing: p.testing,
+            other_tests: serde_json::from_str(&p.other_tests)?,
         })
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
@@ -4803,7 +4825,7 @@ impl Board {
     pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
         let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
-        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule"].iter().any(|key| input.has(key)) {
+        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule", "testing", "other_tests"].iter().any(|key| input.has(key)) {
             self.leader(actor)?;
         }
         self.change(|| {
@@ -4868,6 +4890,21 @@ impl Board {
             }
             if input.has("publish") {
                 next.extend(change! { publish: words("publish")? });
+            }
+            if input.has("testing") {
+                let new = words("testing")?;
+                next.extend(change! { testing: if trim(&new) == TESTING { String::new() } else { new } });
+            }
+            if input.has("other_tests") {
+                let mut tests = vec![];
+                for one in input.at("other_tests").as_array().into_iter().flatten() {
+                    let test = OtherTest { what: text(one.at("what"), "what", 1000)?, who: one.string("who"), when: one.string("when") };
+                    if !["dev", "pr"].contains(&test.who.as_str()) || !["change", "version", "asked"].contains(&test.when.as_str()) {
+                        refuse!("Say for each test who does it, and when.");
+                    }
+                    tests.push(test);
+                }
+                next.extend(change! { other_tests: json!(tests).to_string() });
             }
             if input.has("closed") {
                 let closed = input.truthy("closed");
@@ -5006,6 +5043,85 @@ impl Board {
 - What a person copies or sends to report a problem names both.
 - To check it: git archive HEAD | tar -x -C a new folder, and open it from there.{shared}", project.name))
     }
+    // ---- tests ----
+
+    /// How work in this project is tested, for whoever does it.
+    fn testing(&self, project: &ProjectRow) -> Res<String> {
+        let mut words = or(&project.testing, TESTING).to_string();
+        for one in serde_json::from_str::<Vec<OtherTest>>(&project.other_tests)? {
+            let when = match one.when.as_str() {
+                "change" => "For every change",
+                "version" => "Before a version is there",
+                _ => "Only when the task asks for it",
+            };
+            words.push_str(&format!("\n- {when}, the {}: {}", if one.who == "pr" { "reviewer" } else { "developer" }, one.what));
+        }
+        Ok(words)
+    }
+    /// The tests that the leader described for a reviewer, as far as this task needs them. And those for a developer before a version.
+    fn tests_for(&self, task: &TaskRow, who: &str) -> Res<Vec<String>> {
+        let Some(project) = self.project_of(task)? else { return Ok(vec![]) };
+        let version = self.finishes(task.id)?.is_some();
+        Ok(serde_json::from_str::<Vec<OtherTest>>(&project.other_tests)?.into_iter().filter(|one| one.who == who && (one.when == "change" || (one.when == "version" && version))).map(|one| one.what).collect())
+    }
+    /// What the task that makes GitHub run the tests has to do.
+    fn how_to_test(&self, project: &ProjectRow) -> Res<String> {
+        let others = self.beside(project)?;
+        let shared = if others.is_empty() { String::new() } else {
+            format!("\n- This repository also holds {}. The workflow is only for {}: run it when its folder changes, with paths, and leave the others alone.", others.join(", "), project.name)
+        };
+        Ok(format!("How the tests run:
+- Write three to ten small tests of what must never break in {}, and use tests that are there already. Take the test tool that comes with the language, unless the project has another one.
+- One command runs all of them, in under about a minute. Write it in the README.
+- A file in .github/workflows runs that command for every pull request. Give it a limit of five minutes and only the right to read: permissions, contents: read. It needs no key.
+- See it work on your own pull request: break one test on purpose, see it fail there, and put it back.
+- The board merges by itself what passes, so a test that sometimes fails holds up everybody.
+- If GitHub refuses the file because the key may not change workflows, block the task with --as decision and say so. Only the leader can allow that.{shared}", project.name))
+    }
+    /// Asks the coordinator once a day to let GitHub run the tests of a project, while it works on it.
+    pub fn ask_for_tests(&self) -> Res<()> {
+        let wanting: Vec<ProjectRow> = self.all(
+            "SELECT * FROM projects p WHERE closed_at IS NULL AND target_repo IS NOT NULL AND upstream_repo IS NULL AND tests_none = '' AND coalesce(tests_asked, 0) < ?1
+               AND (tests_task IS NULL OR (SELECT status FROM tasks WHERE id = tests_task) = 'cancelled')
+               AND EXISTS (SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = p.id)
+               AND EXISTS (SELECT 1 FROM tasks t LEFT JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status = 'done' AND (t.link IS NOT NULL OR t.branch IS NOT NULL) AND coalesce(g.project_id, t.project_id) = p.id)
+             ORDER BY id",
+            [self.now() - 24 * 3_600_000],
+        )?;
+        for p in wanting {
+            let Some(boss) = self.top()?.into_iter().next() else { return Ok(()) };
+            if !p.target_repo.as_deref().is_some_and(|repo| on_github(repo).is_some()) {
+                continue;
+            }
+            let goal: i64 = self.count("SELECT max(id) FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = ?", [p.id])?;
+            let words = format!("Let GitHub run the tests of {0} for every pull request. The board can then merge work by itself that touches the same files as other work.
+
+Make one task for it: task \"{0} is tested on GitHub\" --goal {1} --testing --summary \"...\" --body \"which tests are there now\". The board adds how to do it. The tests of later changes belong to the tasks that make them, so plan none for those.
+
+If GitHub runs them already, or it is nothing that can be tested: testing P-{2} none --why \"...\".", p.name, task_ref(goal), p.id);
+            self.change(|| {
+                self.run("UPDATE projects SET tests_asked = ? WHERE id = ?", [self.now(), p.id])?;
+                self.log("board", "tests.wanted", &json!({ "project": p.name, "seat": boss }))?;
+                self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
+            })?;
+        }
+        Ok(())
+    }
+    /// The coordinator says why no task has to make GitHub run the tests.
+    pub fn no_tests(&self, actor: &Actor, input: &Value) -> Res<Project> {
+        self.lead(actor)?;
+        let project = self.project(&input.string("project"))?;
+        if input.string("what") != "none" {
+            refuse!("Write: testing P-{} none --why \"...\". To have them made, use a task with --testing.", project.id);
+        }
+        let why = text(input.at("why"), "why", 300)?;
+        self.change(|| {
+            self.run("UPDATE projects SET tests_none = ? WHERE id = ?", params![why, project.id])?;
+            self.log(&actor.name, "tests.none", &json!({ "project": project.name, "why": why }))
+        })?;
+        self.show_project(self.project(&format!("P-{}", project.id))?)
+    }
+
     /// Asks the coordinator once a day to set up versions for a project that has something to show, while it works on it.
     pub fn ask_for_versions(&self) -> Res<()> {
         let wanting: Vec<ProjectRow> = self.all(
@@ -5251,6 +5367,14 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             ),
             None => String::new(),
         };
+        let mut tests = String::new();
+        if task.evidence.as_deref().is_some_and(|said| said.contains("\n\nTests: ")) {
+            tests.push_str("\n\nRead what they say about tests. A change to how something works without a test that would notice when it breaks goes back.");
+        }
+        let own = self.tests_for(task, "pr")?;
+        if !own.is_empty() {
+            tests.push_str(&format!("\n\nThe leader wants you to test this too:\n{}", joined(own, "\n", |one| format!("- {one}"))));
+        }
         let (upstream, held) = (self.has_upstream(task)?, self.held(task)?);
         let opens = match &task.reviewer {
             Some(name) => self.does(&self.seat(name)?)?.contains(&UPSTREAM),
@@ -5264,7 +5388,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             _ => String::new(),
         };
         Ok(format!(
-            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject {name} --note \"what must change\". Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{takes}{}{again}{beside}",
+            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. Wrong: reject {name} --note \"what must change\". Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{takes}{}{tests}{again}{beside}",
             goes_into(self.target(task)?.as_ref())
         ))
     }
@@ -5499,7 +5623,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 if merger.is_empty() {
                     return Ok(());
                 }
-                let words = format!("{merger}, {} approved {name}, and the board could not merge it by itself. {why}\n\nDo it now, before you go on with other work: merge {name}. It says what must happen first, and it also finishes the task.", task.reviewer.as_deref().unwrap_or("the leader"));
+                let words = format!("{merger}, {} approved {name}, and the board could not merge it by itself. {why}\n\nDo it now, before you go on with other work: merge {name}. It says what must happen first, and it also finishes the task.", match task.reviewer.as_deref() {
+                    Some(reviewer) if reviewer == merger => "you",
+                    reviewer => reviewer.unwrap_or("the leader"),
+                });
                 self.tell(&BOARD, task.id, &words, vec![Some(merger)], vec![])
             }),
         }
@@ -5764,6 +5891,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 return short;
             }
             let mut whole = joined_with(short, json!({ "about": project.about, "files": format!("projects/{}", project.folder) }));
+            if let (Some(_), Ok(testing)) = (&code, self.testing(&project)) {
+                whole["testing"] = json!(testing);
+            }
             // It is about the repository of the project, and a task can have another one.
             if !project.checkout.is_empty() && code.as_ref().map(|code| &code.repo) == project.target_repo.as_ref() {
                 whole["checkout"] = json!(project.checkout);
@@ -5801,7 +5931,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             None => self.work_branch(&task)?,
         };
         if let Some(words) = self.finishes(id)? {
-            shown["version"] = json!(format!("This task {words}"));
+            let tests = self.tests_for(&task, "dev")?;
+            shown["version"] = json!(format!("This task {words}{}", if tests.is_empty() { String::new() } else { format!(" Before you hand in: {}", tests.join("; ")) }));
         }
         let marked = if task.work.is_empty() { json!({}) } else { json!({ "marked_for": task.work, "marked_why": task.work_why }) };
         let shown = joined_with(shown, json!({
@@ -5968,7 +6099,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 }
             }
             let mut body = body;
-            let mut versioned = None;
+            let (mut versioned, mut tested) = (None, None);
             if !is_goal {
                 let of = match goal {
                     Some(goal) => self.task(goal)?.project_id,
@@ -5982,6 +6113,13 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     }
                     body = format!("{body}\n\n{}", self.how_to_version(&of)?);
                     versioned = Some(of.id);
+                } else if *input.at("testing") == true {
+                    let Some(of) = of else { refuse!("Say for which project: --project P-1, or --goal T-1.") };
+                    if let Some(id) = of.tests_task && !is_over(&self.task(id)?.status) {
+                        refuse!("{} does that already.", task_ref(id));
+                    }
+                    body = format!("{body}\n\n{}", self.how_to_test(&of)?);
+                    tested = Some(of.id);
                 } else if !actor.is("leader") && *input.at("anyway") != true && only_a_number(&title) && of.as_ref().is_none_or(|of| of.version_none.is_empty()) {
                     let which = of.map_or("P-1".into(), |of| format!("P-{}", of.id));
                     refuse!("No task only raises a number: a version stands for a milestone, and the build tells merges apart. Say what the next version holds with milestone {which} NUMBER --holds \"...\", and name the task that finishes it with --last T-3. That one sets the number. If yours is something else, add --anyway.");
@@ -6011,6 +6149,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             }
             if input.has("shared") {
                 self.set(id, "open", self.shared_branch(goal, input)?)?;
+            }
+            if let Some(of) = tested {
+                self.run("UPDATE projects SET tests_task = ?, tests_none = '' WHERE id = ?", [id, of])?;
             }
             if let Some(of) = versioned {
                 self.run("UPDATE projects SET version_task = ?, version_none = '' WHERE id = ?", [id, of])?;
@@ -7877,6 +8018,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     if repo.is_some() && odd.is_none() {
                         refuse!("Say what looked odd to you, what you left as it is and why, and what you did not try, also when you think it is fine: --odd \"...\". The reviewer decides about it. Only if there was really nothing: --odd nothing.");
                     }
+                    let tests = optional(input.at("tests"), "tests")?;
+                    brief(actor, tests.as_deref(), BRIEF.comment)?;
+                    if tests.is_none() && repo.is_some() && let Some(project) = self.project_of(&task)? {
+                        refuse!("Say which tests came with this change and that all pass, or why it needs none: --tests \"...\". For looks or words: --tests \"none: only colours\". This is how {} is tested:\n{}", project.name, self.testing(&project)?);
+                    }
                     let decided = list(input.at("decided"), "decided")?;
                     if repo.is_some() && task.goal_id.is_some() && decided.is_empty() {
                         refuse!("What did you decide yourself, left out or made simpler, that the person who uses it would notice, and that nobody asked for? It is listed in the goal for the leader, and your work goes on: --decided \"Does the gun run out of ammo? | No, it shoots without end\". Not how you built it. If there is nothing: --decided nothing.");
@@ -7891,7 +8037,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     // One member checks it and merges it. The coordinator only does that when there is nobody for it.
                     let reviewer = self.reviewer_for(&actor.name, task.reviewer.as_deref())?;
                     let commit = optional(input.at("commit"), "commit")?;
-                    let odd = odd.map_or(String::new(), |odd| format!("{ODD}{odd}"));
+                    let tests = tests.map_or(String::new(), |tests| format!("\n\nTests: {tests}"));
+                    let odd = format!("{tests}{}", odd.map_or(String::new(), |odd| format!("{ODD}{odd}")));
                     let mut fields = change! { commit_id: commit, branch: branch, link: web_link(input.at("link"))?.or(task.link.clone()), evidence: format!("{note}{odd}"), reviewer: reviewer, go_live: 0, preview: NOBODY, changes: "" };
                     fields.extend(free());
                     self.set(id, "submitted", fields)?;

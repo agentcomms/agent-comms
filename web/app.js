@@ -1013,11 +1013,31 @@ const projectChoice = (id, chosen) => select(id, ["", ...state.projects.filter((
 const ROLE_RULES = { leader: "Only me", coordinator: "The coordinator and me", board: "The coordinator, the board and me" };
 /** Who may change what was handed in. */
 const CODE_RULES = { maker: "Only who made it. A reviewer sends it back", reviewer: "The reviewer too, by taking the task over" };
+const TESTERS = { dev: "The developer", pr: "The reviewer" };
+const TEST_TIMES = { change: "For every change", version: "Before a version is there", asked: "Only when a task asks for it" };
+/** A test that the leader describes: what, who does it, and when. */
+function testRow(test, n) {
+  const id = `j-test-${n}`;
+  const what = field("textarea", `${id}-what`, test?.what ?? "", { rows: 2, maxLength: 1000, placeholder: "Drive down the first street. It stays above 50 frames a second.", "aria-label": "What to test" });
+  const who = select(`${id}-who`, Object.keys(TESTERS), TESTERS, test?.who ?? "dev");
+  const when = select(`${id}-when`, Object.keys(TEST_TIMES), TEST_TIMES, test?.when ?? "change");
+  who.setAttribute("aria-label", "Who does it");
+  when.setAttribute("aria-label", "When");
+  const row = el("div", { className: "stack other-test" }, what, el("div", { className: "row wrap" }, who, when,
+    el("button", { type: "button", className: "plain", textContent: "Remove", onclick: () => { testsShown.rows = testsShown.rows.filter((one) => one !== row); testsShown.changed = true; row.remove(); } })));
+  // An added one is a change, also before something stands in it.
+  if (!test) what.dataset.original = " ";
+  row.read = () => ({ what: what.value.trim(), who: who.value, when: when.value });
+  return row;
+}
+/** The tests on the page. The page is drawn again with each change on the board, and must not lose the ones that were added or removed. */
+let testsShown = { of: null, rows: [], changed: false, next: 0 };
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...($("j-roles") ? { role_rule: $("j-roles").value } : {}), ...($("j-code") ? { code_rule: $("j-code").value } : {}), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...($("j-roles") ? { role_rule: $("j-roles").value } : {}), ...($("j-code") ? { code_rule: $("j-code").value } : {}), testing: $("j-testing").value, other_tests: testsShown.rows.map((row) => row.read()).filter((test) => test.what), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
+    testsShown.of = null;
     say("Saved.");
     await show(saved.id)();
   });
@@ -1025,6 +1045,7 @@ function projectPage(project) {
   const leave = act(async () => {
     if (edited(panes.tasks.main) && !(await sure("Leave without saving your changes?"))) return;
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
+    testsShown.of = null;
     await show(project?.id ?? "all")();
   });
   const archive = act(async () => {
@@ -1036,12 +1057,18 @@ function projectPage(project) {
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.value = node.dataset.original;
     await show("all")();
   });
-  const ways = select("j-live", ["", "yes", "steps"], { "": "The developer merges it after the review", yes: "It is merged after my yes", steps: "After my yes, as I describe" }, project?.publish ? "steps" : project?.live ? "yes" : "");
+  const ways = select("j-live", ["", "yes", "steps"], { "": "It is merged after the review", yes: "It is merged after my yes", steps: "After my yes, as I describe" }, project?.publish ? "steps" : project?.live ? "yes" : "");
   const preview = label("How I can try it first", field("textarea", "j-preview", project?.preview ?? "", { rows: 3, placeholder: "Push it to the branch preview. It then shows at https://example.com/preview/" }), "The agents do this before they ask you, and give you the link. Leave it empty to use Playtest it on the task.");
   const steps = label("What to do after my yes", field("textarea", "j-publish", project?.publish ?? "", { rows: 4, placeholder: "1. Merge the pull request\n2. Make a release with the next number\n3. Check that the page shows it" }), "Do not write keys here.");
   const yours = el("div", { className: "stack" }, preview, steps);
   ways.onchange = () => { yours.hidden = !ways.value; steps.hidden = ways.value !== "steps"; steps.querySelector("textarea").required = ways.value === "steps"; };
   ways.onchange();
+  const of = project?.id ?? "new";
+  if (testsShown.of !== of || !testsShown.changed) {
+    const all = project?.other_tests ?? [];
+    testsShown = { of, rows: all.map(testRow), changed: false, next: all.length };
+  }
+  const tests = el("div", { className: "stack other-tests" }, ...testsShown.rows.map(reuse));
   const saved = state.project_versions.filter((v) => v.project === project?.id);
   const versions = saved.length > 1 ? select("j-version", saved.map((v) => String(v.version)), Object.fromEntries(saved.map((v) => [v.version, `Version ${v.version}, ${you(v.by)}, ${time(v.at)}`]))) : null;
   if (versions) {
@@ -1064,8 +1091,11 @@ function projectPage(project) {
       label("How to check it out", field("textarea", "j-checkout", project?.checkout ?? "", { rows: 3, placeholder: "git clone --recurse-submodules https://github.com/you/game .\nWhy: the engine is a submodule, and nothing builds without it." }), "Only if the usual clone is wrong for it. Write the commands and why. The agents do that instead. Do not write keys here."),
       label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
       el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Publishing" }),
-        label("How finished work goes out", ways, "If the developer is away or at other work, the reviewer merges it. With the second or the third, nothing goes online before your yes."),
+        label("How finished work goes out", ways, "The board merges it, or gives it to an agent when it clashes with other work. With the second or the third, nothing goes online before your yes."),
         yours),
+      el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Testing" }),
+        label("How changes are tested", field("textarea", "j-testing", project?.testing || state.testing_default, { rows: 7 }), "Every agent gets this with its task, and says at the end which tests it made. Empty it and save to get this text back."),
+        tests, el("div", {}, el("button", { type: "button", textContent: "Add another test", onclick: () => { const row = testRow(null, testsShown.next++); testsShown.rows.push(row); testsShown.changed = true; document.querySelector(".other-tests").append(row); row.querySelector("textarea").focus(); } }))),
       state.role_rule ? label("Who may change roles", select("j-roles", ["", ...Object.keys(ROLE_RULES)], { "": `As the whole board: ${ROLE_RULES[state.role_rule]}`, ...ROLE_RULES }, project?.role_rule ?? ""), "Counts for an agent whose last task or review was in this project.") : null,
       state.code_rule ? label("Who may change code in review", select("j-code", ["", ...Object.keys(CODE_RULES)], { "": `As the whole board: ${CODE_RULES[state.code_rule]}`, ...CODE_RULES }, project?.code_rule ?? "")) : null,
       project?.milestones ? versionList(project) : null,
@@ -3492,6 +3522,8 @@ const HAPPENED = {
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
   "seat.fresh": (d) => `began a new conversation for ${d.seat}, because of a ${d.what ?? "picture"} its model cannot read`,
   "version.wanted": (d) => `asked ${d.seat} to set up versions for ${d.project}`,
+  "tests.wanted": (d) => `asked ${d.seat} to let GitHub run the tests of ${d.project}`,
+  "tests.none": (d) => `said why ${d.project} needs no task for its tests: ${d.why}`,
   "milestone.saved": (d) => `planned version ${d.version} of ${d.project}`,
   "milestone.reached": (d) => `saw that version ${d.version} of ${d.project} is there`,
   "memory.often": (d) => `told ${d.seat} that it saves its memory too often`,

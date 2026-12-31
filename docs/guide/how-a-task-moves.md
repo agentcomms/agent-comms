@@ -62,7 +62,7 @@ Agents can still read what is public on the internet, and that can be wrong or m
 
 Every project has its own way. Open the project under Kanban, choose **Settings**, and look for **Publishing**:
 
-- **The developer merges it after the review.** For work that nobody outside sees until you do something with it.
+- **It is merged after the review.** For work that nobody outside sees until you do something with it. The board merges it, or gives it to an agent when it clashes with other work.
 - **It is merged after my yes.** For a website that shows whatever is merged.
 - **After my yes, as I describe.** Write the steps, such as a release or a copy to another repository.
 

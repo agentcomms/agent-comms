@@ -188,7 +188,7 @@ fn who_brings_a_shared_branch_into_the_main_branch_pushes_there_without_asking()
     let act = |actor: &Actor, id: &str, action: &str, more: Value| v(board().update(actor, &merge_values(&json!({ "id": id, "action": action, "note": "ok" }), &more)));
     let hand_in = |id: &str, branch: &str| {
         v(board().save(&team.a, &json!({ "id": id, "done": "x", "next": "y" })));
-        act(&team.a, id, "submit", json!({ "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": branch }));
+        act(&team.a, id, "submit", json!({ "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": branch }));
         act(rev, id, "approve", json!({ "compared": "Everything that was asked is there, and works together." }));
     };
     v(board().create_task(&LEADER, &json!({ "kind": "goal", "title": "Car", "body": "x", "project": "P-1", "target": "https://github.com/me/game" })));
@@ -277,7 +277,7 @@ fn a_pull_request_is_merged_only_when_its_task_is_approved() {
     let act = |actor, action: &str, more: Value| v(board().update(actor, &merge_values(&json!({ "id": "T-1", "action": action }), &more)));
     act(&team.a, "claim", json!({}));
     v(board().save(&team.a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
-    act(&team.a, "submit", json!({ "note": "Done.", "odd": "nothing", "branch": "dev-a/boat", "commit": "1", "pushed": true, "link": "https://github.com/me/game/pull/5" }));
+    act(&team.a, "submit", json!({ "note": "Done.", "odd": "nothing", "branch": "dev-a/boat", "commit": "1", "pushed": true, "tests": "none: x", "link": "https://github.com/me/game/pull/5" }));
     no(merge(), "after its task on the board is approved");
     no(approve(r#"{"event":"APPROVE"}"#), "after its task");
     act(&team.lead, "approve", json!({ "note": "Read it." }));
@@ -311,7 +311,7 @@ fn only_who_has_a_task_changes_its_branch_and_who_takes_it_over_does_not_review_
     let act = |actor: &Actor, action: &str, more: Value| board().update(actor, &merge_values(&json!({ "id": "T-1", "action": action, "note": "because" }), &more));
     let hand_in = |actor: &Actor| {
         v(board().save(actor, &json!({ "id": "T-1", "done": "x", "next": "y" })));
-        v(act(actor, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": "1", "pushed": true })))
+        v(act(actor, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": "1", "pushed": true, "tests": "none: x" })))
     };
     let push = |actor: &Actor| read(Call { actor: actor.clone(), ..world.call("POST", "me/game/git-receive-pack", vec![]) }.git(&mut &push(&[(A, B, "refs/heads/T-1-boat")])[..]).unwrap());
     let (monday, tuesday) = (team.enter("monday", "reviewer"), team.enter("tuesday", "reviewer"));
@@ -365,6 +365,6 @@ fn a_reviewer_takes_nothing_over_when_nobody_else_could_check_it() {
     v(team.board().create_task(&team.lead, &json!({ "title": "Boat", "summary": "s", "body": "x", "assignee": "dev-a", "project": "P-1" })));
     v(act(&team.a, "claim", json!({})));
     v(team.board().save(&team.a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
-    v(act(&team.a, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": "1", "pushed": true })));
+    v(act(&team.a, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": "1", "pushed": true, "tests": "none: x" })));
     throws(act(&monday, "take", json!({})), "stays with dev-a");
 }

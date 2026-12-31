@@ -584,7 +584,7 @@ fn work_in_a_fork_goes_to_the_upstream_repository() {
     v(board.update(a, &json!({ "id": "T-2", "action": "claim" })));
     v(board.save(a, &json!({ "id": "T-2", "done": "x", "next": "y", "branch": "car" })));
     throws(board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok" })), "must be on GitHub first");
-    v(board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
     v(board.update(lead, &json!({ "id": "T-2", "action": "approve", "note": "ok" })));
     matches(s(&last(&v(board.inbox(pr))["messages"], 1)["text"]), r"goes to https://github\.com/them/game, dev");
 }
@@ -604,7 +604,7 @@ fn what_goes_online_when_it_is_merged_waits_for_the_leader() {
     let go = |actor: &Actor, action: &Value, more: &Value| board.update(actor, &merge(&[&json!({ "id": "T-2", "action": action, "note": "tried it" }), &more]));
     let hand_in = || {
         v(board.save(a, &json!({ "id": "T-2", "done": "x", "next": "y", "branch": "page" })));
-        v(go(a, &json!("submit"), &json!({ "odd": "nothing", "decided": ["nothing"], "pushed": true })));
+        v(go(a, &json!("submit"), &json!({ "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
     };
     v(go(a, &json!("claim"), &json!({})));
     hand_in();
@@ -650,7 +650,7 @@ fn a_project_says_how_to_try_its_work_and_how_to_publish_it() {
     let go = |actor: &Actor, action: &Value, more: &Value| board.update(actor, &merge(&[&json!({ "id": "T-2", "action": action, "note": "tried it" }), &more]));
     v(go(a, &json!("claim"), &json!({})));
     v(board.save(a, &json!({ "id": "T-2", "done": "x", "next": "y", "branch": "page" })));
-    v(go(a, &json!("submit"), &json!({ "odd": "nothing", "decided": ["nothing"], "pushed": true })));
+    v(go(a, &json!("submit"), &json!({ "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
     let asked = told(pr);
     matches(&asked, "--preview URL");
     matches(&asked, r"Push it to the branch preview\.");
@@ -1442,7 +1442,7 @@ fn a_reviewer_with_nothing_to_do_takes_a_task_that_waits_and_what_it_approved_ge
         v(board.update(&actor(&who), &json!({ "id": id, "action": "claim" })));
     }
     v(board.save(a, &json!({ "id": first, "done": "all", "next": "hand in" })));
-    v(board.update(a, &json!({ "id": first, "action": "submit", "note": "ran it", "branch": "b-1", "pushed": true, "odd": "nothing", "decided": ["nothing"] })));
+    v(board.update(a, &json!({ "id": first, "action": "submit", "note": "ran it", "branch": "b-1", "pushed": true, "tests": "none: x", "odd": "nothing", "decided": ["nothing"] })));
     let reviewer = &v(board.show_task(1, false))["reviewer"];
     let rev = json!({ "name": reviewer, "role": "pr" });
     v(board.update(&actor(&rev), &json!({ "id": first, "action": "approve", "link": "https://github.com/me/one/pull/1", "note": "used it" })));
@@ -2028,7 +2028,7 @@ fn who_made_it_merges_what_was_approved_but_not_in_somebody_elses_repository() {
         let id = &v(board.create_task(lead, &json!({ "title": format!("Part {}", js::string(&or(&upstream, &json!("own")))), "summary": "s", "body": "x", "assignee": "dev-a", "target": "https://github.com/me/game", "upstream": upstream })))["id"];
         v(board.update(a, &json!({ "id": id, "action": "claim" })));
         v(board.save(a, &json!({ "id": id, "done": "it", "next": "nothing" })));
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "tests pass", "odd": "nothing", "decided": ["nothing"], "branch": "part", "commit": "abc1234", "pushed": true })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "tests pass", "odd": "nothing", "decided": ["nothing"], "branch": "part", "commit": "abc1234", "pushed": true, "tests": "none: x" })));
         v(board.update(lead, &json!({ "id": id, "action": "approve", "note": "good" })));
         [pr, a].map(|who| join(&texts(&v(board.inbox(who))["messages"]), "\n"))
     };
@@ -2053,7 +2053,7 @@ fn only_who_may_do_that_opens_pull_requests_in_somebody_elses_repository() {
         v(board.update(a, &json!({ "id": id, "action": "claim" })));
         v(board.save(a, &json!({ "id": id, "done": "it", "next": "nothing" })));
         told(rev);
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "tests pass", "odd": "nothing", "decided": ["nothing"], "branch": "part", "commit": "abc1234", "pushed": true })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "tests pass", "odd": "nothing", "decided": ["nothing"], "branch": "part", "commit": "abc1234", "pushed": true, "tests": "none: x" })));
         id
     };
     let none = just(&[1, 2]);
@@ -2090,7 +2090,7 @@ fn the_reviewer_checks_and_merges_what_is_handed_in_in_one_go() {
         v(board.update(a, &merge(&[&json!({ "id": id, "action": "submit", "note": "tests pass", "odd": "The car sticks to walls." }), &more])));
         id.clone()
     };
-    let id = hand_in(&json!("Track"), &json!({ "branch": "track", "commit": "abc1234", "pushed": true }));
+    let id = hand_in(&json!("Track"), &json!({ "branch": "track", "commit": "abc1234", "pushed": true, "tests": "none: x" }));
     matches(s(&texts(&v(board.inbox(reviewer))["messages"])[0]), r"ready for review[\s\S]*The car sticks to walls[\s\S]*reject T-1[\s\S]*approve T-1 --note [\s\S]*The board then says who merges it");
     eq!(board.waiting("lead").unwrap(), 0, "the coordinator does not review it too");
     throws(board.create_task(lead, &json!({ "title": format!("Merge {}", js::string(&id)), "summary": "s", "body": "x", "assignee": "rev" })), "No task is needed");
@@ -2099,7 +2099,7 @@ fn the_reviewer_checks_and_merges_what_is_handed_in_in_one_go() {
     eq!(board.waiting("lead").unwrap(), 0);
     v(board.save(a, &json!({ "id": id, "done": "it", "next": "nothing" })));
     throws(board.update(reviewer, &json!({ "id": id, "action": "approve", "link": "https://github.com/me/game/pull/1", "note": "I was wrong." })), "is claimed");
-    v(board.update(a, &json!({ "id": id, "action": "submit", "note": "fixed", "odd": "nothing", "decided": ["nothing"], "branch": "track", "commit": "abc1235", "pushed": true })));
+    v(board.update(a, &json!({ "id": id, "action": "submit", "note": "fixed", "odd": "nothing", "decided": ["nothing"], "branch": "track", "commit": "abc1235", "pushed": true, "tests": "none: x" })));
     eq!(v(board.update(reviewer, &json!({ "id": id, "action": "approve", "link": "https://github.com/me/game/pull/1", "note": "Drove three laps, and into each wall. The horn is quiet." })))["status"], "approved");
     eq!(board.waiting("lead").unwrap(), 0);
     let done = v(board.update(a, &json!({ "id": id, "action": "done" })));
@@ -2132,7 +2132,7 @@ fn who_made_it_opens_the_pull_request_a_reviewer_approves_it_and_who_made_it_mer
     let hand_in = || {
         v(board.update(a, &json!({ "id": id, "action": "claim" })));
         v(board.save(a, &json!({ "id": id, "done": "x", "next": "y" })));
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "drove it", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": branch, "link": link })))
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "drove it", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": branch, "link": link })))
     };
     eq!(hand_in()["link"], link);
     matches(&told(rev), r"approve T-2 --note [\s\S]*The board then says who merges it");
@@ -2145,7 +2145,7 @@ fn who_made_it_opens_the_pull_request_a_reviewer_approves_it_and_who_made_it_mer
         v(board.save(a, &json!({ "id": id, "done": "lights", "next": "hand in" })));
     }
     if v(board.show_task(2, false))["status"] == "claimed" {
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "lights", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": branch, "link": link })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "lights", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": branch, "link": link })));
     }
     told(a);
     eq!(json!([v(board.update(rev, &json!({ "id": id, "action": "approve", "note": "Drove at night." })))["status"], v(board.show_task(2, false))["link"]]), json!(["approved", link]));
@@ -2158,7 +2158,7 @@ fn who_made_it_opens_the_pull_request_a_reviewer_approves_it_and_who_made_it_mer
     let other = make(&json!("Weather"));
     v(board.update(a, &json!({ "id": other, "action": "claim" })));
     v(board.save(a, &json!({ "id": other, "done": "x", "next": "y" })));
-    v(board.update(a, &json!({ "id": other, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": "x", "link": link })));
+    v(board.update(a, &json!({ "id": other, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": "x", "link": link })));
     v(board.set_duty(&LEADER, &json!({ "seat": "dev-a", "duty": "off" })));
     v(board.update(rev, &json!({ "id": other, "action": "approve", "note": "It rains." })));
     matches(s(&v(board.idle("rev"))["why"]), "T-5 is approved, and it still has to merge it");
@@ -2175,7 +2175,7 @@ fn the_reviewer_merges_at_once_when_who_made_it_is_at_other_work_already() {
     let hand_in = |id: &Value| {
         v(board.update(a, &json!({ "id": id, "action": "claim" })));
         v(board.save(a, &json!({ "id": id, "done": "x", "next": "y" })));
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": id, "link": link })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": id, "link": link })));
     };
     let (rain, horn, map) = (make("Rain"), make("Horn"), make("Map"));
     hand_in(&rain);
@@ -2234,7 +2234,7 @@ fn tasks_that_need_each_other_share_a_branch_and_the_board_has_it_brought_into_t
     let finish = |who: &Actor, id: &Value, branch: &Value| {
         v(board.update(who, &json!({ "id": id, "action": "claim" })));
         v(board.save(who, &json!({ "id": id, "done": "x", "next": "y" })));
-        v(board.update(who, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": branch })));
+        v(board.update(who, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": branch })));
         v(board.update(rev, &json!({ "id": id, "action": "approve", "note": "Tried it.", "compared": "Everything that was asked is there, and works together." })));
         v(board.update(who, &json!({ "id": id, "action": "done", "link": "https://github.com/me/games/pull/1" })));
     };
@@ -2298,7 +2298,7 @@ fn a_reviewer_can_take_a_rejection_back_while_nothing_happened_since() {
     let id = &v(board.create_task(lead, &json!({ "title": "Page", "summary": "s", "body": "x", "assignee": "dev-a", "target": "https://github.com/me/game" })))["id"];
     v(board.update(a, &json!({ "id": id, "action": "claim" })));
     v(board.save(a, &json!({ "id": id, "done": "it", "next": "nothing" })));
-    v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "branch": "page", "commit": "abc1234", "pushed": true })));
+    v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "branch": "page", "commit": "abc1234", "pushed": true, "tests": "none: x" })));
     v(board.inbox(lead));
     v(board.post(a, &json!({ "to": id, "text": "Checked it against the plan, it matches." })));
     eq!(board.waiting("lead").unwrap(), 0, "that asks nothing of anybody");
@@ -2672,7 +2672,7 @@ fn another_reviewer_merges_when_neither_the_author_nor_the_reviewer_can() {
     v(board.create_task(&team.lead, &json!({ "title": "Rain", "summary": "s", "body": "x", "target": "https://github.com/me/game" })));
     v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
     v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
-    v(board.update(a, &json!({ "id": "T-1", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": "T-1", "link": link })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": "T-1", "link": link })));
     let first = s(&v(board.show_task(1, false))["reviewer"]).to_string();
     let (one, other) = if first == "two" { (two, rev) } else { (rev, two) };
     v(board.update(one, &json!({ "id": "T-1", "action": "approve", "note": "It rains." })));
@@ -2695,7 +2695,7 @@ fn work_that_is_sent_back_to_somebody_who_only_reviews_now_goes_to_a_developer()
     }
     v(board.update(&a, &json!({ "id": "T-1", "action": "claim" })));
     v(board.save(&a, &json!({ "id": "T-1", "done": "all", "next": "review" })));
-    v(board.update(&a, &json!({ "id": "T-1", "action": "submit", "note": "It is done and works.", "branch": "t-1", "commit": "abcdef1", "pushed": true })));
+    v(board.update(&a, &json!({ "id": "T-1", "action": "submit", "note": "It is done and works.", "branch": "t-1", "commit": "abcdef1", "pushed": true, "tests": "none: x" })));
     v(board.set_works(&LEADER, &json!({ "scope": "agent", "target": "dev-a", "works": just(&[2]) })));
     v(board.update(&LEADER, &json!({ "id": "T-1", "action": "reject", "note": "The road ends in the grass." })));
     eq!(v(board.current("dev-a"))["id"], 1);
@@ -3025,7 +3025,7 @@ fn the_leader_sees_the_first_version_and_the_last_review_stands_beside_what_was_
     let make = |id: &Value| {
         v(board.update(a, &json!({ "id": id, "action": "claim" })));
         v(board.save(a, &json!({ "id": id, "done": "x", "next": "y", "branch": format!("b-{}", js::string(&id)) })));
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
     };
     make(&json!("T-2"));
     lacks(&told(pr), "real road");
@@ -3054,7 +3054,7 @@ fn a_decision_that_nobody_asked_for_is_an_open_question_the_work_goes_on_the_goa
     }
     v(board.update(a, &json!({ "id": "T-2", "action": "claim" })));
     v(board.save(a, &json!({ "id": "T-2", "done": "x", "next": "y", "branch": "gun" })));
-    let submit = |decided: &Value| board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok", "odd": "nothing", "pushed": true, "decided": decided }));
+    let submit = |decided: &Value| board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok", "odd": "nothing", "pushed": true, "tests": "none: x", "decided": decided }));
     throws(submit(&Value::Null), "What did you decide yourself");
     throws(submit(&json!(["Ammo?"])), "what you would choose");
     throws(submit(&json!(["You play the game for a while. Do people walk there? | Yes, on seeded edges"])), r#""seeded" says how it is made"#);
@@ -3698,7 +3698,7 @@ fn a_version_stands_for_a_milestone_and_the_coordinator_is_asked_to_set_it_up() 
     let finish = |id: &Value| {
         v(board.update(a, &json!({ "id": id, "action": "claim" })));
         v(board.save(a, &json!({ "id": id, "done": "all", "next": "hand in", "branch": "x", "commit": "abc1234" })));
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ready", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": "x", "link": "https://github.com/me/games/pull/1" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ready", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": "x", "link": "https://github.com/me/games/pull/1" })));
         v(board.update(&LEADER, &json!({ "id": id, "action": "done", "note": "used it" })));
     };
     let asked = || filter(&v(board.read(&LEADER, &json!({ "id": "leader+lead" })))["messages"], |m| s(&m["text"]).contains("Set up versions")).as_array().unwrap().len();
@@ -3741,4 +3741,69 @@ fn a_version_stands_for_a_milestone_and_the_coordinator_is_asked_to_set_it_up() 
     v(board.save_milestone(&LEADER, &json!({ "project": "P-1", "version": "0.10", "remove": true })));
     eq!(v(plan(json!({ "project": "P-2", "version": "none", "why": "a text" })))["versioning"], "a text");
     let _ = pr;
+}
+
+#[test]
+fn a_project_says_how_it_is_tested_and_who_hands_in_says_which_tests_came_with_it() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let rev = &team.enter("rev", "reviewer");
+    let told = |actor: &Actor| join(&texts(&v(board.inbox(actor))["messages"]), "\n");
+    let save = |more: Value| board.save_project(&LEADER, &merge(&[&json!({ "id": "P-1" }), &more]));
+    v(board.save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/me/game", "about": "A game." })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Cars", "body": "x", "project": "P-1" })));
+    let hand_in = |id: &str, more: Value| {
+        v(board.create_task(lead, &json!({ "title": id, "summary": "s", "body": "x", "goal": "T-1", "assignee": "dev-a", "allow_overlap": true })));
+        let claimed = v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "x", "next": "y" })));
+        (claimed, board.update(a, &merge(&[&json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "branch": id }), &more])))
+    };
+    throws(hand_in("T-2", json!({})).1, "which tests came with this change[\\s\\S]*Game is tested[\\s\\S]*comes with a small test");
+    matches(s(&v(board.show_task(2, true))["project"]["testing"]), "When you repair a fault, first write a test");
+    v(board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok", "odd": "wheels", "decided": ["nothing"], "pushed": true, "branch": "T-2", "tests": "none: only colours" })));
+    matches(&told(rev), "Tests: none: only colours[\\s\\S]*Odd, or not tried: wheels[\\s\\S]*Read what they say about tests");
+    // What the leader writes takes the place of that, and other tests come on top.
+    throws(board.save_project(lead, &json!({ "id": "P-1", "testing": "none" })), "leader");
+    throws(save(json!({ "other_tests": [{ "what": "Drive", "who": "you", "when": "change" }] })), "who does it");
+    v(save(json!({ "testing": "Only by hand.", "other_tests": [{ "what": "Drive one street", "who": "pr", "when": "change" }, { "what": "Play on a phone", "who": "dev", "when": "version" }, { "what": "Sound", "who": "pr", "when": "asked" }] })));
+    let testing = v(board.show_task(2, true))["project"]["testing"].clone();
+    eq!(testing, "Only by hand.\n- For every change, the reviewer: Drive one street\n- Before a version is there, the developer: Play on a phone\n- Only when the task asks for it, the reviewer: Sound");
+    v(hand_in("T-3", json!({ "tests": "Two for the wheels, all pass" })).1);
+    let words = told(rev);
+    matches(&words, "test this too:\n- Drive one street");
+    assert!(!words.contains("Sound") && !words.contains("phone"));
+    // The words of the board itself are not kept, so that better ones reach every project.
+    let back = v(save(json!({ "testing": agent_comms::board::TESTING })));
+    eq!(back.get("testing").cloned().unwrap_or(Value::Null), Value::Null);
+}
+
+#[test]
+fn the_coordinator_is_asked_once_a_day_to_let_github_run_the_tests() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/me/game" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Cars", "body": "x", "project": "P-1" })));
+    let asked = || {
+        board.ask_for_tests().unwrap();
+        count(&filter(&v(board.history(&format!("dm:{}+leader", lead.name), None, 50)), |m| is(s(&m["text"]), "Let GitHub run the tests of Game")))
+    };
+    team.pass(24 * 60);
+    eq!(asked(), 0, "nothing is there to test");
+    v(board.create_task(lead, &json!({ "title": "Wheels", "summary": "s", "body": "x", "goal": "T-1", "assignee": "dev-a" })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-2", "done": "x", "next": "y" })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "tests": "one", "pushed": true, "branch": "T-2", "link": "https://github.com/me/game/pull/1" })));
+    v(board.update(&LEADER, &json!({ "id": "T-2", "action": "done" })));
+    eq!(asked(), 1);
+    eq!(asked(), 1, "once");
+    let made = v(board.create_task(lead, &json!({ "title": "Game is tested on GitHub", "summary": "s", "body": "None are there.", "goal": "T-1", "testing": true })));
+    matches(s(&made["body"]), "None are there[\\s\\S]*github/workflows");
+    team.pass(25 * 60);
+    eq!(asked(), 1, "somebody does it");
+    v(board.update(lead, &json!({ "id": made["id"], "action": "cancel", "note": "Later." })));
+    eq!(asked(), 2);
+    throws(board.no_tests(a, &json!({ "project": "P-1", "what": "none", "why": "x" })), "coordinator|leader");
+    v(board.no_tests(lead, &json!({ "project": "P-1", "what": "none", "why": "They run already." })));
+    team.pass(25 * 60);
+    eq!(asked(), 2);
 }

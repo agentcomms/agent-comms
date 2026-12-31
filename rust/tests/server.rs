@@ -456,7 +456,7 @@ fn work_with_a_key_in_it_is_not_handed_on() {
     v(board.lock().create_task(&lead, &json!({ "summary": "s", "title": "Page", "body": "x", "target": "https://github.com/me/site" })));
     v(board.lock().update(&dev, &json!({ "id": "T-1", "action": "claim" })));
     v(board.lock().save(&dev, &json!({ "id": "T-1", "done": "x", "next": "y", "branch": "page" })));
-    let submit = || send(&format!("http://127.0.0.1:{}/agent/task_update", running.port), &json!({ "id": "T-1", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true }), bearer(&token));
+    let submit = || send(&format!("http://127.0.0.1:{}/agent/task_update", running.port), &json!({ "id": "T-1", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" }), bearer(&token));
     let refused = submit();
     assert_eq!(refused.status, 400);
     matches(&refused.text(), "Not handed on");

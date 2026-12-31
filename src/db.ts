@@ -540,6 +540,15 @@ CREATE TABLE milestones (
 -- Whether a task waits for all others of its goal, also for those that are made later.
 ALTER TABLE tasks ADD COLUMN after_all INTEGER NOT NULL DEFAULT 0;
 `,
+  `
+-- How work in this project is tested. Empty: as the board says by default. Other tests that the leader described, as JSON.
+ALTER TABLE projects ADD COLUMN testing TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN other_tests TEXT NOT NULL DEFAULT '[]';
+-- The task that makes GitHub run the tests, why there is none, and when the coordinator was asked for it.
+ALTER TABLE projects ADD COLUMN tests_task INTEGER REFERENCES tasks(id);
+ALTER TABLE projects ADD COLUMN tests_none TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN tests_asked INTEGER;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
