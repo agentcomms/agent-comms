@@ -220,9 +220,15 @@ fn noted<T: Default>(result: Res<T>) -> T {
         T::default()
     })
 }
-/// Whether a model turned down a picture. It stays in the conversation, so each later turn fails the same way.
-fn picture_refused(error: &str) -> bool {
-    re!(r"(?i)(valid|corrupt|unsupported|not process|not load)( the)?[ _]image|image[ _](exceeds|dimensions|is too|too)").is_match(error)
+/// What a model turned down: a picture or a sound. It stays in the conversation, so each later turn fails the same way.
+fn refused(error: &str) -> Option<&'static str> {
+    if re!(r"(?i)(valid|corrupt|unsupported|not process|not load|n.t read|not read)( the)?[ _]image|image[ _](exceeds|dimensions|is too|too)").is_match(error) {
+        Some("picture")
+    } else if re!(r"(?i)(valid|corrupt|unsupported|not process|not load|n.t read|not read)( the)?[ _]audio|audio[ _](exceeds|is too|too)").is_match(error) {
+        Some("sound")
+    } else {
+        None
+    }
 }
 fn cut(text: &str, max: usize) -> String {
     let all = len(text);
@@ -1137,10 +1143,10 @@ impl Agents {
                 return;
             }
             self.note(seat, &format!("The turn failed: {error}"));
-            if picture_refused(&error)
-                && let Some(words) = noted(self.board().leave_conversation(seat))
+            if let Some(what) = refused(&error)
+                && let Some(words) = noted(self.board().leave_conversation(seat, what))
             {
-                return self.begin_again(seat, words, prompt);
+                return self.begin_again(seat, what, words, prompt);
             }
             // A lost program starts again by itself, and then the board wakes the agent.
             if !end.truthy("died") {
@@ -1160,11 +1166,11 @@ impl Agents {
         self.ended(seat, held || away);
     }
     /// Leaves a conversation that cannot go on, and begins a new one with these words.
-    fn begin_again(&self, seat: &str, words: String, prompt: Option<Value>) {
+    fn begin_again(&self, seat: &str, what: &str, words: String, prompt: Option<Value>) {
         if let Some(session) = self.live(seat, |live| live.session.clone()) {
             noted(self.board().note_turn(&session, false));
         }
-        self.note(seat, "Its model cannot read a picture in this conversation, so it begins a new one from its last save.");
+        self.note(seat, &format!("Its model cannot read a {what} in this conversation, so it begins a new one from its last save."));
         self.with(|inner| {
             let mut first = vec![Said { kind: "board".into(), text: words, id: inner.next() as i64, ..Said::default() }];
             // What the leader wrote is not lost. What the board said, it finds in its inbox.
