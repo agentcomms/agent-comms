@@ -1097,15 +1097,16 @@ const CARE_RULES = [
   { key: "review_whole", field: "j-whole", title: "Use the whole in a review", choices: { version: "Once for each version, and at the end of a goal", change: "In every review", never: "Never" }, hint: "From start to end, as you would. Looks are not counted then." },
   { key: "dev_seen", field: "j-seen", title: "A developer says what it saw", choices: { yes: "Always", no: "Only if it wants to" }, hint: "When it hands in code. What is too faint or too small to see is noticed before the review." },
   { key: "dev_looks", field: "j-dev-looks", title: "Looks before work is handed in", choices: { 5: "About 5", 15: "About 15", 30: "About 30", none: "No limit" }, hint: "After that the board tells the developer to hand in. After twice as many it plays the page by script no more." },
+  { key: "test_scripts", field: "j-scripts", title: "Test scripts for one task", choices: { 2: "About 2", 4: "About 4", 10: "About 10", none: "No limit" }, hint: "A script that plays the page by itself. Each change to one counts. After that the board tells the agent to write no more, and after twice as many it runs no new ones." },
   { key: "long_work", field: "j-long", title: "Remind an agent to finish", choices: { 10: "After 10 minutes", 20: "After 20 minutes", 40: "After 40 minutes", 60: "After an hour", never: "Never" }, hint: "For one task or review, and again after half that time. Breaks do not count. Nothing is stopped." },
   { key: "review_model", field: "j-model", title: "A different model reviews", choices: { first: "When possible", always: "Always, also when the work has to wait", any: "It makes no difference" }, hint: "Another model notices what the one that made it overlooks. When possible: if those reviewers have too much to do, one on the same model helps. If no reviewer runs on another model, any of them does it." },
 ];
 const careOf = (...choices) => Object.fromEntries(CARE_RULES.map((rule, n) => [rule.key, choices[n]]));
 const CARES = {
-  quick: ["Quick", careOf("seen", "2", "10", "version", "yes", "5", "10", "first")],
-  usual: ["Normal", careOf("seen", "5", "10", "version", "yes", "15", "20", "first")],
-  thorough: ["Thorough", careOf("all", "20", "any", "change", "yes", "30", "60", "first")],
-  most: ["As thorough as possible, without limits", careOf("all", "none", "any", "change", "yes", "none", "never", "always")],
+  quick: ["Quick", careOf("seen", "2", "10", "version", "yes", "5", "2", "10", "first")],
+  usual: ["Normal", careOf("seen", "5", "10", "version", "yes", "15", "4", "20", "first")],
+  thorough: ["Thorough", careOf("all", "20", "any", "change", "yes", "30", "10", "60", "first")],
+  most: ["As thorough as possible, without limits", careOf("all", "none", "any", "change", "yes", "none", "none", "never", "always")],
 };
 const careNamed = (chosen) => Object.keys(CARES).find((name) => CARE_RULES.every((rule) => CARES[name][1][rule.key] === chosen[rule.key])) ?? "own";
 const careWords = (chosen) => (CARES[careNamed(chosen)]?.[0] ?? "Your own choice");

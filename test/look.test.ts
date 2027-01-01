@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, overtime, serve, smoothness } from "../src/look.ts";
+import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -147,5 +147,24 @@ test("a page that draws in 3D is noticed without touching its canvas, and a stop
   notThisOne(file);
   assert.equal(oneMore(false, file), null);
   assert.match(oneMore(false, file)!, /15 times/);
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test("who writes one test script after the other hears to stop, and then no new one runs", () => {
+  const folder = mkdtempSync(join(tmpdir(), "look-scripts-")), file = join(folder, "looks.json"), script = (n: number) => `${n};`.repeat(300);
+  assert.equal(oneScript(script(1), file), null, "nobody without a task is counted");
+  countLooks("T-3", true, file);
+  for (const n of [1, 2, 3, 3, 1]) assert.equal(oneScript(script(n), file), null);
+  for (let i = 0; i < 20; i++) assert.equal(oneScript(`game.speed${i}`, file), null, "a question is no script");
+  assert.match(oneScript(script(4), file)!, /test script 4 for T-3.*hand in T-3/);
+  for (const n of [5, 6, 7, 8]) assert.match(oneScript(script(n), file)!, /Write no more/);
+  assert.throws(() => oneScript(script(9), file), /8 test scripts for T-3, so no new ones/);
+  assert.equal(oneScript(script(8), file), null, "one that ran before can run again");
+  const now = Date.now(), set = (test_scripts: string) => writeFileSync(file, JSON.stringify({ task: "T-4", looks: 0, review: true, since: now, last: now, limits: { test_scripts } }));
+  set("none");
+  for (let n = 0; n < 30; n++) assert.equal(oneScript(script(n), file), null);
+  set("2");
+  oneScript(script(1), file);
+  assert.match(oneScript(script(2), file)!, /decide about T-4/);
   rmSync(folder, { recursive: true, force: true });
 });
