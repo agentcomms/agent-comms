@@ -677,6 +677,8 @@ impl Hub {
             "work_save" => json(self.board().save_work_kind(actor, input)?),
             "work_delete" => json(self.board().delete_work_kind(actor, input)?),
             "seat_place" => json(self.board().place_seat(actor, input)?),
+            "team_save" => json(self.board().save_team(actor, input)?),
+            "team_delete" => json(self.board().delete_team(actor, input)?),
             "lineup_save" => json(self.board().save_lineup(actor, input)?),
             "lineup_delete" => json(self.board().delete_lineup(actor, input)?),
             "lineup_use" => {
@@ -1202,6 +1204,7 @@ impl Hub {
                 "vms": vms,
                 "setups": board.setups()?,
                 "lineups": board.lineups()?,
+                "teams": board.teams()?,
                 "mcp": mcp,
                 "mcp_looked": updates.as_ref().map(|updates| updates.looked()),
                 "viewer": viewer,

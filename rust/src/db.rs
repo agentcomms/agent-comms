@@ -584,6 +584,15 @@ ALTER TABLE seats ADD COLUMN moves TEXT;
 -- How thorough the team works here, as JSON: what differs from every project.
 ALTER TABLE projects ADD COLUMN care TEXT NOT NULL DEFAULT '{}';
 "#,
+    r#"
+-- A part of the agents that works on its own projects. Without a team, an agent and a project belong to the usual one.
+CREATE TABLE teams (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE
+) STRICT;
+ALTER TABLE seats ADD COLUMN team_id INTEGER REFERENCES teams (id);
+ALTER TABLE projects ADD COLUMN team_id INTEGER REFERENCES teams (id);
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

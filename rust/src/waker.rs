@@ -231,6 +231,7 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
         let paused = board.paused()?;
         if !paused {
             board.raise_quiet_tasks()?;
+            board.check_teams()?;
             board.bring_shared()?;
             board.end_limits()?;
             board.pass_on_work()?;

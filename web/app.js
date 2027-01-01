@@ -1929,9 +1929,12 @@ const ready = () => state.seats.some((s) => s.role === "coordinator" && s.last_s
 
 /** Members in the order of the team tree, with how deep each one is. */
 function tree() {
-  const top = state.seats.filter((s) => s.role === "coordinator" && !s.reports_to);
-  // With one coordinator on top, whoever has no boss belongs to it.
-  const boss = (s) => s.reports_to ?? (top.length === 1 && s !== top[0] ? top[0].name : null);
+  const tops = (team) => state.seats.filter((s) => s.role === "coordinator" && !s.reports_to && (s.team_id ?? null) === (team ?? null));
+  // With one coordinator on top of a team, whoever has no boss belongs to it.
+  const boss = (s) => {
+    const top = tops(s.team_id);
+    return s.reports_to ?? (top.length === 1 && s !== top[0] ? top[0].name : null);
+  };
   const below = (name, depth) => state.seats.filter((s) => boss(s) === name).flatMap((s) => [{ seat: s, depth, boss: boss(s) }, ...below(s.name, depth + 1)]);
   return below(null, 0);
 }
@@ -3062,9 +3065,10 @@ const useField = (seat) => el("div", { className: "stack does" }, el("strong", {
 
 // ---- saved setups of the team ----
 
-const FIELDS = { role: "Role", reports_to: "Reports to", duty: "Duty", program: "Program", model: "Model", thinking: "Effort", works: "Permissions" };
+const FIELDS = { role: "Role", team: "Team", reports_to: "Reports to", duty: "Duty", program: "Program", model: "Model", thinking: "Effort", works: "Permissions" };
 /** One side of a change, in words. */
 function setupValue({ scope, field }, value) {
+  if (field === "team") return teamOf(value)?.name ?? "The usual team";
   if (value === null) return field === "reports_to" ? "You" : field === "works" ? (scope === "role" ? "Default" : "No exceptions") : scope === "role" ? "As the agent starts" : "As its role";
   const menus = Object.values(state.programs).map((p) => p.menu);
   const named = (all) => all.find((one) => one.value === value)?.name ?? value;
@@ -3094,6 +3098,66 @@ function saveSetup(one) {
   const name = el("input", { required: true, maxLength: 40, value: one?.name ?? "", placeholder: "Quick fixes" });
   form(one ? "Rename" : "Save this setup", one ? "Rename" : "Save", () => call("lineup_save", { id: one?.id, name: name.value.trim() }), label("Name", name),
     one ? "" : el("p", { className: "muted", textContent: "It keeps what every agent, role and model has now: role, boss, permissions, program, model, effort and duty." }));
+}
+const teamOf = (id) => state.teams?.find((t) => t.id === id);
+/** Makes a team, or changes one: who is in it, who coordinates it, and which projects are its own. */
+function teamForm(old) {
+  const name = el("input", { required: true, maxLength: 40, value: old?.name ?? "", placeholder: "Mistral" });
+  const inside = (s) => Boolean(old) && s.team_id === old.id;
+  const boxes = new Map(state.seats.map((s) => [s.name, el("input", { type: "checkbox", checked: inside(s) })]));
+  const boss = select("t-boss", [], {}, "");
+  const wanted = state.seats.find((s) => inside(s) && s.role === "coordinator" && !s.reports_to)?.name;
+  const draw = () => {
+    const before = boss.value || wanted;
+    const chosen = state.seats.filter((s) => boxes.get(s.name).checked);
+    boss.replaceChildren(...(chosen.length ? [] : [el("option", { value: "", textContent: "Tick its agents first" })]), ...chosen.map((s) => el("option", { value: s.name, textContent: s.role === "coordinator" ? `${s.name}, a coordinator already` : s.name })));
+    boss.value = (chosen.find((s) => s.name === before) ?? chosen.find((s) => s.role === "coordinator") ?? chosen[0])?.name ?? "";
+  };
+  for (const box of boxes.values()) box.onchange = draw;
+  draw();
+  const kinds = [...new Set(state.seats.map((s) => s.program))];
+  const agents = el("div", { className: "stack" }, ...kinds.map((kind) => {
+    const these = state.seats.filter((s) => s.program === kind);
+    return el("div", { className: "stack team-kind" }, el("div", { className: "row spread" }, el("strong", { textContent: state.programs[kind]?.name ?? kind }),
+      el("button", { type: "button", className: "link", textContent: "All", ariaLabel: `All agents on ${state.programs[kind]?.name ?? kind}`, onclick: () => {
+        const all = these.every((s) => boxes.get(s.name).checked);
+        for (const s of these) boxes.get(s.name).checked = !all;
+        draw();
+      } })),
+    el("div", { className: "choices" }, ...these.map((s) => el("label", { className: "choice" }, boxes.get(s.name), el("span", {}, s.name, s.team_id && !inside(s) ? el("span", { className: "muted", textContent: `, now in ${teamOf(s.team_id)?.name}` }) : null)))));
+  }));
+  const open = state.projects.filter((p) => !p.closed);
+  const projects = choices(open.map((p) => [p.id, p.team && p.team !== old?.id ? `${p.name}, now of ${teamOf(p.team)?.name}` : p.name]), open.filter((p) => old && p.team === old.id).map((p) => p.id));
+  form(old ? `Change ${old.name}` : "New team", old ? "Save" : "Make the team", async () => {
+    await call("team_save", { ...(old ? { id: old.id } : {}), name: name.value, agents: state.seats.filter((s) => boxes.get(s.name).checked).map((s) => s.name), coordinator: boss.value, projects: projects.value() });
+    say("Saved. Who has a task or review finishes it first.");
+  }, label("Name", name),
+  el("fieldset", { className: "stack plain" }, el("legend", { textContent: "Agents" }), agents),
+  label("Coordinator", boss, "It plans and hands out the work, and writes no code. Somebody else in the team has to code."),
+  el("fieldset", { className: "stack plain" }, el("legend", { textContent: "Projects" }), open.length ? projects.node : el("p", { className: "muted", textContent: "There is no project yet." }), el("p", { className: "muted", textContent: "Only this team works on them." })));
+}
+function teamsPage() {
+  const card = (one) => {
+    const [who, what] = [state.seats.filter((s) => (s.team_id ?? null) === (one?.id ?? null)), state.projects.filter((p) => !p.closed && (p.team ?? null) === (one?.id ?? null))];
+    const bosses = who.filter((s) => s.role === "coordinator" && !s.reports_to).map((s) => s.name);
+    const others = who.filter((s) => !bosses.includes(s.name)).map((s) => s.name);
+    return el("section", { className: "stack" },
+      el("div", { className: "row spread" }, el("h2", { textContent: one?.name ?? "The usual team" }), one ? el("div", { className: "row" },
+        el("button", { type: "button", textContent: "Change", ariaLabel: `Change ${one.name}`, onclick: () => teamForm(one) }),
+        el("button", { type: "button", className: "plain", textContent: "Delete", ariaLabel: `Delete ${one.name}`, onclick: act(async () => {
+          if (!(await sure(`Delete the team ${one.name}? Its agents and projects go to the usual team. Who only coordinated this team gets its own role back.`))) return;
+          await call("team_delete", { id: one.id });
+          await refresh();
+        }) })) : null),
+      one?.lacks ? el("p", { className: "notice ask", textContent: `It cannot work now: it lacks ${one.lacks}.` }) : null,
+      el("dl", { className: "facts" }, el("dt", { textContent: "Coordinator" }), el("dd", { textContent: bosses.join(", ") || "Nobody" }),
+        el("dt", { textContent: "Agents" }), el("dd", { textContent: others.join(", ") || "Nobody" }),
+        el("dt", { textContent: "Projects" }), el("dd", { textContent: what.map((p) => p.name).join(", ") || "None" })));
+  };
+  return [heading("Teams", "Which agents work on which projects", el("button", { className: "main", textContent: "New team", onclick: () => teamForm() })),
+    el("div", { className: "body stack rules", "data-scroll": "setup" },
+      el("p", { className: "muted", textContent: "A team has its own agents and its own projects. Its work, questions and reviews stay inside it, and the board never lends it an agent of another team. Everyone else is in the usual team." }),
+      ...state.teams.map(card), card(null))];
 }
 function lineupsPage() {
   const waits = state.seats.filter((s) => s.next);
@@ -3162,17 +3226,17 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), ...(state.code_rule ? [page("team rules", "How the team works")] : []), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", [page("work", "Permissions"), page("lineups", "Saved setups"), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
+    group("Roles", [page("work", "Permissions"), ...(state.teams ? [page("teams", "Teams", { after: state.teams.some((t) => t.lacks) ? el("span", { className: "count hot", textContent: "!" }) : null })] : []), page("lineups", "Saved setups"), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
 const coordinators = () => state.seats.filter((s) => s.role === "coordinator").map((s) => s.name);
 const bossField = (id, seat) => {
-  const options = coordinators().filter((n) => n !== seat?.name);
+  const options = coordinators().filter((n) => n !== seat?.name && (!seat || (state.seats.find((s) => s.name === n).team_id ?? null) === (seat.team_id ?? null)));
   if (!seat) return select(id, ["", ...options], { "": "You, the leader" }, options[0] ?? "");
   // With one coordinator on top, everyone without another boss belongs to it, so "you" is no choice then.
   const boss = tree().find((t) => t.seat.name === seat.name)?.boss ?? "";
-  return select(id, boss && state.seats.filter((s) => s.role === "coordinator" && !s.reports_to).length === 1 && seat.role !== "coordinator" ? options : ["", ...options], { "": "You, the leader" }, boss);
+  return select(id, boss && state.seats.filter((s) => s.role === "coordinator" && !s.reports_to && (s.team_id ?? null) === (seat.team_id ?? null)).length === 1 && seat.role !== "coordinator" ? options : ["", ...options], { "": "You, the leader" }, boss);
 };
 const roleField = (id, chosen) => select(id, state.roles.map((r) => String(r.id)), Object.fromEntries(state.roles.map((r) => [r.id, r.name])), String(chosen));
 function addMember(first = false, vm = "") {
@@ -3501,6 +3565,7 @@ function setupMain() {
   if (team.page === "version" && state.release) return versionPage();
   if (team.page === "devices" && state.remote) return devicesPage();
   if (team.page === "work") return permissionsPage();
+  if (team.page === "teams" && state.teams) return teamsPage();
   if (team.page === "lineups") return lineupsPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
   if (team.page === "team rules" && state.code_rule) return teamRulesPage();
@@ -3737,6 +3802,8 @@ const HAPPENED = {
   "seat.placed": (d) => `made ${d.seat} ${d.role}, reporting to ${you(d.reports_to).toLowerCase()}`,
   "seat.fixed": (d) => (d.fixed ? `keeps ${d.seat} as ${d.role}` : `lets others change the role of ${d.seat}`),
   "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
+  "team.saved": (d) => `saved the team ${d.name}`,
+  "team.deleted": (d) => `deleted the team ${d.name}`,
   "lineup.saved": (d) => `saved the setup ${d.name}`,
   "lineup.deleted": (d) => `deleted the setup ${d.name}`,
   "lineup.used": (d) => `switched to the setup ${d.name}`,
