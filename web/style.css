@@ -440,6 +440,7 @@ dialog::backdrop { background: rgb(0 0 0 / 45%); }
 dialog > * + * { margin-top: 14px; }
 @media (max-width: 1400px) { .wide-only { display: none; } }
 @media (min-width: 761px) and (max-width: 1250px) { .brand span, .views .tab .tool { display: none; } #bar { gap: 10px; } }
+#arrange { width: 104px; } @media (max-width: 1600px) { #bar:has(#pause.high) .overview { display: none; } } @media (min-width: 761px) and (max-width: 1250px) { #bar:has(#pause.high) #arrange { display: none; } }
 .finder { position: fixed; z-index: 55; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); opacity: 0; transition: width .2s ease, opacity .12s, box-shadow .2s; }
 .finder.open { opacity: 1; border-color: var(--accent); box-shadow: 0 12px 40px rgb(0 0 0 / 35%); }
 .finder > .row { gap: 6px; padding: 0 4px 0 12px; }
@@ -680,11 +681,11 @@ dialog > * + * { margin-top: 14px; }
 /* How much of the plan is used */
 #release { white-space: nowrap; }
 #pause.high { color: var(--accent); }
-#usage { --tall: 18px; display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; } #usage.large { --tall: 24px; gap: 14px; } #usage.compact { --tall: 14px; gap: 4px; padding: 3px 5px; } #usage.compact.large { --tall: 18px; }
-#usage .plan-box { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; min-width: 20px; padding: 3px 4px 2px; border: 1px solid color-mix(in srgb, var(--muted) 50%, transparent); border-radius: 6px; } #usage .plan-box.high { border-color: var(--accent); } #usage .plan-box.full { border-color: var(--bad); }
-#usage .plan-box img { width: 10px; height: 10px; margin: 0; } #usage.large .plan-box img { width: 12px; height: 12px; } #usage .plan-box .plan-bars { margin: 0; }
-#usage .plan-bars { display: inline-flex; align-items: center; gap: 4px; } #usage img { width: 16px; height: 16px; margin-right: 1px; } #usage.large img { width: 20px; height: 20px; }
-#usage em { margin-left: 2px; font-size: 12px; font-style: normal; font-weight: 600; } #usage em.high, #usage .number.high { color: var(--accent); } #usage em.full, #usage .number.full { color: var(--bad); } #usage small { color: var(--muted); } #usage.large em, #usage.large .number { font-size: 15px; } #usage.large.compact em { font-size: 12px; } #usage.large.compact { gap: 4px; }
+#usage { display: inline-flex; gap: 6px; } .usage { --tall: 18px; display: inline-flex; align-items: center; gap: 6px; padding-inline: 9px; white-space: nowrap; } .usage.large { --tall: 24px; gap: 8px; } .usage.high { border-color: var(--accent); } .usage.full { border-color: var(--bad); }
+.usage img { width: 16px; height: 16px; } .usage.large img { width: 20px; height: 20px; }
+.usage em { font-size: 12px; font-style: normal; font-weight: 600; } .usage em.high, .usage .number.high { color: var(--accent); } .usage em.full, .usage .number.full { color: var(--bad); } .usage small { color: var(--muted); } .usage.large em, .usage.large .number { font-size: 15px; }
+.usage .plan-bars { display: inline-flex; align-items: center; gap: 3px; } #usage:has(.compact) { gap: 3px; } .usage.compact { --tall: 15px; flex-direction: column; justify-content: center; gap: 3px; min-width: 30px; padding: 3px 6px; } .usage.compact.large { --tall: 18px; gap: 2px; }
+.usage.compact img { width: 12px; height: 12px; } .usage.compact em { font-size: 10px; line-height: 12px; }
 .limits { display: inline-flex; gap: 2px; } .limits + .limits { margin-left: 4px; } .limits.numbers { gap: 7px; } .limits.wide { flex-direction: column; gap: 3px; }
 .upright, .level { position: relative; flex: none; border-radius: 2px; background: var(--line); } .upright { width: 6px; height: var(--tall); overflow: hidden; } .large .upright { width: 8px; } .level { width: 44px; height: 4px; } .large .level { width: 64px; height: 6px; }
 .upright i, .level i { position: absolute; left: 0; bottom: 0; border-radius: 2px; background: var(--muted); } .upright i { right: 0; } .level i { top: 0; } .level b { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: var(--text); }
