@@ -1516,7 +1516,8 @@ impl Board {
     fn change<T>(&self, work: impl FnOnce() -> Res<T>) -> Res<T> {
         self.db.execute_batch("BEGIN IMMEDIATE")?;
         let mut whole = Whole(Some(&self.db));
-        let result = work()?;
+        // What was read since then is gone with the change.
+        let result = work().inspect_err(|_| self.forget())?;
         self.db.execute_batch("COMMIT")?;
         whole.0 = None;
         for listener in self.listeners.borrow().iter() {
@@ -1685,7 +1686,8 @@ impl Board {
     pub fn together<T>(&self, work: impl FnOnce() -> Res<T>) -> Res<T> {
         self.db.execute_batch("BEGIN IMMEDIATE")?;
         let mut whole = Whole(Some(&self.db));
-        let result = work()?;
+        // What was read since then is gone with the change.
+        let result = work().inspect_err(|_| self.forget())?;
         self.db.execute_batch("COMMIT")?;
         whole.0 = None;
         Ok(result)
@@ -6528,8 +6530,20 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         if self.repairs_main(id)? {
             return Ok(usize::MAX);
         }
-        let others: Vec<i64> = self.column("SELECT id FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND id <> ? AND depends_on <> '[]'", [id])?;
-        Ok(keep(others, |other| self.leads_to(*other, id, &mut HashSet::new()))?.len())
+        Ok(self.waiting_on(id)?.len())
+    }
+    /// The unfinished tasks that wait for this one, also by way of others. What is finished waits for nothing, and there is far more of it, so it is not read.
+    fn waiting_on(&self, id: i64) -> Res<HashSet<i64>> {
+        let all: Vec<(i64, Vec<i64>)> = self.map("SELECT id, depends_on FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND depends_on <> '[]'", [], |row| Ok((row.get(0)?, numbers(&row.get::<_, String>(1)?))))?;
+        let (mut found, mut look) = (HashSet::new(), vec![id]);
+        while let Some(before) = look.pop() {
+            for (task, needs) in &all {
+                if *task != id && needs.contains(&before) && found.insert(*task) {
+                    look.push(*task);
+                }
+            }
+        }
+        Ok(found)
     }
     /// The task that a reviewer is at. Nobody says which one they check, but their commands name it.
     pub fn reviewing(&self, name: &str) -> Res<Option<String>> {
@@ -8515,7 +8529,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     fn others_of_goal(&self, task: &TaskRow) -> Res<Vec<i64>> {
         let Some(goal) = task.goal_id.filter(|_| task.after_all != 0) else { return Ok(vec![]) };
         let others: Vec<i64> = self.column("SELECT id FROM tasks WHERE kind = 'task' AND goal_id = ? AND id <> ? AND after_all = 0 AND status NOT IN ('done', 'cancelled') ORDER BY id", [goal, task.id])?;
-        keep(others, |other| Ok(!self.leads_to(*other, task.id, &mut HashSet::new())?))
+        if others.is_empty() {
+            return Ok(others);
+        }
+        let later = self.waiting_on(task.id)?;
+        Ok(others.into_iter().filter(|other| !later.contains(other)).collect())
     }
     /// The tasks that come before this one.
     fn before(&self, task: &TaskRow) -> Res<Vec<i64>> {
