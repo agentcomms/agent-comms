@@ -4,7 +4,7 @@ import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { attachedPath, splitFiles, withFiles } from "./markdown.js";
 import { face, person } from "./faces.js";
-import { canBeFirst, differs, exceptionWords, inOrder, paceOf, permissionLayers, roleWords, workspace } from "./layout.js";
+import { canBeFirst, differs, exceptionWords, inOrder, limitState, paceOf, permissionLayers, plansAtTop, roleWords, workspace } from "./layout.js";
 import { loadPanel } from "./load.js";
 import { qr } from "./qr.js";
 import { terminal } from "./terminal.js";
@@ -261,40 +261,75 @@ function paceLine(w, day) {
   return el("p", { className: `muted pace ${pace.word === "ahead" ? "ahead" : ""}` }, el("strong", { textContent: PACE[pace.word] }), then ? `. ${then}` : "");
 }
 /** `gone` marks how much would be used by now at an even pace. */
-const meter = ({ percent: used }, gone) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }), gone ? el("b", { style: `left: ${gone * 100}%` }) : null);
-/** Opens how much of each plan is used. It turns a colour when one of them runs low. */
+const LOOKS = { ok: "", early: "high", full: "full" };
+const meter = (w) => { const { state: look, percent: used, gone } = limitState(w, Date.now()); return el("span", { className: `meter ${LOOKS[look]}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }), gone ? el("b", { style: `left: ${gone * 100}%` }) : null); };
 /** A click beside the card closes it, also one on its button, which must not open it again. */
-let usageWasOpen = false;
-function usageButton() {
-  const all = state.usage ?? [];
-  if (!all.length) return null;
-  const most = Math.max(...all.flatMap((plan) => plan.windows.map((w) => w.percent)));
-  return el("button", { id: "usage", className: `with-icon ${most >= 90 ? "full" : most >= 70 ? "high" : ""}`, title: "How much of your plans is used", "aria-label": "Usage", onpointerdown: () => { usageWasOpen = !!document.querySelector(".usage-card"); }, onclick: usageCard },
-    icon("gauge"), el("span", { className: "wide-only", textContent: most >= 70 ? `Usage ${percent(most)}` : "Usage" }));
+let usageWasOpen = null;
+/** How the top bar shows the plans. Each device has its own choice. */
+const USAGE_LOOKS = { bars: "Upright bars", wide: "Wide bars", numbers: "Numbers", quiet: "Only trouble" };
+const USAGE_SIZES = { normal: "Normal", large: "Large" };
+const usageSet = (name, all) => { const kept = localStorage.getItem(`usage-${name}`); return Object.hasOwn(all, kept) ? kept : Object.keys(all)[0]; };
+const phone = matchMedia("(max-width: 760px)");
+phone.addEventListener("change", () => { if (state) render(); });
+/** A time to come in one short word, such as 50 min. */
+const shortly = (ms) => { const minutes = Math.max(1, Math.round(ms / 60_000)); return minutes < 90 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`; };
+const backAt = (at) => new Date(at).toLocaleString([], at - Date.now() < 20 * 3_600_000 ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const trouble = ({ state: look, at, percent: used }) => (look === "full" ? (at ? `back ${backAt(at)}` : "used up") : at ? `out in ${shortly(at - Date.now())}` : `${percent(used)} used`);
+/** On a phone it stands under the bars, so it is only the time. */
+const shortTrouble = (bar) => (bar.state === "ok" ? null : !bar.at ? percent(bar.percent) : bar.state === "full" ? backAt(bar.at) : shortly(bar.at - Date.now()));
+/** A button for each program, with all limits of its plans. Only one that runs out before it starts again has a colour. */
+function usageButtons() {
+  const small = phone.matches, size = usageSet("size", USAGE_SIZES);
+  const wanted = usageSet("look", USAGE_LOOKS), look = small && wanted !== "quiet" ? "bars" : wanted;
+  const plans = state.usage ?? [], limits = plans.reduce((sum, plan) => sum + plan.windows.length, 0);
+  // With too many for a phone, each program shows only the limit that matters most.
+  const few = small && limits > 8;
+  const all = plansAtTop(plans, Date.now(), few ? 1 : innerWidth <= (look === "bars" ? 1250 : 1700) ? (look === "bars" ? 2 : 1) : look === "bars" ? 3 : 2);
+  const bar = (one) => (look === "numbers" ? el("span", { className: `number ${LOOKS[one.state]}`, textContent: percent(one.percent) })
+    : el("span", { className: `${look === "wide" ? "level" : "upright"} ${LOOKS[one.state]}` }, el("i", { style: `${look === "wide" ? "width" : "height"}: ${Math.min(100, Math.max(6, one.percent))}%` }), look === "wide" && one.gone ? el("b", { style: `left: ${one.gone * 100}%` }) : null));
+  const button = (of, said, look, ...parts) => el("button", { id: `plans-${of}`, className: `usage ${small ? "compact" : ""} ${size} ${look}`, title: said, "aria-label": `Usage. ${said}`, onpointerdown: () => { usageWasOpen = document.querySelector(".usage-card")?.dataset.of; }, onclick: usageCard(of) }, ...parts);
+  const shown = all.filter((plan) => look !== "quiet" || plan.accounts[0].worst.state !== "ok").map((plan) => {
+    const { worst } = plan.accounts[0], name = PROVIDERS[plan.provider][0];
+    const said = plan.accounts.map((one) => `${name}: ${one.limits.map((limit) => `${WINDOWS[limit.name] ?? limit.name} ${percent(limit.percent)}${limit.state === "ok" ? "" : `, ${trouble(limit)}`}`).join("; ")}`).join("\n");
+    const bars = look === "quiet" ? [] : plan.accounts.map(({ limits: own, worst: most }) => el("span", { className: `limits ${look}` }, ...(few || (look === "numbers" && plan.accounts.length > 1) ? [most] : own).map(bar)));
+    const logo = el("img", { src: PROVIDERS[plan.provider][1], alt: "" }), words = worst.state === "ok" ? null : el("em", { className: LOOKS[worst.state], textContent: small ? shortTrouble(worst) : trouble(worst) });
+    return button(plan.provider, said, LOOKS[worst.state], ...(small ? [bars.length ? el("span", { className: "plan-bars" }, ...bars) : null, el("span", { className: "plan-bars" }, logo, words)] : [logo, ...bars, plan.more ? el("small", { textContent: `+${plan.more}` }) : null, words]));
+  });
+  // The quiet one still leads to all plans.
+  return all.length ? el("div", { id: "usage" }, look === "quiet" ? button("all", "How much of your plans is used", "", icon("gauge")) : null, ...shown) : null;
 }
-function usageCard({ currentTarget: button }) {
+/** The choice stands where the plans are. */
+function usageLooks() {
+  const choose = (name, all, words) => el("label", {}, words, el("select", { id: `usage-${name}`, onchange: ({ target }) => { localStorage.setItem(`usage-${name}`, target.value); render(); } },
+    ...Object.entries(all).map(([value, textContent]) => el("option", { value, textContent, selected: value === usageSet(name, all) }))));
+  // A phone has no room for the wider ones.
+  const looks = phone.matches ? { bars: "Bars", quiet: USAGE_LOOKS.quiet } : USAGE_LOOKS;
+  return el("div", { className: "usage-looks" }, choose("look", looks, "At the top"), choose("size", USAGE_SIZES, "Size"));
+}
+/** The plans of one program, or of all. */
+const usageCard = (of) => ({ currentTarget: button }) => {
   const open = document.querySelector(".usage-card");
   if (open?.matches(":popover-open")) open.hidePopover();
-  const close = open || usageWasOpen;
-  usageWasOpen = false;
+  const close = (open?.dataset.of ?? usageWasOpen) === of;
+  usageWasOpen = null;
   if (close) return;
   const day = (at) => new Date(at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  const card = el("div", { className: "menu usage-card", popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
-    ...[...Map.groupBy(state.usage, (plan) => plan.provider)].map(([provider, plans]) => {
+  const card = el("div", { className: "menu usage-card", "data-of": of, popover: "auto", role: "dialog", "aria-label": "Usage", ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } },
+    ...[...Map.groupBy(state.usage.filter((plan) => of === "all" || plan.provider === of), (plan) => plan.provider)].map(([provider, plans]) => {
       const tag = (plan) => (plan.plan ? el("span", { className: "tag", textContent: plan.plan }) : null);
       return el("section", { className: "panel" }, el("div", { className: "plan-name" }, el("img", { src: PROVIDERS[provider][1], alt: "" }), el("strong", { textContent: PROVIDERS[provider][0] }), plans.length === 1 ? tag(plans[0]) : null),
         // The names of the keys only matter to tell several accounts apart.
         ...plans.flatMap((plan) => [plans.length > 1 ? el("div", { className: "plan-name account" }, el("span", { className: "cut", textContent: plan.keys.join(", "), title: `The account of ${plan.keys.join(", ")}` }), tag(plan)) : null,
-          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w, paceOf(w, Date.now())?.gone),
+          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
             el("p", { className: "muted", textContent: w.resets_at ? `Starts again in ${lasts(Date.parse(w.resets_at) - Date.now())}, ${day(w.resets_at)}` : "Starts with the next message" }), paceLine(w, day)))]));
     }),
-    el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }));
+    el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }), usageLooks());
   document.body.append(card);
   card.showPopover();
   const box = button.getBoundingClientRect();
   card.style.left = `${Math.max(8, Math.min(box.left, innerWidth - card.offsetWidth - 8))}px`;
   card.style.top = `${box.bottom + 6}px`;
-}
+};
 /** Who is in the middle of something, for a pause. */
 const busyNow = () => state.seats.filter((s) => ["busy", "starting"].includes(s.agent?.state));
 function pauseButton() {
@@ -359,7 +394,7 @@ function drawBar() {
     state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
       pauseButton(),
-      usageButton(),
+      usageButtons(),
       el("button", { id: "search", className: "with-icon", title: "Search (Ctrl+K)", "aria-label": "Search", onclick: openSearch }, icon("search"), el("span", { className: "wide-only", textContent: "Search" })),
       releaseButton(),
       state.page !== opened ? el("button", { id: "newer", className: "main", title: "This page has changed since you opened it", textContent: "Update page", onclick: () => location.reload() }) : null,
