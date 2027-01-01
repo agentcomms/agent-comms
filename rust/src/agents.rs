@@ -13,7 +13,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use parking_lot::{Condvar, Mutex, ReentrantMutexGuard};
 use serde_json::{Map, Value, json};
 
-use crate::board::{Actor, Board, CHOICES, Piece, Unfinished, account_at, plan_used_up};
+use crate::board::{Actor, Board, CHOICES, CodeCopy, Piece, Unfinished, account_at, plan_used_up};
 use crate::error::{Error, Res};
 use crate::hold::{CLOSED, Link, Way};
 use crate::js::{Fields, len, slice, string, trim, truthy};
@@ -1778,6 +1778,7 @@ pub struct Woken {
     pub agents: Arc<Agents>,
     pub end_sleep: Box<dyn Fn(&str) -> Res<()> + Send + Sync>,
     pub push_work: Box<dyn Fn(&Unfinished) -> Res<()> + Send + Sync>,
+    pub renew_copy: Box<dyn Fn(&CodeCopy) -> Res<bool> + Send + Sync>,
     pub has_3d: Box<dyn Fn() -> bool + Send + Sync>,
 }
 impl Runner for Woken {
@@ -1816,5 +1817,8 @@ impl Runner for Woken {
     }
     fn push_work(&self, work: &Unfinished) -> Res<()> {
         (self.push_work)(work)
+    }
+    fn renew_copy(&self, copy: &CodeCopy) -> Res<bool> {
+        (self.renew_copy)(copy)
     }
 }

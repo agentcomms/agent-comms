@@ -6,7 +6,7 @@ title: The team
 
 | Role | What it does |
 |---|---|
-| **Coordinator** | Asks you what is open, plans, takes on the team and hands out tasks. It writes no code |
+| **Coordinator** | Asks you what is open, plans, takes on the team and hands out tasks. It writes no code, but the board keeps the newest code of its projects in its VM, so it can look things up |
 | **Developer** | Builds one task at a time in its own clone, tries it, and hands it in |
 | **Reviewer** | Uses the result as a stranger would, reads the change, and approves it or sends it back |
 

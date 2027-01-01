@@ -1498,12 +1498,12 @@ impl Hub {
                 refuse!("Not found.");
             }
             let login = field(&request, "authorization").unwrap_or_default();
-            let token = match login.split_once(' ') {
-                Some(("Basic", both)) => base64::Engine::decode(&base64::prelude::BASE64_STANDARD, both).ok().and_then(|both| String::from_utf8(both).ok()).and_then(|both| both.split_once(':').map(|(_, token)| token.to_string())),
-                Some(("Bearer" | "token", token)) => Some(token.to_string()),
-                _ => None,
+            let (user, token) = match login.split_once(' ') {
+                Some(("Basic", both)) => base64::Engine::decode(&base64::prelude::BASE64_STANDARD, both).ok().and_then(|both| String::from_utf8(both).ok()).and_then(|both| both.split_once(':').map(|(user, token)| (user.to_string(), token.to_string()))).unwrap_or_default(),
+                Some(("Bearer" | "token", token)) => (String::new(), token.to_string()),
+                _ => Default::default(),
             };
-            let actor = self.board().login(&token.unwrap_or_default(), Some(vm))?;
+            let actor = if user == "board" { self.board().owner_of(&token, Some(vm))? } else { self.board().login(&token, Some(vm))? };
             let key_for = |repo: &str| -> Res<String> {
                 let sealed = self.board().github_key(&actor.name, repo)?;
                 let Some(sealed) = sealed else { refuse!("You have no GitHub key{}.", if repo.is_empty() { String::new() } else { format!(" for {repo}") }) };

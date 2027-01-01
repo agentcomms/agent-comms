@@ -1,7 +1,7 @@
 //! What the tests share. Everything that the board gives is compared as JSON, the way agents and the page see it.
 #![allow(dead_code)]
 
-use agent_comms::board::{Actor, Board, LEADER, Unfinished};
+use agent_comms::board::{Actor, Board, CodeCopy, LEADER, Unfinished};
 use agent_comms::db::open_database;
 use agent_comms::error::Res;
 use agent_comms::http::{Answer, Headers};
@@ -45,6 +45,9 @@ impl Team {
         let joined = v(board.join(&json!({ "code": code, "thread": format!("thread:{name}") }), None));
         board.login(s(&joined["token"]), None).unwrap()
     }
+    pub fn clock(&self) -> Arc<AtomicI64> {
+        self.clock.clone()
+    }
     pub fn pass(&self, minutes: i64) -> i64 {
         self.clock.fetch_add(minutes * 60_000, Ordering::SeqCst) + minutes * 60_000
     }
@@ -84,6 +87,7 @@ pub struct Runs {
     pub doing: Option<fn(&str) -> &'static str>,
     pub end_sleep: Option<Hook>,
     pub push_work: Option<Box<dyn Fn(&Unfinished) -> Res<()> + Send + Sync>>,
+    pub renew_copy: Option<Box<dyn Fn(&CodeCopy) -> Res<bool> + Send + Sync>>,
     pub reachable: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     pub has_3d: bool,
 }
@@ -132,6 +136,9 @@ impl Runner for Runs {
     }
     fn push_work(&self, work: &Unfinished) -> Res<()> {
         self.push_work.as_ref().map_or(Ok(()), |push| push(work))
+    }
+    fn renew_copy(&self, copy: &CodeCopy) -> Res<bool> {
+        self.renew_copy.as_ref().map_or(Ok(false), |renew| renew(copy))
     }
 }
 pub fn options() -> WakerOptions {

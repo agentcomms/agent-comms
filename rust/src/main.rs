@@ -24,7 +24,7 @@ use agent_comms::usage::{Members, Plan, UsageWatch, Window};
 use agent_comms::viewer::{Driver, ThreeD, ViewerHost, ViewerWatch};
 use agent_comms::vm_keeper::{KeeperOptions, VmKeeper};
 use agent_comms::vms::{self, VmOptions, Vms};
-use agent_comms::waker::{Shared, WakerOptions, push_command, push_if_there, start_waker};
+use agent_comms::waker::{Shared, WakerOptions, push_command, copy_command, push_if_there, start_copies, start_waker};
 use agent_comms::watcher::{start_merger, start_watcher};
 use parking_lot::ReentrantMutex;
 use serde_json::{Value, json};
@@ -116,6 +116,18 @@ fn ask_vm(board: &Shared, name: &str, command: &str, seconds: u64) -> Res<String
         seconds,
         &mut |_| {},
     )
+}
+
+/// The same with the login of its agent, for what goes to GitHub.
+fn ask_as(board: &Shared, name: &str, command: &str, seconds: u64) -> Res<String> {
+    let program = {
+        let board = board.lock();
+        match board.member_in(name)? {
+            Some(member) => board.seat(&member)?.program,
+            None => refuse!("Nobody works in the VM {name}."),
+        }
+    };
+    ask_vm(board, name, &format!("export AGENT_COMMS_THREAD='{program}' {}=1; {command}", agent_comms::gh::FOR_BOARD), seconds)
 }
 
 struct End {
@@ -453,7 +465,7 @@ fn start() -> Res<()> {
             leave: Some(end),
             push_work: Some(Box::new({
                 let board = board.clone();
-                move |work| ask_vm(&board, &work.vm, &push_if_there(&work.folder, &work.branch), 60).map(drop)
+                move |work| ask_as(&board, &work.vm, &push_if_there(&work.folder, &work.branch), 60).map(drop)
             })),
             github: None,
         },
@@ -500,7 +512,11 @@ fn start() -> Res<()> {
                 }),
                 push_work: Box::new({
                     let board = board.clone();
-                    move |work| ask_vm(&board, &work.vm, &push_command(&work.folder, &work.branch), 60).map(drop)
+                    move |work| ask_as(&board, &work.vm, &push_command(&work.folder, &work.branch), 60).map(drop)
+                }),
+                renew_copy: Box::new({
+                    let board = board.clone();
+                    move |copy| Ok(ask_as(&board, &copy.vm, &copy_command(copy), 600)?.trim() == "new")
                 }),
             };
             let watching = vms::start_vms(
@@ -519,10 +535,12 @@ fn start() -> Res<()> {
                 },
             )?;
             let _ = parts.vms.set(watching);
+            let woken = Arc::new(woken);
             Ok((
+                start_copies(board.clone(), woken.clone()),
                 start_waker(
                     board.clone(),
-                    Arc::new(woken),
+                    woken,
                     WakerOptions {
                         browse_minutes,
                         cli,

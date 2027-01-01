@@ -1,6 +1,6 @@
 //! Wakes the agents that have something to do: src/waker.ts.
 
-use crate::board::{Board, SILENT, Seat, Unfinished};
+use crate::board::{Board, COPIES, CodeCopy, SILENT, Seat, Unfinished};
 use crate::brief::command;
 use crate::error::{Error, Res};
 use crate::re;
@@ -62,6 +62,10 @@ pub trait Runner: Send + Sync {
     fn push_work(&self, _work: &Unfinished) -> Res<()> {
         Err(Error::Other("nothing here can push it".into()))
     }
+    /// Brings a copy of the code up to date. True: it was not there before.
+    fn renew_copy(&self, _copy: &CodeCopy) -> Res<bool> {
+        Ok(false)
+    }
 }
 /// What is pushed before an agent moves. Without a clone it has nothing yet that could stay behind.
 pub fn push_if_there(folder: &str, branch: &str) -> String {
@@ -77,6 +81,45 @@ if git rev-parse -q --verify "refs/heads/$b" >/dev/null; then git push -q origin
         quote(folder),
         quote(branch)
     )
+}
+/// What `renew_copy` runs in the VM. It says "new" when it made the copy. The .new folder is a clone that was broken off.
+pub fn copy_command(copy: &CodeCopy) -> String {
+    let quote = |words: &str| format!("'{}'", words.replace('\'', r"'\''"));
+    format!(
+        r#"set -e; export GIT_TERMINAL_PROMPT=0; mkdir -p ~/src/{COPIES}; cd ~/src/{COPIES}; d={}; r={}; b={}
+if [ "$(git -C "./$d" config remote.origin.url 2>/dev/null)" = "$r" ]; then
+  cd "./$d"; rm -f .git/index.lock; git fetch -q --no-tags origin "${{b:-HEAD}}"; git reset -q --hard FETCH_HEAD; git clean -fdq
+else
+  rm -rf "./$d.new"; git clone -q --filter=blob:none --single-branch --no-tags ${{b:+--branch "$b"}} -- "$r" "./$d.new"
+  git -C "./$d.new" remote set-url --push origin read-only; rm -rf "./$d"; mv "./$d.new" "./$d"; echo new
+fi"#,
+        quote(&copy.folder),
+        quote(&copy.repo),
+        quote(&copy.branch)
+    )
+}
+/// Brings the code that the coordinators look things up in up to date. One that fails is tried again the next time.
+pub fn renew_copies(shared: &Shared, runner: &dyn Runner) -> Res<()> {
+    let copies = {
+        let board = shared.lock();
+        if board.paused()? { vec![] } else { board.copies()? }
+    };
+    for copy in copies.iter().filter(|copy| runner.reachable(&copy.seat)) {
+        match runner.renew_copy(copy) {
+            Ok(true) => shared.lock().copy_made(copy)?,
+            Ok(false) => {}
+            Err(error) => eprintln!("The copy of {} for {} is not renewed: {error}", copy.project, copy.seat),
+        }
+    }
+    Ok(())
+}
+/// Apart from the wake-ups, because a big repository can take minutes.
+pub fn start_copies(board: Arc<Shared>, runner: Arc<dyn Runner>) -> Timer {
+    every(Duration::from_secs(20), Duration::from_secs(180), move || {
+        if let Err(error) = renew_copies(&board, &*runner) {
+            eprintln!("The copies of the code are not renewed: {error}");
+        }
+    })
 }
 
 const SECOND: i64 = 1000;
