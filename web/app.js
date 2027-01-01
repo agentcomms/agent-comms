@@ -493,7 +493,7 @@ function drawAlerts() {
     el("div", { className: "alert-list", "data-scroll": "alerts" },
       el("h3", { textContent: "Waiting for you" }),
       ...(yours.length ? yours.map((one) => line(one, "yours")) : [el("p", { className: "muted", textContent: "Nothing. The team goes on by itself." })]),
-      ...(still.length ? [el("h3", { textContent: "Standing still" }), ...still.map((one) => line(one, "still"))] : []),
+      ...(still.length ? [el("h3", { textContent: "Standing still" }), ...still.map((one) => line(one, "stuck"))] : []),
       el("div", { className: "row spread" }, el("h3", { textContent: "News" }),
         news.some((n) => n.unread) ? el("button", { className: "link", textContent: "Mark all read", onclick: act(async () => { await call("seen", { all: true }); await refresh(); }) }) : null),
       news.length ? null : el("p", { className: "muted", textContent: "When someone writes to you or uses @leader, it stands here." }),

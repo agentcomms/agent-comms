@@ -98,7 +98,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .alert-list h3 { margin: 8px 0 0; font-size: 13px; }
 .alert-list > h3:first-child { margin-top: 0; }
 .wait { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; background: none; text-align: left; font-weight: 400; }
-.wait.still { border-left-color: var(--bad); }
+.wait.stuck { border-left-color: var(--bad); }
 .wait.calm { border-left-color: var(--line); }
 .wait-words { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 13px; overflow-wrap: anywhere; }
 .wait-words strong { font-size: 14px; }
