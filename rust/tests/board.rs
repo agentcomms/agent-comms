@@ -1696,6 +1696,30 @@ fn a_member_gets_its_memory_back_also_a_new_agent_in_its_place() {
 }
 
 #[test]
+fn an_agent_hears_once_a_week_of_notes_that_may_be_over() {
+    let team = housed();
+    let board = team.board();
+    let dev = Actor::new("dev-a", "dev");
+    team.pass(60 * 24 * 60);
+    let save = |words: &str, base: Value| v(board.save_file(&dev, &json!({ "path": "agents/dev-a/memory.md", "base64": bytes(words), "base": base })));
+    let heard = || join(&texts(&v(board.inbox(&dev))["messages"]), ",");
+    save("- The tests need Docker.\n", Value::Null);
+    heard();
+    board.ask_to_tidy().unwrap();
+    eq!(heard(), "");
+    save("- The tests need Docker.\n- look: --3d refused lately (é: no GPU machine), so use the plain one.\n", json!(1));
+    board.ask_to_tidy().unwrap();
+    eq!(board.waiting("dev-a").unwrap(), 0, "it is not worth a run");
+    let words = heard();
+    matches(&words, r"may be over[\s\S]*--3d refused lately \(é");
+    lacks(&words, "Docker");
+    v(board.inbox(&dev));
+    board.ask_to_tidy().unwrap();
+    eq!(heard(), "");
+    matches(s(&v(board.guide("dev-a"))["AGENTS.md"]), "Keep out what passes");
+}
+
+#[test]
 fn notes_go_into_a_history_by_month_and_old_ones_are_to_be_summed_up_once_a_week() {
     let team = housed();
     let board = team.board();

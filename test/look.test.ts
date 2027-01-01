@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, oneMore, overtime, serve, smoothness } from "../src/look.ts";
+import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -128,5 +128,24 @@ test("what the leader chose goes before the usual limits", () => {
   assert.equal(late(14), null);
   keep(null, true);
   assert.match(oneMore(true, file)!, /5 times for the review/);
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test("a page that draws in 3D is noticed without touching its canvas, and a stopped look does not count", () => {
+  class HTMLCanvasElement { getContext(kind: string) { return kind === "none" ? null : { kind }; } }
+  const window: { __drawsIn3D?: boolean } = {};
+  new Function("HTMLCanvasElement", "window", NOTES_3D)(HTMLCanvasElement, window);
+  const canvas = new HTMLCanvasElement();
+  assert.deepEqual(canvas.getContext("2d"), { kind: "2d" });
+  assert.equal(window.__drawsIn3D, undefined);
+  assert.deepEqual(canvas.getContext("webgl2"), { kind: "webgl2" });
+  assert.equal(window.__drawsIn3D, true);
+  const folder = mkdtempSync(join(tmpdir(), "look-stopped-")), file = join(folder, "looks.json");
+  notThisOne(file);
+  countLooks("T-3", true, file);
+  for (let i = 0; i < 14; i++) oneMore(false, file);
+  notThisOne(file);
+  assert.equal(oneMore(false, file), null);
+  assert.match(oneMore(false, file)!, /15 times/);
   rmSync(folder, { recursive: true, force: true });
 });

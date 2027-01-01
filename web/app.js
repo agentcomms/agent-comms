@@ -3769,6 +3769,7 @@ const HAPPENED = {
   "seat.checked": (d) => `looked whether ${d.seat} is alive`,
   "seat.restarted": (d) => `restarted ${d.seat}`,
   "seat.reminded": (d) => `saw no sign of life from ${d.seat}`,
+  "memory.passing": (d) => `asked ${d.seat} to check old notes in its memory`,
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
   "seat.fresh": (d) => `began a new conversation for ${d.seat}, because of a ${d.what ?? "picture"} its model cannot read`,
   "version.wanted": (d) => `asked ${d.seat} to set up versions for ${d.project}`,

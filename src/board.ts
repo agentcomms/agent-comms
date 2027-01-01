@@ -2245,7 +2245,7 @@ export class Board {
         "- ~/src/AGENTS.md: this file",
         ...texts.map((p) => `- ~/src/${p.file}: what ${p.name} is about, and its rules`),
         ...texts.filter((p) => p.repo).map((p) => `- ~/src/${p.folder}: the code of ${p.name}. \`board clone T-3\` puts it there`),
-        `- ~/src/.board/${memoryFile(name)}: your memory. Read it when you start`,
+        `- ~/src/.board/${memoryFile(name)}: your memory. Read it when you start. Keep out what passes: that something was refused, slow, full, broken or missing is true for that day only. If it matters, write the date, and try it again before you rely on it`,
         `- ~/src/.board/${historyFolder(name)}: what you did before`,
         ...texts.map((p) => `- ~/src/.board/${p.files}: files the team shares about ${p.name}`),
         "\n`board pull` brings the files in ~/src/.board up to date. `board help` lists all commands.",

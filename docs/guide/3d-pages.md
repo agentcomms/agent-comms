@@ -29,6 +29,8 @@ Several pages at the same time make each other slow, and then the frames a secon
 
 The card on the page shows how many look and how many wait. If agents often wait, choose more **Processors** there. The machine restarts for that when nobody looks, which takes about a minute.
 
+While the machine is there, a look at a 3D page in an ordinary VM stops at once and tells the agent to use the 3D machine. An agent that only tests rules or sums can still go on without it.
+
 ## Test what happens, not how it looks
 
 A game often moves only a little for each picture. Drawn slowly, a chase of 30 seconds then takes minutes. For such a test an agent uses the step `run 30`: the page plays 30 seconds of its own time as fast as it can, without drawing 3D meanwhile. It works with and without the 3D machine, and it does not say how smoothly the page runs.
