@@ -4665,7 +4665,8 @@ fn the_leader_closes_a_goal_that_was_handed_in_also_when_more_was_planned_into_i
 /// Two teams: the usual one with lead, dev-a and dev-b, and one with solo and pal, which works on P-2.
 fn two_teams() -> (Team, Actor, Actor) {
     let team = setup();
-    let (solo, pal) = (team.enter("solo", "dev"), team.enter("pal", "dev"));
+    let pal = team.enter("pal", "dev");
+    team.enter("solo", "dev");
     let board = team.board();
     for name in ["Race", "Shop"] {
         v(board.save_project(&LEADER, &json!({ "name": name, "about": "x", "target": format!("https://github.com/me/{}", name.to_lowercase()) })));
@@ -4730,6 +4731,7 @@ fn a_reviewer_of_another_team_gets_no_work_but_finishes_what_it_has() {
     v(board.update(&team.a, &json!({ "id": "T-4", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "seen": "x" })));
     v(board.save_team(&LEADER, &json!({ "id": 1, "name": "Mistral", "agents": ["solo", "pal", "pr-1"], "coordinator": "solo", "projects": ["P-2"] })));
     eq!(json!(board.to_review("pr-1").unwrap()), json!(["T-3", "T-4"]));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Later", "body": "b", "goal": "T-2" })));
     v(board.update(&pr, &json!({ "id": "T-4", "action": "approve", "note": "ok" })));
 }
 
