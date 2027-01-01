@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, networkInterfaces } from "node:os";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -147,13 +147,15 @@ export async function forTurn(ask = turn, pause = 2000, most = [45_000, 100_000]
   }
 }
 const viewerThere = () => fetch(`http://${VIEWER}/`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
+/** What the browser of the 3D machine opens through this VM: localhost, and the addresses of this VM itself. A game for several players gives out such an address. */
+export const reachable = (cards = networkInterfaces()): string => ["<loopback>", ...Object.values(cards).flatMap((all) => all ?? []).filter((one) => one.family === "IPv4" && !one.internal).map((one) => one.address)].join(",");
 /** Edge on a Windows machine, Chromium on a Linux one. The server takes no arguments for them from here: any agent could run anything there then. vm/viewer.sh sets those that Chromium needs. */
 const FAR = ["msedge", "chromium"];
 export async function openFar(chromium: Chromium): Promise<Browser> {
   for (const [i, channel] of FAR.entries()) {
     try {
       // The board lets in only a few at a time, so this can take a while.
-      return await chromium.connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 300_000, headers: { "x-playwright-launch-options": JSON.stringify({ channel, headless: true }) } });
+      return await chromium.connect(`ws://${VIEWER}/`, { exposeNetwork: reachable(), timeout: 300_000, headers: { "x-playwright-launch-options": JSON.stringify({ channel, headless: true }) } });
     } catch (error) {
       if (i === FAR.length - 1 || !/msedge.* is not found/.test((error as Error).message)) throw error;
     }

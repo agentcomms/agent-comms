@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, forTurn, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
+import { countLooks, endLooks, forTurn, reachable, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -71,4 +71,9 @@ test("a look waits for the 3D machine through a restart, and hears at once when 
   await assert.rejects(forTurn(none.ask, 1), /no machine with a graphics card/);
   assert.equal(none.asked(), 1);
   await assert.rejects(forTurn(answers(null).ask, 1, [3, 9]), /does not answer/);
+});
+
+test("the 3D machine also opens pages at the address of the VM that looks", () => {
+  const card = (address: string, family: "IPv4" | "IPv6", internal: boolean) => ({ address, family, internal, netmask: "", mac: "", cidr: null, scopeid: 0 }) as never;
+  assert.equal(reachable({ lo: [card("127.0.0.1", "IPv4", true)], eth0: [card("10.87.0.20", "IPv4", false), card("fe80::1", "IPv6", false)] }), "<loopback>,10.87.0.20");
 });
