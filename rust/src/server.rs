@@ -1468,7 +1468,8 @@ impl Hub {
         // Every answer says whether something is waiting, so a busy agent finds out early.
         let waiting = self.board().waiting(&actor.name)?;
         let paused = self.options.agents.as_ref().and_then(|agents| agents.pause_note(&actor.name));
-        let mut notices: Vec<String> = paused.or_else(|| (waiting > 0).then(|| format!("You have {waiting} new board item(s). Run inbox."))).into_iter().collect();
+        let leaves = self.board().leave_note(&actor.name)?;
+        let mut notices: Vec<String> = paused.or(leaves).or_else(|| (waiting > 0).then(|| format!("You have {waiting} new board item(s). Run inbox."))).into_iter().collect();
         if !corrected.is_empty() {
             notices.push(format!("A name was corrected: {}.", corrected.join(", ")));
         }
