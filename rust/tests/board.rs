@@ -4198,6 +4198,24 @@ fn a_review_goes_to_who_has_no_task_of_their_own_and_moves_on_when_its_reviewer_
     team.pass(6);
     board.share_reviews().unwrap();
     eq!(json!([v(board.to_review("arev")), v(board.to_review("rev"))]), json!([[], [early]]));
+
+    // rev gets a new place, and keeps its review while it starts there.
+    v(board.add_vm(&LEADER, &json!({ "name": "agent-7", "address": "10.87.0.17" })));
+    let code = v(board.set_vm(&LEADER, &json!({ "seat": "rev", "vm": "agent-7" })))["code"].clone();
+    team.pass(2);
+    board.share_reviews().unwrap();
+    eq!(v(board.to_review("rev")), json!([early]), "it only moves");
+    team.pass(9);
+    board.share_reviews().unwrap();
+    eq!(v(board.to_review("arev")), json!([early]), "it did not come back");
+    v(board.join(&json!({ "code": code, "thread": "vibe" }), Some("agent-7")));
+    board.note_vm("agent-7", "ready", "").unwrap();
+    team.pass(1);
+    board.share_reviews().unwrap();
+    eq!(v(board.to_review("arev")), json!([early]), "it just got it, so it does not go back at once");
+    team.pass(10);
+    board.share_reviews().unwrap();
+    eq!(v(board.to_review("rev")), json!([early]), "it still waits behind other work");
 }
 
 #[test]

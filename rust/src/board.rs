@@ -479,6 +479,8 @@ const RAN_OUT_MS: i64 = 5 * 60_000;
 const UNDER_ONE_NUMBER: usize = 10;
 /// So long the board does not tell a coordinator again that reviews pile up.
 const REVIEWS_AGAIN: i64 = 20 * 60_000;
+/// So long a reviewer who starts in another VM keeps its reviews, and so long a review stays with who just got it.
+const REVIEW_STAYS: i64 = 10 * 60_000;
 pub const SILENT: &str = "it does not react to wake-ups";
 /// How the alert of an agent begins whose plan has nothing left for now.
 pub const USED_UP: &str = "it used up its plan";
@@ -6194,6 +6196,15 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         Ok(())
     }
+    /// Whether this reviewer is only away because it starts again, for example in another VM.
+    fn starts_again(&self, name: &str) -> Res<bool> {
+        let Some(seat) = self.seats()?.into_iter().find(|s| s.name == name) else { return Ok(false) };
+        if seat.role != "pr" || seat.duty != "on" || seat.alert.is_some() || seat.vm.is_none() || seat.thread_id.is_some() {
+            return Ok(false);
+        }
+        let since = self.count("SELECT max(at) at FROM events WHERE kind = 'seat.replaced' AND json_extract(detail, '$.seat') = ?", [name])?;
+        Ok(self.now() - since < REVIEW_STAYS)
+    }
     /// Only reviewers review. One with nothing to check takes a task from one who has several. When all of them have too much, the coordinator hears who could become a reviewer too.
     pub fn share_reviews(&self) -> Res<()> {
         let reviewers = self.reviewers()?;
@@ -6212,7 +6223,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         };
         for t in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'submitted' AND reviewer IS NOT NULL", [])? {
             let now = t.reviewer.clone().unwrap_or_default();
-            if reviewers.contains(&now) {
+            if reviewers.contains(&now) || self.starts_again(&now)? {
                 continue;
             }
             let can: Vec<String> = self.pr_for(t.owner.as_deref())?.into_iter().filter(|n| Some(n) != t.owner.as_ref() && reviewers.contains(n)).collect();
@@ -6222,6 +6233,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         for name in &reviewers {
             let (waiting, Some(doing)) = self.behind(name)? else { continue };
+            let waiting = keep(waiting, |t| {
+                let shared = self.count("SELECT max(at) at FROM events WHERE kind = 'review.shared' AND json_extract(detail, '$.id') = ?", [task_ref(t.id)])?;
+                Ok(self.now() - shared >= REVIEW_STAYS)
+            })?;
             for task in &waiting {
                 if let Some(free) = self.free_to_check(task)?.first() {
                     give(task, free, format!("{name} is busy with {} and you have time", task_ref(doing)), Some(name))?;
