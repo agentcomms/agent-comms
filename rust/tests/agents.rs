@@ -269,6 +269,19 @@ fn a_waiting_message_can_be_taken_back_or_be_read_at_once() {
     throws(team.agents.send_now(ME, id(2)), "already read");
 }
 #[test]
+fn the_board_can_say_something_during_a_turn_and_only_then() {
+    let team = setup().ready();
+    team.say("hang");
+    team.until(|| !team.texts("tool").is_empty());
+    team.say("later");
+    team.agents.cut_in(ME, "Hand it in.").unwrap();
+    team.until(|| team.texts("you").len() == 2);
+    team.idle();
+    assert_eq!(team.texts("board").iter().filter(|text| *text == "Hand it in.").count(), 1);
+    team.agents.cut_in(ME, "Too late.").unwrap();
+    eq!(team.agents.of(ME)["waiting"], 0);
+}
+#[test]
 fn a_chosen_model_stays_after_a_restart_in_the_same_conversation() {
     let team = setup().ready();
     team.ask("hi");

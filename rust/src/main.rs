@@ -487,6 +487,10 @@ fn start() -> Res<()> {
                 .unwrap_or(30.0);
             let woken = Woken {
                 agents: agents.clone(),
+                has_3d: Box::new({
+                    let three_d = three_d.clone();
+                    move || three_d.comes()
+                }),
                 end_sleep: Box::new({
                     let board = board.clone();
                     // It finds none when the sleep is still short, and that is fine.

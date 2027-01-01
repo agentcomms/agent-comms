@@ -932,6 +932,8 @@ const OFTEN_AGAIN: i64 = 6 * 60 * 60_000;
 const QUIET_MS: i64 = 45 * 60_000;
 /// An agent whose last step is this recent is at work.
 const WORKING_MS: i64 = 10 * 60_000;
+/// No sign of work for so long was a break. Whoever ran a board command since then hears the reminder from that command: see look.rs.
+const BREAK_MS: i64 = 15 * 60_000;
 /// What can be made before the code is there.
 const CUT_OFF: &str = "cut off from them what needs no code of others, and make it tasks now: each 3D model, picture, texture, sound, text or level is a file of its own, and somebody can make the real one today, not a draft of it.";
 /// Somebody who did something this recently is at work, so the task stays there.
@@ -1197,6 +1199,16 @@ fn or<'a>(words: &'a str, other: &'a str) -> &'a str {
     if words.is_empty() { other } else { words }
 }
 /// Minutes in whole numbers, as Math.round gives them.
+/// Whether a command starts a browser without `look`. To search for one is fine, and so are the tests of the project.
+fn own_browser(title: &str) -> bool {
+    let runs = re!(r"(?:^|[\s;&|(])(?:node|python3?)\s+(?:[^\s-]\S*)").is_match(title) && !re!(r"\bnode\b[^\n;|]*\s--test\b").is_match(title);
+    let names = re!(r"\bCHROME\w*=\S").is_match(title) || re!(r#"\b(?:chromium|firefox|webkit|puppeteer)\.launch\(|["'`]--headless"#).is_match(title) && !re!(r"\bgrep\b").is_match(title);
+    re!(r#"(?:chrome|chromium|chromium-browser|google-chrome|google-chrome-stable|headless_shell|chrome-headless-shell|\$\{?\w+\}?)"?\s(?:[^\n;|&]*\s)?--headless\b"#).is_match(title) || runs && names
+}
+/// Whether it runs a command of the board, or `look`.
+fn board_command(title: &str) -> bool {
+    re!(r"(?m)(?:^|: |[;&|(]|\btimeout \S+)\s*(?:\S*/)?(?:board|look)\s").is_match(title)
+}
 fn minutes(ms: i64) -> i64 {
     (ms as f64 / 60_000.0 + 0.5).floor() as i64
 }
@@ -10093,6 +10105,67 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     /// When this agent last wrote, thought or ran something.
     pub fn last_output(&self, name: &str) -> Res<i64> {
         self.count("SELECT at FROM output WHERE seat = ? ORDER BY rev DESC LIMIT 1", [name])
+    }
+    /// What an agent should hear in the middle of its turn, if anything. It may run no board command for an hour, and those say the same.
+    pub fn interjection(&self, name: &str, has_3d: bool) -> Res<Option<String>> {
+        // To cut off a compaction only makes it start again.
+        if self.exists("SELECT 1 FROM output WHERE seat = ? AND kind = 'tool' AND status = 'in_progress' AND title = ?", [name, crate::program::COMPACTING])? {
+            return Ok(None);
+        }
+        let now = self.now();
+        let (task, review) = match self.current(name)? {
+            Some(task) if task.status == "claimed" => (task, false),
+            Some(_) => return Ok(None),
+            None => match self.reviewing(name)? {
+                Some(id) => (self.task(id.trim_start_matches("T-").parse().unwrap_or(0))?, true),
+                None => return Ok(None),
+            },
+        };
+        let id = task_ref(task.id);
+        let told = |why: &str| self.count("SELECT coalesce(max(at), 0) FROM events WHERE kind = 'agent.interrupted' AND json_extract(detail, '$.seat') = ?1 AND json_extract(detail, '$.task') = ?2 AND json_extract(detail, '$.why') = ?3", [name, &id, why]);
+        let say = |why: &str, words: String| {
+            self.change(|| self.log("board", "agent.interrupted", &json!({ "seat": name, "task": id, "why": why })))?;
+            Ok(Some(format!("[agent-comms board] {words}\n\nThe board interrupted you to say this. Go on from where you were, unless this changes it.")))
+        };
+        let recent = self.map("SELECT at, title FROM output WHERE seat = ? AND kind = 'tool' AND at > ? ORDER BY id", params![name, now - BREAK_MS], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+        // Not every host has a 3D machine. Without one, a browser in its own VM is all that an agent has.
+        if has_3d && recent.iter().any(|(at, title)| now - at < 2 * 60_000 && own_browser(title)) && told("browser")? == 0 {
+            return say("browser", "You started a browser of your own. For a 3D page it is very slow here, because this VM has no graphics card, and it slows down everybody in this VM. There is a 3D machine with one: look ADDRESS-OR-FOLDER OUT.png --3d, with --do for what a person does and --js for values. Use your own browser only for what look cannot do, such as two players at once.".into());
+        }
+        let care = self.care_in(&task)?;
+        let Ok(long) = care["long_work"].parse::<i64>() else { return Ok(None) };
+        if review && self.whole_in_review(&task)? || recent.iter().any(|(_, title)| board_command(title)) {
+            return Ok(None);
+        }
+        let began = if review {
+            let handed = self.count("SELECT coalesce(max(at), 0) FROM events WHERE kind = 'task.submit' AND json_extract(detail, '$.id') = ?", [&id])?;
+            let about = crate::js::pattern(&format!(r"(?i)\b(?:t|rc|b)-?{}\b", task.id));
+            match self.map("SELECT at, title FROM output WHERE seat = ? AND kind = 'tool' AND at > ? ORDER BY id", params![name, handed], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?.into_iter().find(|(_, title)| about.is_match(title)) {
+                Some((at, _)) => at,
+                None => return Ok(None),
+            }
+        } else {
+            task.claimed_at.unwrap_or(now)
+        };
+        let (mut worked, mut last) = (0, began);
+        for at in self.column::<i64>("SELECT at FROM output WHERE seat = ? AND at > ? ORDER BY at", params![name, began])?.into_iter().chain([now]) {
+            worked += if at - last > BREAK_MS { 0 } else { at - last };
+            last = at;
+        }
+        if worked < long * 60_000 || now - told("long")? < long * 60_000 {
+            return Ok(None);
+        }
+        // What runs may be about to end, such as its tests. It does not wait for that forever.
+        let runs = self.exists("SELECT 1 FROM output WHERE seat = ? AND kind = 'tool' AND status IN ('pending', 'in_progress') AND at > ?", params![name, now - WORKING_MS])?;
+        if runs && worked < (long + 15) * 60_000 {
+            return Ok(None);
+        }
+        let worked = worked / 60_000;
+        say("long", if review {
+            format!("You review {id} for {worked} minutes now. Decide: approve it with what you repaired, or if it still needs more than you may repair, reject {id} with everything that is wrong. Write in the note what you did not try.")
+        } else {
+            format!("You work on {id} for {worked} minutes now. If what {id} asks for works, hand it in: what you did not try goes in --odd, and the rest becomes a task of its own: tell the coordinator. If it does not work yet, do only what it asks for.")
+        })
     }
     /// Claimed work with no saved progress for a long time: an agent at work is told to save, and only for a silent one the coordinator and the leader hear of it.
     pub fn raise_quiet_tasks(&self) -> Res<()> {

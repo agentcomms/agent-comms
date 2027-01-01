@@ -1324,6 +1324,20 @@ impl Agents {
         }
         if busy { self.interrupt(seat) } else { Ok(()) }
     }
+    /// The board says something during a turn. Without a turn there is nothing to cut into, and the agent hears nothing.
+    pub fn cut_in(&self, seat: &str, text: &str) -> Res<()> {
+        let board = self.board();
+        if self.state_of(seat) != State::Busy || board.paused()? {
+            return Ok(());
+        }
+        self.with(|inner| {
+            let id = inner.next() as i64;
+            inner.queue.entry(seat.into()).or_default().push_front(Said { kind: "board".into(), text: text.into(), id, ..Said::default() });
+        });
+        self.keep_queue();
+        self.tell(seat);
+        self.interrupt(seat)
+    }
     fn flush(&self, seat: &str) {
         let seat = seat.to_string();
         self.aside(move |me| match me.connect(&seat) {
@@ -1761,8 +1775,15 @@ pub struct Woken {
     pub agents: Arc<Agents>,
     pub end_sleep: Box<dyn Fn(&str) -> Res<()> + Send + Sync>,
     pub push_work: Box<dyn Fn(&Unfinished) -> Res<()> + Send + Sync>,
+    pub has_3d: Box<dyn Fn() -> bool + Send + Sync>,
 }
 impl Runner for Woken {
+    fn cut_in(&self, seat: &str, message: &str) -> Res<()> {
+        self.agents.cut_in(seat, message)
+    }
+    fn has_3d(&self) -> bool {
+        (self.has_3d)()
+    }
     fn state(&self, seat: &str) -> Res<Seen> {
         Ok(if self.agents.is_busy(seat) { Seen::Busy } else { Seen::Idle })
     }

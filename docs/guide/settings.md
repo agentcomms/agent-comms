@@ -42,6 +42,8 @@ Choose **Quick**, **Normal**, **Thorough** or **As thorough as possible, without
 | Remind an agent to finish | After 20 minutes | 10, 40, 60, never |
 | A different model reviews | When possible | Always, or it makes no difference |
 
+The reminder comes with the answer of a board command. An agent that runs none for 15 minutes is interrupted to hear it, and then goes on.
+
 A new choice counts from the next task or review. The change is always read and its tests always run.
 
 When something goes online is no rule of the team. You choose it in each project, under **Publishing**.

@@ -1038,7 +1038,7 @@ const message = (m, first) => said(m.from, { id: m.id, first },
 // ---- kanban ----
 
 const COLUMNS = {
-  open: "To do", claimed: "In progress", submitted: "In review", approved: "Approved", pr: "PR open", done: "Done",
+  open: "To do", claimed: "In progress", submitted: "In review", approved: "Approved", pr: "To merge", done: "Done",
 };
 /** The tasks that must be done before this one can start. */
 const waitsFor = (t) => (closed(t) ? [] : [...(t.status === "open" ? [...t.depends_on, ...(t.after_all ?? [])].filter((id) => taskOf(id) && !closed(taskOf(id))) : []), ...(t.needs ?? []).filter((n) => !n.met).map((n) => n.title)]);
@@ -1098,7 +1098,7 @@ const CARE_RULES = [
   { key: "dev_seen", field: "j-seen", title: "A developer says what it saw", choices: { yes: "Always", no: "Only if it wants to" }, hint: "When it hands in code. What is too faint or too small to see is noticed before the review." },
   { key: "dev_looks", field: "j-dev-looks", title: "Looks before work is handed in", choices: { 5: "About 5", 15: "About 15", 30: "About 30", none: "No limit" }, hint: "After that the board tells the developer to hand in. After twice as many it plays the page by script no more." },
   { key: "test_scripts", field: "j-scripts", title: "Test scripts for one task", choices: { 2: "About 2", 4: "About 4", 10: "About 10", none: "No limit" }, hint: "A script that plays the page by itself. Each change to one counts. After that the board tells the agent to write no more, and after twice as many it runs no new ones." },
-  { key: "long_work", field: "j-long", title: "Remind an agent to finish", choices: { 10: "After 10 minutes", 20: "After 20 minutes", 40: "After 40 minutes", 60: "After an hour", never: "Never" }, hint: "For one task or review, and again after half that time. Breaks do not count. Nothing is stopped." },
+  { key: "long_work", field: "j-long", title: "Remind an agent to finish", choices: { 10: "After 10 minutes", 20: "After 20 minutes", 40: "After 40 minutes", 60: "After an hour", never: "Never" }, hint: "For one task or review, and again after half that time. Breaks do not count. An agent that runs no board commands is interrupted to hear it, and then goes on." },
   { key: "review_model", field: "j-model", title: "A different model reviews", choices: { first: "When possible", always: "Always, also when the work has to wait", any: "It makes no difference" }, hint: "Another model notices what the one that made it overlooks. When possible: if those reviewers have too much to do, one on the same model helps. If no reviewer runs on another model, any of them does it." },
 ];
 const careOf = (...choices) => Object.fromEntries(CARE_RULES.map((rule, n) => [rule.key, choices[n]]));
@@ -1430,7 +1430,7 @@ function flow() {
   const rows = state.tasks.filter((t) => t.kind === "task" && t.branch && t.status !== "cancelled");
   const turn = (t) => {
     const pr = checks(t)?.names.map(you).join(" or ") ?? "the reviewer";
-    return { open: "Waits for someone to take it", claimed: `${t.owner} works on it`, blocked: `${t.owner} is blocked`, submitted: `${pr} reviews it`, approved: `${pr} opens the pull request`, pr: `${pr} merges it`, done: "Merged" }[t.status === "blocked" ? "blocked" : column(t)] + (t.blocked && t.status !== "blocked" ? ", blocked" : "");
+    return { open: "Waits for someone to take it", claimed: `${t.owner} works on it`, blocked: `${t.owner} is blocked`, submitted: `${pr} reviews it`, approved: "Approved, its pull request is not open yet", pr: "Approved, waits to be merged", done: "Merged" }[t.status === "blocked" ? "blocked" : column(t)] + (t.blocked && t.status !== "blocked" ? ", blocked" : "");
   };
   return [heading("Branches and PRs", "Each branch, where it goes, and whose move it is"),
     rows.length ? el("div", { className: "body", "data-scroll": "flow" }, el("table", {},
@@ -1568,7 +1568,7 @@ function drawTask() {
   drawingTask = true;
   try { redraw(openTask.node.querySelector(".task"), openTask.id, () => taskParts(taskOf(openTask.id))); } finally { drawingTask = false; }
 }
-const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "Pull request", done: "Done" };
+const TRACK = { open: "To do", claimed: "Working", submitted: "Review", approved: "Approved", pr: "To merge", done: "Done" };
 const WORDS = {
   asked: "asked what is open", leaves: "leaves out or limits:", raised: "left this open:", clear: "understood it like this:", answered: "answered", created: "created it", edited: "changed the text", assigned: "gave it to", claim: "started", release: "gave it back", saved: "saved progress", step_added: "added a step", need_added: "noted what it needs first:", need_met: "ticked off as there:", need_unmet: "noted as not there:", step_done: "ticked off",
   step_reopened: "reopened a step", submit: "handed it in", approve: "approved it", reject: "asked for changes", pr: "opened the pull request", done: "marked it done", take: "took it out of review to change it", reclaim: "took it back", block: "blocked it", unblock: "unblocked it", pause: "paused it", resume: "let it go on", cancel: "closed it", close: "closed it", reopen: "opened it again",
@@ -3770,6 +3770,7 @@ const HAPPENED = {
   "seat.checked": (d) => `looked whether ${d.seat} is alive`,
   "seat.restarted": (d) => `restarted ${d.seat}`,
   "seat.reminded": (d) => `saw no sign of life from ${d.seat}`,
+  "agent.interrupted": (d) => d.why === "browser" ? `told ${d.seat} during ${d.task} to use the 3D machine` : `reminded ${d.seat} to finish ${d.task}`,
   "memory.passing": (d) => `asked ${d.seat} to check old notes in its memory`,
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
   "seat.fresh": (d) => `began a new conversation for ${d.seat}, because of a ${d.what ?? "picture"} its model cannot read`,

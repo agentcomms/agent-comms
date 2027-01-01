@@ -85,6 +85,7 @@ pub struct Runs {
     pub end_sleep: Option<Hook>,
     pub push_work: Option<Box<dyn Fn(&Unfinished) -> Res<()> + Send + Sync>>,
     pub reachable: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    pub has_3d: bool,
 }
 impl Runs {
     pub fn sent(&self) -> Vec<String> {
@@ -104,6 +105,13 @@ impl Runner for Runs {
     fn send(&self, seat: &str, message: &str) -> Res<()> {
         self.sent.lock().push(format!("{seat}: {message}"));
         Ok(())
+    }
+    fn cut_in(&self, seat: &str, message: &str) -> Res<()> {
+        self.sent.lock().push(format!("{seat} in its turn: {message}"));
+        Ok(())
+    }
+    fn has_3d(&self) -> bool {
+        self.has_3d
     }
     fn restarts(&self) -> bool {
         self.restart.is_some()
