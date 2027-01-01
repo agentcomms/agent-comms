@@ -6,7 +6,7 @@ use crate::exec;
 use crate::home::{home, server_file, user_home};
 use crate::js::{Fields, slice, trim};
 use crate::leaks::{find_leaks, leak_list};
-use crate::look::{count_looks, count_review, end_looks, looks};
+use crate::look::{count_looks, count_review, end_looks, looked, looks, overtime};
 use crate::picture::hex;
 use crate::re;
 use crate::release;
@@ -40,11 +40,11 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 62] = {
+const OPTIONS: [(&str, Kind); 63] = {
     use Kind::{List, Switch, Text};
     [
         ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
-        ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
+        ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("seen", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
         ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
         ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List), ("fixed", Text), ("ask", Text), ("outside", Switch), ("publish", List),
@@ -578,6 +578,10 @@ impl Cli {
             Some(branch) => Some((branch, repo::pushed(&target.repo, branch, self.flag("commit"))?)),
             None => None,
         };
+        // What is too faint or too small to see is found by whoever looks for it, and that is its author.
+        if pushed.is_some() && task["kind"] == "task" && self.flag("seen").is_none_or(|seen| seen.trim().is_empty()) {
+            return fail("What does a person see of this change? Look at it where it happens, from close by and from where a person stands, and open the picture: --seen \"what you saw, and where\". What is too faint, too small or not there is not finished. If nothing of it can be seen or heard: --seen nothing.");
+        }
         let mut link = None;
         if let Some((branch, _)) = &pushed {
             if !self.is("anyway") {
@@ -597,7 +601,7 @@ impl Cli {
             object([
                 ("id", id.clone()), ("action", Some("submit".into())), ("short", self.words("short")), ("note", note.map(Value::from)), ("commit", pushed.as_ref().map(|(_, commit)| commit.clone().into()).or_else(|| self.text("commit"))),
                 ("branch", pushed.as_ref().map(|(branch, _)| Value::from(*branch)).or_else(|| self.text("branch"))), ("link", link.map(Value::from)), ("pushed", Some(pushed.is_some().into())), ("no_code", self.on("no-code")),
-                ("odd", self.words("odd")), ("tests", self.words("tests")), ("decided", self.list("decided")), ("not_secret", self.words("not-secret")),
+                ("odd", self.words("odd")), ("tests", self.words("tests")), ("seen", self.words("seen")), ("looks", looked(name, &looks()).map(Value::from)), ("decided", self.list("decided")), ("not_secret", self.words("not-secret")),
             ]),
         )?;
         end_looks(&looks())?;
@@ -665,6 +669,9 @@ pub fn main(args: Vec<String>, line: Line) -> i32 {
         }
     }
     let answer = if cli.is("help") { Ok(help().into()) } else { cli.run() };
+    if let (Ok(_), Ok(Some(words))) = (&answer, overtime(crate::away::now(), &looks())) {
+        eprintln!("board: {words}");
+    }
     match answer {
         Ok(Value::String(words)) => println!("{words}"),
         Ok(answer) => {

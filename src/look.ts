@@ -275,9 +275,22 @@ export function countLooks(task: string, first = false, file = LOOKS): void {
     if (!first && JSON.parse(readFileSync(file, "utf8")).task === task) return;
   } catch { /* There is no count yet. */ }
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ task, looks: 0 }));
+  writeFileSync(file, JSON.stringify({ task, looks: 0, since: Date.now(), last: Date.now() }));
 }
 export const endLooks = (file = LOOKS): void => rmSync(file, { force: true });
+/** What to tell somebody who works on one task or review for long, now and then. A time without any sign of work was a break. */
+export function overtime(now = Date.now(), file = LOOKS): string | null {
+  let count: { task: string; looks: number; review?: boolean; since?: number; last?: number; told?: number };
+  try { count = JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
+  if (!count.since || !count.last) return null;
+  const since = now - count.last > 15 * 60_000 ? count.since + (now - count.last) : count.since;
+  const late = now - since >= 20 * 60_000 && now - (count.told ?? 0) >= 10 * 60_000;
+  writeFileSync(file, JSON.stringify({ ...count, since, last: now, ...(late ? { told: now } : {}) }));
+  const { task } = count, minutes = Math.floor((now - since) / 60_000);
+  return !late ? null : count.review
+    ? `You review ${task} for ${minutes} minutes now. Decide: approve it with what you repaired, or if it still needs more than a small repair, reject ${task} with everything that is wrong. Write in the note what you did not try.`
+    : `You work on ${task} for ${minutes} minutes now. If what ${task} asks for works, hand it in: what you did not try goes in --odd, and the rest becomes a task of its own: tell the coordinator. If it does not work yet, do only what it asks for.`;
+}
 /** Counts this look. It gives what to tell the developer, and throws when a script plays the page once too often. */
 export function oneMore(script: boolean, file = LOOKS): string | null {
   let count: { task: string; looks: number; review?: boolean };
@@ -289,12 +302,12 @@ export function oneMore(script: boolean, file = LOOKS): string | null {
   const { task } = count;
   // The command counts for a review too, unless it is of the whole. It needs fewer looks.
   if (count.review) {
-    writeFileSync(file, JSON.stringify({ task, looks: ++count.looks, review: true }));
+    writeFileSync(file, JSON.stringify({ ...count, looks: ++count.looks }));
     return count.looks >= ENOUGH_FOR_A_REVIEW ? `You looked ${count.looks} times for the review of ${task}. Decide now with what you know: approve ${task}, and write in the note what you did not try, or say what is wrong. Look again only to see something that you repaired.` : null;
   }
   const handIn = `Hand in what works: submit ${task}. What you did not try goes in --odd, and the reviewer decides about it. What does not work and is not the point of ${task} becomes a task of its own: tell the coordinator.`;
   if (script && count.looks >= TOO_MANY) throw new Error(`You looked ${count.looks} times for ${task}, so no more scripts that play it. ${handIn} You can still look without --js, to see what you repair.`);
-  writeFileSync(file, JSON.stringify({ task, looks: ++count.looks }));
+  writeFileSync(file, JSON.stringify({ ...count, looks: ++count.looks }));
   return count.looks >= ENOUGH ? `You looked ${count.looks} times for ${task}. Do not check again what worked before, also not after a merge, in another size or from another address. ${handIn}` : null;
 }
 
@@ -306,7 +319,7 @@ async function look(): Promise<void> {
   steps(wanted.do);
   const js = wanted.js && existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js;
   const runs = stepped(wanted.do, js ?? "");
-  const enough = oneMore(wanted.js !== undefined);
+  const enough = [oneMore(wanted.js !== undefined), overtime()].filter(Boolean).join("\n");
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
   const site = far && existsSync(place) ? await serve(place) : null;

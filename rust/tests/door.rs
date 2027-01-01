@@ -410,7 +410,7 @@ fn a_reviewer_repairs_the_work_in_the_same_review_and_makes_a_task_of_what_is_wi
     v(sea(&team.b, "claim", json!({})));
     v(board().save(&team.b, &json!({ "id": "T-2", "done": "x", "next": "y" })));
     v(sea(&team.b, "submit", json!({ "odd": "nothing", "branch": "T-2-sea", "commit": A, "pushed": true, "tests": "one" })));
-    matches(&told("task:2"), "repair yourself, in this same review(.|\n)*Keep how it is built(.|\n)*issue T-2");
+    matches(&told("task:2"), "repair yourself, in this same review(.|\n)*Keep how it is built(.|\n)*more than about ten minutes(.|\n)*issue T-2");
 
     let issue = |actor: &Actor, title: &str, more: Value| board().raise_issue(actor, &merge_values(&json!({ "id": "T-1", "title": title, "summary": "Saving is slow.", "body": "Every wave saves." }), &more));
     let made = v(issue(reviewer, "Waves save too often", json!({})));

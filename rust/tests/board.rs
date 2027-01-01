@@ -4405,13 +4405,14 @@ fn a_review_reads_first_and_tries_its_own_change_and_the_whole_is_used_once_for_
     let hand_in = |id: &str| {
         v(board.update(a, &json!({ "id": id, "action": "claim" })));
         v(board.save(a, &json!({ "id": id, "done": "x", "next": "y", "branch": format!("b-{id}") })));
-        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "seen": "a road with lanes", "looks": if id == "T-2" { 0 } else { 2 } })));
         join(&texts(&v(board.inbox(pr))["messages"]), "\n")
     };
     let review = |id: &str, by: &Actor| v(board.read(by, &json!({ "id": id })))["task"]["your_review"].clone();
     let told = hand_in("T-2");
     matches(&told, r"Read the change first, and run its tests[\s\S]*not the whole\. After about 5 looks");
     lacks(&told, "finishes version");
+    matches(&told, r"Seen by the developer: a road with lanes\nThe board counted no look");
     eq!(json!([review("T-2", pr), review("T-2", lead)]), json!(["this change", null]));
     throws(board.update(pr, &json!({ "id": "T-2", "action": "approve" })), "what you did not try");
     v(board.update(pr, &json!({ "id": "T-2", "action": "approve", "note": "read it, tests pass" })));
@@ -4419,6 +4420,7 @@ fn a_review_reads_first_and_tries_its_own_change_and_the_whole_is_used_once_for_
     let told = hand_in("T-3");
     matches(&told, r"finishes version 0\.2, so you also use the whole once[\s\S]*- A road with bends\n- Police that follow");
     lacks(&told, "not the whole");
+    lacks(&told, "counted no look");
     eq!(review("T-3", pr), "the whole");
 }
 
