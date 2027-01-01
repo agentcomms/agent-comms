@@ -268,6 +268,7 @@ export const localFile = (place: string): string => (place.startsWith("file://")
 const LOOKS = join(homedir(), ".cache", "board-looks.json");
 const ENOUGH = 15;
 const TOO_MANY = 30;
+const ENOUGH_FOR_A_REVIEW = 5;
 /** Counting starts with a task. `first` begins again, and otherwise a count that runs goes on. */
 export function countLooks(task: string, first = false, file = LOOKS): void {
   try {
@@ -279,14 +280,19 @@ export function countLooks(task: string, first = false, file = LOOKS): void {
 export const endLooks = (file = LOOKS): void => rmSync(file, { force: true });
 /** Counts this look. It gives what to tell the developer, and throws when a script plays the page once too often. */
 export function oneMore(script: boolean, file = LOOKS): string | null {
-  let count: { task: string; looks: number };
+  let count: { task: string; looks: number; review?: boolean };
   try {
     count = JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    return null; // A reviewer, or somebody without a task.
+    return null; // Somebody without a task.
   }
   const { task } = count;
-  const handIn = `Hand in what works: submit ${task}. What you did not try goes in --odd, and the reviewer uses the whole. What does not work and is not the point of ${task} becomes a task of its own: tell the coordinator.`;
+  // The command counts for a review too, unless it is of the whole. It needs fewer looks.
+  if (count.review) {
+    writeFileSync(file, JSON.stringify({ task, looks: ++count.looks, review: true }));
+    return count.looks >= ENOUGH_FOR_A_REVIEW ? `You looked ${count.looks} times for the review of ${task}. Decide now with what you know: approve ${task}, and write in the note what you did not try, or say what is wrong. Look again only to see something that you repaired.` : null;
+  }
+  const handIn = `Hand in what works: submit ${task}. What you did not try goes in --odd, and the reviewer decides about it. What does not work and is not the point of ${task} becomes a task of its own: tell the coordinator.`;
   if (script && count.looks >= TOO_MANY) throw new Error(`You looked ${count.looks} times for ${task}, so no more scripts that play it. ${handIn} You can still look without --js, to see what you repair.`);
   writeFileSync(file, JSON.stringify({ task, looks: ++count.looks }));
   return count.looks >= ENOUGH ? `You looked ${count.looks} times for ${task}. Do not check again what worked before, also not after a merge, in another size or from another address. ${handIn}` : null;

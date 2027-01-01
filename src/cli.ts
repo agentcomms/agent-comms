@@ -55,7 +55,7 @@ Shared files:
                             projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task
 Reviewer (checks what is handed in; reject sends it back):
-  approve T-3 --note "what you did with it, and the worst you found"
+  approve T-3 --note "what you checked, the worst you found, and what you did not try"
                                  it is good. The board then says who merges it
      [--fixed "what you changed"]    when the board says that you repair it yourself: after you pushed that to its branch
   issue T-3 "title" --summary "for the leader, in plain words" --body "what, where, and what you would do" [--path src/api]... [--ask "the question"] [--outside]

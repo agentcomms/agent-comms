@@ -14,6 +14,7 @@ pub fn looks() -> PathBuf {
 }
 const ENOUGH: i64 = 15;
 const TOO_MANY: i64 = 30;
+const ENOUGH_FOR_A_REVIEW: i64 = 5;
 
 fn read(file: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
@@ -28,18 +29,38 @@ pub fn count_looks(task: &str, first: bool, file: &Path) -> Res<()> {
     }
     Ok(fs::write(file, json!({ "task": task, "looks": 0 }).to_string())?)
 }
+/// A review tries one change, so it needs fewer looks. One that uses the whole is not counted.
+pub fn count_review(task: &Value, file: &Path) -> Res<()> {
+    let name = task.words("id");
+    match task["your_review"].as_str() {
+        Some("this change") if read(file).is_none_or(|count| count["task"] != name.as_str() || count["review"] != true) => {
+            count_looks(&name, true, file)?;
+            Ok(fs::write(file, json!({ "task": name, "looks": 0, "review": true }).to_string())?)
+        }
+        Some("the whole") => end_looks(file),
+        _ => Ok(()),
+    }
+}
 pub fn end_looks(file: &Path) -> Res<()> {
     match fs::remove_file(file) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
     }
 }
+fn enough_for(task: &str, looks: i64) -> String {
+    format!("You looked {looks} times for the review of {task}. Decide now with what you know: approve {task}, and write in the note what you did not try, or say what is wrong. Look again only to see something that you repaired.")
+}
 /// Counts this look. It gives what to tell the developer, and fails when a script plays the page once too often.
 pub fn one_more(script: bool, file: &Path) -> Res<Option<String>> {
-    // None for a reviewer, or somebody without a task.
+    // None for somebody without a task.
     let Some(count) = read(file) else { return Ok(None) };
     let (task, looks) = (count.words("task"), count["looks"].as_i64().unwrap_or(0));
-    let hand_in = format!("Hand in what works: submit {task}. What you did not try goes in --odd, and the reviewer uses the whole. What does not work and is not the point of {task} becomes a task of its own: tell the coordinator.");
+    if count["review"] == true {
+        let looks = looks + 1;
+        fs::write(file, json!({ "task": task, "looks": looks, "review": true }).to_string())?;
+        return Ok((looks >= ENOUGH_FOR_A_REVIEW).then(|| enough_for(&task, looks)));
+    }
+    let hand_in = format!("Hand in what works: submit {task}. What you did not try goes in --odd, and the reviewer decides about it. What does not work and is not the point of {task} becomes a task of its own: tell the coordinator.");
     if script && looks >= TOO_MANY {
         return Err(Error::Other(format!("You looked {looks} times for {task}, so no more scripts that play it. {hand_in} You can still look without --js, to see what you repair.")));
     }

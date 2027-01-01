@@ -6,7 +6,7 @@ use crate::exec;
 use crate::home::{home, server_file, user_home};
 use crate::js::{Fields, slice, trim};
 use crate::leaks::{find_leaks, leak_list};
-use crate::look::{count_looks, end_looks, looks};
+use crate::look::{count_looks, count_review, end_looks, looks};
 use crate::picture::hex;
 use crate::re;
 use crate::release;
@@ -299,6 +299,7 @@ impl Cli {
     fn task(&self, first: &Option<Value>) -> Res<(Value, Value)> {
         let mut said = act("read", object([("id", first.clone())]))?;
         let task = said["result"].as_object_mut().and_then(|result| result.remove("task")).unwrap_or_default();
+        count_review(&task, &looks())?;
         Ok((task, said))
     }
 
@@ -388,7 +389,11 @@ impl Cli {
                 act("finished", json!({ "text": words.join(" ") }))
             }
             "tasks" => act("tasks", object([("all", self.on("all"))])),
-            "read" => act("read", object([("id", id())])),
+            "read" => {
+                let said = act("read", object([("id", id())]))?;
+                count_review(&said["result"]["task"], &looks())?;
+                Ok(said)
+            }
             "search" => act("search", object([("text", id())])),
             "post" => act("post", object([("to", id()), ("text", words(second)), ("urgent", self.on("urgent")), ("key", Some(uuid()?.into()))])),
             "save" => {
