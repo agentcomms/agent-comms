@@ -725,7 +725,8 @@ fn an_older_holder_is_replaced_once_its_agent_has_nothing_to_do() {
     wait(100);
     assert_eq!(team.started(), 1, "not while it works");
     // It counts as busy before the board has reached it again.
-    team.until(|| team.agents.interrupt(ME).is_ok());
+    team.until(|| team.agents.hears(ME));
+    team.agents.interrupt(ME).unwrap();
     team.until(|| team.is("off"));
     matches(&team.ask("hi"), "^mode");
     assert_eq!((team.started(), team.session()), (2, session));

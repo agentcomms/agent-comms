@@ -22,6 +22,10 @@ pub enum State {
 pub trait Runner: Send + Sync {
     fn state(&self, seat: &str) -> Res<State>;
     fn send(&self, seat: &str, message: &str) -> Res<()>;
+    /// Whether it is in a turn that can be cut into. Right after a start of the board, the way to its VM is not there yet.
+    fn hears(&self, seat: &str) -> Res<bool> {
+        Ok(self.state(seat)? == State::Busy)
+    }
     /// Says this during its turn, which goes on with it.
     fn cut_in(&self, _seat: &str, _message: &str) -> Res<()> {
         Ok(())
@@ -212,7 +216,7 @@ fn hand_over(shared: &Shared, runner: &dyn Runner) -> Res<()> {
 }
 
 fn interject(shared: &Shared, runner: &dyn Runner, seat: &Seat) -> Res<()> {
-    if seat.vm.is_none() || seat.duty == "off" || runner.state(&seat.name)? != State::Busy {
+    if seat.vm.is_none() || seat.duty == "off" || !runner.hears(&seat.name)? {
         return Ok(());
     }
     let has_3d = runner.has_3d();

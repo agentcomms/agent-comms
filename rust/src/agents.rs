@@ -1324,10 +1324,13 @@ impl Agents {
         }
         if busy { self.interrupt(seat) } else { Ok(()) }
     }
+    pub fn hears(&self, seat: &str) -> bool {
+        self.state_of(seat) == State::Busy && self.live(seat, |live| !live.opening && live.link.is_some()) == Some(true)
+    }
     /// The board says something during a turn. Without a turn there is nothing to cut into, and the agent hears nothing.
     pub fn cut_in(&self, seat: &str, text: &str) -> Res<()> {
         let board = self.board();
-        if self.state_of(seat) != State::Busy || board.paused()? {
+        if !self.hears(seat) || board.paused()? {
             return Ok(());
         }
         self.with(|inner| {
@@ -1778,6 +1781,9 @@ pub struct Woken {
     pub has_3d: Box<dyn Fn() -> bool + Send + Sync>,
 }
 impl Runner for Woken {
+    fn hears(&self, seat: &str) -> Res<bool> {
+        Ok(self.agents.hears(seat))
+    }
     fn cut_in(&self, seat: &str, message: &str) -> Res<()> {
         self.agents.cut_in(seat, message)
     }
