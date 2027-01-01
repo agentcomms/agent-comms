@@ -791,7 +791,7 @@ fn known_merge_rule(rule: &str) -> Res<()> {
     Ok(())
 }
 /// How thorough the team works: what can be chosen for every project and for one, the usual choice, and all of them.
-const CARE: [(&str, &str, &[&str]); 8] = [
+const CARE: [(&str, &str, &[&str]); 9] = [
     // What a reviewer opens and uses: what a person notices, all that changed, or nothing.
     ("review_opens", "seen", &["seen", "all", "never"]),
     // After how many looks the board tells a reviewer to decide.
@@ -804,6 +804,8 @@ const CARE: [(&str, &str, &[&str]); 8] = [
     ("dev_seen", "yes", &["yes", "no"]),
     // After how many looks the board tells a developer to hand in.
     ("dev_looks", "15", &["5", "15", "30", "none"]),
+    // After how many test scripts for one task or review the board tells to write no more.
+    ("test_scripts", "4", &["2", "4", "10", "none"]),
     // After how many minutes on one task or review the board reminds of the end.
     ("long_work", "20", &["10", "20", "40", "60", "never"]),
     // Whether who reviews runs on another model than who made it: when possible, always, or it makes no difference.
@@ -2905,7 +2907,7 @@ impl Board {
     fn limits(&self, task: &TaskRow) -> Res<Option<Value>> {
         let care = self.care_in(task)?;
         let mut limits = json!({});
-        for (key, usual, _) in CARE.iter().filter(|(key, _, _)| ["review_looks", "dev_seen", "dev_looks", "long_work"].contains(key)) {
+        for (key, usual, _) in CARE.iter().filter(|(key, _, _)| ["review_looks", "dev_seen", "dev_looks", "test_scripts", "long_work"].contains(key)) {
             if care[*key] != *usual {
                 limits[*key] = json!(care[*key]);
             }
@@ -4855,6 +4857,9 @@ impl Board {
         }
         let role: Vec<String> = [self.role_text(name)?, seat.instructions].into_iter().filter(|part| !trim(part).is_empty()).collect();
         main.push(format!("## Your role\n\n{}", down(&role.join("\n\n"))));
+        if seat.program == "vibe" {
+            main.push("## Waiting\n\nEach question whether something is ready costs you a turn. So run a look, a test or a script directly with bash, with a timeout of 300 seconds, and wait for its answer. Start in the background only what has to keep running, such as a server, or the first of two players: then run the second directly. If you have to wait for something in the background, wait once, in one command that ends when it is ready: timeout 280 sh -c 'until grep -q DONE /tmp/out.txt; do sleep 2; done'.".into());
+        }
         if !texts.is_empty() {
             let each = joined(&texts, "\n\n", |p| format!("### {}\n\n{}", p.name, if all { down(&p.text[p.text.find('\n').unwrap_or(0)..]) } else { format!("Read ~/src/{} first.", p.file) }));
             main.push(format!("## Projects\n\nThis is what the leader wants. If something is not part of it, do not do it.\n\n{each}"));
@@ -9859,6 +9864,12 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             refuse!("The file is over 5 MB. Share it through Git or a link.");
         }
         self.may_write(actor, &path, true)?;
+        if path == memory_file(&actor.name) {
+            let long = len(&String::from_utf8_lossy(&content));
+            if long > MAX_MEMORY {
+                refuse!("Not saved. This is {long} characters, and when you start again you get only the first {MAX_MEMORY} of your memory, so the rest would be lost to you. Merge lines that say the same, and delete what is over or stands in a task. What you rarely need goes into a file of its own: put FILE agents/{}/NAME.md - with one line in your memory that says what is in it.", actor.name);
+            }
+        }
         self.change(|| {
             let files = self.file_rows()?;
             let old = files.iter().find(|f| f.path.to_lowercase() == path.to_lowercase());

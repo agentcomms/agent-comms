@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -273,7 +274,7 @@ export const localFile = (place: string): string => (place.startsWith("file://")
 const LOOKS = join(homedir(), ".cache", "board-looks.json");
 const ENOUGH = 15;
 const ENOUGH_FOR_A_REVIEW = 5;
-type Count = { task: string; looks: number; review?: boolean; since?: number; last?: number; told?: number; limits?: Record<string, string> | null };
+type Count = { task: string; looks: number; review?: boolean; since?: number; last?: number; told?: number; scripts?: string[]; limits?: Record<string, string> | null };
 /** What the leader chose for this task goes before the usual number. Without a number there is no limit. */
 const limit = (count: Count, key: string, usual: number): number => Number(count.limits?.[key] ?? usual) || Infinity;
 /** Counting starts with a task. `first` begins again, and otherwise a count that runs goes on. */
@@ -298,6 +299,21 @@ export function overtime(now = Date.now(), file = LOOKS): string | null {
   return !late ? null : count.review
     ? `You review ${task} for ${minutes} minutes now. Decide: approve it with what you repaired, or if it still needs more than you may repair, reject ${task} with everything that is wrong. Write in the note what you did not try.`
     : `You work on ${task} for ${minutes} minutes now. If what ${task} asks for works, hand it in: what you did not try goes in --odd, and the rest becomes a task of its own: tell the coordinator. If it does not work yet, do only what it asks for.`;
+}
+const SCRIPTS = 4;
+/** What only asks for a value is no script. */
+const SHORT = 300;
+/** Counts the scripts that were written for this task: each change makes a new one, and to run one again does not. It gives what to say, and throws when there are twice as many as is usual. */
+export function oneScript(js: string, file = LOOKS): string | null {
+  let count: Count;
+  try { count = JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
+  if (js.length < SHORT) return null;
+  const mine = createHash("sha1").update(js).digest("hex").slice(0, 12), { task } = count, known = count.scripts ?? [];
+  if (known.includes(mine)) return null;
+  const most = limit(count, "test_scripts", SCRIPTS), instead = `Use the tests of the project for rules and sums, and --do for what a person does. Then ${count.review ? `decide about ${task}, and write in the note what you did not try` : `hand in ${task}, with what you did not try in --odd`}.`;
+  if (known.length >= 2 * most) throw new Error(`You wrote or changed ${known.length} test scripts for ${task}, so no new ones. ${instead} One that you ran before can still run.`);
+  writeFileSync(file, JSON.stringify({ ...count, scripts: [...known, mine] }));
+  return known.length + 1 >= most ? `This is test script ${known.length + 1} for ${task}. Write no more, also when this one does not work: to repair a script takes longer than what it finds. ${instead}` : null;
 }
 /** A look that was stopped does not count. */
 export function notThisOne(file = LOOKS): void {
@@ -335,7 +351,8 @@ async function look(): Promise<void> {
   steps(wanted.do);
   const js = wanted.js && existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js;
   const runs = stepped(wanted.do, js ?? "");
-  const enough = [oneMore(wanted.js !== undefined), overtime()].filter(Boolean).join("\n");
+  const script = js ? oneScript(js) : null;
+  const enough = [script, oneMore(wanted.js !== undefined), overtime()].filter(Boolean).join("\n");
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
   const site = far && existsSync(place) ? await serve(place) : null;

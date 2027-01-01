@@ -1691,8 +1691,14 @@ fn a_member_gets_its_memory_back_also_a_new_agent_in_its_place() {
     assert!(some(&v(board.pull(a, &json!({})))["files"], |f| f["path"] == "agents/dev-a/memory.md"));
     assert!(!some(&v(board.pull(b, &json!({})))["files"], |f| f["path"] == "agents/dev-a/memory.md"));
     throws(board.save_file(b, &json!({ "path": "agents/dev-a/memory.md", "base64": "eA==", "base": 1 })), "You can write in");
-    v(save(&json!("x".repeat(20_000)), &json!(1)));
-    assert!(count(&v(board.briefing("dev-a"))["your_memory"]) < 12_200);
+    // What it would not get back is not saved, so that it notices.
+    throws(save(&json!("x".repeat(12_001)), &json!(1)), "Not saved. This is 12001 characters");
+    v(save(&json!("é".repeat(12_000)), &json!(1)));
+    eq!(count(&v(board.briefing("dev-a"))["your_memory"]), 12_000);
+    v(board.save_file(a, &json!({ "path": "agents/dev-a/recipes.md", "base64": bytes(&"x".repeat(20_000)) })));
+    matches(s(&v(board.guide("dev-a"))["AGENTS.md"]), "## Waiting");
+    v(board.set_program(&LEADER, &json!({ "seat": "dev-a", "program": "claude" })));
+    lacks(s(&v(board.guide("dev-a"))["AGENTS.md"]), "## Waiting");
 }
 
 #[test]

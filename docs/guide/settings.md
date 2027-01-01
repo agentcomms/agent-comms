@@ -38,6 +38,7 @@ Choose **Quick**, **Normal**, **Thorough** or **As thorough as possible, without
 | Use the whole in a review | Once for each version, and at the end of a goal | In every review, never |
 | A developer says what it saw | Always | Only if it wants to |
 | Looks before work is handed in | About 15 | 5, 30, no limit |
+| Test scripts for one task | About 4 | 2, 10, no limit |
 | Remind an agent to finish | After 20 minutes | 10, 40, 60, never |
 | A different model reviews | When possible | Always, or it makes no difference |
 
