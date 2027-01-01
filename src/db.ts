@@ -564,6 +564,14 @@ CREATE TABLE key_places (
 -- Whether only the leader changes the role of this member, also not for a while.
 ALTER TABLE seats ADD COLUMN role_fixed INTEGER NOT NULL DEFAULT 0;
 `,
+  `
+-- Whether somebody tries everything together when the work runs out. Empty: as in every project.
+ALTER TABLE projects ADD COLUMN check_rule TEXT NOT NULL DEFAULT '';
+-- The last task for that, and up to when it covers what was merged. What was there before this upgrade counts as covered.
+ALTER TABLE projects ADD COLUMN check_task INTEGER REFERENCES tasks(id);
+ALTER TABLE projects ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0;
+UPDATE projects SET checked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

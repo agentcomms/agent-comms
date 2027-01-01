@@ -818,6 +818,7 @@ impl Hub {
             }
             "code_rule" => json(self.board().set_code_rule(actor, input)?),
             "merge_rule" => json(self.board().set_merge_rule(actor, input)?),
+            "check_rule" => json(self.board().set_check_rule(actor, input)?),
             "role_rule" => json(self.board().set_role_rule(actor, input)?),
             "request" => {
                 let decided = self.board().decide_request(actor, input)?;
@@ -1145,6 +1146,7 @@ impl Hub {
                 "role_rule": board.role_rule()?,
                 "code_rule": board.code_rule()?,
                 "merge_rule": board.merge_rule()?,
+                "check_rule": board.check_rule()?,
                 "testing_default": crate::board::TESTING,
                 "requests": board.requests()?,
                 "remote": { "address": board.remote_address()?, "port": self.port.get(), "devices": board.devices()? },

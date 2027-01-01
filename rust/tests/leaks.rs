@@ -1,7 +1,7 @@
 //! test/leaks.test.ts
 mod common;
 use agent_comms::http::Load;
-use agent_comms::leaks::{check_branch, find_leaks, leak_list};
+use agent_comms::leaks::{check_branch, find_leaks, find_notes, leak_list};
 use common::*;
 use parking_lot::Mutex;
 
@@ -47,4 +47,25 @@ fn a_branch_that_cannot_be_searched_says_so() {
     assert_eq!(asked.lock().last().unwrap(), "https://api.github.com/repos/me/site/compare/HEAD...t/1 Bearer k");
     matches(&check(&answers(406, String::new())).missed.unwrap(), "too large");
     matches(&check(&|_, _, _| Err("off".into())).missed.unwrap(), "did not answer");
+}
+
+#[test]
+fn notes_about_the_work_are_found_in_comments_and_texts_and_only_when_everybody_can_read_them() {
+    let notes = |file: &str, line: &str| find_notes(&patch(file, line)).into_iter().map(|one| one.what).collect::<Vec<_>>();
+    assert_eq!(notes("a.js", "+ * for the damage owner (T-1178), godly M-1473"), ["T-1178", "M-1473"]);
+    assert_eq!(notes("a.js", "+go(); // see T-12"), ["T-12"]);
+    assert_eq!(notes("NOTES.md", "+Made for T-12 in /home/agent/src"), ["T-12", "/home/agent"]);
+    assert_eq!(notes("a.css", "+/* as T-3 wants */"), ["T-3"]);
+    for line in ["+const tank = 'T-34';", "- // T-12", "  // T-12", "+// the t-shirt"] {
+        assert_eq!(notes("a.js", line), Vec::<String>::new(), "{line}");
+    }
+    // A commit may name its task.
+    assert_eq!(find_notes("From ab12 Mon\nSubject: T-12: Work\n\n+ // T-12"), []);
+    let check = |open: bool| {
+        check_branch("https://github.com/me/site", None, "t/1", &["k".into()], &[], &move |_: &str, headers: &Vec<(&str, String)>, _| {
+            let key = headers.iter().any(|(name, _)| *name == "authorization");
+            Ok(answer(if open || key { 200 } else { 404 }, patch("a.js", "+// T-12")))
+        })
+    };
+    assert_eq!((check(true).notes.len(), check(false).notes.len()), (1, 0));
 }

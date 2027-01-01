@@ -59,10 +59,14 @@ export function formatted(text, link = (part) => [part]) {
     if (typeof node === "string") return plain(node);
     if (node.t === "br") return [el("br")];
     // The number of a task or message is a link, also when it is written as code.
-    if (node.t === "code") return !inLink && /^[TM]-\d+$/.test(node.v) ? link(node.v) : [el("code", { textContent: node.v })];
+    // So is the path of a shared file. Any other path stays as it is.
+    if (node.t === "code") {
+      const found = !inLink && /^[TM]-\d+$|^[^\s]*(?:projects|agents|everyone)\/[^\s]+$/.test(node.v) ? link(node.v) : [];
+      return found.length === 1 && typeof found[0] !== "string" ? found : [el("code", { textContent: node.v })];
+    }
     if (node.t === "raw") return plain(node.v.replace(/^<(https?:.*)>$/, "$1"));
     if (node.t !== "a") return [el(TAGS[node.t], {}, ...read(node.c, inLink))];
-    if (!/^https?:/i.test(node.href)) return [...read(node.c, true), ` (${node.href})`];
+    if (!/^https?:/i.test(node.href)) return [...read(node.c, true), " (", ...plain(node.href), ")"];
     return [el("a", { href: node.href, title: node.href, target: "_blank", rel: "noopener noreferrer" }, ...read(node.c, true))];
   });
   const draw = (block) => {

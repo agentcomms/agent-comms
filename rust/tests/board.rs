@@ -668,7 +668,7 @@ fn a_key_in_the_work_stops_it_and_one_of_the_team_also_reaches_the_leader() {
     let team = setup();
     let (board, lead, a) = (team.board(), &team.lead, &team.a);
     v(board.create_task(lead, &json!({ "summary": "s", "title": "Page", "body": "x" })));
-    let leak = |ours: bool| LeakCheck { leaks: vec![Leak { what: "a GitHub key".into(), file: "x.js".into(), commit: "abc1234".into(), ours }], missed: None };
+    let leak = |ours: bool| LeakCheck { leaks: vec![Leak { what: "a GitHub key".into(), file: "x.js".into(), commit: "abc1234".into(), ours }], ..Default::default() };
     let alerts = || count(&filter(&texts(&v(board.read(&LEADER, &json!({ "id": "task:1" })))["messages"]), |t| is(s(&t), "A key of your team")));
     let input = json!({ "id": "T-1", "action": "submit" });
     throws(board.note_leaks(a, &input, &leak(false)), r"Not handed on.*x\.js \(commit abc1234\)");
@@ -679,7 +679,7 @@ fn a_key_in_the_work_stops_it_and_one_of_the_team_also_reaches_the_leader() {
         throws(board.note_leaks(a, &merge(&[&input, &json!({ "not_secret": "really" })]), &leak(true)), "Not handed on");
     }
     eq!(alerts(), 1);
-    board.note_leaks(a, &input, &LeakCheck { leaks: vec![], missed: Some("GitHub did not answer".into()) }).unwrap();
+    board.note_leaks(a, &input, &LeakCheck { leaks: vec![], missed: Some("GitHub did not answer".into()), ..Default::default() }).unwrap();
     matches(s(&v(board.show_task(1, false))["leaks"]), "Not searched");
 }
 
@@ -4225,4 +4225,140 @@ fn nobody_gets_another_role_while_a_reviewer_has_nothing_to_do() {
     eq!(json!([role("dev-a"), role("dev-b")]), json!(["dev", "dev"]), "rev can take them");
     board.share_reviews().unwrap();
     eq!(count(&v(board.to_review("rev"))), 1);
+}
+
+#[test]
+fn a_note_about_the_work_stays_out_of_a_public_repository() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let id = v(board.create_task(lead, &json!({ "summary": "s", "title": "One", "body": "x", "assignee": "dev-a" })))["id"].clone();
+    let found = LeakCheck { notes: ["T-1", "T-34"].map(|what| Leak { what: what.into(), file: "a.js".into(), commit: String::new(), ours: false }).to_vec(), ..Default::default() };
+    let hand = |more: Value| board.note_leaks(a, &merge(&[&json!({ "id": id, "action": "submit" }), &more]), &found);
+    throws(hand(json!({})), r"notes about the team's own work: T-1 in a\.js\. Nobody");
+    hand(json!({ "not_secret": "the name of a robot" })).unwrap();
+    hand(json!({ "action": "approve" })).unwrap();
+    board.note_leaks(a, &json!({ "id": id, "action": "submit" }), &LeakCheck { notes: found.notes[1..].to_vec(), ..Default::default() }).unwrap();
+    matches(s(&v(board.guide("dev-a"))["AGENTS.md"]), "neither can the leader");
+}
+
+/// A project with a goal, and a way to finish tasks in it.
+fn made_in<'a>(board: &'a Board, lead: &'a Actor, a: &'a Actor) -> impl Fn(&str, &str) -> Value + 'a {
+    move |goal: &str, title: &str| {
+        let id = v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "b", "goal": goal, "assignee": a.name, "allow_overlap": true })))["id"].clone();
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "all", "next": "hand in", "branch": "x", "commit": "abc1234" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ready", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "branch": format!("b-{}", s(&id)), "link": "https://github.com/me/game/pull/1" })));
+        v(board.update(&LEADER, &json!({ "id": id, "action": "done", "note": "used it" })));
+        id
+    }
+}
+
+#[test]
+fn when_the_work_runs_out_somebody_tries_everything_together() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/me/game" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "b", "project": "P-1" })));
+    let make = made_in(&board, lead, a);
+    let checks = || filter(&v(board.tasks(true)), |t| s(&t["title"]).contains("Try everything together"));
+    team.pass(1);
+    make("T-1", "One");
+    team.pass(6);
+    board.check_together().unwrap();
+    eq!(count(&checks()), 0, "one change was tried in its review");
+    make("T-1", "Two");
+    board.check_together().unwrap();
+    eq!(count(&checks()), 0, "there may be more in a moment");
+    let more = v(board.create_task(lead, &json!({ "summary": "s", "title": "Three", "body": "b", "goal": "T-1" })))["id"].clone();
+    team.pass(6);
+    board.check_together().unwrap();
+    eq!(count(&checks()), 0, "something is left to do");
+    v(board.update(lead, &json!({ "id": more, "action": "close", "as": "not_needed", "note": "no" })));
+    throws(board.set_check_rule(lead, &json!({ "may": "never" })), "leader");
+    throws(board.set_check_rule(&LEADER, &json!({ "may": "often" })), "Choose");
+    throws(board.save_project(lead, &json!({ "id": "P-1", "check_rule": "never" })), "leader");
+    v(board.save_project(&LEADER, &json!({ "id": "P-1", "check_rule": "never" })));
+    board.check_together().unwrap();
+    eq!(count(&checks()), 0, "the project says never");
+    board.set_check_rule(&LEADER, &json!({ "may": "never" })).unwrap();
+    v(board.save_project(&LEADER, &json!({ "id": "P-1", "check_rule": "end" })));
+    board.check_together().unwrap();
+    board.check_together().unwrap();
+    eq!(count(&checks()), 1, "the closer choice goes first, and it comes once");
+    let check = checks()[0]["id"].clone();
+    let whole = v(board.show_task(number(&check), true));
+    matches(s(&whole["body"]), &format!(r"- T-2 One\n- T-3 Two\n\n[\s\S]*issue {} [\s\S]*done {0} --note", s(&check)));
+    eq!(whole["goal"], "T-1");
+    let b = &team.b;
+    v(board.update(b, &json!({ "id": check, "action": "claim" })));
+    let problem = |who: &Actor| board.raise_issue(who, &json!({ "id": check, "title": "The jet falls through the road", "summary": "s", "body": "b" }));
+    throws(problem(a), "Only a reviewer");
+    v(problem(b));
+    v(board.update(b, &json!({ "id": check, "action": "done", "note": "drove and flew" })));
+    team.pass(6);
+    board.check_together().unwrap();
+    eq!(count(&checks()), 1, "nothing was merged since");
+}
+
+#[test]
+fn what_goes_online_from_another_project_waits_until_somebody_tried_all_of_it() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    for (name, live) in [("Game", false), ("Site", true)] {
+        v(board.save_project(&LEADER, &json!({ "name": name, "target": format!("https://github.com/me/{name}"), "live": live })));
+    }
+    for project in ["P-1", "P-2"] {
+        v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": project, "body": "b", "project": project })));
+    }
+    let make = made_in(&board, lead, a);
+    team.pass(1);
+    make("T-1", "One");
+    team.pass(1);
+    let two = make("T-1", "Two");
+    let publish = v(board.create_task(lead, &json!({ "summary": "s", "title": "Publish", "body": "b", "goal": "T-2", "depends_on": [two] })))["id"].clone();
+    // Other work goes on.
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "More", "body": "b", "goal": "T-1" })));
+    throws(board.update(&team.b, &json!({ "id": publish, "action": "claim" })), "try all of Game together first");
+    board.check_together().unwrap();
+    let check = find(&v(board.tasks(true)), |t| s(&t["title"]).contains("Try everything together"))["id"].clone();
+    throws(board.update(&team.b, &json!({ "id": publish, "action": "claim" })), &format!("{} must be done first", s(&check)));
+    v(board.update(&team.b, &json!({ "id": check, "action": "claim" })));
+    team.pass(1);
+    // Merged meanwhile: it does not hold the publishing up again.
+    make("T-1", "Three");
+    make("T-1", "Four");
+    v(board.update(&team.b, &json!({ "id": check, "action": "done", "note": "drove" })));
+    v(board.update(&team.b, &json!({ "id": publish, "action": "claim" })));
+}
+
+#[test]
+fn the_coordinator_hears_when_much_is_finished_under_one_version_number() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "Race", "target": "https://github.com/me/race" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "b", "project": "P-1" })));
+    let show = v(board.create_task(lead, &json!({ "summary": "s", "title": "Show it", "body": "b", "goal": "T-1", "versioning": true, "assignee": "dev-a" })))["id"].clone();
+    v(board.update(a, &json!({ "id": show, "action": "claim" })));
+    v(board.update(a, &json!({ "id": show, "action": "done", "note": "is there" })));
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.4", "holds": ["Houses"] })));
+    let told = || filter(&v(board.read(&LEADER, &json!({ "id": "leader+lead" })))["messages"], |m| s(&m["text"]).contains("still shows"));
+    let make = made_in(&board, lead, a);
+    team.pass(25 * 60);
+    for n in 0..9 {
+        make("T-1", &format!("Part {n}"));
+    }
+    let last = v(board.create_task(lead, &json!({ "summary": "s", "title": "Last", "body": "b", "goal": "T-1" })))["id"].clone();
+    board.remind_versions().unwrap();
+    eq!(count(&told()), 0);
+    make("T-1", "Part 10");
+    board.remind_versions().unwrap();
+    board.remind_versions().unwrap();
+    eq!(count(&told()), 1, "once a day");
+    matches(s(&told()[0]["text"]), r"10 tasks were finished since\. 0\.4 is planned, but no task finishes it[\s\S]*- Houses[\s\S]*milestone P-1 0\.4 --last T-3");
+    throws(board.create_task(lead, &json!({ "summary": "s", "title": "Race: set the version to 0.5", "body": "b", "goal": "T-1" })), "stands for a milestone");
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Race: set the version to 0.4", "body": "b", "goal": "T-1" })));
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.4", "last": last })));
+    team.pass(25 * 60);
+    board.remind_versions().unwrap();
+    eq!(count(&told()), 1, "a task finishes it now");
 }

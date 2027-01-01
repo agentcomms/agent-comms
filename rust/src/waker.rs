@@ -215,7 +215,9 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
             board.remind_checks()?;
             board.share_reviews()?;
             board.remind_merges()?;
+            board.check_together()?;
             board.ask_for_versions()?;
+            board.remind_versions()?;
             board.ask_for_tests()?;
             board.ask_for_work()?;
             board.ask_to_set_up()?;
