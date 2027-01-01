@@ -339,8 +339,8 @@ impl Inner {
         }
         let Some(now) = three_d.machine() else { refuse!("The board did not make this machine, so it cannot do that.") };
         let Some(vm) = now.vm.clone().filter(|vm| !vm.is_empty()) else { refuse!("The board did not make this machine, so it cannot do that.") };
-        if !["start-3d", "stop-3d", "delete-3d"].contains(&action) {
-            refuse!("The 3D machine can be added, started, stopped or deleted.");
+        if !["start-3d", "stop-3d", "delete-3d", "change-3d"].contains(&action) {
+            refuse!("The 3D machine can be added, changed, started, stopped or deleted.");
         }
         if action == "delete-3d" && self.host.outdated() {
             refuse!("Update the VM helper first. The button is on the VMs page.");
@@ -348,6 +348,30 @@ impl Inner {
         let _front = self.front.lock();
         if self.some(|other| other.action.ends_with("-3d") && other.runs()) {
             refuse!("Wait until the 3D machine is done with the last thing.");
+        }
+        if action == "change-3d" {
+            let (processors, most) = (json_number(input.number("processors")).as_i64().unwrap_or(0), limits().processors);
+            if !(2..=most).contains(&processors) {
+                refuse!("Give the 3D machine 2 to {most} processors.");
+            }
+            return Ok(self.queue(action, None, None, input, true, move |this, _| {
+                // Nobody is interrupted. Whoever wants to look meanwhile waits.
+                three_d.empty();
+                let change = || -> Res<()> {
+                    // Otherwise the board would start it again in the middle.
+                    three_d.set(Some(Viewer { off: true, ..now.clone() }))?;
+                    // Its memory and disk stay as they were made.
+                    let linux = now.system.as_deref() == Some("linux");
+                    this.host.change(&vm, &Sizes { processors, memory: 8, dynamic: linux, disk: if linux { 60 } else { 80 } })
+                };
+                let changed = change();
+                let kept = if changed.is_ok() { Some(processors) } else { now.processors };
+                let on = three_d.set(Some(Viewer { processors: kept, ..now }));
+                three_d.open_again();
+                changed.and(on)?;
+                this.board.lock().log("leader", "vm.changed", &json!({ "vm": vm, "processors": processors }))?;
+                Ok(json!({ "vm": vm }))
+            }));
         }
         // Otherwise the board would start it again at once.
         if action != "start-3d" {

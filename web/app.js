@@ -2248,15 +2248,24 @@ function designPage() {
       vm?.state === "ready" ? el("p", { className: "muted", textContent: "The PC keeps 10 GB for itself: a VM does not start when less would be left. A new size restarts the VM, which takes about half a minute. New programs are installed while it runs." }) : null)];
 }
 /** The machine with a graphics card that all agents share. Nobody lives there, so it has no agent and no settings. */
-function viewerCard({ name, about, address, ready, note, made, off }) {
+function viewerCard({ name, about, address, ready, note, made, off, processors, looking, waiting }) {
   const job = state.vm_jobs.find((one) => one.action.endsWith("-3d") && !one.error);
-  const [word, look] = job ? [{ "stop-3d": "Shutting down", "delete-3d": "Deleting" }[job.action] ?? "Starting", "wait"] : off ? ["Off", ""] : ready ? ["Running", "good"] : ["Setting up", "wait"];
+  const [word, look] = job ? [{ "stop-3d": "Shutting down", "delete-3d": "Deleting", "change-3d": "Changing" }[job.action] ?? "Starting", "wait"] : off ? ["Off", ""] : ready ? ["Running", "good"] : ["Setting up", "wait"];
   // Not awaited: the card shows how it goes.
   const run = (action, question) => act(async () => { if (!question || (await sure(question))) call("vm", { action }).catch((error) => say(error.message)).finally(update); });
+  const failed = state.vm_jobs.find((one) => one.action === "change-3d" && one.error);
+  const cores = select("v-cores", [...new Set([2, 4, 6, 8, 12, 16, processors])].filter((n) => n <= state.vm_design.limits.processors).sort((a, b) => a - b).map(String), {}, String(processors));
+  cores.onchange = act(async () => {
+    if (await sure(`Give ${name} ${cores.value} processors? It restarts when nobody looks, which takes about a minute.`)) call("vm", { action: "change-3d", processors: Number(cores.value) }).catch((error) => say(error.message)).finally(update);
+    else cores.value = String(processors);
+  });
   return el("section", { className: "panel vm" },
     el("div", { className: "row spread nowrap" }, el("h2", { textContent: name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
     el("p", { className: "muted", textContent: about || address }),
     el("p", { textContent: "Every agent opens 3D pages here, to see how they look and how smoothly they run." }),
+    ready && looking ? el("p", { className: "muted", textContent: `${looking} ${looking === 1 ? "looks" : "look"} now${waiting ? `, ${waiting} ${waiting === 1 ? "waits" : "wait"} for a turn` : ""}.` }) : null,
+    made && !job ? label("Processors", cores, "More let more agents look at the same time. It restarts for a change, when nobody looks.") : null,
+    failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
     ready || off || job ? null : el("p", { textContent: note ? `${note}.`.replace(/\.\.$/, ".") : "It does not answer yet. The board keeps trying." }),
     ready ? null : el("p", { className: "muted", textContent: "Until it runs, agents look at 3D pages in their own VM, which is slow." }),
     made && !job ? el("div", { className: "row" }, off ? el("button", { className: "main", textContent: "Start", onclick: run("start-3d") }) : el("button", { textContent: "Shut down", onclick: run("stop-3d") }),

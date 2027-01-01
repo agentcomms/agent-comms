@@ -132,13 +132,28 @@ export function sameAsThere(root = join(homedir(), ".agent-comms"), usual = () =
 
 /** The browser of the 3D machine, through the board. src/viewer.ts knows the same number. */
 const VIEWER = "127.0.0.1:47601";
+/** What the board says of it. Nothing at all while the board restarts. */
+const turn = (): Promise<{ machine: boolean; ready: boolean; ahead: number } | null> => fetch(`http://${VIEWER}/turn`, { signal: AbortSignal.timeout(5000) }).then((answer) => answer.json() as Promise<{ machine: boolean; ready: boolean; ahead: number }>).catch(() => null);
+/** Waits until the 3D machine is ready. Without it a page is drawn so slowly that nobody should go there for a short break. */
+export async function forTurn(ask = turn, pause = 2000, most = [45_000, 100_000]): Promise<void> {
+  for (let waited = 0, said = false; ; waited += pause) {
+    const now = await ask();
+    if (now && !now.machine) throw new Error("There is no machine with a graphics card now. Look without --3d.");
+    if (now?.ready) return void (now.ahead && console.log(`The 3D machine is full, ${now.ahead} ahead of you. This look waits for its turn.`));
+    if (waited >= most[now ? 1 : 0]!) throw new Error("The 3D machine does not answer. Try again in a few minutes, or look without --3d.");
+    if (!said) console.log("The 3D machine is starting, or the board is. This look waits for it.");
+    said = true;
+    await new Promise((done) => setTimeout(done, pause));
+  }
+}
 const viewerThere = () => fetch(`http://${VIEWER}/`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
 /** Edge on a Windows machine, Chromium on a Linux one. The server takes no arguments for them from here: any agent could run anything there then. vm/viewer.sh sets those that Chromium needs. */
 const FAR = ["msedge", "chromium"];
 export async function openFar(chromium: Chromium): Promise<Browser> {
   for (const [i, channel] of FAR.entries()) {
     try {
-      return await chromium.connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 30_000, headers: { "x-playwright-launch-options": JSON.stringify({ channel, headless: true }) } });
+      // The board lets in only a few at a time, so this can take a while.
+      return await chromium.connect(`ws://${VIEWER}/`, { exposeNetwork: "<loopback>", timeout: 300_000, headers: { "x-playwright-launch-options": JSON.stringify({ channel, headless: true }) } });
     } catch (error) {
       if (i === FAR.length - 1 || !/msedge.* is not found/.test((error as Error).message)) throw error;
     }
@@ -241,7 +256,7 @@ async function look(): Promise<void> {
   const enough = oneMore(wanted.js !== undefined);
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
-  if (far && !(await viewerThere())) throw new Error("There is no machine with a graphics card now. Look without --3d.");
+  if (far) await forTurn();
   const site = far && existsSync(place) ? await serve(place) : null;
   const browser = far
     ? await openFar(sameAsThere())

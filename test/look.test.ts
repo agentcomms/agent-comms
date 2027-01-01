@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
+import { countLooks, endLooks, forTurn, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -61,4 +61,14 @@ test("fresh eyes come from the program of the agent, and can only read", () => {
 test("a page that is slow on a strong graphics card is said to be too slow", () => {
   assert.equal(smoothness(58), "Frames a second: 58. That machine draws at most 60.");
   assert.match(smoothness(37), /^Frames a second: 37\..*Too slow:.*send it back when you review it.*tell the coordinator/);
+});
+test("a look waits for the 3D machine through a restart, and hears at once when there is none", async () => {
+  const answers = (...all: ({ machine: boolean; ready: boolean; ahead: number } | null)[]) => { let n = 0; return { ask: async () => all[Math.min(n++, all.length - 1)]!, asked: () => n }; };
+  const back = answers(null, { machine: true, ready: false, ahead: 0 }, { machine: true, ready: true, ahead: 2 });
+  await forTurn(back.ask, 1);
+  assert.equal(back.asked(), 3);
+  const none = answers({ machine: false, ready: false, ahead: 0 });
+  await assert.rejects(forTurn(none.ask, 1), /no machine with a graphics card/);
+  assert.equal(none.asked(), 1);
+  await assert.rejects(forTurn(answers(null).ask, 1, [3, 9]), /does not answer/);
 });
