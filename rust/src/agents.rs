@@ -1063,6 +1063,10 @@ impl Agents {
         if known.next.is_some() && first == "board" {
             return Ok(());
         }
+        // It moves to another VM first, unless that has to wait for its work.
+        if first == "board" && board.next_place(seat)?.is_some_and(|to| to.why.is_empty()) {
+            return Ok(());
+        }
         // Every turn begins here, so nothing gets past these two.
         if self.must_choose(seat) || (first == "board" && known.duty == "off") {
             return Ok(());

@@ -24,7 +24,7 @@ use agent_comms::usage::{Members, Plan, UsageWatch, Window};
 use agent_comms::viewer::{Driver, ThreeD, ViewerHost, ViewerWatch};
 use agent_comms::vm_keeper::{KeeperOptions, VmKeeper};
 use agent_comms::vms::{self, VmOptions, Vms};
-use agent_comms::waker::{Shared, WakerOptions, push_command, start_waker};
+use agent_comms::waker::{Shared, WakerOptions, push_command, push_if_there, start_waker};
 use agent_comms::watcher::{start_merger, start_watcher};
 use parking_lot::ReentrantMutex;
 use serde_json::{Value, json};
@@ -451,6 +451,10 @@ fn start() -> Res<()> {
                 move |id, path| results.file(id, path)
             })),
             leave: Some(end),
+            push_work: Some(Box::new({
+                let board = board.clone();
+                move |work| ask_vm(&board, &work.vm, &push_if_there(&work.folder, &work.branch), 60).map(drop)
+            })),
             github: None,
         },
     );

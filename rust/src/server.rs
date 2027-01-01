@@ -1,6 +1,6 @@
 //! The HTTP calls of agents and of the leader's page: src/server.ts.
 
-use crate::board::{Actor, Board, Doing, LEADER, PROGRAMS, key_value};
+use crate::board::{Actor, Board, Doing, LEADER, PROGRAMS, Unfinished, key_value};
 use crate::brief::brief;
 use crate::changes::changes;
 use crate::error::{Error, Res};
@@ -171,6 +171,8 @@ pub struct ServerOptions {
     pub results: Option<Box<OpensResults>>,
     pub result_files: Option<Box<ReadsResults>>,
     pub leave: Option<Arc<dyn Leave>>,
+    /// Pushes what an agent began and that only its VM has.
+    pub push_work: Option<Box<dyn Fn(&Unfinished) -> Res<()> + Send + Sync>>,
     /// Another GitHub, for a test.
     pub github: Option<Places>,
 }
@@ -331,6 +333,7 @@ struct Hub {
     updating: Mutex<()>,
     /// Held while agents change to the programs of a saved setup.
     changing: Mutex<()>,
+    moving: Mutex<()>,
 }
 /// A change that is being made. Its name is free again afterwards, also when it broke off.
 struct Change<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -598,6 +601,62 @@ impl Hub {
                     board.next_failed(&seat.name, &error.to_string())?;
                 }
             }
+        }
+        Ok(())
+    }
+    /// Its turn is over, and it read what the leader wrote.
+    fn rests(&self, name: &str) -> bool {
+        self.options.agents.as_ref().is_none_or(|agents| !["busy", "starting"].iter().any(|state| agents.of(name)["state"] == *state) && agents.unread(name).as_array().is_none_or(Vec::is_empty))
+    }
+    /// Agents whose turn is over move in with others, as the leader wanted. What they began is pushed first.
+    fn next_moves(self: &Arc<Self>) -> Res<()> {
+        let Some(_one) = self.moving.try_lock() else { return Ok(()) };
+        let Some(machines) = &self.options.machines else { return Ok(()) };
+        let seats = self.board().seats()?;
+        for name in seats.into_iter().filter(|seat| seat.moves.is_some()).map(|seat| seat.name) {
+            if let Err(error) = self.move_in(&name, &**machines) {
+                let board = self.board();
+                // It may be gone from the team by now.
+                if board.seat(&name).is_ok() {
+                    board.move_waits(&name, &error.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn move_in(self: &Arc<Self>, name: &str, machines: &dyn Machines) -> Res<()> {
+        let wanted = || self.board().next_place(name);
+        let Some(to) = wanted()? else { return Ok(()) };
+        if self.board().now() < to.again || !self.rests(name) {
+            return Ok(());
+        }
+        // It may have begun a turn, or the leader changed their mind, while a place was made or its work was pushed.
+        let still = || -> Res<bool> { Ok(wanted()?.is_some_and(|now| now.vm == to.vm) && self.rests(name)) };
+        let vms = self.board().vms()?;
+        let Some(vm) = vms.iter().find(|vm| vm.name == to.vm) else { return self.board().move_failed(name, "the VM that it should move to is gone.") };
+        if vm.state != "ready" {
+            refuse!("The other VM is not running.");
+        }
+        let work = self.board().begun(name)?;
+        let empty = vms.iter().find(|one| one.inside.as_ref() == Some(&to.vm) && one.seat.is_none() && one.problem.as_ref().is_none_or(String::is_empty));
+        let place = match empty {
+            Some(place) => place.name.clone(),
+            None => match machines.act(&json!({ "action": "share", "name": to.vm, "seat": name })) {
+                Ok(made) => made.words("vm"),
+                // The page shows the error, with a way to try again.
+                Err(error) => return self.board().move_failed(name, &error.to_string()),
+            },
+        };
+        if !still()? {
+            return Ok(());
+        }
+        if let Some(push) = &self.options.push_work {
+            for one in &work {
+                push(one).map_err(|error| Error::Other(format!("What it began could not be pushed to {}: {error}", one.branch)))?;
+            }
+        }
+        if still()? {
+            self.settle(&LEADER, &json!({ "seat": name, "vm": place }))?;
         }
         Ok(())
     }
@@ -1021,11 +1080,18 @@ impl Hub {
         // Who moves into the new VM. The page may be closed by the time it is ready.
         let mover = if (action == "add" || action == "share") && input.truthy("seat") { Some(self.board().seat(&input.string("seat"))?) } else { None };
         if let Some(mover) = &mover {
-            if mover.vm.is_some() {
+            if mover.vm.is_some() && action == "add" {
                 refuse!("{} already has a VM.", mover.name);
             }
             if let Some(agents) = agents {
                 agents.must_have_key(&mover.name)?;
+            }
+            // Nobody is interrupted: it moves when its turn is over.
+            if mover.vm.is_some() {
+                self.board().move_later(actor, input)?;
+                let weak = Arc::downgrade(self);
+                thread::spawn(move || next_moves(&weak));
+                return json(json!({ "waits": true }));
             }
         }
         let done = match machines.act(input) {
@@ -1402,7 +1468,8 @@ impl Hub {
         // Every answer says whether something is waiting, so a busy agent finds out early.
         let waiting = self.board().waiting(&actor.name)?;
         let paused = self.options.agents.as_ref().and_then(|agents| agents.pause_note(&actor.name));
-        let mut notices: Vec<String> = paused.or_else(|| (waiting > 0).then(|| format!("You have {waiting} new board item(s). Run inbox."))).into_iter().collect();
+        let leaves = self.board().leave_note(&actor.name)?;
+        let mut notices: Vec<String> = paused.or(leaves).or_else(|| (waiting > 0).then(|| format!("You have {waiting} new board item(s). Run inbox."))).into_iter().collect();
         if !corrected.is_empty() {
             notices.push(format!("A name was corrected: {}.", corrected.join(", ")));
         }
@@ -1604,6 +1671,14 @@ fn next_programs(hub: &std::sync::Weak<Hub>) {
     if let Some(Err(error)) = hub.upgrade().map(|hub| hub.next_programs()) {
         eprintln!("server: {error}");
     }
+    // Pushing and making a place take a while, and nothing else waits for that.
+    let hub = hub.clone();
+    thread::spawn(move || next_moves(&hub));
+}
+fn next_moves(hub: &std::sync::Weak<Hub>) {
+    if let Some(Err(error)) = hub.upgrade().map(|hub| hub.next_moves()) {
+        eprintln!("server: {error}");
+    }
 }
 pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Running, NoPort> {
     let streams = Arc::new(Streams::default());
@@ -1625,7 +1700,7 @@ pub fn start_server(board: Arc<Shared>, options: ServerOptions) -> Result<Runnin
         viewer.on_change(Box::new(changed()));
     }
     let port = options.port;
-    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), plays: Mutex::default(), doing: Mutex::default(), updating: Mutex::default(), load: Arc::default(), changing: Mutex::default() });
+    let hub = Arc::new(Hub { board, options, streams: streams.clone(), page: page_version(), port: OnceLock::new(), doors: Mutex::default(), plays: Mutex::default(), doing: Mutex::default(), updating: Mutex::default(), load: Arc::default(), changing: Mutex::default(), moving: Mutex::default() });
     if hub.options.measure {
         let weak = Arc::downgrade(&hub);
         hub.load.start(move || {

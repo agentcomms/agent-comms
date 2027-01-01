@@ -51,6 +51,10 @@ pub trait Runner: Send + Sync {
         Err(Error::Other("nothing here can push it".into()))
     }
 }
+/// What is pushed before an agent moves. Without a clone it has nothing yet that could stay behind.
+pub fn push_if_there(folder: &str, branch: &str) -> String {
+    format!("[ -d ~/src/'{}' ] || exit 0; {}", folder.replace('\'', r"'\''"), push_command(folder, branch))
+}
 /// What `push_work` runs in the VM. With another branch checked out, only a clean folder is safe: the changes may belong to something else.
 pub fn push_command(folder: &str, branch: &str) -> String {
     let quote = |words: &str| format!("'{}'", words.replace('\'', r"'\''"));

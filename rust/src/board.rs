@@ -88,6 +88,16 @@ struct NextProgram {
     program: String,
     choices: Map<String, Value>,
 }
+/// The VM of others that a member moves into, and why it could not yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NextPlace {
+    pub vm: String,
+    #[serde(default)]
+    pub why: String,
+    /// When to try again.
+    #[serde(default)]
+    pub again: i64,
+}
 
 /// A row of a table, read by the names of its columns.
 pub trait FromRow: Sized {
@@ -131,6 +141,8 @@ rows! {
         runs_model: String,
         /// The program and choices that it changes to when its turn is over, as JSON.
         next: Option<String>,
+        /// The VM of others that it moves into when its turn is over, as JSON.
+        moves: Option<String>,
         instructions: String,
         duty: String,
         thread_id: Option<String>,
@@ -1467,7 +1479,7 @@ impl Board {
     }
     pub fn seat(&self, name: &str) -> Res<Seat> {
         let seat = self.get(
-            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.role_fixed, s.runs_model, s.next, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
+            "SELECT s.name, s.role, s.role_id, r.name role_name, s.reports_to, s.program, s.works, s.home_role, s.role_fixed, s.runs_model, s.next, s.moves, s.instructions, s.duty, s.thread_id, s.cwd, s.machine, s.vm,
          s.last_seen, s.last_wake, s.next_check, s.silent_wakes, s.work_wakes, s.alert
          FROM seats s JOIN roles r ON r.id = s.role_id WHERE s.name = ?",
             [name],
@@ -3048,6 +3060,64 @@ impl Board {
             self.log(&actor.name, "vm.deleted", &json!({ "vm": name }))
         })
     }
+    fn set_move(&self, name: &str, to: Option<&NextPlace>) -> Res<()> {
+        self.run("UPDATE seats SET moves = ? WHERE name = ?", params![to.map(|to| json!(to).to_string()), name]).map(drop)
+    }
+    /// Notes the VM of others that a member moves into when its turn is over.
+    pub fn move_later(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let seat = self.seat(&input.string("seat"))?;
+        let name = input.string("name");
+        let all = self.vms()?;
+        let Some(to) = all.iter().find(|vm| vm.name == name && vm.inside.is_none()) else { refuse!("There is no VM named \"{name}\".") };
+        if all.iter().any(|vm| Some(&vm.name) == seat.vm.as_ref() && vm.machine() == to.name) {
+            refuse!("{} is in this VM already.", seat.name);
+        }
+        if to.problem.as_ref().is_some_and(|problem| !problem.is_empty()) {
+            refuse!("{name} has a problem. Choose another VM.");
+        }
+        self.change(|| {
+            self.set_move(&seat.name, Some(&NextPlace { vm: to.name.clone(), why: String::new(), again: 0 }))?;
+            self.log(&actor.name, "seat.moves_later", &json!({ "seat": seat.name, "to": to.name }))
+        })
+    }
+    /// It could not move, so it goes on where it is and tries again after a while.
+    pub fn move_waits(&self, name: &str, why: &str) -> Res<()> {
+        let Some(to) = self.next_place(name)? else { return Ok(()) };
+        self.change(|| self.set_move(name, Some(&NextPlace { why: slice(why, 0, 300).to_string(), again: self.now() + 60_000, ..to })))
+    }
+    /// The move cannot happen any more.
+    pub fn move_failed(&self, name: &str, why: &str) -> Res<()> {
+        self.change(|| {
+            self.set_move(name, None)?;
+            self.store(&BOARD, "#alerts", &format!("{name} stays in its VM: {why}"), vec!["leader".into()], Extra::default()).map(drop)
+        })
+    }
+    pub fn next_place(&self, name: &str) -> Res<Option<NextPlace>> {
+        Ok(self.seat(name)?.moves.map(|to| serde_json::from_str(&to)).transpose()?)
+    }
+    /// For a member that changes its VM or program when its turn is over. Some go from one task to the next in one turn, so that could take hours.
+    pub fn leave_note(&self, name: &str) -> Res<Option<String>> {
+        let moves = self.next_place(name)?.is_some_and(|to| to.why.is_empty());
+        let what = match (moves, self.seat(name)?.next) {
+            (true, _) => "You move to another VM",
+            (_, Some(_)) => "You change to another program",
+            _ => return Ok(None),
+        };
+        Ok(Some(format!("{what} when this turn ends. Finish only the task or review that you are doing, and save. Then end your turn and begin nothing else: the board wakes you for the rest.")))
+    }
+    /// What a member began and that only its VM has, so that it can be pushed before it moves. An error says what cannot be.
+    pub fn begun(&self, name: &str) -> Res<Vec<Unfinished>> {
+        let Some(vm) = self.seat(name)?.vm else { return Ok(vec![]) };
+        let mut all = Vec::new();
+        for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'task' AND status = 'claimed' AND owner = ? ORDER BY id", [name])? {
+            let id = task_ref(task.id);
+            let (true, Some(project)) = (self.target(&task)?.is_some(), self.project_of(&task)?) else { refuse!("{id} has no repository, so its files are only in this VM. It moves when {id} is done.") };
+            let Some(branch) = task.branch.clone().filter(|branch| !branch.is_empty()).or(self.work_branch(&task)?) else { refuse!("{id} has no branch yet.") };
+            all.push(Unfinished { seat: name.into(), vm: vm.clone(), task: task.id, folder: project.folder, branch });
+        }
+        Ok(all)
+    }
     /// Moves a member into a VM, or out of it. The agent it had is locked out: a new one starts there.
     pub fn set_vm(&self, actor: &Actor, input: &Value) -> Res<Value> {
         self.leader(actor)?;
@@ -3063,10 +3133,14 @@ impl Board {
             }
         }
         if name == seat.vm {
+            // It stays, so what waited for the end of its turn is off.
+            if seat.moves.is_some() {
+                self.change(|| self.set_move(&seat.name, None))?;
+            }
             return Ok(json!({ "seat": seat.name, "vm": name }));
         }
         self.change(|| {
-            self.run("UPDATE seats SET vm = ? WHERE name = ?", params![name, seat.name])?;
+            self.run("UPDATE seats SET vm = ?, moves = NULL WHERE name = ?", params![name, seat.name])?;
             self.log(&actor.name, "seat.moved", &json!({ "seat": seat.name, "to": name }))
         })?;
         Ok(joined_with(self.open_seat(actor, &json!({ "name": seat.name }))?, json!({ "vm": name })))

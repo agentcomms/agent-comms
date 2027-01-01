@@ -1,7 +1,7 @@
 //! test/server.test.ts
 mod common;
 use agent_comms::away::{Board as Standing, Place};
-use agent_comms::board::{Actor, Board, LEADER};
+use agent_comms::board::{Actor, Board, LEADER, Unfinished};
 use agent_comms::db::open_database;
 use agent_comms::error::{Error, Res};
 use agent_comms::http::{Answer, Headers, load, post};
@@ -707,6 +707,102 @@ fn a_saved_setup_changes_the_program_of_an_agent_when_its_turn_is_over() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!((program().as_str(), next()), ("codex", None));
+    running.close();
+}
+
+#[test]
+fn an_agent_moves_in_with_another_when_its_turn_is_over_and_its_work_is_pushed() {
+    let board = board();
+    for (at, name) in ["dev-a", "dev-b"].iter().enumerate() {
+        let vm = format!("agent-{}", at + 1);
+        v(board.lock().add_vm(&LEADER, &json!({ "name": vm, "address": format!("10.87.0.{}", 11 + at) })));
+        v(board.lock().open_seat(&LEADER, &json!({ "name": name })));
+        v(board.lock().set_vm(&LEADER, &json!({ "seat": name, "vm": vm })));
+    }
+    board.lock().db.execute("UPDATE vms SET state = 'ready'", []).unwrap();
+    v(board.lock().save_project(&LEADER, &json!({ "name": "Race", "target": "https://github.com/me/race" })));
+    v(board.lock().create_task(&LEADER, &json!({ "title": "Wheels", "body": "x", "assignee": "dev-a" })));
+    board.lock().db.execute("UPDATE tasks SET status = 'claimed', owner = 'dev-a', branch = 'wheels', project_id = (SELECT id FROM projects WHERE name = 'Race')", []).unwrap();
+    let agents = Arc::new(Starts::default());
+    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), place: Mutex::default(), room: 1.into(), before: 2 });
+    let (pushed, fails) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(true)));
+    let push_work = {
+        let (pushed, fails) = (pushed.clone(), fails.clone());
+        move |work: &Unfinished| {
+            pushed.lock().push((work.vm.clone(), work.branch.clone()));
+            if fails.load(Ordering::SeqCst) { Err(Error::Other("no connection".into())) } else { Ok(()) }
+        }
+    };
+    let options = ServerOptions { agents: Some(agents.clone()), machines: Some(machines.clone()), push_work: Some(Box::new(push_work)), ..ServerOptions::default() };
+    let running = serve(&board, options);
+    let post = |action: &str, body: Value| send(&format!("http://127.0.0.1:{}/leader/{action}", running.port), &body, vec![("cookie", "board=k".into())]);
+    let share = |name: &str| post("vm", json!({ "action": "share", "name": name, "seat": "dev-a" }));
+    let seat = || board.lock().seat("dev-a").unwrap();
+    let moves = || board.lock().next_place("dev-a").unwrap();
+    matches(&share("agent-1").text(), "in this VM already");
+    matches(&share("agent-9").text(), "no VM named");
+
+    // It waits for the turn, and can be called off. Meanwhile the agent hears that it should come to an end.
+    let code = board.lock().open_seat(&LEADER, &json!({ "name": "dev-a" })).unwrap()["code"].clone();
+    let door = format!("http://127.0.0.1:{}/agent", running.open_port("agent-1").unwrap());
+    let token = told(&send(&format!("{door}/join"), &json!({ "code": code }), vec![]))["token"].clone();
+    let hears = || send(&format!("{door}/tasks"), &json!({}), bearer(&token)).text().contains("You move to another VM when this turn ends");
+    assert!(!hears());
+    agents.busy.store(true, Ordering::SeqCst);
+    assert_eq!(told(&share("agent-2")), json!({ "waits": true }));
+    assert!(hears());
+    assert_eq!(moves().map(|to| to.vm), Some("agent-2".into()));
+    assert_eq!(post("seat_vm", json!({ "seat": "dev-a", "vm": "agent-1" })).status, 200);
+    assert_eq!(moves(), None);
+
+    // Work that cannot be pushed keeps it where it is.
+    agents.busy.store(false, Ordering::SeqCst);
+    share("agent-2");
+    until(|| moves().is_some_and(|to| to.why.contains("no connection")));
+    assert_eq!(seat().vm.as_deref(), Some("agent-1"));
+    eq!(*machines.asked.lock(), [json!({ "action": "share", "name": "agent-2", "seat": "dev-a" })]);
+    assert!(agents.started.lock().is_empty());
+
+    // The place that was made is used the next time.
+    board.lock().db.execute("UPDATE vms SET address = 'agent-2@10.87.0.12' WHERE name = 'agent-3'", []).unwrap();
+    fails.store(false, Ordering::SeqCst);
+    share("agent-2");
+    until(|| agents.started.lock().len() == 1);
+    assert_eq!((seat().vm.as_deref(), seat().moves), (Some("agent-3"), None));
+    assert_eq!(pushed.lock().last(), Some(&("agent-1".into(), "wheels".into())));
+    assert_eq!(machines.asked.lock().len(), 1);
+    let mut there = board.lock().members_at("agent-2").unwrap();
+    there.sort();
+    assert_eq!(there, ["dev-a", "dev-b"]);
+    running.close();
+}
+
+#[test]
+fn an_agent_stays_when_the_other_vm_is_gone_or_its_work_has_no_repository() {
+    let board = board();
+    for (at, name) in ["dev-a", "dev-b"].iter().enumerate() {
+        let vm = format!("agent-{}", at + 1);
+        v(board.lock().add_vm(&LEADER, &json!({ "name": vm, "address": format!("10.87.0.{}", 11 + at) })));
+        v(board.lock().open_seat(&LEADER, &json!({ "name": name })));
+        v(board.lock().set_vm(&LEADER, &json!({ "seat": name, "vm": vm })));
+    }
+    v(board.lock().add_vm(&LEADER, &json!({ "name": "agent-9", "address": "10.87.0.19" })));
+    board.lock().db.execute("UPDATE vms SET state = 'ready'", []).unwrap();
+    v(board.lock().create_task(&LEADER, &json!({ "title": "Wheels", "body": "x", "assignee": "dev-a" })));
+    board.lock().db.execute("UPDATE tasks SET status = 'claimed', owner = 'dev-a'", []).unwrap();
+    let machines = Arc::new(Pc { board: board.clone(), asked: Mutex::default(), place: Mutex::default(), room: 1.into(), before: 2 });
+    let running = serve(&board, ServerOptions { agents: Some(Arc::new(Starts::default())), machines: Some(machines.clone()), ..ServerOptions::default() });
+    let share = |seat: &str, name: &str| send(&format!("http://127.0.0.1:{}/leader/vm", running.port), &json!({ "action": "share", "name": name, "seat": seat }), vec![("cookie", "board=k".into())]);
+    let moves = || board.lock().next_place("dev-a").unwrap();
+    share("dev-a", "agent-9");
+    until(|| moves().is_some_and(|to| to.why.contains("has no repository")));
+    assert!(machines.asked.lock().is_empty(), "no place is made for nothing");
+    board.lock().db.execute("DELETE FROM vms WHERE name = 'agent-9'", []).unwrap();
+    board.lock().db.execute("UPDATE seats SET moves = json_set(moves, '$.again', 0)", []).unwrap();
+    // Every move that is asked for looks at all that wait.
+    share("dev-b", "agent-1");
+    until(|| moves().is_none());
+    assert_eq!((moves(), board.lock().seat("dev-a").unwrap().vm.as_deref()), (None, Some("agent-1")));
     running.close();
 }
 
