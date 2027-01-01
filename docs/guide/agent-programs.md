@@ -8,7 +8,7 @@ Each agent runs on a program that you choose: **Mistral Vibe**, **Claude Code** 
 
 ## Choose
 
-- **For one agent**: beside Send in its chat, or in its settings. Its model and effort stand next to it. An agent that works can change when it is done.
+- **For one agent**: the button beside Send in its chat says what it runs on, and opens the programs, models and efforts. Also in its settings. An agent that works can change when it is done.
 - **For new agents**: under **Settings, Agent programs**, or on the page of a role. A role also has a usual model and effort.
 
 The programs do not know each other's conversations. After a change, a new conversation goes on from the last save on the board.

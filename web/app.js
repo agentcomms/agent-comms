@@ -2471,20 +2471,24 @@ const programName = (seat) => state.programs[seat.program].name;
 const programNames = () => Object.fromEntries(Object.entries(state.programs).map(([id, { name }]) => [id, name]));
 /** Mistral is known by the name of its keys, and every other program by its own. */
 const programMark = (id) => el("img", { className: "program", src: PROVIDERS[id === "vibe" ? "mistral" : id][1], alt: "", title: state.programs[id].name });
-/** The program of an agent. It saves at once, after a question. */
+/** Changes the program of an agent, after a question. It says whether it did. */
+async function switchProgram(seat, program) {
+  const works = ["busy", "starting"].includes(state.seats.find((s) => s.name === seat.name)?.agent?.state);
+  if (program !== seat.program && seat.started && !(await sure(`Switch ${seat.name} to ${state.programs[program].name}${works ? " when its turn ends" : ""}? A new conversation will begin from the last save.${state.programs[program].ways?.length ? ` It stops until you sign in to ${state.programs[program].name} and choose a model.` : ""}`))) return false;
+  let said;
+  try { said = await call("agent_program", { seat: seat.name, program, later: true }); } finally { await refresh(); }
+  say(said?.waits ? `${seat.name} changes to ${state.programs[program].name} when its turn ends.` : program === seat.program ? `${seat.name} stays on ${state.programs[program].name}.` : `${seat.name} runs on ${state.programs[program].name} now.`);
+  return true;
+}
+/** The program of an agent, in its settings. It saves at once. */
 function programPick(seat, id) {
   // An agent that works changes when its turn ends.
   const later = seat.next ? JSON.parse(seat.next).program : null, shown = later ?? seat.program;
   const node = select(`${id}-program`, Object.keys(state.programs), programNames(), shown);
   node.setAttribute("aria-label", "Program");
   node.onchange = act(async () => {
-    const program = node.value;
-    const works = ["busy", "starting"].includes(state.seats.find((s) => s.name === seat.name)?.agent?.state);
-    if (program !== seat.program && seat.started && !(await sure(`Switch ${seat.name} to ${state.programs[program].name}${works ? " when its turn ends" : ""}? A new conversation will begin from the last save.${state.programs[program].ways?.length ? ` It stops until you sign in to ${state.programs[program].name} and choose a model.` : ""}`))) return void (node.value = shown);
-    node.dataset.original = program;
-    let said;
-    try { said = await call("agent_program", { seat: seat.name, program, later: true }); } finally { await refresh(); }
-    say(said?.waits ? `${seat.name} changes to ${state.programs[program].name} when its turn ends.` : program === seat.program ? `${seat.name} stays on ${state.programs[program].name}.` : `${seat.name} runs on ${state.programs[program].name} now.`);
+    if (await switchProgram(seat, node.value)) node.dataset.original = node.value;
+    else node.value = shown;
   });
   return el("span", { className: "pick", title: later ? `Program. It changes from ${state.programs[seat.program].name} when this turn ends` : "Program" }, programMark(shown), node, later ? el("span", { className: "muted", textContent: "after this turn" }) : null);
 }
@@ -2626,8 +2630,52 @@ function programsPage() {
           return label(role.name, node);
         }))))];
 }
-/** Its program, model and effort, beside Send. They save at once. */
-const modelPicks = (seat, id = "a") => [...(seat.vm ? [programPick(seat, id)] : []), ...modelChoices(seat, id)];
+/** What an agent runs on, and what it changes to when its turn ends. */
+function runsWith(seat) {
+  const waits = seat.next ? JSON.parse(seat.next).program : null, program = waits ?? seat.program;
+  const options = (waits && waits !== seat.program ? [] : seat.agent?.options ?? []).map((o) => {
+    const wanted = seat.own_choices?.[o.id];
+    // During a turn a choice waits for its end.
+    const later = seat.agent.state === "busy" && wanted !== undefined && wanted !== o.value && o.values.some((v) => v.value === wanted);
+    return { ...o, title: o.id === "thinking" ? "Effort" : o.name, later, now: later ? wanted : o.value };
+  });
+  return { program, options, later: Boolean(waits && waits !== seat.program) || options.some((o) => o.later) };
+}
+/** One button beside Send with all that an agent runs on. It opens the choices, which save at once. */
+function runButton(seat) {
+  if (!seat.vm) return [];
+  const { program, options, later } = runsWith(seat);
+  const names = options.map((o) => o.values.find((v) => v.value === o.now)?.name).filter(Boolean).map(plainModel);
+  const all = [state.programs[program].name, ...names].join(", ");
+  return [el("button", { type: "button", id: "runs-with", className: "runs-with", "aria-haspopup": "dialog", title: `${later ? "When this turn ends: " : ""}${all}`, onpointerdown: () => { runsWasOpen = Boolean(document.querySelector(".runs-card")); }, onclick: runCard(seat.name) },
+    programMark(program), later ? el("span", { className: "muted", textContent: "Next:" }) : null, el("span", { className: "cut" }, el("span", { className: names.length ? "of" : "", textContent: `${state.programs[program].name}${names.length ? ", " : ""}` }), names.join(", ")))];
+}
+let runsWasOpen = false;
+const runCard = (name) => ({ currentTarget: button }) => {
+  if (runsWasOpen) return void (runsWasOpen = false);
+  const card = el("div", { className: "menu runs-card", popover: "auto", role: "dialog", "aria-label": `What ${name} runs on`, ontoggle: ({ newState }) => { if (newState === "closed") card.remove(); } });
+  const draw = () => {
+    const seat = state.seats.find((s) => s.name === name);
+    if (!seat) return card.hidePopover();
+    const { program, options, later } = runsWith(seat);
+    const group = (title, values, now, choose) => el("section", { role: "radiogroup", "aria-label": title }, el("h2", { textContent: title }), el("div", { className: "run-choices" }, ...values.map(({ value, name: words, sign }) =>
+      el("button", { type: "button", role: "radio", "aria-checked": String(value === now), onclick: act(async () => { if (value !== now) await choose(value); }) }, sign, plainModel(words)))));
+    card.replaceChildren(
+      group("Program", Object.entries(state.programs).map(([value, one]) => ({ value, name: one.name, sign: programMark(value) })), program, async (value) => { card.hidePopover(); await switchProgram(seat, value); }),
+      ...options.map((o) => group(o.title, o.values, o.now, async (value) => { await call("agent_configure", { seat: name, id: o.id, value }); await refresh(); if (card.isConnected) draw(); })),
+      ...[later ? el("p", { className: "muted", textContent: "It changes when this turn ends." }) : null].filter(Boolean));
+    place();
+  };
+  // It opens above the button, which stands at the bottom of the page.
+  const place = () => {
+    const box = ($("runs-with") ?? button).getBoundingClientRect();
+    card.style.left = `${Math.max(8, Math.min(box.left, innerWidth - card.offsetWidth - 8))}px`;
+    card.style.top = `${Math.max(8, box.top - card.offsetHeight - 6)}px`;
+  };
+  document.body.append(card);
+  card.showPopover();
+  draw();
+};
 const modelChoices = (seat, id) => (seat.vm ? seat.agent?.options ?? [] : []).map((o) => {
   const name = o.id === "thinking" ? "Effort" : o.name;
   const wanted = seat.own_choices?.[o.id];
@@ -2772,7 +2820,7 @@ function agentPage(seat) {
           : empty(started ? "Nothing yet" : "Not started yet", started ? "" : "Once it runs, it joins the board by itself, and you see here what it does.",
             started || !seat.vm || seat.chooses || seat.access.state === "out" ? null : startButton(seat)),
         now.word === "Starting" ? el("p", { className: "doing" }, dot(seat), el("span", { className: "cut", textContent: now.more || "Starting" })) : null,
-        composer(hint, deliver, modelPicks(seat),
+        composer(hint, deliver, runButton(seat),
           agent.state === "busy" ? el("button", { type: "button", className: "round", title: "Stop what it does right now", "aria-label": "Stop what it does right now", onclick: agentRun(seat, "agent_interrupt") }, icon("stop")) : null)),
       chat.panel === "agent" ? agentSettings(seat) : chat.panel === "activity" ? activityPanel(seat) : chat.panel === "commands" ? commandsPanel(seat) : null)];
 }
