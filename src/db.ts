@@ -572,6 +572,10 @@ ALTER TABLE projects ADD COLUMN check_task INTEGER REFERENCES tasks(id);
 ALTER TABLE projects ADD COLUMN checked_at INTEGER NOT NULL DEFAULT 0;
 UPDATE projects SET checked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000;
 `,
+  `
+-- The VM of others that a member moves into when its turn is over, as JSON.
+ALTER TABLE seats ADD COLUMN moves TEXT;
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

@@ -1951,11 +1951,13 @@ const vmTitle = (name) => { const vm = state.vms.find((one) => one.name === name
 const vmTitles = () => Object.fromEntries(state.vms.map((vm) => [vm.name, vmTitle(vm.name)]));
 /** VMs that another agent can join, with an account of its own there. */
 const sharedVms = () => (state.vm_helper ? state.vms.filter((vm) => vm.seat && !vm.inside && vm.state === "ready" && !vm.problem) : []);
-const joins = () => Object.fromEntries(sharedVms().map((vm) => [`with:${vm.name}`, `With ${vm.seat}, in ${vmTitle(vm.name)}`]));
+const machineOf = (name) => { const vm = state.vms.find((one) => one.name === name); return vm?.inside ?? vm?.name; };
+const joins = (seat) => Object.fromEntries(sharedVms().filter((vm) => !seat?.vm || machineOf(seat.vm) !== vm.name).map((vm) => [`with:${vm.name}`, `With ${vm.seat}, in ${vmTitle(vm.name)}`]));
 /** Making a place takes minutes. The page of the agent shows how far it is, and why it failed. */
 const settleIn = (seat, place) => { call("vm", place === "+" ? { action: "add", name: "", seat } : { action: "share", name: place.slice(5), seat }).catch((error) => say(error.message)).finally(update); };
 /** VMs that a member can move into, and members that need one. */
 const freeVms = () => state.vms.filter((vm) => !vm.seat && !vm.problem && jobOn(vm)?.action !== "delete");
+const nextPlace = (seat) => (seat.moves ? JSON.parse(seat.moves) : null);
 const movesSoon = (seat) => state.vm_jobs.some((job) => job.seat === seat.name && !job.error);
 const homeless = () => state.seats.filter((seat) => !seat.vm && !movesSoon(seat));
 /** A new agent starts there at once. */
@@ -2990,18 +2992,22 @@ function nameForm(seat) {
 }
 function placeForm(seat) {
   const free = freeVms();
-  // One that has a VM leaves it first, so that nothing in it is lost by mistake.
-  const join = seat.vm ? {} : joins();
+  const join = joins(seat), to = nextPlace(seat);
   const names = ["", ...(seat.vm ? [seat.vm] : []), ...free.map((vm) => vm.name), ...Object.keys(join)];
   const place = select(`m-vm-${seat.name}`, names, { "": "No VM", ...vmTitles(), ...join }, seat.vm ?? "");
   return el("form", { className: "stack", onsubmit: act(async () => {
     if (place.value === (seat.vm ?? "")) return;
-    if (place.value.startsWith("with:")) return settleIn(seat.name, place.value);
+    if (place.value.startsWith("with:")) {
+      const vm = state.vms.find((one) => one.name === place.value.slice(5)), program = state.programs[seat.program];
+      if (seat.vm && !(await sure(`Move ${seat.name} in with ${vm.seat}? It finishes its turn first, and what it began is pushed to GitHub. Then a new conversation begins from the last save. Both share the ${vm.memory} GB of memory there. ${vmTitle(seat.vm)} stays, with its other files.${program.ways?.length ? ` It stops there until you sign in to ${program.name}.` : ""}`))) return;
+      return settleIn(seat.name, place.value);
+    }
     if (!place.value && !(await sure(`Take ${seat.name} out of ${vmTitle(seat.vm)}? It stops, and stays on your team. The VM stays too.`))) return;
     if (place.value && seat.vm && seat.last_seen && !(await sure(`Move ${seat.name} to ${vmTitle(place.value)}? A new conversation will begin from the last save. Files that it did not push to GitHub stay in the old VM.`))) return;
     place.dataset.original = place.value;
     await moveIn(seat, place.value);
-  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, names.length > 1 ? el("button", { textContent: "Change" }) : null), free.length || Object.keys(join).length ? "" : "No other VM is free."));
+  }) }, label("Runs in", el("span", { className: "row nowrap" }, place, names.length > 1 ? el("button", { textContent: "Change" }) : null), free.length || Object.keys(join).length ? "" : "No other VM is free."),
+    to ? el("p", { className: "muted" }, `Moves to ${vmTitle(to.vm)} when its turn is over. ${to.why ? `It waits: ${to.why} ` : ""}`, el("button", { type: "button", className: "link", textContent: "Cancel", onclick: act(async () => { await call("seat_vm", { seat: seat.name, vm: seat.vm }); await refresh(); }) })) : null);
 }
 function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);

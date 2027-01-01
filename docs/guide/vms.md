@@ -23,6 +23,12 @@ Hyper-V, or libvirt on Linux, enforces this from outside the VM, so an agent can
 
 **Reset** gives the agent a new, clean VM. Its memory and tasks are on the board, so they stay. The old VM is switched off, and stays until you delete it.
 
+## Share one
+
+**Runs in**, in the settings of an agent, also lists the VMs that others use. Choose one, and the agent moves in with them: it gets an account of its own there, with its own files and its own sign-in to Claude Code or Codex. They share the memory of that VM.
+
+Nobody is interrupted. The agent ends its turn, what it began is pushed to its branch, and then it moves. Until then its page shows the move, with **Cancel**. If its work could not be pushed, it goes on where it is, and its page says why. Its old VM stays until you delete it.
+
 ## What they take
 
 **This PC**, below the VMs, shows the processor and memory of the last hour. The top of the memory graph is all that this PC has. Below it you see what is free, what the VMs were given, what they use of that, and what everything else takes. A VM with dynamic memory is given more when it needs it, and gives it back.
