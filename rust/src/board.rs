@@ -974,7 +974,7 @@ fn paragraphs(actor: &Actor, words: &str) -> Res<()> {
     Ok(())
 }
 /// The parts of a call in which an agent speaks about others.
-const SPOKEN: [&str; 14] = ["text", "title", "body", "add", "summary", "note", "done", "next", "why", "looked", "questions", "decided", "odd", "to"];
+const SPOKEN: [&str; 15] = ["seen", "text", "title", "body", "add", "summary", "note", "done", "next", "why", "looked", "questions", "decided", "odd", "to"];
 fn spelt(words: &str, names: &[String], corrected: &mut Vec<String>) -> String {
     // A part of a path, a link or an identifier is no name.
     re!(r"[\w./@:#=-]+").replace_all(words, |found: &regex::Captures| {
@@ -6329,7 +6329,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             _ => String::new(),
         };
         let wrong = if repairs {
-            format!("What is wrong or missing in this work, repair yourself, in this same review: clone {name}, switch to its branch, commit, run its tests, push {name}, and approve it with --fixed \"what you changed\" added. Keep how it is built. Only when it has to be built in another way: reject {name} --note \"what must change\".")
+            format!("A small fault in this work, repair yourself, in this same review: clone {name}, switch to its branch, commit, run its tests, push {name}, and approve it with --fixed \"what you changed\" added. Keep how it is built. When a part has to be built again, does not show, or the repair takes more than about ten minutes, its developer does it: reject {name} --note \"everything that must change, and how to see it\".")
         } else {
             format!("Wrong: reject {name} --note \"what must change\".")
         };
@@ -9171,6 +9171,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     if tests.is_none() && repo.is_some() && let Some(project) = self.project_of(&task)? {
                         refuse!("Say which tests came with this change and that all pass, or why it needs none: --tests \"...\". For looks or words: --tests \"none: only colours\". This is how {} is tested:\n{}", project.name, self.testing(&project)?);
                     }
+                    let seen = optional(input.at("seen"), "seen")?;
+                    brief(actor, seen.as_deref(), BRIEF.comment)?;
                     let decided = list(input.at("decided"), "decided")?;
                     if repo.is_some() && task.goal_id.is_some() && decided.is_empty() {
                         refuse!("What did you decide yourself, left out or made simpler, that the person who uses it would notice, and that nobody asked for? It is listed in the goal for the leader, and your work goes on: --decided \"Does the gun run out of ammo? | No, it shoots without end\". Not how you built it. If there is nothing: --decided nothing.");
@@ -9186,7 +9188,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     let reviewer = self.reviewer_for(&actor.name, task.reviewer.as_deref())?;
                     let commit = optional(input.at("commit"), "commit")?;
                     let tests = tests.map_or(String::new(), |tests| format!("\n\nTests: {tests}"));
-                    let odd = format!("{tests}{}", odd.map_or(String::new(), |odd| format!("{ODD}{odd}")));
+                    let unseen = if *input.at("looks") == 0 { "\nThe board counted no look at a page, so look at this yourself." } else { "" };
+                    let seen = seen.map_or(String::new(), |seen| format!("\n\nSeen by the developer: {seen}{}", if is_nothing(&seen) { "" } else { unseen }));
+                    let odd = format!("{seen}{tests}{}", odd.map_or(String::new(), |odd| format!("{ODD}{odd}")));
                     let mut fields = change! { commit_id: commit, branch: branch, link: web_link(input.at("link"))?.or(task.link.clone()), evidence: format!("{note}{odd}"), reviewer: reviewer, go_live: 0, preview: NOBODY, changes: "" };
                     fields.extend(free());
                     self.set(id, "submitted", fields)?;

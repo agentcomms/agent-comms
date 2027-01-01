@@ -27,7 +27,8 @@ pub fn count_looks(task: &str, first: bool, file: &Path) -> Res<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
-    Ok(fs::write(file, json!({ "task": task, "looks": 0 }).to_string())?)
+    let now = crate::away::now();
+    Ok(fs::write(file, json!({ "task": task, "looks": 0, "since": now, "last": now }).to_string())?)
 }
 /// A review tries one change, so it needs fewer looks. One that uses the whole is not counted.
 pub fn count_review(task: &Value, file: &Path) -> Res<()> {
@@ -35,7 +36,9 @@ pub fn count_review(task: &Value, file: &Path) -> Res<()> {
     match task["your_review"].as_str() {
         Some("this change") if read(file).is_none_or(|count| count["task"] != name.as_str() || count["review"] != true) => {
             count_looks(&name, true, file)?;
-            Ok(fs::write(file, json!({ "task": name, "looks": 0, "review": true }).to_string())?)
+            let mut count = read(file).unwrap_or_default();
+            count["review"] = json!(true);
+            Ok(fs::write(file, count.to_string())?)
         }
         Some("the whole") => end_looks(file),
         _ => Ok(()),
@@ -47,17 +50,44 @@ pub fn end_looks(file: &Path) -> Res<()> {
         _ => Ok(()),
     }
 }
+const LONG_MS: i64 = 20 * 60_000;
+const AGAIN_MS: i64 = 10 * 60_000;
+const BREAK_MS: i64 = 15 * 60_000;
+/// What to tell somebody who works on one task or review for long, now and then. A time without any sign of work was a break.
+pub fn overtime(now: i64, file: &Path) -> Res<Option<String>> {
+    let Some(mut count) = read(file) else { return Ok(None) };
+    let (Some(since), Some(last)) = (count["since"].as_i64(), count["last"].as_i64()) else { return Ok(None) };
+    let since = if now - last > BREAK_MS { since + (now - last) } else { since };
+    let late = now - since >= LONG_MS && now - count["told"].as_i64().unwrap_or(0) >= AGAIN_MS;
+    count["since"] = json!(since);
+    count["last"] = json!(now);
+    if late {
+        count["told"] = json!(now);
+    }
+    fs::write(file, count.to_string())?;
+    let (task, minutes) = (count.words("task"), (now - since) / 60_000);
+    Ok(late.then(|| if count["review"] == true {
+        format!("You review {task} for {minutes} minutes now. Decide: approve it with what you repaired, or if it still needs more than a small repair, reject {task} with everything that is wrong. Write in the note what you did not try.")
+    } else {
+        format!("You work on {task} for {minutes} minutes now. If what {task} asks for works, hand it in: what you did not try goes in --odd, and the rest becomes a task of its own: tell the coordinator. If it does not work yet, do only what it asks for.")
+    }))
+}
+/// How often the page was looked at for this task, when that was counted.
+pub fn looked(task: &str, file: &Path) -> Option<i64> {
+    read(file).filter(|count| count["task"] == task)?["looks"].as_i64()
+}
 fn enough_for(task: &str, looks: i64) -> String {
     format!("You looked {looks} times for the review of {task}. Decide now with what you know: approve {task}, and write in the note what you did not try, or say what is wrong. Look again only to see something that you repaired.")
 }
 /// Counts this look. It gives what to tell the developer, and fails when a script plays the page once too often.
 pub fn one_more(script: bool, file: &Path) -> Res<Option<String>> {
     // None for somebody without a task.
-    let Some(count) = read(file) else { return Ok(None) };
+    let Some(mut count) = read(file) else { return Ok(None) };
     let (task, looks) = (count.words("task"), count["looks"].as_i64().unwrap_or(0));
     if count["review"] == true {
         let looks = looks + 1;
-        fs::write(file, json!({ "task": task, "looks": looks, "review": true }).to_string())?;
+        count["looks"] = json!(looks);
+        fs::write(file, count.to_string())?;
         return Ok((looks >= ENOUGH_FOR_A_REVIEW).then(|| enough_for(&task, looks)));
     }
     let hand_in = format!("Hand in what works: submit {task}. What you did not try goes in --odd, and the reviewer decides about it. What does not work and is not the point of {task} becomes a task of its own: tell the coordinator.");
@@ -65,6 +95,7 @@ pub fn one_more(script: bool, file: &Path) -> Res<Option<String>> {
         return Err(Error::Other(format!("You looked {looks} times for {task}, so no more scripts that play it. {hand_in} You can still look without --js, to see what you repair.")));
     }
     let looks = looks + 1;
-    fs::write(file, json!({ "task": task, "looks": looks }).to_string())?;
+    count["looks"] = json!(looks);
+    fs::write(file, count.to_string())?;
     Ok((looks >= ENOUGH).then(|| format!("You looked {looks} times for {task}. Do not check again what worked before, also not after a merge, in another size or from another address. {hand_in}")))
 }

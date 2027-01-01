@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
+import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, oneMore, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -27,6 +27,12 @@ test("a developer hears when a page was looked at often enough, and plays it no 
     assert.equal(oneMore(true, file), null, "another task begins again");
     endLooks(file);
     assert.equal(oneMore(true, file), null);
+    countLooks("T-6", true, file);
+    const start = Date.now(), after = (minutes: number) => overtime(start + minutes * 60_000, file);
+    assert.equal(after(12), null);
+    assert.match(after(21)!, /work on T-6 for 2[01] minutes/);
+    assert.equal(after(25), null, "not with every look");
+    assert.match(after(625)!, /2[45] minutes/, "a night away does not count");
     writeFileSync(file, JSON.stringify({ task: "T-5", looks: 0, review: true }));
     for (let i = 0; i < 4; i++) assert.equal(oneMore(true, file), null);
     assert.match(oneMore(true, file)!, /5 times for the review of T-5.*approve T-5.*did not try/);

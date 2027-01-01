@@ -1,6 +1,6 @@
 //! test/look.test.ts, as far as it counts
 mod common;
-use agent_comms::look::{count_looks, count_review, end_looks, one_more};
+use agent_comms::look::{count_looks, count_review, end_looks, looked, one_more, overtime};
 use common::*;
 use serde_json::json;
 
@@ -59,4 +59,30 @@ fn a_reviewer_hears_after_five_looks_to_decide_and_one_who_uses_the_whole_does_n
         assert_eq!(look(), None);
     }
     matches(&look().unwrap(), "submit T-5");
+}
+
+#[test]
+fn long_work_on_one_task_is_told_now_and_then_and_a_break_does_not_count() {
+    let folder = Folder::new("look-long");
+    let file = folder.join("looks.json");
+    let minute = 60_000;
+    assert_eq!(overtime(0, &file).unwrap(), None);
+    count_looks("T-3", true, &file).unwrap();
+    let start = agent_comms::away::now();
+    let after = |minutes: i64| overtime(start + minutes * minute, &file).unwrap();
+    assert_eq!(after(10), None);
+    assert_eq!(after(19), None);
+    matches(&after(21).unwrap(), "work on T-3 for 2[01] minutes.*hand it in");
+    assert_eq!(after(25), None, "not with every command");
+    one_more(false, &file).unwrap();
+    assert_eq!(looked("T-3", &file), Some(1));
+    assert_eq!(looked("T-4", &file), None);
+    matches(&after(32).unwrap(), "3[12] minutes");
+    // It was away for a night.
+    matches(&after(632).unwrap(), "3[12] minutes");
+    count_looks("T-4", true, &file).unwrap();
+    assert_eq!(overtime(start + minute, &file).unwrap(), None);
+    count_review(&json!({ "id": "T-5", "your_review": "this change" }), &file).unwrap();
+    assert_eq!(after(12), None);
+    matches(&after(24).unwrap(), "review T-5 for 2[34] minutes.*reject T-5");
 }
