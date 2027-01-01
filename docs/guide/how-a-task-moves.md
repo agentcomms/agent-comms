@@ -5,7 +5,7 @@ title: How a task moves
 1. **Goal.** You write it. The coordinator asks what is open, and again if your answers leave something open. Then it plans.
 2. **To do.** A task says what to do and how to see that it is done. A task can wait for another one, and the last task of a goal can wait for all others. Whoever is free gets the next one.
 3. **In progress.** The developer works in its own clone, on its own branch, and saves where it is. If it has to be replaced, the next one starts from there.
-4. **In review.** The developer pushes the branch and hands it in, and says what looked odd or was not tried. A reviewer, never the author, uses it first and reads the code after that.
+4. **In review.** The developer pushes the branch and hands it in, and says what looked odd or was not tried. A reviewer, never the author, uses it first and reads the code after that. It goes to a reviewer without a task of their own, and moves to a free one when its reviewer is busy with something else.
 5. **Merged, or back.** Good work is approved, and [the board merges it](#how-work-is-merged). Otherwise it goes back with everything that is wrong.
 6. **Handed to you.** When the last task is done, the coordinator hands in the goal. Only you can close it.
 

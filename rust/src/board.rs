@@ -911,6 +911,8 @@ fn summary(actor: &Actor, value: &Value) -> Res<String> {
     brief(actor, Some(&words), BRIEF.summary)?;
     Ok(words)
 }
+/// How the board begins when it tells a member that something about its place changed.
+const CHANGED: &str = "Your instructions or your place in the team changed.";
 /// What an agent writes on a task stays short, so that the leader can follow it.
 fn brief(actor: &Actor, words: Option<&str>, max: usize) -> Res<()> {
     let long = len(words.unwrap_or(""));
@@ -1835,15 +1837,36 @@ impl Board {
     }
     /// Agents that already joined are told to read their instructions again.
     fn tell_change(&self, actor: &Actor, names: &[String], wake: &[String]) -> Res<()> {
+        self.tell_change_by(actor, None, names, wake)
+    }
+    /// The same, when somebody (`by`) gave them another role. What they did not read yet of an earlier change is out of date, so only the newest stays.
+    fn tell_change_by(&self, actor: &Actor, by: Option<&str>, names: &[String], wake: &[String]) -> Res<()> {
         for name in names {
             let seat = self.seat(name)?;
             if seat.last_seen.unwrap_or(0) == 0 {
                 continue;
             }
-            let words = format!("Your instructions or your place in the team changed. {} - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.", if seat.vm.is_some() { "Read ~/src/AGENTS.md again" } else { "Run: me" });
+            self.run(
+                "UPDATE inbox SET delivered_at = ?1, read_at = ?1 WHERE recipient = ?2 AND delivered_at IS NULL
+           AND message_id IN (SELECT id FROM messages WHERE sender = 'board' AND place LIKE 'dm:%' AND text LIKE ?3)",
+                params![self.now(), name, format!("{CHANGED}%")],
+            )?;
+            let from = by.map_or(String::new(), |by| format!(", from {by}"));
+            let role = match self.own_role(&seat)? {
+                Some(own) => format!("Your role is {} for now{from}. Your own role is {own}.", seat.role_name),
+                None => format!("Your role is {}{from}.", seat.role_name),
+            };
+            let words = format!("{CHANGED} {role} {} - and follow them from now on. They always stand there, so do not copy them into your memory, and do not answer this.", if seat.vm.is_some() { "Read ~/src/AGENTS.md again" } else { "Run: me" });
             self.store(&BOARD, &dm(&actor.name, name), &words, vec![name.clone()], Extra { quiet: if wake.contains(name) { vec![] } else { vec![name.clone()] }, ..Default::default() })?;
         }
         Ok(())
+    }
+    /// The name of the role that the leader gave it, while it has another one for a time.
+    fn own_role(&self, seat: &Seat) -> Res<Option<String>> {
+        Ok(match seat.home_role {
+            Some(home) if home != seat.role_id => Some(self.role_by(home)?.name),
+            _ => None,
+        })
     }
     /// After an update of the board: whoever has a built-in role with a new text is told to read it.
     pub fn tell_new_roles(&self) -> Res<()> {
@@ -1942,7 +1965,9 @@ impl Board {
             }
             if role.id != seat.role_id || boss != seat.reports_to {
                 let hear = unique([Some(seat.name.clone()), seat.reports_to.clone(), boss.clone()].into_iter().flatten());
-                self.tell_change(actor, &hear, &[])?;
+                let (own, others): (Vec<String>, Vec<String>) = hear.into_iter().partition(|name| *name == seat.name && role.id != seat.role_id);
+                self.tell_change_by(actor, Some(if actor.is("leader") { "the leader" } else { &actor.name }), &own, &[])?;
+                self.tell_change(actor, &others, &[])?;
                 self.log(&actor.name, "seat.placed", &json!({ "seat": seat.name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
             }
             self.seat(&seat.name)
@@ -4683,6 +4708,11 @@ impl Board {
                 fields.shift_remove(key);
             }
         }
+        // What it noted about its role is wrong as soon as it gets another one.
+        if seat.role != "coordinator" {
+            let now = self.own_role(&seat)?.map_or(String::new(), |own| format!("You are {} for now, and your own role is {own}. ", seat.role_name));
+            fields.insert("about_your_role".into(), json!(format!("{now}It can change at any time, so keep it out of your memory. If your memory says something else, this here counts.")));
+        }
         // Otherwise it starts on a goal by itself, and asks the leader for work.
         if task.is_none() && seat.role != "coordinator" && self.ready(name)?.is_none() {
             fields.insert("now".into(), json!("You have no task yet. End your turn: the board wakes you when there is one. Do not start on a goal, and ask nobody for work."));
@@ -5813,11 +5843,29 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     pub fn to_review(&self, name: &str) -> Res<Vec<String>> {
         Ok(self.handed_in(name)?.iter().map(|t| task_ref(t.id)).collect())
     }
-    /// Who of these has the least to check.
+    /// Whether a reviewer has a task of its own, in work or about to start.
+    fn has_task(&self, name: &str) -> Res<bool> {
+        Ok(self.current(name)?.is_some() || self.ready(name)?.is_some())
+    }
+    /// What waits for this reviewer while it is busy with something else: another review, or a task of its own. The second value is what it is busy with.
+    fn behind(&self, name: &str) -> Res<(Vec<TaskRow>, Option<i64>)> {
+        let queue = self.handed_in(name)?;
+        let doing = match self.named_in(name, &queue)? {
+            Some(id) => Some(id),
+            None => self.current(name)?.map(|task| task.id).or(queue.first().map(|t| t.id)),
+        };
+        Ok((queue.into_iter().filter(|t| Some(t.id) != doing && self.now() - t.updated_at >= UNCLAIMED_MS).collect(), doing))
+    }
+    /// The reviewers who could check this now, because they have nothing else to do.
+    fn free_to_check(&self, task: &TaskRow) -> Res<Vec<String>> {
+        let there = self.reviewers()?;
+        keep(self.pr_for(task.owner.as_deref())?, |n| Ok(Some(n) != task.owner.as_ref() && there.contains(n) && self.handed_in(n)?.is_empty() && !self.has_task(n)?))
+    }
+    /// Who of these has the least to check. Who has a task of its own comes last.
     fn least_to_check(&self, names: Vec<String>) -> Res<Option<String>> {
-        let mut found: Option<(usize, String)> = None;
+        let mut found: Option<((bool, usize), String)> = None;
         for name in names {
-            let queue = self.handed_in(&name)?.len();
+            let queue = (self.has_task(&name)?, self.handed_in(&name)?.len());
             if found.as_ref().is_none_or(|(least, _)| queue < *least) {
                 found = Some((queue, name));
             }
@@ -5886,16 +5934,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             }
         }
         for name in &reviewers {
-            let queue = self.handed_in(name)?;
-            if queue.len() < 2 {
-                continue;
-            }
-            let doing = self.named_in(name, &queue)?.unwrap_or(queue[0].id);
-            let waiting: Vec<TaskRow> = queue.into_iter().filter(|t| t.id != doing && self.now() - t.updated_at >= UNCLAIMED_MS).collect();
+            let (waiting, Some(doing)) = self.behind(name)? else { continue };
             for task in &waiting {
-                let can = keep(self.pr_for(task.owner.as_deref())?, |n| Ok(Some(n) != task.owner.as_ref() && reviewers.contains(n) && self.handed_in(n)?.is_empty()))?;
-                if let Some(free) = can.first() {
-                    give(task, free, format!("{name} has more to check and you have time"), Some(name))?;
+                if let Some(free) = self.free_to_check(task)?.first() {
+                    give(task, free, format!("{name} is busy with {} and you have time", task_ref(doing)), Some(name))?;
                 }
             }
             let left: Vec<TaskRow> = self.handed_in(name)?.into_iter().filter(|t| waiting.iter().any(|w| w.id == t.id)).collect();
@@ -5989,7 +6031,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let reviewers: Vec<Seat> = seats.iter().filter(|s| s.role == "pr").cloned().collect();
         let enough = reviewers.len();
         // One with instructions of its own was made for something.
-        let free = keep(reviewers, |s| Ok(self.handed_in(&s.name)?.is_empty() && self.to_merge(&s.name)?.is_empty() && self.waiting(&s.name)? == 0 && !self.turn_open(&s.name)?))?;
+        let free = keep(reviewers, |s| Ok(self.handed_in(&s.name)?.is_empty() && self.to_merge(&s.name)?.is_empty() && self.waiting(&s.name)? == 0 && !self.turn_open(&s.name)? && !self.has_task(&s.name)?))?;
         let most = if free.len() < 2 && seats.iter().filter(|s| s.role == "dev").count() + 1 > 3 { 2 } else { 1 };
         if enough < most + 1 {
             return Ok(None);
@@ -6257,7 +6299,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let (role, boss) = (if home.kind == kind { home.clone() } else { self.role(kind)? }, seat.reports_to);
         self.run("UPDATE seats SET role = ?, role_id = ?, home_role = ? WHERE name = ?", params![role.kind, role.id, if role.id == home.id { None } else { Some(home.id) }, name])?;
         self.log("board", "seat.placed", &json!({ "seat": name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
-        self.tell_change(&LEADER, &[name.to_string()], &[])
+        self.tell_change_by(&LEADER, Some("the board"), &[name.to_string()], &[])
     }
     /// Whether the leader made it a reviewer. One that the board made a reviewer for a while still finishes its own work.
     fn only_reviews(&self, seat: &Seat) -> Res<bool> {
@@ -6470,13 +6512,14 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             return Ok(false);
         }
         for name in self.reviewers()? {
-            let queue = self.handed_in(&name)?;
-            if queue.len() < 2 || self.seat(&name)?.reports_to != seat.reports_to {
+            if self.seat(&name)?.reports_to != seat.reports_to {
                 continue;
             }
-            let doing = self.named_in(&name, &queue)?.unwrap_or(queue[0].id);
-            if queue.iter().any(|t| t.id != doing && t.owner.as_ref() != Some(&seat.name) && self.now() - t.updated_at >= UNCLAIMED_MS) {
-                return Ok(true);
+            for task in self.behind(&name)?.0 {
+                // A reviewer with nothing to do gets it, so nobody needs another role for it.
+                if task.owner.as_ref() != Some(&seat.name) && self.free_to_check(&task)?.is_empty() {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -6486,7 +6529,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let mut free = keep(self.seats()?, |s| Ok(s.role == "dev" && s.duty == "on" && s.thread_id.is_some() && s.alert.is_none() && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none()))?;
         // More work would only make the queue of reviews longer, so who is free reviews. Who has nothing to review any more goes back below.
         let devs = self.seats()?.iter().filter(|s| s.role == "dev" && s.vm.is_some() && s.duty == "on" && s.alert.is_none()).count();
-        if devs > 1 && self.flooded()? {
+        let spare = !keep(self.reviewers()?, |n| Ok(self.handed_in(n)?.is_empty() && !self.has_task(n)?))?.is_empty();
+        if devs > 1 && !spare && self.flooded()? {
             let mut helps: Option<(i64, String)> = None;
             for s in free.iter().filter(|s| s.vm.is_some()) {
                 let own = self.count("SELECT count(*) n FROM tasks WHERE status = 'submitted' AND owner = ?", [&s.name])?;
