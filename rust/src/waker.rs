@@ -229,9 +229,14 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
     let (paused, seats) = {
         let board = shared.lock();
         let paused = board.paused()?;
-        if !paused {
+        // These ask the same things about every task and every seat. Everybody else waits for the board meanwhile.
+        board.reading(|| -> Res<()> {
+            if paused {
+                return Ok(());
+            }
             board.raise_quiet_tasks()?;
             board.check_teams()?;
+            board.reopen_goals()?;
             board.bring_shared()?;
             board.end_limits()?;
             board.pass_on_work()?;
@@ -247,8 +252,8 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
             board.ask_for_tests()?;
             board.ask_for_work()?;
             board.ask_to_set_up()?;
-            board.ask_to_tidy()?;
-        }
+            board.ask_to_tidy()
+        })?;
         (paused, board.seats()?)
     };
     if !paused {

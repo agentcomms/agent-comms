@@ -1205,6 +1205,7 @@ impl Hub {
                 "setups": board.setups()?,
                 "lineups": board.lineups()?,
                 "teams": board.teams()?,
+                "stalled": board.stalled()?,
                 "mcp": mcp,
                 "mcp_looked": updates.as_ref().map(|updates| updates.looked()),
                 "viewer": viewer,
