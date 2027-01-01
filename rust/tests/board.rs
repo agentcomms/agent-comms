@@ -4425,6 +4425,56 @@ fn a_review_reads_first_and_tries_its_own_change_and_the_whole_is_used_once_for_
 }
 
 #[test]
+fn the_leader_chooses_how_thorough_the_team_works_and_the_choice_of_a_project_goes_first() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let pr = &team.enter("pr-1", "pr");
+    v(board.save_project(&LEADER, &json!({ "name": "Race", "target": "https://github.com/me/race" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "A race.", "project": "P-1" })));
+    for title in ["Road", "Police", "Later"] {
+        v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": title, "body": "b" })));
+    }
+    let hand_in = |id: &str| {
+        let claimed = v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "x", "next": "y", "branch": format!("b-{id}") })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
+        (claimed["limits"].clone(), join(&texts(&v(board.inbox(pr))["messages"]), "\n"))
+    };
+    let read = |id: &str| { let task = v(board.read(pr, &json!({ "id": id })))["task"].clone(); json!([task["your_review"], task["limits"]]) };
+    throws(board.set_care(lead, &json!({ "review_looks": "none" })), "leader");
+    throws(board.set_care(&LEADER, &json!({ "review_looks": "7" })), "Choose one of these for review_looks: 2, 5");
+    throws(board.set_care(&LEADER, &json!({ "other": "7" })), "what to change");
+    throws(board.save_project(lead, &json!({ "id": "P-1", "review_looks": "none" })), "leader");
+    throws(board.save_project(&LEADER, &json!({ "id": "P-1", "review_looks": "7" })), "Choose one");
+    board.set_code_rule(&LEADER, &json!({ "may": "fix" })).unwrap();
+    // As usual, the commands of the agents need to hear nothing.
+    let (limits, _) = hand_in("T-2");
+    eq!(limits, json!(null));
+    eq!(read("T-2"), json!(["this change", null]));
+    v(board.update(pr, &json!({ "id": "T-2", "action": "approve", "note": "ok" })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "done", "note": "ok" })));
+    board.set_care(&LEADER, &json!({ "review_opens": "all", "review_looks": "none", "review_repairs": "any", "review_whole": "change", "long_work": "60" })).unwrap();
+    board.set_care(&LEADER, &json!({ "dev_seen": "no" })).unwrap();
+    v(board.save_project(&LEADER, &json!({ "id": "P-1", "long_work": "never" })));
+    eq!(board.care().unwrap()["long_work"], "60");
+    eq!(v(board.projects())[0]["long_work"], "never");
+    let (limits, told) = hand_in("T-3");
+    eq!(limits, json!({ "review_looks": "none", "dev_seen": "no", "long_work": "never" }));
+    matches(&told, r"use everything it changed[\s\S]*also when a part has to be built again[\s\S]*use the whole once");
+    lacks(&told, "decide with what you know");
+    eq!(read("T-3")[0], "the whole");
+    v(board.update(pr, &json!({ "id": "T-3", "action": "approve", "note": "ok" })));
+    v(board.update(a, &json!({ "id": "T-3", "action": "done", "note": "ok" })));
+    // An empty choice is that of every project again. The last task of the goal is not tried as a whole when that is never wanted.
+    v(board.save_project(&LEADER, &json!({ "id": "P-1", "long_work": "", "review_opens": "never", "review_whole": "never" })));
+    let (limits, told) = hand_in("T-4");
+    eq!(limits["long_work"], "60");
+    matches(&told, "Do not open it");
+    lacks(&told, "the whole");
+    eq!(read("T-4")[0], "this change");
+}
+
+#[test]
 fn the_leader_closes_a_goal_that_was_handed_in_also_when_more_was_planned_into_it_since() {
     let team = setup();
     let (board, lead, a) = (team.board(), &team.lead, &team.a);

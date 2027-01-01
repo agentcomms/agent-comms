@@ -115,3 +115,18 @@ test("a line that breaks while the board starts again is tried again, and anothe
   await assert.rejects(farBrowser(after(2, "Playwright version mismatch"), async () => {}, 0), /mismatch/);
   await assert.rejects(farBrowser(after(99, "socket hang up"), async () => {}, 0), /hang up/);
 });
+
+test("what the leader chose goes before the usual limits", () => {
+  const folder = mkdtempSync(join(tmpdir(), "look-limits-")), file = join(folder, "looks.json"), now = Date.now();
+  const keep = (limits: object | null, review: boolean) => writeFileSync(file, JSON.stringify({ task: "T-3", looks: 4, review, since: now, last: now, limits }));
+  const late = (minutes: number) => overtime(now + minutes * 60_000, file);
+  keep({ review_looks: "none", long_work: "10" }, true);
+  for (let i = 0; i < 20; i++) assert.equal(oneMore(true, file), null);
+  assert.match(late(11)!, /You review T-3/);
+  keep({ dev_looks: "5", long_work: "never" }, false);
+  assert.match(oneMore(true, file)!, /5 times for T-3/);
+  assert.equal(late(14), null);
+  keep(null, true);
+  assert.match(oneMore(true, file)!, /5 times for the review/);
+  rmSync(folder, { recursive: true, force: true });
+});

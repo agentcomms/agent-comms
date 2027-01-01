@@ -580,6 +580,10 @@ UPDATE projects SET checked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000;
 -- The VM of others that a member moves into when its turn is over, as JSON.
 ALTER TABLE seats ADD COLUMN moves TEXT;
 "#,
+    r#"
+-- How thorough the team works here, as JSON: what differs from every project.
+ALTER TABLE projects ADD COLUMN care TEXT NOT NULL DEFAULT '{}';
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

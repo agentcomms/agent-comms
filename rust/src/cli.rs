@@ -6,7 +6,7 @@ use crate::exec;
 use crate::home::{home, server_file, user_home};
 use crate::js::{Fields, slice, trim};
 use crate::leaks::{find_leaks, leak_list};
-use crate::look::{count_looks, count_review, end_looks, looked, looks, overtime};
+use crate::look::{count_looks, count_review, end_looks, keep_limits, looked, looks, overtime};
 use crate::picture::hex;
 use crate::re;
 use crate::release;
@@ -411,6 +411,7 @@ impl Cli {
             "claim" => {
                 let claimed = change(command)?;
                 count_looks(first_words, true, &looks())?;
+                keep_limits(&claimed["result"], &looks())?;
                 Ok(claimed)
             }
             // It is over, or a review is, so the next look is not counted for it.
@@ -579,7 +580,7 @@ impl Cli {
             None => None,
         };
         // What is too faint or too small to see is found by whoever looks for it, and that is its author.
-        if pushed.is_some() && task["kind"] == "task" && self.flag("seen").is_none_or(|seen| seen.trim().is_empty()) {
+        if pushed.is_some() && task["kind"] == "task" && task["limits"]["dev_seen"] != "no" && self.flag("seen").is_none_or(|seen| seen.trim().is_empty()) {
             return fail("What does a person see of this change? Look at it where it happens, from close by and from where a person stands, and open the picture: --seen \"what you saw, and where\". What is too faint, too small or not there is not finished. If nothing of it can be seen or heard: --seen nothing.");
         }
         let mut link = None;

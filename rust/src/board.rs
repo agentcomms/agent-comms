@@ -22,6 +22,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, Rows, ToSql, params, 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -45,7 +46,7 @@ impl Actor {
 pub static LEADER: LazyLock<Actor> = LazyLock::new(|| Actor::new("leader", "leader"));
 
 /// What an agent or a model does differently from its role, by the number of the kind of work: yes, no or first. Whoever does it first gets such tasks before the others.
-type Exceptions = std::collections::BTreeMap<i64, String>;
+type Exceptions = BTreeMap<i64, String>;
 /// What a member does with a kind of work, and what says so: agent, model or role.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Does {
@@ -158,7 +159,7 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>, testing: String, other_tests: String, tests_task: Option<i64>, tests_none: String, tests_asked: Option<i64>, merge_rule: String, check_rule: String, check_task: Option<i64>, checked_at: i64,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>, testing: String, other_tests: String, tests_task: Option<i64>, tests_none: String, tests_asked: Option<i64>, merge_rule: String, check_rule: String, check_task: Option<i64>, checked_at: i64, care: String,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
     }
     /// What a version holds, one thing in a line. It is reached when its task is done.
@@ -286,6 +287,9 @@ pub struct Project {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub merge_rule: String,
     pub check_rule: String,
+    /// How thorough it works, where that differs from every project: see CARE.
+    #[serde(flatten)]
+    pub care: BTreeMap<String, String>,
     /// The task that repairs its main branch, while the tests fail there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_broken: Option<String>,
@@ -783,6 +787,30 @@ fn only_a_number(title: &str) -> bool {
 fn known_merge_rule(rule: &str) -> Res<()> {
     if !["tests", "main", "agent"].contains(&rule) {
         refuse!("Choose tests, main or agent.");
+    }
+    Ok(())
+}
+/// How thorough the team works: what can be chosen for every project and for one, the usual choice, and all of them.
+const CARE: [(&str, &str, &[&str]); 7] = [
+    // What a reviewer opens and uses: what a person notices, all that changed, or nothing.
+    ("review_opens", "seen", &["seen", "all", "never"]),
+    // After how many looks the board tells a reviewer to decide.
+    ("review_looks", "5", &["2", "5", "10", "20", "none"]),
+    // How many minutes a repair in the review may take.
+    ("review_repairs", "10", &["10", "30", "any"]),
+    // In which reviews the whole is used.
+    ("review_whole", "version", &["version", "change", "never"]),
+    // Whether who hands in code says what it saw.
+    ("dev_seen", "yes", &["yes", "no"]),
+    // After how many looks the board tells a developer to hand in.
+    ("dev_looks", "15", &["5", "15", "30", "none"]),
+    // After how many minutes on one task or review the board reminds of the end.
+    ("long_work", "20", &["10", "20", "40", "60", "never"]),
+];
+fn known_care(key: &str, choice: &str) -> Res<()> {
+    let Some((_, _, choices)) = CARE.iter().find(|(name, _, _)| *name == key) else { refuse!("There is no choice named {key}.") };
+    if !choices.contains(&choice) {
+        refuse!("Choose one of these for {key}: {}.", choices.join(", "));
     }
     Ok(())
 }
@@ -2828,6 +2856,55 @@ impl Board {
         self.change(|| {
             self.run("INSERT INTO settings (key, value) VALUES ('check-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [&rule])?;
             self.log(&actor.name, "check.rule", &json!({ "may": rule }))
+        })
+    }
+    /// How thorough the team works, unless a project says otherwise.
+    pub fn care(&self) -> Res<BTreeMap<String, String>> {
+        let chosen: BTreeMap<String, String> = serde_json::from_str(or(&self.setting("care")?, "{}"))?;
+        Ok(CARE.iter().map(|(key, usual, _)| (key.to_string(), chosen.get(*key).cloned().unwrap_or_else(|| usual.to_string()))).collect())
+    }
+    /// The same for a task: what its project chose goes first.
+    fn care_in(&self, task: &TaskRow) -> Res<BTreeMap<String, String>> {
+        let mut care = self.care()?;
+        if let Some(project) = self.project_of(task)? {
+            care.extend(serde_json::from_str::<BTreeMap<String, String>>(&project.care)?);
+        }
+        Ok(care)
+    }
+    /// One choice or several at once.
+    pub fn set_care(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let mut chosen = json!({});
+        for (key, _, _) in CARE.iter().filter(|(key, _, _)| input.has(key)) {
+            known_care(key, &input.string(key))?;
+            chosen[*key] = json!(input.string(key));
+        }
+        if chosen == json!({}) {
+            refuse!("Say what to change.");
+        }
+        self.change(|| {
+            let care = joined_with(json!(self.care()?), chosen.clone());
+            self.run("INSERT INTO settings (key, value) VALUES ('care', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [care.to_string()])?;
+            self.log(&actor.name, "care", &chosen)
+        })
+    }
+    /// What the commands of an agent need to know of that for this task. Only what is not as usual: they know the rest.
+    fn limits(&self, task: &TaskRow) -> Res<Option<Value>> {
+        let care = self.care_in(task)?;
+        let mut limits = json!({});
+        for (key, usual, _) in CARE.iter().filter(|(key, _, _)| ["review_looks", "dev_seen", "dev_looks", "long_work"].contains(key)) {
+            if care[*key] != *usual {
+                limits[*key] = json!(care[*key]);
+            }
+        }
+        Ok((limits != json!({})).then_some(limits))
+    }
+    /// Whether whoever reviews this uses the whole, and not only what changed.
+    fn whole_in_review(&self, task: &TaskRow) -> Res<bool> {
+        Ok(match self.care_in(task)?["review_whole"].as_str() {
+            "change" => true,
+            "never" => false,
+            _ => self.version_by(task.id)?.is_some() || self.last_of(task)?.is_some(),
         })
     }
     /// Whether this member may take over what it reviews. Somebody else has to be there who reviews it then.
@@ -5115,7 +5192,10 @@ impl Board {
             let task = self.task(reference(id, 'T')?)?;
             // The command of the reviewer counts how often it looks, unless it uses the whole.
             if task.status == "submitted" && task.reviewer.as_ref() == Some(&actor.name) {
-                shown["your_review"] = json!(if self.version_by(task.id)?.is_some() || self.last_of(&task)?.is_some() { "the whole" } else { "this change" });
+                shown["your_review"] = json!(if self.whole_in_review(&task)? { "the whole" } else { "this change" });
+            }
+            if let Some(limits) = self.limits(&task)? {
+                shown["limits"] = limits;
             }
             return Ok(json!({ "task": shown, "messages": self.history(&self.place(id)?, None, 30)? }));
         }
@@ -5257,6 +5337,7 @@ impl Board {
             main_broken,
             merge_rule: p.merge_rule,
             check_rule: p.check_rule,
+            care: serde_json::from_str(&p.care)?,
         })
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
@@ -5307,7 +5388,7 @@ impl Board {
     pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
         let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
-        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule", "testing", "other_tests", "merge_rule", "check_rule"].iter().any(|key| input.has(key)) {
+        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule", "testing", "other_tests", "merge_rule", "check_rule"].iter().chain(CARE.iter().map(|(key, _, _)| key)).any(|key| input.has(key)) {
             self.leader(actor)?;
         }
         self.change(|| {
@@ -5391,6 +5472,19 @@ impl Board {
                     known_check_rule(&rule)?;
                 }
                 next.extend(change! { check_rule: rule });
+            }
+            if CARE.iter().any(|(key, _, _)| input.has(key)) {
+                let mut care: BTreeMap<String, String> = old.as_ref().map(|old| serde_json::from_str(&old.care)).transpose()?.unwrap_or_default();
+                for (key, _, _) in CARE.iter().filter(|(key, _, _)| input.has(key)) {
+                    let choice = input.string(key);
+                    if choice.is_empty() {
+                        care.remove(*key);
+                    } else {
+                        known_care(key, &choice)?;
+                        care.insert(key.to_string(), choice);
+                    }
+                }
+                next.extend(change! { care: json!(care).to_string() });
             }
             if input.has("other_tests") {
                 let mut tests = vec![];
@@ -5562,7 +5656,7 @@ impl Board {
         for m in self.all::<MilestoneRow>("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id", [task.id])? {
             self.run("UPDATE milestones SET reached_at = ? WHERE id = ?", [self.now(), m.id])?;
             // Its reviewer used the whole, so nobody has to do that again for the same work.
-            if !is_empty(&task.branch) && task.reviewer.is_some() {
+            if !is_empty(&task.branch) && task.reviewer.is_some() && self.care_in(task)?["review_whole"] != "never" {
                 self.run("UPDATE projects SET checked_at = ? WHERE id = ?", [self.now(), m.project_id])?;
             }
             let project = self.project(&format!("P-{}", m.project_id))?.name;
@@ -6294,7 +6388,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         } else {
             ""
         };
-        let beside = match self.last_of(task)? {
+        let care = self.care_in(task)?;
+        let whole = care["review_whole"].as_str();
+        let beside = match self.last_of(task)?.filter(|_| whole != "never") {
             Some(last) => format!(
                 "\n\nThis is the last task of {}, so you also judge the whole. Take pictures of it and put them beside the words of the leader:\n\n{}\n\nGo through them one by one. Is it there, and would a stranger who sees the picture call it that? \"It runs without errors\" does not answer that. What is missing or poor goes back. Add to your pr: --compared \"for each thing that was asked, what you saw\".",
                 task_ref(last.id), cut(&last.body, 4000)
@@ -6302,11 +6398,23 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             None => String::new(),
         };
         // Each review tries its own change. The whole is used once for a version, by whoever reviews the task that finishes it.
-        let version = match self.version_by(task.id)? {
+        let version = match self.version_by(task.id)?.filter(|_| whole != "never") {
             Some(m) => format!("\n\nThis task finishes version {}, so you also use the whole once, from start to end, as the leader would: each change before it was only tried alone. New in it:\n{}\n\nGo where these meet.", m.version, joined(m.holds.lines(), "\n", |one| format!("- {one}"))),
+            None if whole == "change" && beside.is_empty() => "\n\nThen use the whole once, from start to end, as the leader would: does this change fit in?".into(),
             None => String::new(),
         };
-        let look = if version.is_empty() && beside.is_empty() { " Try what this task changed, not the whole. After about 5 looks decide with what you know." } else { "" };
+        let only = version.is_empty() && beside.is_empty();
+        let mut look = match care["review_opens"].as_str() {
+            "all" => " Then open it, and use everything it changed, also rules, sums and settings, and what happens at their edges.".to_string(),
+            "never" => " Do not open it to try this change: what it says, its tests and what the developer saw decide.".into(),
+            _ => " Then open it only for what a person sees, hears or feels in it, as somebody who has never seen it. Rules, sums, settings and how it is built need no look.".into(),
+        };
+        if only && care["review_opens"] != "never" {
+            look.push_str(" Try what this task changed, not the whole.");
+            if care["review_looks"] != "none" {
+                look.push_str(&format!(" After about {} looks decide with what you know.", care["review_looks"]));
+            }
+        }
         let mut tests = String::new();
         if task.evidence.as_deref().is_some_and(|said| said.contains("\n\nTests: ")) {
             tests.push_str("\n\nRead what they say about tests. A change to how something works without a test that would notice when it breaks ");
@@ -6329,13 +6437,17 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             _ => String::new(),
         };
         let wrong = if repairs {
-            format!("A small fault in this work, repair yourself, in this same review: clone {name}, switch to its branch, commit, run its tests, push {name}, and approve it with --fixed \"what you changed\" added. Keep how it is built. When a part has to be built again, does not show, or the repair takes more than about ten minutes, its developer does it: reject {name} --note \"everything that must change, and how to see it\".")
+            let (what, back) = match care["review_repairs"].as_str() {
+                "any" => ("What is wrong or missing in this work, repair yourself, also when a part has to be built again".to_string(), "Only when nothing of it can stay, its developer does it".to_string()),
+                minutes => ("A small fault in this work, repair yourself".into(), format!("Keep how it is built. When a part has to be built again, does not show, or the repair takes more than about {minutes} minutes, its developer does it")),
+            };
+            format!("{what}, in this same review: clone {name}, switch to its branch, commit, run its tests, push {name}, and approve it with --fixed \"what you changed\" added. {back}: reject {name} --note \"everything that must change, and how to see it\".")
         } else {
             format!("Wrong: reject {name} --note \"what must change\".")
         };
         let wrong = format!("{wrong} A problem that is wider than this work does not hold it up: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If somebody has to decide first, add --ask \"the question\".");
         Ok(format!(
-            "\n\nRead the change first, and run its tests. Then open it only for what a person sees, hears or feels in it, as somebody who has never seen it. Rules, sums, settings and how it is built need no look.{look} Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you checked, the worst you found, and what you did not try\"{over}{merges}{takes}{}{tests}{again}{version}{beside}",
+            "\n\nRead the change first, and run its tests.{look} Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you checked, the worst you found, and what you did not try\"{over}{merges}{takes}{}{tests}{again}{version}{beside}",
             goes_into(self.target(task)?.as_ref())
         ))
     }
@@ -9419,7 +9531,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 }
             }
             self.log(&actor.name, &format!("task.{action}"), &detail)?;
-            self.show_task(id, false)
+            let mut shown = self.show_task(id, false)?;
+            if action == "claim" && let Some(limits) = self.limits(&self.task(id)?)? {
+                shown["limits"] = limits;
+            }
+            Ok(shown)
         })
     }
 
