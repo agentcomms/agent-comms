@@ -6,9 +6,10 @@ use crate::js::{cut, trim};
 use crate::re;
 use crate::server;
 use crate::vms::{Input, Stop, in_vm, keys, tunnel};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -47,6 +48,9 @@ pub struct Viewer {
     pub card: Option<String>,
     #[serde(default, skip_serializing_if = "no")]
     pub off: bool,
+    /// How many processors the leader gave it. Without it, those it was made with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processors: Option<i64>,
     /// Whether it was ready once.
     #[serde(default, skip_serializing_if = "no")]
     pub done: bool,
@@ -71,6 +75,92 @@ pub trait ThreeD: Send + Sync {
     fn machine(&self) -> Option<Viewer>;
     /// Another machine, a change of it, or none.
     fn set(&self, machine: Option<Viewer>) -> Res<()>;
+    /// Lets nobody in any more, and comes back when everybody there is done.
+    fn empty(&self) {}
+    fn open_again(&self) {}
+}
+/// Its processors when it is made: vm/helper.ps1 and kvm.rs.
+pub const PROCESSORS: i64 = 4;
+/// A browser with a game takes about two of its processors, so more at a time only make each other fail.
+fn places(processors: Option<i64>) -> usize {
+    (processors.unwrap_or(PROCESSORS) / 2).max(3) as usize
+}
+/// One that stays longer than this no longer keeps the others out.
+const LONG_VISIT: Duration = Duration::from_secs(300);
+#[derive(Default)]
+struct Queue {
+    there: Vec<(u64, Instant)>,
+    waiting: VecDeque<u64>,
+    held: bool,
+    last: u64,
+}
+/// Who may look now. The others wait, and whoever came first goes first.
+#[derive(Default)]
+pub struct Turns(Mutex<Queue>, Condvar);
+/// A place on the 3D machine, until it is dropped.
+pub struct Turn(Arc<Turns>, u64);
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.0.lock().there.retain(|(id, _)| *id != self.1);
+        self.0.1.notify_all();
+    }
+}
+impl Turns {
+    /// Waits for a place. `places` is asked each time, because the leader can change it. None when `over` says that it is no use any more.
+    pub fn enter(self: &Arc<Self>, places: &dyn Fn() -> usize, over: &dyn Fn() -> bool) -> Option<Turn> {
+        let mut queue = self.0.lock();
+        queue.last += 1;
+        let id = queue.last;
+        queue.waiting.push_back(id);
+        loop {
+            if over() {
+                queue.waiting.retain(|one| *one != id);
+                self.1.notify_all();
+                return None;
+            }
+            queue.there.retain(|(_, since)| since.elapsed() < LONG_VISIT);
+            if !queue.held && queue.waiting.front() == Some(&id) && queue.there.len() < places() {
+                queue.waiting.pop_front();
+                queue.there.push((id, Instant::now()));
+                self.1.notify_all();
+                return Some(Turn(self.clone(), id));
+            }
+            self.1.wait_for(&mut queue, Duration::from_secs(1));
+        }
+    }
+    /// How many look now, and how many wait.
+    pub fn now(&self) -> (usize, usize) {
+        let queue = self.0.lock();
+        (queue.there.len(), queue.waiting.len())
+    }
+    pub fn empty(&self) {
+        let mut queue = self.0.lock();
+        queue.held = true;
+        while queue.held && !queue.there.is_empty() {
+            self.1.wait_for(&mut queue, Duration::from_secs(1));
+            queue.there.retain(|(_, since)| since.elapsed() < LONG_VISIT);
+        }
+    }
+    pub fn open(&self) {
+        self.0.lock().held = false;
+        self.1.notify_all();
+    }
+}
+/// The first lines of a request. They stay there for whoever gets the connection.
+fn asks(from: &TcpStream) -> String {
+    let (mut part, end) = ([0; 8192], Instant::now() + Duration::from_secs(5));
+    let _ = from.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut said = String::new();
+    while Instant::now() < end {
+        let Ok(n @ 1..) = from.peek(&mut part) else { break };
+        said = String::from_utf8_lossy(&part[..n]).to_ascii_lowercase();
+        if said.contains("\r\n\r\n") || n == part.len() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let _ = from.set_read_timeout(None);
+    said
 }
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -126,6 +216,9 @@ struct Inner {
     state: Mutex<State>,
     listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     closed: AtomicBool,
+    turns: Arc<Turns>,
+    /// It stops only for a moment, for another size.
+    changing: AtomicBool,
 }
 /// Keeps the browser of the 3D machine running, and shows how it is.
 pub struct ViewerWatch(Arc<Inner>);
@@ -140,6 +233,18 @@ fn pass(mut from: TcpStream, mut to: TcpStream) {
     }
     let _ = to.shutdown(Shutdown::Both);
     let _ = from.shutdown(Shutdown::Both);
+}
+/// Whether the other side hung up. What it said before is still there, so only looking tells.
+fn gone(from: &TcpStream) -> bool {
+    if from.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let over = match from.peek(&mut [0; 1]) {
+        Ok(0) => true,
+        Err(error) => error.kind() != std::io::ErrorKind::WouldBlock,
+        Ok(_) => false,
+    };
+    from.set_nonblocking(false).is_err() || over
 }
 impl Inner {
     fn tell(&self) {
@@ -176,16 +281,48 @@ impl Inner {
         }
         Ok(())
     }
-    /// The agents' VMs keep one address. Without a machine nothing answers there, and never another program that got its port.
-    fn let_in(&self, from: TcpStream) {
-        let (ready, tunnel) = {
-            let state = self.state.lock();
-            (state.ready, state.tunnel)
-        };
-        if !ready {
-            return;
-        }
+    fn way(&self) -> Option<u16> {
+        let state = self.state.lock();
+        state.ready.then_some(state.tunnel)
+    }
+    /// Whether it is there, or will be in a moment.
+    fn comes(&self) -> bool {
+        let state = self.state.lock();
+        state.machine.as_ref().is_some_and(|machine| self.changing.load(Ordering::SeqCst) || !machine.off && !state.rests)
+    }
+    /// What look.ts asks first: whether there is a machine, whether it is ready, and how many are ahead when it is full.
+    fn turn(&self) -> Value {
+        let (there, waiting) = self.turns.now();
+        let changing = self.changing.load(Ordering::SeqCst);
+        let on = self.comes();
+        let state = self.state.lock();
+        let full = there >= places(state.machine.as_ref().and_then(|machine| machine.processors));
+        json!({ "machine": on, "ready": state.ready && !changing, "ahead": if full || waiting > 0 { there + waiting } else { 0 } })
+    }
+    /// The agents' VMs keep one address. Without a machine nothing answers there but the board, and never another program that got its port.
+    fn let_in(self: &Arc<Self>, mut from: TcpStream) {
+        let this = self.clone();
         thread::spawn(move || {
+            let asked = asks(&from);
+            if asked.starts_with("get /turn ") {
+                let words = this.turn().to_string();
+                let _ = from.read(&mut [0; 8192]);
+                let _ = write!(from, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{words}", words.len());
+                return;
+            }
+            // A browser is asked for over a WebSocket, and only that takes a place.
+            let _turn = if asked.contains("upgrade: websocket") {
+                let places = || {
+                    let state = this.state.lock();
+                    if state.ready { places(state.machine.as_ref().and_then(|machine| machine.processors)) } else { 0 }
+                };
+                let over = || this.closed.load(Ordering::SeqCst) || !this.comes() || gone(&from);
+                let Some(turn) = this.turns.enter(&places, &over) else { return };
+                Some(turn)
+            } else {
+                None
+            };
+            let Some(tunnel) = this.way() else { return };
             let Ok(to) = TcpStream::connect(("127.0.0.1", tunnel)) else { return };
             let (Ok(from_too), Ok(to_too)) = (from.try_clone(), to.try_clone()) else { return };
             thread::spawn(move || pass(to_too, from_too));
@@ -324,7 +461,7 @@ impl ViewerWatch {
         let file = file.map_or_else(|| keys().join("viewer.json"), PathBuf::from);
         let machine = if file.exists() { serde_json::from_str(&fs::read_to_string(&file)?)? } else { None };
         let state = State { machine, ready: false, note: String::new(), tunnel: 0, running: None, started: false, rests: false, door: None };
-        Ok(ViewerWatch(Arc::new(Inner { host, file, state: Mutex::new(state), listeners: Mutex::default(), closed: AtomicBool::new(false) })))
+        Ok(ViewerWatch(Arc::new(Inner { host, file, state: Mutex::new(state), listeners: Mutex::default(), closed: AtomicBool::new(false), turns: Arc::default(), changing: AtomicBool::new(false) })))
     }
     /// Keeps its browser running. Gives the port on this PC that leads to it, also when a machine comes only later.
     pub fn start(&self) -> Res<u16> {
@@ -379,15 +516,25 @@ impl ThreeD for ViewerWatch {
         self.0.tell();
         saved
     }
+    fn empty(&self) {
+        self.0.changing.store(true, Ordering::SeqCst);
+        self.0.turns.empty();
+    }
+    fn open_again(&self) {
+        self.0.changing.store(false, Ordering::SeqCst);
+        self.0.turns.open();
+    }
 }
 impl server::Viewer for ViewerWatch {
     /// What the VMs page shows, or null when there is no such machine. `made` says whether the board made it, so that it can start, stop and delete it.
     fn state(&self) -> Value {
+        let (looking, waiting) = self.0.turns.now();
         let state = self.0.state.lock();
         state.machine.as_ref().map_or(Value::Null, |machine| {
             json!({
                 "name": machine.name.as_deref().unwrap_or("3D machine"), "about": machine.about.as_deref().unwrap_or(""), "address": machine.address,
-                "ready": state.ready, "note": state.note, "made": machine.vm.as_ref().is_some_and(|vm| !vm.is_empty()), "off": machine.off || state.rests
+                "ready": state.ready, "note": state.note, "made": machine.vm.as_ref().is_some_and(|vm| !vm.is_empty()), "off": machine.off || state.rests,
+                "processors": machine.processors.unwrap_or(PROCESSORS), "looking": looking, "waiting": waiting
             })
         })
     }

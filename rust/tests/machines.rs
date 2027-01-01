@@ -194,6 +194,10 @@ fn the_board_makes_and_deletes_vms_through_any_host() {
     // Its address is taken, so the next VM gets another one.
     v(with3d.act(&json!({ "action": "add", "name": "two", "memory": 2 })));
     assert_eq!(first().address, "10.87.0.12");
+    throws(with3d.act(&json!({ "action": "change-3d", "processors": 1 })), "processors");
+    v(with3d.act(&json!({ "action": "change-3d", "processors": 2 })));
+    eq!([json!(three_d.machine().unwrap().processors), json!(three_d.machine().unwrap().off)], [json!(2), json!(false)]);
+    matches(did.lock().last().unwrap(), "^change agent-3d-");
     v(with3d.act(&json!({ "action": "stop-3d" })));
     assert!(three_d.machine().unwrap().off);
     v(with3d.act(&json!({ "action": "delete-3d" })));

@@ -23,6 +23,16 @@ The new VM has the same limits as the others: it reaches the internet, but not y
 
 On Windows, the VM must have the same graphics driver as your PC. The board copies it, and copies it again after you installed a newer one.
 
+## When many look at once
+
+Several pages at the same time make each other slow, and then the frames a second say nothing. So only a few look at once: three, or half the number of processors if that is more. The others wait, hear how many are before them, and go on by themselves. They also wait while the machine starts.
+
+The card on the page shows how many look and how many wait. If agents often wait, choose more **Processors** there. The machine restarts for that when nobody looks, which takes about a minute.
+
+## Test what happens, not how it looks
+
+A game often moves only a little for each picture. Drawn slowly, a chase of 30 seconds then takes minutes. For such a test an agent uses the step `run 30`: the page plays 30 seconds of its own time as fast as it can, without drawing 3D meanwhile. It works with and without the 3D machine, and it does not say how smoothly the page runs.
+
 ## If something is wrong
 
 The card on the page says what. These come up:
