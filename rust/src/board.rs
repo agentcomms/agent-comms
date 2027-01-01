@@ -5111,7 +5111,13 @@ impl Board {
             return Ok(json!({ "message": self.show_message(&row), "replies": replies.iter().map(|r| self.show_message(r)).collect::<Vec<_>>() }));
         }
         if re!(r"(?i)^T-").is_match(id) {
-            return Ok(json!({ "task": self.show_task(reference(id, 'T')?, true)?, "messages": self.history(&self.place(id)?, None, 30)? }));
+            let mut shown = self.show_task(reference(id, 'T')?, true)?;
+            let task = self.task(reference(id, 'T')?)?;
+            // The command of the reviewer counts how often it looks, unless it uses the whole.
+            if task.status == "submitted" && task.reviewer.as_ref() == Some(&actor.name) {
+                shown["your_review"] = json!(if self.version_by(task.id)?.is_some() || self.last_of(&task)?.is_some() { "the whole" } else { "this change" });
+            }
+            return Ok(json!({ "task": shown, "messages": self.history(&self.place(id)?, None, 30)? }));
         }
         let place = self.place(id)?;
         self.must_read(actor, &place)?;
@@ -5543,15 +5549,22 @@ impl Board {
         Ok(())
     }
 
+    /// The version that this task finishes.
+    fn version_by(&self, task: i64) -> Res<Option<MilestoneRow>> {
+        self.get("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id LIMIT 1", [task])
+    }
     /// What the task that finishes a version has to do for it.
     fn finishes(&self, task: i64) -> Res<Option<String>> {
-        let found: Option<MilestoneRow> = self.get("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id LIMIT 1", [task])?;
-        Ok(found.map(|m| format!("finishes version {}. Set the version number to {0} in the same change.", m.version)))
+        Ok(self.version_by(task)?.map(|m| format!("finishes version {}. Set the version number to {0} in the same change.", m.version)))
     }
     /// After a task is done: the versions that it finished are there.
     fn reached(&self, task: &TaskRow) -> Res<()> {
         for m in self.all::<MilestoneRow>("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id", [task.id])? {
             self.run("UPDATE milestones SET reached_at = ? WHERE id = ?", [self.now(), m.id])?;
+            // Its reviewer used the whole, so nobody has to do that again for the same work.
+            if !is_empty(&task.branch) && task.reviewer.is_some() {
+                self.run("UPDATE projects SET checked_at = ? WHERE id = ?", [self.now(), m.project_id])?;
+            }
             let project = self.project(&format!("P-{}", m.project_id))?.name;
             self.log("board", "milestone.reached", &json!({ "project": project, "version": m.version }))?;
             self.tell(&BOARD, task.id, &format!("{project} {} is there. New in it:\n{}", m.version, joined(m.holds.lines(), "\n", |one| format!("- {one}"))), vec![Some("leader".into())], vec![])?;
@@ -5689,7 +5702,7 @@ impl Board {
         let made = self.create_task(&Actor::new(&boss, "coordinator"), &input)?;
         let id = reference(&made.words("id"), 'T')?;
         let name = task_ref(id);
-        let body = format!("Merged since somebody last tried all of it:\n{}{more}\n\nEach was reviewed alone. Look for what goes wrong between them.\n\n1. Start from the newest main branch.\n2. Use the whole thing from start to end, as a person would. Go where these changes meet: in the same place, with the same key, at the same moment.\n3. Repair small faults here, and hand in as usual. For anything larger: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". Then go on.\n4. If there is nothing to merge: done {name} --note \"what you did with it, and the worst you found\".", joined(merged.iter().take(40), "\n", |t| format!("- {} {}", task_ref(t.id), t.title)));
+        let body = format!("Merged since somebody last tried all of it:\n{}{more}\n\nEach was reviewed alone. Look for what goes wrong between them.\n\n1. Start from the newest main branch.\n2. Use the whole thing from start to end, as a person would. Go where these changes meet: in the same place, with the same key, at the same moment.\n3. Repair small faults here, and hand in as usual. For anything larger: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". Then go on.\n4. If there is nothing to merge: done {name} --note \"what you checked, the worst you found, and what you did not try\".", joined(merged.iter().take(40), "\n", |t| format!("- {} {}", task_ref(t.id), t.title)));
         self.change(|| {
             self.run("UPDATE tasks SET body = ? WHERE id = ?", params![body, id])?;
             self.run("UPDATE projects SET check_task = ?, checked_at = ? WHERE id = ?", [id, self.now(), p.id])?;
@@ -6288,6 +6301,12 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             ),
             None => String::new(),
         };
+        // Each review tries its own change. The whole is used once for a version, by whoever reviews the task that finishes it.
+        let version = match self.version_by(task.id)? {
+            Some(m) => format!("\n\nThis task finishes version {}, so you also use the whole once, from start to end, as the leader would: each change before it was only tried alone. New in it:\n{}\n\nGo where these meet.", m.version, joined(m.holds.lines(), "\n", |one| format!("- {one}"))),
+            None => String::new(),
+        };
+        let look = if version.is_empty() && beside.is_empty() { " Try what this task changed, not the whole. After about 5 looks decide with what you know." } else { "" };
         let mut tests = String::new();
         if task.evidence.as_deref().is_some_and(|said| said.contains("\n\nTests: ")) {
             tests.push_str("\n\nRead what they say about tests. A change to how something works without a test that would notice when it breaks ");
@@ -6316,7 +6335,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         };
         let wrong = format!("{wrong} A problem that is wider than this work does not hold it up: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If somebody has to decide first, add --ask \"the question\".");
         Ok(format!(
-            "\n\nUse it before you read the code, as somebody who has never seen it: also clumsily, against its edges and in the wrong order. Do not repeat their tests. Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you did with it, and the worst you found\"{over}{merges}{takes}{}{tests}{again}{beside}",
+            "\n\nRead the change first, and run its tests. Then open it only for what a person sees, hears or feels in it, as somebody who has never seen it. Rules, sums, settings and how it is built need no look.{look} Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you checked, the worst you found, and what you did not try\"{over}{merges}{takes}{}{tests}{again}{version}{beside}",
             goes_into(self.target(task)?.as_ref())
         ))
     }
@@ -9180,7 +9199,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 }
                 "approve" if actor.is("pr") && !is_empty(&task.branch) && !self.has_upstream(&task)? && self.passes(actor, &task)? => {
                     if note.is_none() {
-                        refuse!("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
+                        refuse!("Say what you checked, the worst that you found and why it may stay, and what you did not try: --note \"...\".");
                     }
                     self.sign_off(actor, &task, input, web_link(input.at("link"))?.or(task.link.clone()), note, true)?;
                 }
@@ -9241,20 +9260,20 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 }
                 "pr" => {
                     if !self.may_open(actor, &task)? {
-                        refuse!("You may not open pull requests in the repository of somebody else.{}", if self.passes(actor, &task)? { format!(" If it is good: approve {name} --note \"what you did with it, and the worst you found\". The board tells who opens it.") } else { String::new() });
+                        refuse!("You may not open pull requests in the repository of somebody else.{}", if self.passes(actor, &task)? { format!(" If it is good: approve {name} --note \"what you checked, the worst you found, and what you did not try\". The board tells who opens it.") } else { String::new() });
                     }
                     if actor.is("dev") && !(self.has_upstream(&task)? && status == "approved") {
                         refuse!("The reviewer, the coordinator or the leader adds the pull request.");
                     }
                     if actor.is("pr") && self.author_merges(&task)? {
-                        refuse!("{} opens the pull request of {name} and merges it. If it is good: approve {name} --note \"what you did with it, and the worst you found\".", owner.unwrap_or("null"));
+                        refuse!("{} opens the pull request of {name} and merges it. If it is good: approve {name} --note \"what you checked, the worst you found, and what you did not try\".", owner.unwrap_or("null"));
                     }
                     let passed = self.passes(actor, &task)?;
                     if status != "approved" && !passed {
                         refuse!("{name} is {status}. It must be approved first.");
                     }
                     if passed && note.is_none() {
-                        refuse!("Say what you did with it, and the worst that you found and why it may stay: --note \"...\". If you only read the code or the author's checks, use it first.");
+                        refuse!("Say what you checked, the worst that you found and why it may stay, and what you did not try: --note \"...\".");
                     }
                     let link = web_link(&json!(text(input.at("link"), "link", LONG)?))?;
                     self.sign_off(actor, &task, input, link, note, passed)?;
@@ -9283,7 +9302,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     // Who is to merge can change between the merge and this.
                     let approved_it = status == "approved" && task.reviewer.as_ref() == Some(&actor.name);
                     if actor.is("pr") && !merges && !approved_it && self.author_merges(&task)? {
-                        refuse!("{} merges {name}, not you. {}", owner.unwrap_or("null"), if status == "approved" { "The board told them.".into() } else { format!("If it is good: approve {name} --note \"what you did with it, and the worst you found\".") });
+                        refuse!("{} merges {name}, not you. {}", owner.unwrap_or("null"), if status == "approved" { "The board told them.".into() } else { format!("If it is good: approve {name} --note \"what you checked, the worst you found, and what you did not try\".") });
                     }
                     if actor.is("coordinator") {
                         self.must_lead_task(actor, &task)?;
@@ -9400,6 +9419,27 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         })
     }
 
+    /// The tasks of a goal that nobody began go on without it. They keep the repository that they had from it.
+    fn go_on_without(&self, goal: &TaskRow) -> Res<Vec<i64>> {
+        let name = task_ref(goal.id);
+        let rest: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled') ORDER BY id", [goal.id])?;
+        // Their branches stand in the folder of the goal.
+        let begun: Vec<String> = rest.iter().filter(|t| t.status != "open" || !is_empty(&t.branch)).map(|t| task_ref(t.id)).collect();
+        if !begun.is_empty() {
+            refuse!("The team works on {} of {name} now. Close it when {} finished or cancelled. What nobody began does not matter: that goes on without the goal.", begun.join(", "), plural(begun.len(), "those are", "that is"));
+        }
+        for t in &rest {
+            let mut fields = change! { goal_id: None::<i64>, project_id: goal.project_id };
+            if is_empty(&t.target_repo) {
+                fields.extend(change! { target_repo: goal.target_repo.clone(), target_branch: goal.target_branch.clone() });
+                if is_empty(&t.upstream_repo) {
+                    fields.extend(change! { upstream_repo: goal.upstream_repo.clone(), upstream_branch: goal.upstream_branch.clone() });
+                }
+            }
+            self.set(t.id, &t.status, fields)?;
+        }
+        Ok(rest.iter().map(|t| t.id).collect())
+    }
     /// The coordinator says when a goal is reached. Only the leader closes it.
     fn move_goal(&self, actor: &Actor, goal: &TaskRow, action: &str, note: Option<&str>, short: Option<&str>) -> Res<()> {
         let name = task_ref(goal.id);
@@ -9474,10 +9514,13 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 if !actor.is("leader") {
                     refuse!("Only the leader closes a goal. Tell them it is ready: submit {name} --note \"...\"");
                 }
+                // What was planned after it was handed in does not keep the leader from closing it.
+                let left = if action == "done" && goal.status == "submitted" { self.go_on_without(goal)? } else { vec![] };
                 finished()?;
                 let status = if action == "done" { "done" } else { "cancelled" };
                 self.set(goal.id, status, vec![])?;
-                self.tell(actor, goal.id, &format!("The goal {name} is {status}. {}", note.unwrap_or("")), vec![], if action == "done" && note.is_none() { self.top()? } else { vec![] })
+                let on = if left.is_empty() { String::new() } else { format!(" Nobody had begun {}, so {} without it, in the same project.", joined(&left, ", ", |id| task_ref(*id)), plural(left.len(), "they go on", "it goes on")) };
+                self.tell(actor, goal.id, &format!("The goal {name} is {status}.{on} {}", note.unwrap_or("")), vec![], if action == "done" && (note.is_none() || !left.is_empty()) { self.top()? } else { vec![] })
             }
             "reject" => {
                 self.leader(actor)?;

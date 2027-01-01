@@ -4390,3 +4390,60 @@ fn the_coordinator_hears_when_much_is_finished_under_one_version_number() {
     board.remind_versions().unwrap();
     eq!(count(&told()), 1, "a task finishes it now");
 }
+
+#[test]
+fn a_review_reads_first_and_tries_its_own_change_and_the_whole_is_used_once_for_a_version() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let pr = &team.enter("pr-1", "pr");
+    v(board.save_project(&LEADER, &json!({ "name": "Race", "target": "https://github.com/me/race" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "A race.", "project": "P-1" })));
+    for title in ["Road", "Police", "Later"] {
+        v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": title, "body": "b" })));
+    }
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.2", "holds": ["A road with bends", "Police that follow"], "last": "T-3" })));
+    let hand_in = |id: &str| {
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "x", "next": "y", "branch": format!("b-{id}") })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
+        join(&texts(&v(board.inbox(pr))["messages"]), "\n")
+    };
+    let review = |id: &str, by: &Actor| v(board.read(by, &json!({ "id": id })))["task"]["your_review"].clone();
+    let told = hand_in("T-2");
+    matches(&told, r"Read the change first, and run its tests[\s\S]*not the whole\. After about 5 looks");
+    lacks(&told, "finishes version");
+    eq!(json!([review("T-2", pr), review("T-2", lead)]), json!(["this change", null]));
+    throws(board.update(pr, &json!({ "id": "T-2", "action": "approve" })), "what you did not try");
+    v(board.update(pr, &json!({ "id": "T-2", "action": "approve", "note": "read it, tests pass" })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "done", "note": "ok" })));
+    let told = hand_in("T-3");
+    matches(&told, r"finishes version 0\.2, so you also use the whole once[\s\S]*- A road with bends\n- Police that follow");
+    lacks(&told, "not the whole");
+    eq!(review("T-3", pr), "the whole");
+}
+
+#[test]
+fn the_leader_closes_a_goal_that_was_handed_in_also_when_more_was_planned_into_it_since() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "Shop", "target": "https://github.com/me/shop" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Online", "body": "Put it online.", "project": "P-1" })));
+    let add = |title: &str| v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": title, "body": "b" })));
+    let close = || board.update(&LEADER, &json!({ "id": "T-1", "action": "done" }));
+    add("First");
+    // Before it is handed in, its work is not over.
+    throws(close(), "T-2. Finish or cancel them first");
+    v(board.update(lead, &json!({ "id": "T-2", "action": "cancel", "note": "x" })));
+    v(board.update(lead, &json!({ "id": "T-1", "action": "submit", "note": "open it", "short": "nothing" })));
+    add("Next upload");
+    add("Now at work");
+    v(board.update(a, &json!({ "id": "T-4", "action": "claim" })));
+    throws(close(), "works on T-4 of T-1 now");
+    v(board.update(lead, &json!({ "id": "T-4", "action": "cancel", "note": "x" })));
+    v(board.inbox(lead));
+    eq!(v(close())["status"], "done");
+    let left = v(board.show_task(3, true));
+    eq!(json!([left["status"], left["goal"], left["project"]["name"], left["target"]["repo"]]), json!(["open", null, "Shop", "https://github.com/me/shop"]));
+    matches(&join(&texts(&v(board.inbox(lead))["messages"]), "\n"), "Nobody had begun T-3, so it goes on without it");
+    v(board.update(a, &json!({ "id": "T-3", "action": "claim" })));
+}
