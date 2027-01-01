@@ -3096,6 +3096,16 @@ impl Board {
     pub fn next_place(&self, name: &str) -> Res<Option<NextPlace>> {
         Ok(self.seat(name)?.moves.map(|to| serde_json::from_str(&to)).transpose()?)
     }
+    /// For a member that changes its VM or program when its turn is over. Some go from one task to the next in one turn, so that could take hours.
+    pub fn leave_note(&self, name: &str) -> Res<Option<String>> {
+        let moves = self.next_place(name)?.is_some_and(|to| to.why.is_empty());
+        let what = match (moves, self.seat(name)?.next) {
+            (true, _) => "You move to another VM",
+            (_, Some(_)) => "You change to another program",
+            _ => return Ok(None),
+        };
+        Ok(Some(format!("{what} when this turn ends. Finish only the task or review that you are doing, and save. Then end your turn and begin nothing else: the board wakes you for the rest.")))
+    }
     /// What a member began and that only its VM has, so that it can be pushed before it moves. An error says what cannot be.
     pub fn begun(&self, name: &str) -> Res<Vec<Unfinished>> {
         let Some(vm) = self.seat(name)?.vm else { return Ok(vec![]) };

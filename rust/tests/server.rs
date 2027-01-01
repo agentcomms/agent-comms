@@ -742,9 +742,15 @@ fn an_agent_moves_in_with_another_when_its_turn_is_over_and_its_work_is_pushed()
     matches(&share("agent-1").text(), "in this VM already");
     matches(&share("agent-9").text(), "no VM named");
 
-    // It waits for the turn, and can be called off.
+    // It waits for the turn, and can be called off. Meanwhile the agent hears that it should come to an end.
+    let code = board.lock().open_seat(&LEADER, &json!({ "name": "dev-a" })).unwrap()["code"].clone();
+    let door = format!("http://127.0.0.1:{}/agent", running.open_port("agent-1").unwrap());
+    let token = told(&send(&format!("{door}/join"), &json!({ "code": code }), vec![]))["token"].clone();
+    let hears = || send(&format!("{door}/tasks"), &json!({}), bearer(&token)).text().contains("You move to another VM when this turn ends");
+    assert!(!hears());
     agents.busy.store(true, Ordering::SeqCst);
     assert_eq!(told(&share("agent-2")), json!({ "waits": true }));
+    assert!(hears());
     assert_eq!(moves().map(|to| to.vm), Some("agent-2".into()));
     assert_eq!(post("seat_vm", json!({ "seat": "dev-a", "vm": "agent-1" })).status, 200);
     assert_eq!(moves(), None);
