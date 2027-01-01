@@ -118,6 +118,18 @@ fn ask_vm(board: &Shared, name: &str, command: &str, seconds: u64) -> Res<String
     )
 }
 
+/// The same with the login of its agent, for what goes to GitHub.
+fn ask_as(board: &Shared, name: &str, command: &str, seconds: u64) -> Res<String> {
+    let program = {
+        let board = board.lock();
+        match board.member_in(name)? {
+            Some(member) => board.seat(&member)?.program,
+            None => refuse!("Nobody works in the VM {name}."),
+        }
+    };
+    ask_vm(board, name, &format!("export AGENT_COMMS_THREAD='{program}' {}=1; {command}", agent_comms::gh::FOR_BOARD), seconds)
+}
+
 struct End {
     board: Arc<Shared>,
     results: Arc<Results>,
@@ -453,7 +465,7 @@ fn start() -> Res<()> {
             leave: Some(end),
             push_work: Some(Box::new({
                 let board = board.clone();
-                move |work| ask_vm(&board, &work.vm, &push_if_there(&work.folder, &work.branch), 60).map(drop)
+                move |work| ask_as(&board, &work.vm, &push_if_there(&work.folder, &work.branch), 60).map(drop)
             })),
             github: None,
         },
@@ -500,11 +512,11 @@ fn start() -> Res<()> {
                 }),
                 push_work: Box::new({
                     let board = board.clone();
-                    move |work| ask_vm(&board, &work.vm, &push_command(&work.folder, &work.branch), 60).map(drop)
+                    move |work| ask_as(&board, &work.vm, &push_command(&work.folder, &work.branch), 60).map(drop)
                 }),
                 renew_copy: Box::new({
                     let board = board.clone();
-                    move |copy| Ok(ask_vm(&board, &copy.vm, &copy_command(copy), 600)?.trim() == "new")
+                    move |copy| Ok(ask_as(&board, &copy.vm, &copy_command(copy), 600)?.trim() == "new")
                 }),
             };
             let watching = vms::start_vms(

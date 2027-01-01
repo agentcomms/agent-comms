@@ -133,6 +133,14 @@ fn git_and_gh_work_in_a_vm_that_holds_no_key() {
     v(board().decide_request(&LEADER, &json!({ "id": asked[0]["id"], "yes": true })));
     good(&game, "git push -q origin HEAD:main");
 
+    // What the board fetches there is no sign of life of the agent.
+    let last = || board().seat("dev-a").unwrap().last_seen;
+    let before = last();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    good(&game, "AGENT_COMMS_FOR_BOARD=1 git fetch -q");
+    eq!(last(), before);
+    good(&game, "git fetch -q");
+    assert_ne!(last(), before);
     matches(&good(&game, "gh api repos/me/game --jq .default_branch"), "^main");
     good(&game, "gh pr list");
     matches(&good(&game, "gh api repos/me/game/pulls -f title=Boat -f head=dev-a/boat -f base=main -q .html_url"), "pull/5");

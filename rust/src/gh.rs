@@ -13,8 +13,10 @@ fn real() -> String {
 }
 
 /// Tells git who this agent is, for the board.
+/// Git that the board runs in a VM has this, so that the agent does not seem awake.
+pub const FOR_BOARD: &str = "AGENT_COMMS_FOR_BOARD";
 pub fn git_login() -> Res<()> {
-    println!("username=agent\npassword={}", agent_login()?.1);
+    println!("username={}\npassword={}", if std::env::var_os(FOR_BOARD).is_some() { "board" } else { "agent" }, agent_login()?.1);
     Ok(())
 }
 /// The repository of this folder. Git shows its address as the one of the board, where `gh` would not know it.

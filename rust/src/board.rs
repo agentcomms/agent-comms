@@ -2727,14 +2727,19 @@ impl Board {
         }
     }
 
-    /// The seat a login belongs to. Every contact also counts as a sign of life.
-    pub fn login(&self, token: &str, from: Option<&str>) -> Res<Actor> {
+    /// The seat a login belongs to. For what the board does in its VM: that is no sign of life, and ends no wait for its plan.
+    pub fn owner_of(&self, token: &str, from: Option<&str>) -> Res<Actor> {
         let name: Option<String> = if token.is_empty() { None } else { self.value("SELECT name FROM seats WHERE token_hash = ?", [hash(token)])? };
         let Some(name) = name else { refuse!("You are not joined, or this seat was given to a new agent. If you have a code, run: join CODE. If not, stop work.") };
         self.must_come_from(&name, from)?;
-        self.run("UPDATE seats SET last_seen = ?, silent_wakes = 0, alert = NULL WHERE name = ?", params![self.now(), name])?;
-        self.run("DELETE FROM settings WHERE key = ?", [format!("out:{name}")])?;
         Ok(Actor { role: self.role_of(&name)?, name })
+    }
+    /// The seat a login belongs to. Every contact also counts as a sign of life.
+    pub fn login(&self, token: &str, from: Option<&str>) -> Res<Actor> {
+        let actor = self.owner_of(token, from)?;
+        self.run("UPDATE seats SET last_seen = ?, silent_wakes = 0, alert = NULL WHERE name = ?", params![self.now(), actor.name])?;
+        self.run("DELETE FROM settings WHERE key = ?", [format!("out:{}", actor.name)])?;
+        Ok(actor)
     }
 
     // ---- the leader's other devices ----
