@@ -34,7 +34,7 @@ As soon as the first plain version is there, the bell tells you. Press **Playtes
 
 While they work, things come up that you did not say: does the gun run out of ammo? The agents do not decide that silently. They go on with what they would choose, and leave you an open question in the goal. Answer when you like, one at a time. If you want it otherwise, they change it. The goal is not finished, and nothing of it is published, while a question is open.
 
-You need to do nothing else. The bell at the top shows when somebody needs you. You can write to any agent under Chat, at any time.
+You need to do nothing else. The bell at the top lists what waits for you, and for how long. It stays there until you decide it. Below that it shows what stands still and why, and then the news. The number counts only the first two. You can write to any agent under Chat, at any time.
 
 ## Accept it, or send it back
 

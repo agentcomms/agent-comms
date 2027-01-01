@@ -21,6 +21,8 @@ Some tasks need no code: the work was there already, a fault does not show any m
 
 ## Blocked and waiting
 
+If a goal gets more work after the team handed it in, it is open again by itself, and comes back to you when that work is done. You can also close it: what nobody began goes on without the goal.
+
 A **blocked** task is broken or needs a decision, often yours. The bell tells you. A task that **waits** goes on by itself, for example when a pull request is merged. The board watches it on GitHub.
 
 ## Pause a goal

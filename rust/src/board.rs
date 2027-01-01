@@ -470,6 +470,8 @@ static BOARD: LazyLock<Actor> = LazyLock::new(|| Actor::new("board", "leader"));
 const NEWS: &str = "#announcements";
 /// The team of a row of `tasks`, in SQL: that of its project. 0 is the usual one.
 const TEAM: &str = "coalesce((SELECT p.team_id FROM projects p WHERE p.id = CASE WHEN tasks.goal_id IS NULL THEN tasks.project_id ELSE (SELECT g.project_id FROM tasks g WHERE g.id = tasks.goal_id) END), 0)";
+/// Whether the goal in a row of `tasks` was handed in and then got more work, in SQL.
+const REOPENED: &str = "EXISTS (SELECT 1 FROM settings WHERE key = 'reopened:' || tasks.id)";
 /// Whether a message concerns the team ?1: everything but what was said about a task of another one.
 const ITS_PLACE: &str = "(place NOT LIKE 'task:%' OR coalesce((SELECT p.team_id FROM tasks t LEFT JOIN tasks g ON g.id = t.goal_id JOIN projects p ON p.id = CASE WHEN t.goal_id IS NULL THEN t.project_id ELSE g.project_id END WHERE t.id = CAST(substr(place, 6) AS INTEGER)), 0) = ?1)";
 /// How long a coordinator has to give a task to someone, before the board gives it to a developer who is free.
@@ -4489,7 +4491,7 @@ impl Board {
             let start = re!(r"\n\s*\n").split(words).next().unwrap_or("");
             if len(start) > 600 { format!("{}...", cut(start, 600)) } else { start.to_string() }
         };
-        let goals = self.for_team(team, self.all("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' ORDER BY id", [])?)?;
+        let goals = self.for_team(team, self.all(&format!("SELECT * FROM tasks WHERE kind = 'goal' AND status = 'open' AND NOT {REOPENED} ORDER BY id"), [])?)?;
         if !goals.is_empty() {
             return Ok(goals.iter().map(|t| format!("Goal {} {}: {}{}", task_ref(t.id), t.title, short(&t.body), if t.scale.is_empty() { String::new() } else { format!("\n{}", scale_of(&t.scale).words) })).collect());
         }
@@ -4670,8 +4672,8 @@ impl Board {
             return Ok(());
         }
         // With every goal handed in, no new work is wanted. But the leader may still add to one, and then its tasks go on.
-        let handed_in = !self.exists(&format!("SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' AND {TEAM} = ?1 UNION SELECT 1 FROM projects WHERE closed_at IS NULL AND coalesce(team_id, 0) = ?1 AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL)"), [team])?;
-        if handed_in && !self.exists(&format!("SELECT 1 FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND goal_id IN (SELECT id FROM tasks WHERE kind = 'goal' AND status = 'submitted') AND {TEAM} = ?"), [team])? {
+        let handed_in = !self.exists(&format!("SELECT 1 FROM tasks WHERE kind = 'goal' AND status = 'open' AND NOT {REOPENED} AND {TEAM} = ?1 UNION SELECT 1 FROM projects WHERE closed_at IS NULL AND coalesce(team_id, 0) = ?1 AND id NOT IN (SELECT project_id FROM tasks WHERE kind = 'goal' AND project_id IS NOT NULL)"), [team])?;
+        if handed_in && !self.exists(&format!("SELECT 1 FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND goal_id IN (SELECT id FROM tasks WHERE kind = 'goal' AND (status = 'submitted' OR (status = 'open' AND {REOPENED}))) AND {TEAM} = ?"), [team])? {
             return Ok(());
         }
         let seats: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.team_id.unwrap_or(0) == team && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none()).collect();
@@ -9912,6 +9914,110 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         })
     }
 
+    /// Whether a goal was handed in, and is open only for the work that it got since.
+    fn reopened(&self, id: i64) -> Res<bool> {
+        self.exists(&format!("SELECT 1 FROM tasks WHERE id = ? AND {REOPENED}"), [id])
+    }
+    /// A goal that gets more work after it was handed in is open again, so it does not ask to be checked. When that work is done, it is handed in by itself.
+    pub fn reopen_goals(&self) -> Res<()> {
+        for goal in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted')", [])? {
+            let key = format!("reopened:{}", goal.id);
+            let left = self.exists("SELECT 1 FROM tasks WHERE goal_id = ? AND status NOT IN ('done', 'cancelled')", [goal.id])?;
+            if left && goal.status == "submitted" {
+                self.change(|| {
+                    self.set(goal.id, "open", vec![])?;
+                    self.run("INSERT INTO settings VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", [&key, &self.now().to_string()])?;
+                    self.log("board", "goal.reopened", &json!({ "id": task_ref(goal.id) }))
+                })?;
+            } else if !left && goal.status == "open" && self.reopened(goal.id)? && self.still_open(goal.id)?.is_empty() {
+                let since: i64 = self.setting(&key)?.parse().unwrap_or(0);
+                let new: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE goal_id = ? AND status = 'done' AND updated_at >= ? ORDER BY id", params![goal.id, since])?;
+                self.change(|| {
+                    self.set(goal.id, "submitted", vec![])?;
+                    self.run("DELETE FROM settings WHERE key = ?", [&key])?;
+                    self.tell(&BOARD, goal.id, &format!("The goal {} is ready for you to check again. Done since the last time:\n{}", task_ref(goal.id), if new.is_empty() { "- Nothing new: what was planned was cancelled.".into() } else { joined(&new, "\n", |t| format!("- {}", t.title)) }), vec![Some("leader".into())], vec![])
+                })?;
+            }
+        }
+        Ok(())
+    }
+    /// What stands still, and for how long, for the leader. What goes on by itself is `calm`.
+    pub fn stalled(&self) -> Res<Vec<Value>> {
+        let (mut found, now) = (Vec::new(), self.now());
+        if self.paused()? {
+            return Ok(found);
+        }
+        let long = |since: i64, limit: i64| now - since >= limit * 60_000;
+        let seats: Vec<Seat> = self.seats()?.into_iter().filter(|s| s.duty == "on" && s.vm.is_some()).collect();
+        for seat in &seats {
+            let Some(alert) = seat.alert.as_deref() else { continue };
+            let since = self.count("SELECT max(at) at FROM events WHERE kind = 'alert' AND json_extract(detail, '$.seat') = ?", [&seat.name])?;
+            found.push(json!({ "kind": "agent", "seats": [seat.name], "why": alert, "since": since, "calm": alert.starts_with(USED_UP), "until": self.out_until(&seat.name)? }));
+        }
+        let well = |name: &str| seats.iter().any(|s| s.name == name && s.alert.is_none());
+        let open: Vec<TaskRow> = self.all(&format!("SELECT * FROM tasks WHERE kind = 'task' AND status NOT IN ('done', 'cancelled') AND {GOES_ON} ORDER BY id"), [])?;
+        for task in &open {
+            let at = task.updated_at;
+            let mut say = |why: String, since: i64, yours: bool| found.push(json!({ "kind": "task", "task": task_ref(task.id), "title": task.title, "why": why, "since": since, "yours": yours }));
+            if let Some(by) = task.blocked_by.as_deref().filter(|by| !by.is_empty()) {
+                // What the coordinator itself cannot decide is for the leader.
+                let yours = task.blocked_as == "decision" && self.is_seat(by)? && self.seat(by)?.role == "coordinator";
+                if yours || long(at, 60) {
+                    say(format!("{}: {}", if by == "leader" { "You" } else { by }, cut(&task.blocked_why, 240)), at, yours);
+                }
+                continue;
+            }
+            match task.status.as_str() {
+                "claimed" => {
+                    let owner = task.owner.as_deref().unwrap_or("");
+                    let last = at.max(if self.is_seat(owner)? { self.last_output(owner)? } else { 0 });
+                    if long(last, 30) && well(owner) && !self.turn_open(owner)? && self.waits_for(task)?.is_empty() {
+                        say(format!("{owner} has it, and did nothing for a while."), last, false);
+                    }
+                }
+                "submitted" if long(at, 90) && self.waits_for(task)?.is_empty() => {
+                    say(match task.reviewer.as_deref().filter(|name| !name.is_empty()) {
+                        Some(name) => format!("It waits for its review by {name}."),
+                        None => "It waits for a review, and nobody has it.".into(),
+                    }, at, false);
+                }
+                "approved" if long(at, 45) && !(!is_empty(&task.link) && self.held(task)?) && self.waits_for(task)?.is_empty() => {
+                    say(match self.waits_for_main(task)? {
+                        Some(_) => "It is approved. The tests fail on the main branch, and nothing is merged before they pass.".into(),
+                        None => "It is approved, and not merged yet.".into(),
+                    }, at, false);
+                }
+                "open" if long(at, 10) && self.can_do(self.team_for(task)?, self.needs(&task.work)?)?.is_empty() && self.waits_for(task)?.is_empty() => {
+                    say(format!("Nobody on duty does {}. Change that in Settings, under Permissions.", if task.work.is_empty() { "coding" } else { &task.work }), at, false);
+                }
+                _ => {}
+            }
+        }
+        for team in self.teams_there()? {
+            if !self.has_work(team)? && self.for_team(team, open.clone())?.is_empty() {
+                continue;
+            }
+            if team != 0 && let Some(lacks) = self.lacks(team)? {
+                found.push(json!({ "kind": "team", "title": self.team_name(team)?.replacen("the team ", "", 1), "why": format!("It lacks {lacks}."), "since": null }));
+            }
+            let (mut free, mut since, mut workers) = (Vec::new(), now, 0);
+            for s in seats.iter().filter(|s| s.team_id.unwrap_or(0) == team && s.role != "coordinator" && s.thread_id.is_some() && s.alert.is_none()) {
+                workers += 1;
+                let last = self.last_output(&s.name)?;
+                if last > 0 && !self.has_task(&s.name)? && self.handed_in(&s.name)?.is_empty() && self.free_for(&s.name, 20 * 60_000)? {
+                    free.push(s.name.clone());
+                    since = since.min(last);
+                }
+            }
+            if let Some(first) = free.first() {
+                let why = self.idle(first)?.map_or(String::new(), |idle| idle.why);
+                // One or two who wait for the others are usual.
+                found.push(json!({ "kind": "free", "seats": free, "why": why, "since": since, "calm": free.len() * 2 < workers }));
+            }
+        }
+        Ok(found)
+    }
+
     /// The tasks of a goal that nobody began go on without it. They keep the repository that they had from it.
     fn go_on_without(&self, goal: &TaskRow) -> Res<Vec<i64>> {
         let name = task_ref(goal.id);
@@ -10001,6 +10107,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 brief(actor, short, BRIEF.evidence)?;
                 let falls = short.filter(|short| !is_nearly_nothing(short)).map_or(String::new(), |short| format!("\n\nMissing, different or odd: {short}"));
                 self.set(goal.id, "submitted", change! { evidence: format!("{note}{falls}") })?;
+                self.run("DELETE FROM settings WHERE key = ?", [format!("reopened:{}", goal.id)])?;
                 self.tell(actor, goal.id, &format!("The goal {name} looks reached. Please check and close it. {note}{falls}"), leader(), vec![])
             }
             "done" | "cancel" => {
@@ -10008,10 +10115,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     refuse!("Only the leader closes a goal. Tell them it is ready: submit {name} --note \"...\"");
                 }
                 // What was planned after it was handed in does not keep the leader from closing it.
-                let left = if action == "done" && goal.status == "submitted" { self.go_on_without(goal)? } else { vec![] };
+                let left = if action == "done" && (goal.status == "submitted" || self.reopened(goal.id)?) { self.go_on_without(goal)? } else { vec![] };
                 finished()?;
                 let status = if action == "done" { "done" } else { "cancelled" };
                 self.set(goal.id, status, vec![])?;
+                self.run("DELETE FROM settings WHERE key = ?", [format!("reopened:{}", goal.id)])?;
                 let on = if left.is_empty() { String::new() } else { format!(" Nobody had begun {}, so {} without it, in the same project.", joined(&left, ", ", |id| task_ref(*id)), plural(left.len(), "they go on", "it goes on")) };
                 self.tell(actor, goal.id, &format!("The goal {name} is {status}.{on} {}", note.unwrap_or("")), vec![], if action == "done" && (note.is_none() || !left.is_empty()) { self.top_for(goal)? } else { vec![] })
             }
@@ -10355,7 +10463,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         self.change(|| {
             self.run("UPDATE seats SET alert = ? WHERE name = ?", [alert, name])?;
             self.log("board", "alert", &json!({ "seat": name, "alert": alert }))?;
-            let hear = ["leader".to_string()].into_iter().chain(self.bosses(name)?).collect();
+            // The leader sees it in the list of what stands still, for as long as it is so.
+            let bosses = self.bosses(name)?;
+            let hear = if bosses.is_empty() { vec!["leader".into()] } else { bosses };
             self.store(&BOARD, "#alerts", &format!("{name}: {alert}. {advice}"), hear, Extra::default()).map(drop)
         })
     }
@@ -10474,7 +10584,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     let id = task_ref(task.id);
                     return self.tell(&BOARD, task.id, &format!("You work on {id} for {waited} minutes without a save. Push what you have and save it now: save {id} --done \"...\" --next \"...\". Then hand in as soon as it works."), vec![task.owner.clone()], vec![]);
                 }
-                let hear = ["leader".to_string()].into_iter().chain(self.leaders_of(&task, None)?).collect();
+                let hear = self.leaders_of(&task, None)?;
                 self.store(&BOARD, "#alerts", &format!("{} ({owner}) has no saved progress for {waited} minutes.", task_ref(task.id)), hear, Extra::default()).map(drop)
             })?;
         }

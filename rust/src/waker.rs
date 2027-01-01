@@ -232,6 +232,7 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
         if !paused {
             board.raise_quiet_tasks()?;
             board.check_teams()?;
+            board.reopen_goals()?;
             board.bring_shared()?;
             board.end_limits()?;
             board.pass_on_work()?;

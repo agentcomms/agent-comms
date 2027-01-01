@@ -261,7 +261,7 @@ fn an_agent_that_never_answers_is_reported_once_not_woken_for_ever() {
     board.forget_wakes().unwrap();
     eq!(v(board.seat("dev-b"))["silent_wakes"], 0);
     eq!(count(&v(board.history("#alerts", None, 30))), 1);
-    eq!(board.waiting("leader").unwrap(), 1);
+    eq!(json!([board.waiting("lead").unwrap(), board.waiting("leader").unwrap()]), json!([1, 0]), "the page lists it for the leader");
 }
 
 #[test]
@@ -4665,7 +4665,8 @@ fn the_leader_closes_a_goal_that_was_handed_in_also_when_more_was_planned_into_i
 /// Two teams: the usual one with lead, dev-a and dev-b, and one with solo and pal, which works on P-2.
 fn two_teams() -> (Team, Actor, Actor) {
     let team = setup();
-    let (solo, pal) = (team.enter("solo", "dev"), team.enter("pal", "dev"));
+    let pal = team.enter("pal", "dev");
+    team.enter("solo", "dev");
     let board = team.board();
     for name in ["Race", "Shop"] {
         v(board.save_project(&LEADER, &json!({ "name": name, "about": "x", "target": format!("https://github.com/me/{}", name.to_lowercase()) })));
@@ -4730,6 +4731,7 @@ fn a_reviewer_of_another_team_gets_no_work_but_finishes_what_it_has() {
     v(board.update(&team.a, &json!({ "id": "T-4", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "seen": "x" })));
     v(board.save_team(&LEADER, &json!({ "id": 1, "name": "Mistral", "agents": ["solo", "pal", "pr-1"], "coordinator": "solo", "projects": ["P-2"] })));
     eq!(json!(board.to_review("pr-1").unwrap()), json!(["T-3", "T-4"]));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Later", "body": "b", "goal": "T-2" })));
     v(board.update(&pr, &json!({ "id": "T-4", "action": "approve", "note": "ok" })));
 }
 
@@ -4775,4 +4777,64 @@ fn a_saved_setup_also_keeps_the_teams() {
     matches(&v(board.lineups()).to_string(), r#""field":"team""#);
     v(board.use_lineup(&LEADER, &json!({ "id": id })));
     eq!(json!([board.seat("dev-b").unwrap().team_id, board.seat("solo").unwrap().role, board.seat("pal").unwrap().team_id]), json!([null, "coordinator", 1]));
+}
+
+#[test]
+fn a_goal_with_more_work_after_it_was_handed_in_is_open_until_that_is_done() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "b" })));
+    let add = |title: &str| v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "b", "goal": "T-1" })));
+    let now = || { board.reopen_goals().unwrap(); v(board.show_task(1, true))["status"].clone() };
+    let finish = |id: &str| { v(board.update(a, &json!({ "id": id, "action": "claim" }))); v(board.update(a, &json!({ "id": id, "action": "done", "note": "ok" }))) };
+    add("Road");
+    eq!(now(), "open");
+    finish("T-2");
+    eq!(now(), "open", "the coordinator has not handed it in yet");
+    v(board.update(lead, &json!({ "id": "T-1", "action": "submit", "note": "x", "short": "nothing" })));
+    eq!(now(), "submitted");
+    add("Wheels");
+    add("Never begun");
+    eq!(now(), "open");
+    finish("T-3");
+    eq!(now(), "open");
+    v(board.update(lead, &json!({ "id": "T-4", "action": "cancel", "note": "x" })));
+    board.mark_read(Some("task:1")).unwrap();
+    eq!(now(), "submitted");
+    matches(s(&v(board.notifications())[0]["text"]), r"ready for you to check again[\s\S]*- Wheels$");
+    // Sent back by the leader, it is an open goal as before.
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "reject", "note": "add trees" })));
+    eq!(now(), "open");
+    // And one that only got more work can be closed without it.
+    v(board.update(lead, &json!({ "id": "T-1", "action": "submit", "note": "x", "short": "nothing" })));
+    add("Later");
+    eq!(now(), "open");
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done" })));
+    eq!(now(), "done");
+}
+
+#[test]
+fn what_stands_still_is_listed_until_it_goes_on() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let still = || v(board.stalled());
+    eq!(still(), json!([]));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Road", "body": "b" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    eq!(still(), json!([]));
+    team.pass(31);
+    eq!(json!([still()[0]["task"], still()[0]["why"]]), json!(["T-1", "dev-a has it, and did nothing for a while."]));
+    v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "submit", "note": "ok" })));
+    eq!(still(), json!([]));
+    team.pass(91);
+    matches(s(&still()[0]["why"]), "waits for a review, and nobody has it");
+    v(board.update(lead, &json!({ "id": "T-1", "action": "block", "as": "decision", "note": "Red or blue?" })));
+    eq!(json!([still()[0]["yours"], still()[0]["why"]]), json!([true, "lead: Red or blue?"]));
+    // Trouble of an agent is in the list, and only the coordinator gets a message.
+    board.raise("dev-b", "it does not react to wake-ups", "Look.").unwrap();
+    eq!(count(&filter(&still(), |one| one["kind"] == "agent" && one["seats"] == json!(["dev-b"]))), 1);
+    eq!(count(&filter(&v(board.notifications()), |n| is(s(&n["text"]), "does not react"))), 0);
+    board.pause(&LEADER, true).unwrap();
+    eq!(still(), json!([]), "nothing goes on then");
 }

@@ -381,8 +381,9 @@ document.addEventListener("click", ({ target }) => { if (target.closest?.(".side
 document.addEventListener("keydown", ({ key }) => { if (key === "Escape") listing(false); });
 function drawBar() {
   const shown = space.shown();
-  const unread = state.notifications.filter((n) => n.unread).length;
-  document.title = unread ? `(${unread}) agent-comms` : "agent-comms";
+  const { yours, still } = urgent(), unread = state.notifications.some((n) => n.unread);
+  const words = [yours ? `${yours} waiting for you` : "", still ? `${still} standing still` : ""].filter(Boolean);
+  document.title = yours ? `(${yours}) agent-comms` : "agent-comms";
   redraw($("bar"), "bar", () => [
     alone || !VIEWS[shown[0]]?.side ? null : el("button", { id: "lists", "aria-label": "Open the list", "aria-expanded": document.body.classList.contains("listing"), onclick: () => listing(!document.body.classList.contains("listing")) }, icon("menu")),
     el("div", { className: "brand" }, el("img", { src: "/icon.svg", alt: "" }), el("span", { textContent: "agent-comms" })),
@@ -403,8 +404,8 @@ function drawBar() {
         event.target.value = "";
         space.arrange(next ? structuredClone(next) : null);
       } }, el("option", { value: "", textContent: "Arrange" }), el("option", { value: "one", textContent: "One at a time" }), ...Object.keys(LAYOUTS).map((name) => el("option", { value: name, textContent: name }))),
-      el("button", { id: "bell", className: `bell ${unread ? "hot" : ""}`, popovertarget: "alerts", "aria-label": unread ? `${unread} new alerts` : "Alerts" },
-        icon("bell"), unread ? el("span", { className: "count hot", textContent: unread }) : null)),
+      el("button", { id: "bell", className: `bell with-icon ${yours ? "hot" : still ? "slow" : ""}`, popovertarget: "alerts", title: words.join(", ") || "Nothing waits for you", "aria-label": `Alerts: ${words.join(", ") || "nothing waits for you"}` },
+        icon("bell"), words.length ? el("span", { className: "wide-only", textContent: words[0] }) : null, words.length ? el("span", { className: `count ${yours ? "hot" : ""} narrow-only`, textContent: yours || still }) : unread ? el("span", { className: "dot", title: "News" }) : null)),
   ]);
   fitOverview();
 }
@@ -419,28 +420,97 @@ addEventListener("resize", () => { if (state) fitOverview(); });
 
 // ---- alerts ----
 
-let told = null;
+/** How long ago, in words. */
+const waitedFor = (at) => {
+  const minutes = Math.max(1, Math.round((Date.now() - new Date(at)) / 60_000)), hours = Math.round(minutes / 60);
+  return minutes < 60 ? `${minutes} min` : hours < 48 ? `${hours} ${hours === 1 ? "hour" : "hours"}` : `${Math.round(hours / 24)} days`;
+};
+const hourOf = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const sentence = (text) => `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}${/[.!?)]$/.test(text) ? "" : "."}`;
+const several = (names) => (names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} others` : names.join(" and "));
+/** What goes on only when the leader does something, the oldest first. It stays until that is done. `calm` is no hurry. */
+function waitsForYou() {
+  const open = (t) => () => showTask(t.id);
+  const all = [
+    ...goals().filter((g) => asks(g) && waiting(g).length).map((g) => ({ key: `ask ${g.id}`, place: g.id, title: g.title, why: `${waiting(g).length === 1 ? "A question" : `${waiting(g).length} questions`} for you. ${g.questions.meanwhile ? "The team goes on meanwhile." : "The team waits for your answer."}`, at: g.updated, button: "Answer", open: open(g) })),
+    ...goals().filter((g) => g.status === "submitted").map((g) => ({ key: `check ${g.id}`, place: g.id, title: g.title, why: "The team says this goal is reached. Try it, then close it or say what is missing.", at: g.updated, button: "Check", open: open(g) })),
+    ...state.tasks.filter((t) => t.to_publish).map((t) => ({ key: `publish ${t.id}`, place: t.id, title: t.title, why: "Ready to go online. It needs your yes.", at: t.updated, button: "Publish", open: open(t) })),
+    ...(state.requests ?? []).filter((one) => one.kind !== "idea").map((one) => ({ key: `request ${one.id}`, title: requestTitle(one), why: ["write", "repo"].includes(one.kind) ? `${one.author} asks for your yes on GitHub, and cannot go on with this before.` : one.kind === "reply" ? `${one.author} wants to send an answer on GitHub.` : `${one.author} wrote this on GitHub. No agent has seen it.`, at: one.at, button: "Decide", open: () => decideRequest(one) })),
+    ...(state.stalled ?? []).filter((one) => one.yours).map((one) => ({ key: `decide ${one.task}`, place: one.task, title: one.title, why: `Needs your decision. ${sentence(one.why)}`, at: one.since, button: "Open", open: open({ id: one.task }) })),
+    ...["Not signed in", "No VM"].map((word) => [word, membersWho(word).filter((s) => s.duty === "on")]).filter(([, seats]) => seats.length).map(([word, seats]) => ({ key: `${word} ${seats.length}`, title: several(seats.map((s) => s.name)), why: word === "No VM" ? "Without a VM, so it cannot work." : `Not signed in to ${[...new Set(seats.map(programName))].join(" and ")}, so it cannot work.`, button: "Open", open: openPlace(directPlace(seats[0].name)) })),
+  ].sort((a, b) => new Date(a.at ?? 0) - new Date(b.at ?? 0));
+  const ideas = (state.requests ?? []).filter((one) => one.kind === "idea");
+  if (ideas.length) all.push({ key: "ideas", calm: true, title: ideas.length === 1 ? "An idea from a review" : `${ideas.length} ideas from reviews`, why: "Nobody waits for it. Make a task of what you like.", button: "Look", open: show("all") });
+  return all;
+}
+/** What does not go on, and why. */
+function standsStill() {
+  const all = [], alike = new Map();
+  for (const one of (state.stalled ?? []).filter((one) => !one.yours)) {
+    if (one.kind === "agent") {
+      // The same trouble of several agents is one line.
+      const words = one.until ? `The plan is used up. The board goes on at ${hourOf(one.until)}.` : sentence(one.why);
+      const same = alike.get(words);
+      if (same) { same.seats.push(...one.seats); same.at = Math.min(same.at, one.since); continue; }
+      const row = { key: `agent ${one.seats[0]} ${one.why}`, calm: one.calm, seats: [...one.seats], why: words, at: one.since };
+      alike.set(words, row);
+      all.push(row);
+    } else if (one.kind === "free") all.push({ key: `free ${one.seats[0]}`, calm: one.calm, seats: one.seats, lead: one.seats.length === 1 ? "has nothing to do" : "have nothing to do", why: one.why, at: one.since });
+    else if (one.kind === "team") all.push({ key: `team ${one.title}`, title: `The team ${one.title}`, why: one.why, open: setupPage("teams") });
+    else all.push({ key: `task ${one.task}`, place: one.task, title: one.title, why: one.why, at: one.since, open: () => showTask(one.task) });
+  }
+  for (const seat of state.seats.filter((s) => condition(s).word === "VM problem")) all.push({ key: `vm ${seat.name}`, seats: [seat.name], why: `VM problem: ${sentence(condition(seat).more)}` });
+  return all.map((one) => (one.seats ? { ...one, title: `${several(one.seats)}${one.lead ? ` ${one.lead}` : ""}`, open: openPlace(directPlace(one.seats[0])) } : one)).sort((a, b) => Number(Boolean(a.calm)) - Number(Boolean(b.calm)));
+}
+/** Messages to the leader. What still waits stands above them already, and the same words about several agents are one. */
+function newsLines(above) {
+  const places = new Set(above.map((one) => one.place && `task:${one.place.slice(2)}`).filter(Boolean)), lines = [];
+  for (const n of state.notifications.filter((n) => !places.has(n.place))) {
+    const [, who, words] = n.place === "#alerts" && /^([a-z0-9-]+): ([\s\S]+)$/.exec(n.text) || [];
+    const same = who && lines.find((one) => one.words === words && Math.abs(new Date(one.at) - new Date(n.at)) < 3_600_000);
+    if (same) { if (!same.who.includes(who)) same.who.push(who); same.unread ||= n.unread; continue; }
+    lines.push({ ...n, who: who ? [who] : null, words });
+  }
+  // The board writes the time in UTC.
+  return lines.map((n) => ({ ...n, text: (n.who ? `${several(n.who)}: ${n.words}` : n.text).replace(/\b(\d\d):(\d\d) UTC\b/g, (_, hours, minutes) => hourOf(new Date(n.at).setUTCHours(hours, minutes))) }));
+}
+/** What the number on the bell counts. */
+function urgent() {
+  const count = (all) => all.filter((one) => !one.calm).length;
+  return { yours: count(waitsForYou()), still: count(standsStill()) };
+}
+let told = null, toldWaits = null;
 function drawAlerts() {
-  const items = state.notifications;
+  const yours = waitsForYou(), still = standsStill(), news = newsLines([...yours, ...still]);
+  const close = (open) => (event) => { $("alerts").hidePopover(); open(event); };
+  const line = (one, kind) => el("button", { className: `wait ${one.calm ? "calm" : kind}`, onclick: close(one.open) },
+    el("span", { className: "wait-words" }, el("strong", { textContent: one.title }), el("span", { textContent: one.why }), one.at ? el("span", { className: "muted", textContent: `${kind === "yours" ? "Waiting" : "For"} ${waitedFor(one.at)}` }) : null),
+    one.button ? el("span", { className: "do", textContent: one.button }) : null);
   redraw($("alerts"), "alerts", () => [
-    el("div", { className: "row spread" }, el("h2", { textContent: "Alerts" }), el("div", { className: "row" },
+    el("div", { className: "row spread" }, el("h2", { textContent: "Alerts" }),
       "Notification" in window && Notification.permission === "default"
-        ? el("button", { className: "link", textContent: "Show on my desktop too", onclick: act(async () => { await Notification.requestPermission(); drawAlerts(); }) }) : null,
-      items.some((n) => n.unread) ? el("button", { className: "link", textContent: "Mark all read", onclick: act(async () => { await call("seen", { all: true }); await refresh(); }) }) : null)),
-    items.length ? null : el("p", { className: "muted", textContent: "You see it here when someone writes to you, uses @leader, or needs you." }),
-    el("div", { className: "alert-list", "data-scroll": "alerts" }, ...items.map((n) => el("button", { className: `alert ${n.unread ? "new" : ""}`, onclick: (event) => { $("alerts").hidePopover(); openAlert(n)(event); } },
-      avatar(n.from), el("span", {},
-        el("span", { className: "row muted" }, el("strong", { textContent: n.from }), `${placeName(n.place)}, ${time(n.at)}`),
-        el("span", { className: "alert-text", textContent: n.text })), n.unread ? el("span", { className: "dot hot", title: "New" }) : null))),
+        ? el("button", { className: "link", textContent: "Show on my desktop too", onclick: act(async () => { await Notification.requestPermission(); drawAlerts(); }) }) : null),
+    el("div", { className: "alert-list", "data-scroll": "alerts" },
+      el("h3", { textContent: "Waiting for you" }),
+      ...(yours.length ? yours.map((one) => line(one, "yours")) : [el("p", { className: "muted", textContent: "Nothing. The team goes on by itself." })]),
+      ...(still.length ? [el("h3", { textContent: "Standing still" }), ...still.map((one) => line(one, "still"))] : []),
+      el("div", { className: "row spread" }, el("h3", { textContent: "News" }),
+        news.some((n) => n.unread) ? el("button", { className: "link", textContent: "Mark all read", onclick: act(async () => { await call("seen", { all: true }); await refresh(); }) }) : null),
+      news.length ? null : el("p", { className: "muted", textContent: "When someone writes to you or uses @leader, it stands here." }),
+      ...news.map((n) => el("button", { className: `alert ${n.unread ? "new" : ""}`, onclick: close(openAlert(n)) },
+        avatar(n.from), el("span", {},
+          el("span", { className: "row muted" }, el("strong", { textContent: you(n.from) }), `${n.place === "#alerts" ? "" : `${placeName(n.place)}, `}${time(n.at)}`),
+          el("span", { className: "alert-text", textContent: n.text })), n.unread ? el("span", { className: "dot hot", title: "New" }) : null))),
   ]);
-  const newest = Math.max(0, ...items.map((n) => Number(n.id.slice(2))));
+  const newest = Math.max(0, ...state.notifications.map((n) => Number(n.id.slice(2))));
+  const waits = [...yours, ...still].filter((one) => !one.calm);
   if (told !== null && "Notification" in window && Notification.permission === "granted" && document.visibilityState === "hidden" && !alone) {
-    for (const n of items.filter((i) => i.unread && Number(i.id.slice(2)) > told).slice(0, 3)) {
-      const note = new Notification(`${n.from} in ${placeName(n.place)}`, { body: n.text, icon: "/icon.svg", tag: n.id });
-      note.onclick = () => { focus(); openAlert(n)(); };
-    }
+    const pop = (title, body, tag, open) => { new Notification(title, { body, icon: "/icon.svg", tag }).onclick = () => { focus(); open(); }; };
+    for (const one of waits.filter((one) => !toldWaits.has(one.key)).slice(0, 3)) pop(one.title, one.why, one.key, one.open);
+    for (const n of news.filter((i) => i.unread && Number(i.id.slice(2)) > told).slice(0, 3)) pop(`${n.from} in ${placeName(n.place)}`, n.text, n.id, openAlert(n));
   }
   told = Math.max(told ?? 0, newest);
+  toldWaits = new Set(waits.map((one) => one.key));
 }
 const openAlert = (n) => act(async () => {
   await call("seen", { place: n.place });
@@ -1808,6 +1878,7 @@ const STATUSES = {
   "VM problem": ["\u{1F6E0}\uFE0F", "Its VM does not start or does not answer. The board keeps trying, and you or the coordinator can move it to a new one."],
   "No VM": ["\u{1F4E6}", "Has no VM to run in. Open it to choose one."],
   "Not signed in": ["\u{1F511}", "Its program needs you to sign in. Open it and press Sign in."],
+  "Plan used up": ["\u{1FAAB}", "Its plan has nothing left for now. The board wakes it when it has, and gives its work to others meanwhile."],
   Thinking: [BRAIN, "Thinks about what to do next."],
   Working: ["\u{1F527}", "Runs a command or changes files."],
   Writing: ["\u270F\uFE0F", "Writes an answer."],
@@ -1829,7 +1900,11 @@ function condition(seat) {
   const say = (word, more = "") => ({ word, more, on });
   if (!vm) return movesSoon(seat) ? say("Starting", "Its new VM is being made.") : say("No VM", "It needs a VM to run in.");
   if (vm.problem) return say("VM problem", vm.problem);
-  if (seat.alert) return say("Needs you", seat.alert);
+  if (seat.alert?.startsWith("it used up its plan")) {
+    const until = (state.stalled ?? []).find((one) => one.until && one.seats?.includes(seat.name))?.until;
+    return say("Plan used up", until ? `The board goes on with it at ${hourOf(until)}.` : "The board goes on with it when there is something left.");
+  }
+  if (seat.alert) return say("Needs you", sentence(seat.alert));
   if (vm.state !== "ready" && seat.duty === "on" && state.paused) return say("Paused", "Its VM is off. Start it under VMs.");
   if (vm.state !== "ready" && seat.duty === "on") return say("Starting", `Its VM ${vmTitle(vm.name)} is starting.`);
   if (seat.access?.state === "failed") return say("Needs you", `${programName(seat)} could not be installed.`);
@@ -3804,6 +3879,7 @@ const HAPPENED = {
   "seat.moved": (d) => `${d.to && d.to !== "this PC" ? `moved ${d.seat} to ${d.to}` : `took ${d.seat} out of its VM`}`,
   "team.saved": (d) => `saved the team ${d.name}`,
   "team.deleted": (d) => `deleted the team ${d.name}`,
+  "goal.reopened": (d) => `opened ${d.id} again, as it got more work`,
   "lineup.saved": (d) => `saved the setup ${d.name}`,
   "lineup.deleted": (d) => `deleted the setup ${d.name}`,
   "lineup.used": (d) => `switched to the setup ${d.name}`,

@@ -94,7 +94,18 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .bell .count { position: absolute; top: -6px; right: -7px; }
 #alerts { position: fixed; inset: 52px 12px auto auto; margin: 0; width: min(430px, 94vw); max-height: 76dvh; padding: 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / 35%); }
 #alerts:popover-open { display: flex; flex-direction: column; gap: 10px; }
-.alert-list { overflow-y: auto; min-height: 0; }
+.alert-list { overflow-y: auto; min-height: 0; display: grid; gap: 6px; align-content: start; grid-template-columns: minmax(0, 1fr); }
+.alert-list h3 { margin: 8px 0 0; font-size: 13px; }
+.alert-list > h3:first-child { margin-top: 0; }
+.wait { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; background: none; text-align: left; font-weight: 400; }
+.wait.still { border-left-color: var(--bad); }
+.wait.calm { border-left-color: var(--line); }
+.wait-words { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 13px; overflow-wrap: anywhere; }
+.wait-words strong { font-size: 14px; }
+.wait .do { flex: none; padding: 5px 11px; border-radius: 7px; background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 600; }
+.wait.calm .do { background: none; border: 1px solid var(--line); color: inherit; }
+.bell.slow { border-color: var(--bad); }
+@media (min-width: 1401px) { .narrow-only { display: none; } }
 .alert { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 10px; align-items: start; width: 100%; padding: 8px; border: 0; background: none; text-align: left; font-weight: 400; }
 .alert:not(.new) { opacity: .65; }
 .alert-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
