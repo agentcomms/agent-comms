@@ -3368,9 +3368,9 @@ fn a_decision_that_nobody_asked_for_is_an_open_question_the_work_goes_on_the_goa
     eq!(v(hand())["status"], "submitted");
     // Work can go on under a goal that waits for the leader's yes. What is chosen there is listed too, and the leader can change it.
     v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": "Shops", "body": "x" })));
-    v(board.open_question(a, &json!({ "id": "T-4", "questions": ["You walk up to a shop. Can you go in? | No, they are closed"] })));
+    v(board.open_question(a, &json!({ "id": "T-4", "questions": ["You walk up to a shop in the town centre. Can you go in? | No, they are closed"] })));
     eq!(last(&v(board.show_task(1, false))["questions"]["chosen"], 1)["choice"], "No, they are closed");
-    throws(board.open_question(lead, &json!({ "id": "T-4", "questions": ["You walk up to a shop. May we use their name? | No"], "needs": "permission", "looked": "nothing" })), "questions are closed");
+    throws(board.open_question(lead, &json!({ "id": "T-4", "questions": ["You walk up to a shop in the town centre. May we use their name? | No"], "needs": "permission", "looked": "nothing" })), "questions are closed");
     told(lead);
     let changed = v(board.overrule(&LEADER, &json!({ "id": "T-1", "question": "Can you go in?", "answer": "Yes, into every shop" })));
     eq!(json!([changed["status"], changed["questions"]["answered"]]), json!(["submitted", true]));
