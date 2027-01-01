@@ -4,7 +4,7 @@ import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { attachedPath, splitFiles, withFiles } from "./markdown.js";
 import { face, person } from "./faces.js";
-import { canBeFirst, differs, exceptionWords, inOrder, paceOf, permissionLayers, roleWords, workspace } from "./layout.js";
+import { canBeFirst, differs, exceptionWords, inOrder, limitState, paceOf, permissionLayers, plansAtTop, roleWords, workspace } from "./layout.js";
 import { loadPanel } from "./load.js";
 import { qr } from "./qr.js";
 import { terminal } from "./terminal.js";
@@ -261,16 +261,47 @@ function paceLine(w, day) {
   return el("p", { className: `muted pace ${pace.word === "ahead" ? "ahead" : ""}` }, el("strong", { textContent: PACE[pace.word] }), then ? `. ${then}` : "");
 }
 /** `gone` marks how much would be used by now at an even pace. */
-const meter = ({ percent: used }, gone) => el("span", { className: `meter ${used >= 90 ? "full" : used >= 70 ? "high" : ""}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }), gone ? el("b", { style: `left: ${gone * 100}%` }) : null);
-/** Opens how much of each plan is used. It turns a colour when one of them runs low. */
+const LOOKS = { ok: "", early: "high", full: "full" };
+const meter = (w) => { const { state: look, percent: used, gone } = limitState(w, Date.now()); return el("span", { className: `meter ${LOOKS[look]}`, "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, used)}%` }), gone ? el("b", { style: `left: ${gone * 100}%` }) : null); };
 /** A click beside the card closes it, also one on its button, which must not open it again. */
 let usageWasOpen = false;
+/** How the top bar shows the plans. Each device has its own choice. */
+const USAGE_LOOKS = { bars: "Upright bars", wide: "Wide bars", numbers: "Numbers", quiet: "Only trouble" };
+const USAGE_SIZES = { normal: "Normal", large: "Large" };
+const usageSet = (name, all) => { const kept = localStorage.getItem(`usage-${name}`); return Object.hasOwn(all, kept) ? kept : Object.keys(all)[0]; };
+const phone = matchMedia("(max-width: 760px)");
+phone.addEventListener("change", () => { if (state) render(); });
+/** A time to come in one short word, such as 50 min. */
+const shortly = (ms) => { const minutes = Math.max(1, Math.round(ms / 60_000)); return minutes < 90 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`; };
+const backAt = (at) => new Date(at).toLocaleString([], at - Date.now() < 20 * 3_600_000 ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const trouble = ({ state: look, at, percent: used }) => (look === "full" ? (at ? `back ${backAt(at)}` : "used up") : at ? `out in ${shortly(at - Date.now())}` : `${percent(used)} used`);
+/** Every plan, small. Only one that runs out before it starts again has a colour. */
 function usageButton() {
-  const all = state.usage ?? [];
+  const small = phone.matches, size = usageSet("size", USAGE_SIZES);
+  const wanted = usageSet("look", USAGE_LOOKS), look = small && wanted !== "quiet" ? "bars" : wanted;
+  const accounts = (state.usage ?? []).filter((plan) => plan.windows.length).length;
+  const all = plansAtTop(state.usage ?? [], Date.now(), small && accounts > 4 ? 1 : look === "bars" ? 5 : innerWidth <= 1250 ? 1 : 2);
   if (!all.length) return null;
-  const most = Math.max(...all.flatMap((plan) => plan.windows.map((w) => w.percent)));
-  return el("button", { id: "usage", className: `with-icon ${most >= 90 ? "full" : most >= 70 ? "high" : ""}`, title: "How much of your plans is used", "aria-label": "Usage", onpointerdown: () => { usageWasOpen = !!document.querySelector(".usage-card"); }, onclick: usageCard },
-    icon("gauge"), el("span", { className: "wide-only", textContent: most >= 70 ? `Usage ${percent(most)}` : "Usage" }));
+  const bad = all.filter((one) => one.bars[0].state !== "ok");
+  const logo = (provider) => el("img", { src: PROVIDERS[provider][1], alt: "" });
+  const words = (bar) => el("em", { className: LOOKS[bar.state], textContent: trouble(bar) });
+  const one = (bar) => (look === "numbers" ? el("span", { className: `number ${LOOKS[bar.state]}`, textContent: percent(bar.percent) })
+    : el("span", { className: `${look === "wide" ? "level" : "upright"} ${LOOKS[bar.state]}` }, el("i", { style: `${look === "wide" ? "width" : "height"}: ${Math.min(100, Math.max(6, bar.percent))}%` }), look === "wide" && bar.gone ? el("b", { style: `left: ${bar.gone * 100}%` }) : null));
+  // A phone has room for the words of one plan.
+  const first = bad.find((plan) => plan.bars[0].state === "full") ?? bad[0];
+  const parts = look === "quiet" ? [bad.length ? null : icon("gauge"), ...(small ? [first].filter(Boolean) : bad).map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), words(plan.bars[0])))]
+    : small ? [...all.flatMap((plan) => plan.bars.map(one)), first ? el("span", { className: "plan-bars" }, logo(first.provider), words(first.bars[0])) : null]
+    : all.map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), ...plan.bars.map(one), plan.more ? el("small", { textContent: `+${plan.more}` }) : null, plan.bars[0].state === "ok" ? null : words(plan.bars[0])));
+  const said = all.map((plan) => `${PROVIDERS[plan.provider][0]} ${plan.bars.map((bar) => `${percent(bar.percent)}${bar.state === "ok" ? "" : `, ${trouble(bar)}`}`).join("; ")}`).join("\n");
+  return el("button", { id: "usage", className: `${small ? "compact" : ""} ${size}`, title: said, "aria-label": `Usage. ${said}`, onpointerdown: () => { usageWasOpen = !!document.querySelector(".usage-card"); }, onclick: usageCard }, ...parts);
+}
+/** The choice stands where the plans are. */
+function usageLooks() {
+  const choose = (name, all, words) => el("label", {}, words, el("select", { id: `usage-${name}`, onchange: ({ target }) => { localStorage.setItem(`usage-${name}`, target.value); render(); } },
+    ...Object.entries(all).map(([value, textContent]) => el("option", { value, textContent, selected: value === usageSet(name, all) }))));
+  // A phone has no room for the wider ones.
+  const looks = phone.matches ? { bars: "Bars", quiet: USAGE_LOOKS.quiet } : USAGE_LOOKS;
+  return el("div", { className: "usage-looks" }, choose("look", looks, "At the top"), choose("size", USAGE_SIZES, "Size"));
 }
 function usageCard({ currentTarget: button }) {
   const open = document.querySelector(".usage-card");
@@ -285,10 +316,10 @@ function usageCard({ currentTarget: button }) {
       return el("section", { className: "panel" }, el("div", { className: "plan-name" }, el("img", { src: PROVIDERS[provider][1], alt: "" }), el("strong", { textContent: PROVIDERS[provider][0] }), plans.length === 1 ? tag(plans[0]) : null),
         // The names of the keys only matter to tell several accounts apart.
         ...plans.flatMap((plan) => [plans.length > 1 ? el("div", { className: "plan-name account" }, el("span", { className: "cut", textContent: plan.keys.join(", "), title: `The account of ${plan.keys.join(", ")}` }), tag(plan)) : null,
-          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w, paceOf(w, Date.now())?.gone),
+          ...plan.windows.map((w) => el("div", {}, el("div", { className: "row spread" }, el("span", { textContent: WINDOWS[w.name] ?? w.name }), el("span", { textContent: `${percent(w.percent)} used` })), meter(w),
             el("p", { className: "muted", textContent: w.resets_at ? `Starts again in ${lasts(Date.parse(w.resets_at) - Date.now())}, ${day(w.resets_at)}` : "Starts with the next message" }), paceLine(w, day)))]));
     }),
-    el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }));
+    el("p", { className: "muted about", textContent: `Everything on an account counts, also what you use yourself. Looked at ${time(Math.min(...state.usage.map((plan) => plan.at)))}.` }), usageLooks());
   document.body.append(card);
   card.showPopover();
   const box = button.getBoundingClientRect();

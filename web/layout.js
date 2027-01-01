@@ -431,6 +431,29 @@ export function paceOf({ name, percent, resets_at }, now) {
   const sure = gone >= 0.05, end = sure ? percent / gone : null;
   return { word: gap > 5 ? "ahead" : gap < -5 ? "under" : "on", gone, end: end !== null && end <= 100 ? end : null, out: end > 100 && percent < 100 ? now + ((100 - percent) / percent) * (now - start) : null };
 }
+/** What to think of a limit: "ok" lasts until it starts again, "early" runs out before that, "full" is used up. `at` is when it runs out or starts again. */
+export function limitState(limit, now) {
+  const resets = Date.parse(limit.resets_at ?? "") || null;
+  // It started again, and nobody has looked since.
+  if (resets && now >= resets) return { state: "ok", percent: 0, gone: null, at: null, end: 0 };
+  const { percent } = limit, pace = paceOf(limit, now), all = { percent, gone: pace?.gone ?? null };
+  if (percent >= 100) return { state: "full", ...all, at: resets, end: Infinity };
+  // Early on, a busy hour looks like too much for the whole week.
+  if (pace?.out && percent >= 50) return { state: "early", ...all, at: pace.out, end: Infinity };
+  // Without a known length nothing tells how long it lasts.
+  if (!pace && percent >= 90) return { state: "early", ...all, at: null, end: Infinity };
+  return { state: "ok", ...all, at: null, end: pace?.end ?? percent };
+}
+const WORRY = ["full", "early", "ok"];
+/** Those that hold up the work the longest or the soonest go first. */
+const worse = (a, b) => WORRY.indexOf(a.state) - WORRY.indexOf(b.state) || (a.state === "full" ? (b.at ?? Infinity) - (a.at ?? Infinity) || 0 : a.state === "early" ? (a.at ?? 0) - (b.at ?? 0) : b.end - a.end || b.percent - a.percent);
+/** The plans for the top of the page, by program: of each account the limit that matters most, and of many accounts only the first `most`. */
+export function plansAtTop(usage, now, most) {
+  return [...Map.groupBy(usage.filter((plan) => plan.windows.length), (plan) => plan.provider)].map(([provider, plans]) => {
+    const all = plans.map((plan) => plan.windows.map((one) => limitState(one, now)).sort(worse)[0]).sort(worse);
+    return { provider, bars: all.slice(0, most), more: Math.max(0, all.length - most) };
+  });
+}
 
 // ---- permissions: what an agent does. The numbers are those in the database. Agents get tasks of the first kind and of the last, the others are no tasks. ----
 const [CODING, REVIEWS, PLANNING, UPSTREAM] = [1, 2, 3, 6];

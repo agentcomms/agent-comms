@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { area as shape, differs, exceptionWords, fit, paceOf, permissionLayers, place, resized, restored, roleWords, swap, usable, viewsIn, without, zone } from "../web/layout.js";
+import { area as shape, differs, exceptionWords, fit, paceOf, permissionLayers, place, plansAtTop, resized, restored, roleWords, swap, usable, viewsIn, without, zone } from "../web/layout.js";
 
 const known = ["chat", "tasks", "team"];
 test("panes move without getting lost or doubled", () => {
@@ -66,6 +66,23 @@ test("a limit says whether it is used faster than its time goes, and where that 
   assert.equal(paceOf({ name: "month", percent: 50, resets_at: "2027-03-31T00:00:00Z" }, at("2027-03-15T12:00:00Z"))?.gone, 0.5);
   // Without a known length or end, or when it is over, there is nothing to say.
   for (const one of [{ name: "plan", resets_at: week.resets_at }, { name: "week", resets_at: null }, { name: "week", resets_at: "2027-01-01T00:00:00Z" }]) assert.equal(paceOf({ ...one, percent: 5 }, at("2027-01-04T12:00:00Z")), null);
+});
+test("the top shows each plan, and only one that runs out early or is used up is in trouble", () => {
+  const now = Date.parse("2027-01-01T15:45:00Z"), at = (time: string) => `2027-01-01T${time}:00Z`;
+  const plan = (provider: string, ...windows: [string, number, string | null][]) => ({ provider, windows: windows.map(([name, percent, resets_at]) => ({ name, percent, resets_at })) });
+  const first = (...windows: [string, number, string | null][]) => plansAtTop([plan("claude", ...windows)], now, 5)[0].bars[0];
+  // Nearly used, but it starts again in a quarter of an hour.
+  assert.equal(first(["session", 91, at("16:00")]).state, "ok");
+  // Halfway through the 5 hours with three quarters used: 50 minutes are left.
+  const early = first(["week", 80, "2027-01-02T00:00:00Z"], ["session", 75, at("18:15")]);
+  assert.deepEqual([early.state, early.percent, early.at], ["early", 75, now + 50 * 60_000]);
+  assert.deepEqual([first(["session", 100, at("19:00")]).state, first(["session", 100, at("19:00")]).at], ["full", Date.parse(at("19:00"))]);
+  assert.equal(first(["session", 30, at("20:00")]).state, "ok", "a busy start is no trouble yet");
+  assert.deepEqual([first(["session", 100, at("15:00")]).state, first(["session", 100, at("15:00")]).percent], ["ok", 0], "it started again meanwhile");
+  assert.equal(first(["plan", 95, null]).state, "early");
+  // Of many accounts the worst go first, and the rest is a number.
+  const many = plansAtTop([plan("codex", ["week", 10, "2027-01-02T00:00:00Z"]), plan("mistral", ["session", 5, at("18:15")]), plan("codex", ["session", 100, at("19:00")]), plan("codex", ["session", 75, at("18:15")]), plan("codex")], now, 2);
+  assert.deepEqual(many.map((one: { provider: string; bars: { state: string }[]; more: number }) => [one.provider, one.bars.map((bar) => bar.state), one.more]), [["codex", ["full", "early"], 1], ["mistral", ["ok"], 0]]);
 });
 const KINDS = [[1, "Coding"], [2, "Reviews"], [3, "Planning"], [4, "Hard tasks"], [5, "3D tasks"], [6, "Upstream pull requests"]].map(([id, name]) => ({ id, name }));
 test("what a role does is said in words", () => {
