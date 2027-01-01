@@ -661,10 +661,21 @@ function messageName(id) {
 const named = (text) => text.replace(NAMES, (id) => (id[0] === "M" ? messageName(id) : taskOf(id) ? short(taskOf(id).title, 60) : id));
 /** What a task is called in a text. Inside its own window it needs no name. */
 const taskName = (id, first) => (openTask?.id === id && drawingTask ? `${first ? "This" : "this"} task` : short(taskOf(id).title, 60));
+/** Agents name a shared file by its path, also as it lies in their VM. On this page it is a button that opens it. Null: there is no such file on the board. */
+function sharedFile(words) {
+  const path = words.replace(/^(?:~|\/home\/agent)\/src\//, "").replace(/^\.board\//, "");
+  return state.files.some((f) => f.path === path) ? el("button", { type: "button", className: "link", textContent: path, title: `Open ${path}`, onclick: openFile(path) }) : null;
+}
+/** The pieces of a text in which a shared file is named, or null. */
+function sharedIn(text) {
+  const pieces = text.split(/((?:(?:~|\/home\/agent)\/src\/)?(?:\.board\/)?(?:projects|agents|everyone)\/[\w./-]*\w)/);
+  const found = pieces.map((piece, i) => (i % 2 ? sharedFile(piece) ?? piece : piece));
+  return found.some((piece) => typeof piece !== "string") ? found.filter((piece) => piece !== "") : null;
+}
 /** Text with `code`, **bold**, links, and tasks and messages as buttons. */
 function rich(text, link = links) {
   return text.split(/`([TM]-\d+)`/).map((part, i) => (i % 2 ? part : part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/))).flat().flatMap((part) => {
-    if (/^`[^`]+`$/.test(part)) return el("code", { textContent: part.slice(1, -1) });
+    if (/^`[^`]+`$/.test(part)) return sharedFile(part.slice(1, -1)) ?? el("code", { textContent: part.slice(1, -1) });
     if (/^\*\*[^*]+\*\*$/.test(part)) return el("strong", {}, ...link(part.slice(2, -2)));
     return link(part);
   });
@@ -678,6 +689,8 @@ function links(text) {
     // Such as an example in an instruction.
     if (/^T-\d+$/.test(part) && !taskOf(part)) return part;
     if (!/^[TM]-\d+$/.test(part)) {
+      const shared = sharedIn(part);
+      if (shared) return shared.flatMap((piece) => (typeof piece === "string" ? links(piece) : piece));
       const repo = repoHere();
       return repo ? numbered(part).map((piece) => (piece.number ? web(`https://github.com/${repo}/issues/${piece.number}`, piece.words) : piece)) : part;
     }
@@ -955,7 +968,7 @@ function underIt(name, at, text, id = null) {
 const drawnParts = { of: "", nodes: new Map() };
 /** Call this before a conversation is drawn. Whatever a message shows besides its own text is in here, such as the names of tasks. */
 function keepDrawn() {
-  const of = JSON.stringify([chat.place, new Date().toDateString(), repoHere(), state.tasks.map((t) => [t.id, t.title]), [...glimpses], state.pictures]);
+  const of = JSON.stringify([chat.place, new Date().toDateString(), repoHere(), state.tasks.map((t) => [t.id, t.title]), [...glimpses], state.pictures, state.files.map((f) => f.path)]);
   if (of !== drawnParts.of || drawnParts.nodes.size > 5000) Object.assign(drawnParts, { of, nodes: new Map() });
 }
 /** The node drawn before under this key, while what it was made of is the same. */
@@ -1016,6 +1029,22 @@ const CODE_RULES = { maker: "Only who made it. A reviewer sends it back", fix: "
 /** How approved work is merged. */
 const MERGE_RULES = { tests: "The board, once the tests pass", main: "The board straight away, and tests run on main", agent: "The agent who made it, or its reviewer" };
 const MERGE_HINT = "Straight away is faster: one test run covers all that was merged meanwhile. If it fails twice, somebody repairs it, and nothing else is merged before that. Without tests on GitHub, work in the same files goes to an agent.";
+const CHECK_RULES = { end: "When the work runs out, and before it goes online", never: "Never" };
+/** How the team works: each rule has one choice for every project, and a project can have its own. Settings and the page of a project both show this list, in this order. A new rule belongs here. */
+const TEAM_RULES = [
+  { key: "code_rule", field: "j-code", title: "Who may change code in review", choices: CODE_RULES, hints: [
+    "Only the agent that has a task can change its branch. The board refuses everyone else.",
+    "Repairs it and approves it: the reviewer finishes the work in one go, says what changed, and makes a task of anything wider. Fastest, and nobody looks at the repair again but the tests.",
+    "Takes the task over: that reviewer cannot approve it any more, so another one checks the change. You need at least two."] },
+  { key: "merge_rule", field: "j-merge", title: "How work is merged", choices: MERGE_RULES, hints: [
+    "Work is only merged after its review. If you want to decide yourself what goes online, choose that in the project, under Publishing.", MERGE_HINT] },
+  { key: "check_rule", field: "j-check", title: "Try everything together", choices: CHECK_RULES, hints: [
+    "Each change is reviewed alone. This adds a task in which one agent uses everything that was merged since the last time, and repairs what does not fit. Other work goes on meanwhile.",
+    "It comes when nothing is left to do for five minutes, and before another project puts this work online."] },
+  { key: "role_rule", field: "j-roles", title: "Who may change roles", choices: ROLE_RULES, hints: [
+    "The board makes a free developer a reviewer when reviews pile up, and a reviewer with nothing to do a developer when a task waits. Without that, you or the coordinator do it.",
+    "In a project, this counts for an agent whose last task or review was there. Only I change its role, in the settings of an agent, goes before both."] },
+];
 const TESTERS = { dev: "The developer", pr: "The reviewer" };
 const TEST_TIMES = { change: "For every change", version: "Before a version is there", asked: "Only when a task asks for it" };
 /** A test that the leader describes: what, who does it, and when. */
@@ -1038,7 +1067,7 @@ let testsShown = { of: null, rows: [], changed: false, next: 0 };
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...($("j-roles") ? { role_rule: $("j-roles").value } : {}), ...($("j-code") ? { code_rule: $("j-code").value } : {}), testing: $("j-testing").value, ...($("j-merge") ? { merge_rule: $("j-merge").value } : {}), other_tests: testsShown.rows.map((row) => row.read()).filter((test) => test.what), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...Object.fromEntries(TEAM_RULES.filter((rule) => $(rule.field)).map((rule) => [rule.key, $(rule.field).value])), testing: $("j-testing").value, other_tests: testsShown.rows.map((row) => row.read()).filter((test) => test.what), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
     testsShown.of = null;
     say("Saved.");
@@ -1095,13 +1124,11 @@ function projectPage(project) {
       label("Pull requests go to", field("input", "j-up", project?.upstream ?? "", { placeholder: "https://github.com/original/game" }), "Only if the repository above is a fork: paste the link to the original."),
       el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Publishing" }),
         label("How finished work goes out", ways, "With the second or the third, nothing goes online before your yes."),
-        yours,
-        state.merge_rule ? label("How work is merged", select("j-merge", ["", ...Object.keys(MERGE_RULES)], { "": `As the whole board: ${MERGE_RULES[state.merge_rule]}`, ...MERGE_RULES }, project?.merge_rule ?? ""), MERGE_HINT) : null),
+        yours),
       el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Testing" }),
         label("How changes are tested", field("textarea", "j-testing", project?.testing || state.testing_default, { rows: 7 }), "Every agent gets this with its task, and says at the end which tests it made. Empty it and save to get this text back."),
         tests, el("div", {}, el("button", { type: "button", textContent: "Add another test", onclick: () => { const row = testRow(null, testsShown.next++); testsShown.rows.push(row); testsShown.changed = true; document.querySelector(".other-tests").append(row); row.querySelector("textarea").focus(); } }))),
-      state.role_rule ? label("Who may change roles", select("j-roles", ["", ...Object.keys(ROLE_RULES)], { "": `As the whole board: ${ROLE_RULES[state.role_rule]}`, ...ROLE_RULES }, project?.role_rule ?? ""), "Counts for an agent whose last task or review was in this project.") : null,
-      state.code_rule ? label("Who may change code in review", select("j-code", ["", ...Object.keys(CODE_RULES)], { "": `As the whole board: ${CODE_RULES[state.code_rule]}`, ...CODE_RULES }, project?.code_rule ?? "")) : null,
+      projectRules(project),
       project?.milestones ? versionList(project) : null,
       project ? el("section", { className: "stack" }, el("h2", { textContent: "Shared files" }),
         el("p", { className: "muted", textContent: "Every agent that works on this project gets these, and can add its own." }),
@@ -2980,8 +3007,8 @@ function setupSide() {
   const page = (id, title, more) => item(title, team.page === id, setupPage(id), more);
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
-    group("For everyone", [page("project", "About the team"), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", [page("work", "Permissions"), page("lineups", "Saved setups"), ...(state.role_rule ? [page("role rule", "Who may change roles")] : []), ...(state.code_rule ? [page("code rule", "Who may change code")] : []), ...(state.merge_rule ? [page("merge rule", "How work is merged")] : []), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
+    group("For everyone", [page("project", "About the team"), ...(state.code_rule ? [page("team rules", "How the team works")] : []), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
+    group("Roles", [page("work", "Permissions"), page("lineups", "Saved setups"), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
@@ -3055,28 +3082,31 @@ function defaultPicks(role, prefix = "r", none = "As the agent starts", program 
   };
   return [model, level];
 }
-function roleRulePage() {
-  const choice = select("role-may", Object.keys(ROLE_RULES), ROLE_RULES, state.role_rule);
-  choice.onchange = act(async () => { await call("role_rule", { may: choice.value }); say("Saved."); await refresh(); });
-  return [heading("Who may change roles", "For the whole board. A project can have its own choice, which goes first"),
-    el("div", { className: "body stack" }, label("Who may change roles", choice),
-      el("p", { className: "muted", textContent: "The board makes a free developer a reviewer when reviews pile up, and a reviewer with nothing to do a developer when a task waits. Without that, you or the coordinator do it." }))];
+/** The rules for every project, and which projects have another choice. */
+function teamRulesPage() {
+  return [heading("How the team works", "For every project, unless it has its own choice"),
+    el("div", { className: "body stack rules", "data-scroll": "setup" }, ...TEAM_RULES.filter((rule) => state[rule.key]).map((rule) => {
+      const choice = select(`every-${rule.key}`, Object.keys(rule.choices), rule.choices, state[rule.key]);
+      choice.onchange = act(async () => { await call(rule.key, { may: choice.value }); say("Saved."); await refresh(); });
+      const others = state.projects.filter((p) => !p.closed && p[rule.key] && p[rule.key] !== state[rule.key]);
+      return el("section", { className: "stack" }, label(rule.title, choice),
+        others.length ? el("ul", { className: "muted" }, ...others.map((p) => el("li", {}, "Different in ", el("button", { type: "button", className: "link", textContent: p.name, onclick: show(p.id, true) }), `: ${rule.choices[p[rule.key]]}`))) : el("p", { className: "muted", textContent: "The same in all projects." }),
+        el("details", {}, el("summary", { textContent: "What this means" }), ...rule.hints.map((hint) => el("p", { className: "muted", textContent: hint }))));
+    }))];
 }
-function codeRulePage() {
-  const choice = select("code-may", Object.keys(CODE_RULES), CODE_RULES, state.code_rule);
-  choice.onchange = act(async () => { await call("code_rule", { may: choice.value }); say("Saved."); await refresh(); });
-  return [heading("Who may change code", "For the whole board. A project can have its own choice, which goes first"),
-    el("div", { className: "body stack" }, label("Who may change code in review", choice),
-      el("p", { className: "muted", textContent: "Only the agent that has a task can change its branch. The board refuses everyone else." }),
-      el("p", { className: "muted", textContent: "Repairs it and approves it: the reviewer finishes the work in one go, says what changed, and makes a task of anything wider. Fastest, and nobody looks at the repair again but the tests." }),
-      el("p", { className: "muted", textContent: "Takes the task over: that reviewer cannot approve it any more, so another one checks the change. You need at least two. This suits a small model that codes and a strong one that improves it." }))];
-}
-function mergeRulePage() {
-  const choice = select("merge-may", Object.keys(MERGE_RULES), MERGE_RULES, state.merge_rule);
-  choice.onchange = act(async () => { await call("merge_rule", { may: choice.value }); say("Saved."); await refresh(); });
-  return [heading("How work is merged", "For the whole board. A project can have its own choice, which goes first"),
-    el("div", { className: "body stack" }, label("How work is merged", choice, MERGE_HINT),
-      el("p", { className: "muted", textContent: "Work is only merged after its review. If you want to decide yourself what goes online, choose that in the project, under Publishing." }))];
+/** The same rules in a project, each with where its choice comes from. */
+function projectRules(project) {
+  const rules = TEAM_RULES.filter((rule) => state[rule.key]);
+  if (!rules.length) return null;
+  return el("fieldset", { className: "stack plain" }, el("h2", { textContent: "How the team works here" }), ...rules.map((rule) => {
+    const every = rule.choices[state[rule.key]];
+    const choice = select(rule.field, ["", ...Object.keys(rule.choices)], { "": `As in every project: ${every}`, ...rule.choices }, project?.[rule.key] ?? "");
+    const from = el("p", { className: "muted" });
+    const tell = () => { from.textContent = choice.value ? `Only in this project. In every project: ${every}` : ""; from.hidden = !choice.value; };
+    choice.onchange = tell;
+    tell();
+    return el("div", { className: "stack rule" }, label(rule.title, choice), from);
+  }), el("p", { className: "muted" }, "What each of them means stands in ", el("button", { type: "button", className: "link", textContent: "Settings, How the team works", onclick: setupPage("team rules") }), "."));
 }
 function rolePage(role) {
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
@@ -3312,9 +3342,7 @@ function setupMain() {
   if (team.page === "work") return permissionsPage();
   if (team.page === "lineups") return lineupsPage();
   const role = state.roles.find((r) => team.page === `role ${r.id}`);
-  if (team.page === "role rule" && state.role_rule) return roleRulePage();
-  if (team.page === "code rule" && state.code_rule) return codeRulePage();
-  if (team.page === "merge rule" && state.merge_rule) return mergeRulePage();
+  if (team.page === "team rules" && state.code_rule) return teamRulesPage();
   if (role) return rolePage(role);
   if (team.page.startsWith("role ")) team.page = "project";
   if (team.page === "tools") return toolsPage();

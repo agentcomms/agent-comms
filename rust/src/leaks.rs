@@ -78,6 +78,27 @@ pub fn find_leaks(patches: &str, ours: &[String]) -> Vec<Leak> {
     }
     found
 }
+/// Tasks, messages and places in a VM that a comment or a text names. They mean nothing to who reads the code later. Commit messages may name a task.
+pub fn find_notes(patches: &str) -> Vec<Leak> {
+    let mut found: Vec<Leak> = Vec::new();
+    let mut file = String::new();
+    for line in patches.split('\n') {
+        if line.starts_with("From ") || line.starts_with("diff ") {
+            file.clear();
+        } else if let Some(name) = line.strip_prefix("+++ ") {
+            file = re!(r#"^"?b/"#).replace(trim(name), "").trim_end_matches('"').to_string();
+        } else if let Some(added) = line.strip_prefix('+').filter(|_| !file.is_empty()) {
+            let text = re!(r"(?i)\.(?:md|txt)$").is_match(&file);
+            let Some(comment) = (if text { Some(added) } else { re!(r"(?:^|\s)(?://|/\*|\*|#|<!--|--)\s?.*$").find(added).map(|one| one.as_str()) }) else { continue };
+            for one in re!(r"\b[TM]-\d+\b|/home/agent\b").find_iter(comment) {
+                if !found.iter().any(|old| old.what == one.as_str() && old.file == file) {
+                    found.push(Leak { what: one.as_str().into(), file: file.clone(), commit: String::new(), ours: false });
+                }
+            }
+        }
+    }
+    found
+}
 pub fn leak_list(leaks: &[Leak]) -> String {
     let first = leaks.iter().take(6).map(|l| format!("{} in {}{}", l.what, l.file, if l.commit.is_empty() { String::new() } else { format!(" (commit {})", l.commit) })).collect::<Vec<_>>().join(", ");
     if leaks.len() > 6 { format!("{first} and {} more", leaks.len() - 6) } else { first }
@@ -86,6 +107,8 @@ pub fn leak_list(leaks: &[Leak]) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LeakCheck {
     pub leaks: Vec<Leak>,
+    /// What looks like a note about the team's own work, when everybody can read the repository.
+    pub notes: Vec<Leak>,
     /// Why it could not be looked at.
     pub missed: Option<String>,
 }
@@ -96,7 +119,7 @@ pub fn on_github(repo: &str) -> Option<String> {
 }
 /// Looks at every commit of a branch on GitHub.
 pub fn check_branch(repo: &str, base: Option<&str>, branch: &str, keys: &[String], ours: &[String], load: &Load) -> LeakCheck {
-    let missed = |why: String| LeakCheck { leaks: vec![], missed: Some(why) };
+    let missed = |why: String| LeakCheck { missed: Some(why), ..LeakCheck::default() };
     let Some(name) = on_github(repo) else { return missed("it is not on GitHub".into()) };
     let path = |name: &str| name.split('/').map(encode).collect::<Vec<_>>().join("/");
     let mut status = 0;
@@ -108,7 +131,10 @@ pub fn check_branch(repo: &str, base: Option<&str>, branch: &str, keys: &[String
         };
         status = answer.status;
         if answer.ok() {
-            return LeakCheck { leaks: find_leaks(&answer.text(), ours), missed: None };
+            let patches = answer.text();
+            // GitHub shows it without a key, so everybody can read it.
+            let notes = if key.is_none() { find_notes(&patches) } else { vec![] };
+            return LeakCheck { leaks: find_leaks(&patches, ours), notes, missed: None };
         }
         if ![401, 403, 404, 429].contains(&status) {
             break;

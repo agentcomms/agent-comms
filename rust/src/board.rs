@@ -4,7 +4,7 @@ use crate::error::{Error, Res};
 use crate::files::{EVERYONE, MAX_FILE, PACKAGES_FILE, RULES_FILE, clean_path, within};
 use crate::github::{MainRun, Place, Standing, Tried, place};
 use crate::js::{Fields, cut, iso, json_number, keep, len, month_start, string, slice, trim, trim_end, truthy, unique};
-use crate::leaks::{LeakCheck, find_leaks, leak_list, on_github};
+use crate::leaks::{Leak, LeakCheck, find_leaks, leak_list, on_github};
 use crate::outside::{Deed, Said, Voice, quoted};
 use crate::paths::overlaps;
 use crate::picture::{check_picture, hex};
@@ -146,7 +146,7 @@ rows! {
         alert: Option<String>,
     }
     ProjectRow {
-        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>, testing: String, other_tests: String, tests_task: Option<i64>, tests_none: String, tests_asked: Option<i64>, merge_rule: String,
+        id: i64, name: String, folder: String, about: String, closed_at: Option<i64>, live: i64, preview: String, publish: String, checkout: String, role_rule: String, code_rule: String, version_task: Option<i64>, version_none: String, version_asked: Option<i64>, testing: String, other_tests: String, tests_task: Option<i64>, tests_none: String, tests_asked: Option<i64>, merge_rule: String, check_rule: String, check_task: Option<i64>, checked_at: i64,
         target_repo: Option<String>, target_branch: Option<String>, upstream_repo: Option<String>, upstream_branch: Option<String>,
     }
     /// What a version holds, one thing in a line. It is reached when its task is done.
@@ -273,6 +273,7 @@ pub struct Project {
     /// How its approved work is merged. Empty: as for the whole board.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub merge_rule: String,
+    pub check_rule: String,
     /// The task that repairs its main branch, while the tests fail there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_broken: Option<String>,
@@ -460,6 +461,10 @@ const NOTHING_TO_DO_MS: i64 = 5 * 60_000;
 const SPARE_MS: i64 = 60_000;
 /// So many submissions for each reviewer are too many.
 const FLOOD: usize = 3;
+/// How long nothing may happen in a project before somebody tries everything together.
+const RAN_OUT_MS: i64 = 5 * 60_000;
+/// So many finished tasks under one version number are a reason to ask for the next one.
+const UNDER_ONE_NUMBER: usize = 10;
 /// So long the board does not tell a coordinator again that reviews pile up.
 const REVIEWS_AGAIN: i64 = 20 * 60_000;
 pub const SILENT: &str = "it does not react to wake-ups";
@@ -764,6 +769,12 @@ fn only_a_number(title: &str) -> bool {
 fn known_merge_rule(rule: &str) -> Res<()> {
     if !["tests", "main", "agent"].contains(&rule) {
         refuse!("Choose tests, main or agent.");
+    }
+    Ok(())
+}
+fn known_check_rule(rule: &str) -> Res<()> {
+    if !["end", "never"].contains(&rule) {
+        refuse!("Choose end or never.");
     }
     Ok(())
 }
@@ -2791,6 +2802,20 @@ impl Board {
             self.log(&actor.name, "merge.rule", &json!({ "may": rule }))
         })
     }
+    /// Whether somebody tries all that was merged together, unless its project says otherwise.
+    /// "end": when the work runs out, and before what was made goes online from another project. "never": nobody is asked to.
+    pub fn check_rule(&self) -> Res<String> {
+        Ok(or(&self.setting("check-rule")?, "end").to_string())
+    }
+    pub fn set_check_rule(&self, actor: &Actor, input: &Value) -> Res<()> {
+        self.leader(actor)?;
+        let rule = input.string("may");
+        known_check_rule(&rule)?;
+        self.change(|| {
+            self.run("INSERT INTO settings (key, value) VALUES ('check-rule', ?) ON CONFLICT DO UPDATE SET value = excluded.value", [&rule])?;
+            self.log(&actor.name, "check.rule", &json!({ "may": rule }))
+        })
+    }
     /// Whether this member may take over what it reviews. Somebody else has to be there who reviews it then.
     fn may_take_over(&self, name: &str, task: &TaskRow) -> Res<bool> {
         Ok(self.code_rule_in(task)? == "reviewer" && task.status == "submitted" && task.reviewer.as_deref() == Some(name) && !is_empty(&task.branch) && self.reviewer_for(name, None)?.is_some())
@@ -2828,10 +2853,12 @@ impl Board {
     }
     /// Something wider that a reviewer notices becomes a task of its own, so that the review does not wait for it. With a question, somebody decides first.
     pub fn raise_issue(&self, actor: &Actor, input: &Value) -> Res<Value> {
-        if !actor.is("pr") {
+        let from = self.task(reference(&input.string("id"), 'T')?)?;
+        // Who tries everything together finds things too, whatever their role is.
+        let checks = from.owner.as_ref() == Some(&actor.name) && self.exists("SELECT 1 FROM projects WHERE check_task = ?", [from.id])?;
+        if !actor.is("pr") && !checks {
             refuse!("Only a reviewer uses this. Tell your coordinator what you noticed.");
         }
-        let from = self.task(reference(&input.string("id"), 'T')?)?;
         let (name, title) = (task_ref(from.id), text(input.at("title"), "title", 200)?);
         let question = optional(input.at("ask"), "ask")?;
         brief(actor, question.as_deref(), BRIEF.reason)?;
@@ -4664,6 +4691,7 @@ impl Board {
         files.push(format!("- ~/src/.board/{}: what you did before", history_folder(name)));
         files.extend(texts.iter().map(|p| format!("- ~/src/.board/{}: files the team shares about {}", p.files, p.name)));
         files.push("\n`board pull` brings the files in ~/src/.board up to date. `board help` lists all commands.".into());
+        files.push("\nNobody else can open these paths, and neither can the leader. In an answer, link to what is on GitHub. For anything else, `board put FILE` first, and write the path that it says, such as projects/NAME/map.png: the leader can click that.".into());
         main.push(format!("## Your files\n\n{}\n\n{}", if texts.iter().any(|p| p.repo) { "Each project has its code in a folder of its own. You start in the one of your task." } else { "You work in ~/src." }, files.join("\n")));
         let mut guide = Map::new();
         guide.insert("AGENTS.md".into(), json!(format!("{}\n", main.join("\n\n"))));
@@ -5146,6 +5174,7 @@ impl Board {
             other_tests: serde_json::from_str(&p.other_tests)?,
             main_broken,
             merge_rule: p.merge_rule,
+            check_rule: p.check_rule,
         })
     }
     pub fn projects(&self) -> Res<Vec<Project>> {
@@ -5196,7 +5225,7 @@ impl Board {
     pub fn save_project(&self, actor: &Actor, input: &Value) -> Res<Project> {
         self.lead(actor)?;
         let old = if input.truthy("id") { Some(self.project(&input.string("id"))?) } else { None };
-        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule", "testing", "other_tests", "merge_rule"].iter().any(|key| input.has(key)) {
+        if old.is_none() || ["name", "closed", "live", "preview", "publish", "checkout", "role_rule", "code_rule", "testing", "other_tests", "merge_rule", "check_rule"].iter().any(|key| input.has(key)) {
             self.leader(actor)?;
         }
         self.change(|| {
@@ -5273,6 +5302,13 @@ impl Board {
                     known_merge_rule(&rule)?;
                 }
                 next.extend(change! { merge_rule: rule });
+            }
+            if input.has("check_rule") {
+                let rule = input.string("check_rule");
+                if !rule.is_empty() {
+                    known_check_rule(&rule)?;
+                }
+                next.extend(change! { check_rule: rule });
             }
             if input.has("other_tests") {
                 let mut tests = vec![];
@@ -5390,6 +5426,47 @@ impl Board {
             self.show_project(self.project(&name)?)
         })
     }
+    /// Whether the title names a planned version that no task finishes yet. When all of it is there, only the number is left.
+    fn only_its_number_is_left(&self, project: Option<&ProjectRow>, title: &str) -> Res<bool> {
+        let Some(project) = project else { return Ok(false) };
+        Ok(self.milestones(project.id)?.iter().any(|m| m.reached_at.is_none() && m.task_id.is_none() && crate::js::pattern(&format!(r"(?i)(?:^|\s){}(?:\s|$)", regex::escape(&m.version))).is_match(title)))
+    }
+    /// A planned version stays away when no task finishes it. Tells the coordinator once a day while much is finished under the old number.
+    pub fn remind_versions(&self) -> Res<()> {
+        let all: Vec<ProjectRow> = self.all(
+            "SELECT * FROM projects p WHERE closed_at IS NULL AND upstream_repo IS NULL AND version_none = '' AND coalesce(version_asked, 0) < ?1
+               AND (SELECT status FROM tasks WHERE id = version_task) = 'done'
+               AND EXISTS (SELECT 1 FROM tasks t JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status NOT IN ('done', 'cancelled') AND g.status <> 'blocked' AND g.scale <> 'quick' AND g.project_id = p.id)
+             ORDER BY id",
+            [self.now() - 24 * 3_600_000],
+        )?;
+        for p in all {
+            let Some(boss) = self.top()?.into_iter().next() else { return Ok(()) };
+            let milestones = self.milestones(p.id)?;
+            if milestones.iter().any(|m| m.reached_at.is_none() && m.task_id.is_some()) {
+                continue;
+            }
+            let last = milestones.iter().filter(|m| m.reached_at.is_some()).max_by_key(|m| m.reached_at);
+            let since = last.and_then(|m| m.reached_at).unwrap_or(p.version_task.map_or(Ok(0), |id| self.task(id).map(|task| task.updated_at))?);
+            let finished = self.merged_since(p.id, since)?.len();
+            if finished < UNDER_ONE_NUMBER {
+                continue;
+            }
+            let shows = last.map_or("its first number".into(), |m| m.version.clone());
+            let (name, id) = (&p.name, p.id);
+            let words = match milestones.iter().find(|m| m.reached_at.is_none()) {
+                Some(m) => format!("{name} still shows {shows}, and {finished} tasks were finished since. {0} is planned, but no task finishes it. It holds:\n{1}\n\nThe leader goes by the number, so finish it now:\n1. Is something of it not there yet? Name only what is: milestone P-{id} {0} --holds \"...\", and plan the rest for a later number. Add the most important of what came besides.\n2. Choose a task that is not handed in yet, before it goes online the next time: milestone P-{id} {0} --last T-3. That one sets the number. If none fits, make one: task \"{name}: set the version to {0}\".", m.version, joined(m.holds.lines(), "\n", |one| format!("- {one}"))),
+                None => format!("{name} still shows {shows}, and {finished} tasks were finished since. No next version is planned. The leader goes by the number, so say what the next one holds, also what is there already: milestone P-{id} NUMBER --holds \"...\". Then name the task that finishes it, before it goes online the next time: milestone P-{id} NUMBER --last T-3."),
+            };
+            self.change(|| {
+                self.run("UPDATE projects SET version_asked = ? WHERE id = ?", [self.now(), p.id])?;
+                self.log("board", "version.late", &json!({ "project": p.name, "seat": boss, "finished": finished }))?;
+                self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
+            })?;
+        }
+        Ok(())
+    }
+
     /// What the task that finishes a version has to do for it.
     fn finishes(&self, task: i64) -> Res<Option<String>> {
         let found: Option<MilestoneRow> = self.get("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id LIMIT 1", [task])?;
@@ -5425,6 +5502,142 @@ impl Board {
 - What a person copies or sends to report a problem names both.
 - To check it: git archive HEAD | tar -x -C a new folder, and open it from there.{shared}", project.name))
     }
+    // ---- everything together ----
+
+    /// What was merged in a project after this time.
+    fn merged_since(&self, project: i64, since: i64) -> Res<Vec<TaskRow>> {
+        self.all(
+            "SELECT t.* FROM tasks t LEFT JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status = 'done' AND t.closed_as = '' AND (t.link IS NOT NULL OR t.branch IS NOT NULL)
+               AND t.updated_at > ?2 AND CASE WHEN g.id IS NULL THEN t.project_id ELSE g.project_id END = ?1 AND t.id <> coalesce((SELECT check_task FROM projects WHERE id = ?1), 0) ORDER BY t.id",
+            [project, since],
+        )
+    }
+    /// When everything in a project was last tried together: by a task that the board made for it, or by one of the coordinator that waited for all others.
+    fn checked_until(&self, p: &ProjectRow) -> Res<i64> {
+        let own = self.count("SELECT max(t.updated_at) at FROM tasks t JOIN tasks g ON g.id = t.goal_id WHERE t.kind = 'task' AND t.status = 'done' AND t.after_all <> 0 AND g.project_id = ?", [p.id])?;
+        Ok(own.max(p.checked_at))
+    }
+    /// Whether the board asks somebody to try this project as a whole at all.
+    fn checks_all(&self, p: &ProjectRow) -> Res<bool> {
+        let rule = if p.check_rule.is_empty() { self.check_rule()? } else { p.check_rule.clone() };
+        Ok(rule == "end" && p.closed_at.is_none() && p.upstream_repo.is_none() && self.main_branch(p)?.is_some() && !self.top()?.is_empty())
+    }
+    /// What was merged and never tried together. One change alone was tried in its review.
+    fn unchecked(&self, p: &ProjectRow) -> Res<Vec<TaskRow>> {
+        if !self.checks_all(p)? {
+            return Ok(vec![]);
+        }
+        let all = self.merged_since(p.id, self.checked_until(p)?)?;
+        Ok(if all.len() < 2 { vec![] } else { all })
+    }
+    /// What goes online from another project is tried as a whole first: the projects that this task takes its work from, and what nobody tried together there.
+    /// What is merged there after the work that it waited for does not hold it up, or it would never begin.
+    fn unchecked_before(&self, task: &TaskRow) -> Res<Vec<(ProjectRow, Vec<TaskRow>)>> {
+        let mut found: Vec<(ProjectRow, Vec<TaskRow>)> = vec![];
+        if task.status != "open" || task.kind != "task" || came_back(task) || task.depends_on == "[]" {
+            return Ok(found);
+        }
+        let Some(own) = self.project_of(task)?.filter(|own| own.live != 0) else { return Ok(found) };
+        let before = numbers(&task.depends_on).into_iter().map(|id| self.task(id)).collect::<Res<Vec<_>>>()?;
+        if before.iter().any(|t| !is_over(&t.status)) {
+            return Ok(found);
+        }
+        for t in &before {
+            let Some(p) = self.project_of(t)?.filter(|p| p.id != own.id) else { continue };
+            if found.iter().any(|(old, _)| old.id == p.id) || !self.checks_all(&p)? {
+                continue;
+            }
+            let mut last = 0;
+            for t in &before {
+                if t.status == "done" && self.project_of(t)?.map(|of| of.id) == Some(p.id) {
+                    last = last.max(t.updated_at);
+                }
+            }
+            let under_way = p.check_task.map(|id| self.task(id)).transpose()?.is_some_and(|task| !is_over(&task.status));
+            let left = if self.checked_until(&p)? < last { self.unchecked(&p)? } else { vec![] };
+            if under_way || !left.is_empty() {
+                found.push((p, left));
+            }
+        }
+        Ok(found)
+    }
+    /// Whether nothing in a project is being made, reviewed or merged, and nothing there could begin.
+    fn ran_out(&self, p: &ProjectRow) -> Res<bool> {
+        for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE kind = 'task' AND status IN ('open', 'claimed', 'submitted', 'approved') AND {GOES_ON}"), [])? {
+            if self.project_of(&task)?.map(|of| of.id) != Some(p.id) {
+                continue;
+            }
+            let rests = match task.status.as_str() {
+                "approved" => self.held(&task)?,
+                // One that tries everything at the end is there already.
+                "open" => task.after_all == 0 && !self.obstacles(&task)?.is_empty(),
+                _ => false,
+            };
+            if !rests {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    /// Each change is reviewed alone. When the work runs out, or before it goes online, somebody tries all that was merged since the last time together.
+    pub fn check_together(&self) -> Res<()> {
+        let mut waited: Vec<i64> = vec![];
+        for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND depends_on <> '[]' AND {GOES_ON}"), [])? {
+            waited.extend(self.unchecked_before(&task)?.into_iter().map(|(p, _)| p.id));
+        }
+        for p in self.all::<ProjectRow>("SELECT * FROM projects WHERE closed_at IS NULL ORDER BY id", [])? {
+            if p.check_task.map(|id| self.task(id)).transpose()?.is_some_and(|task| !is_over(&task.status)) {
+                continue;
+            }
+            let merged = self.unchecked(&p)?;
+            let Some(newest) = merged.iter().map(|t| t.updated_at).max() else { continue };
+            // The coordinator may plan more in the next minutes.
+            if !waited.contains(&p.id) && (self.now() - newest < RAN_OUT_MS || !self.ran_out(&p)?) {
+                continue;
+            }
+            self.make_check(&p, &merged)?;
+        }
+        Ok(())
+    }
+    fn make_check(&self, p: &ProjectRow, merged: &[TaskRow]) -> Res<()> {
+        let Some(boss) = self.top()?.into_iter().next() else { return Ok(()) };
+        let goal: i64 = self.count("SELECT coalesce(max(id), 0) FROM tasks WHERE kind = 'goal' AND status IN ('open', 'submitted') AND project_id = ?", [p.id])?;
+        let more = if merged.len() > 40 { format!("\n- and {} more", merged.len() - 40) } else { String::new() };
+        let mut input = json!({
+            "anyway": true, "allow_overlap": true,
+            "title": format!("{}: Try everything together", p.name),
+            "summary": format!("{} changes were merged, and each was tried alone. Somebody now uses all of them together and repairs what does not fit.", merged.len()),
+            "body": "...",
+        });
+        if goal > 0 && self.must_be_answered(goal).is_ok() { input["goal"] = json!(task_ref(goal)) } else { input["project"] = json!(format!("P-{}", p.id)) }
+        let made = self.create_task(&Actor::new(&boss, "coordinator"), &input)?;
+        let id = reference(&made.words("id"), 'T')?;
+        let name = task_ref(id);
+        let body = format!("Merged since somebody last tried all of it:\n{}{more}\n\nEach was reviewed alone. Look for what goes wrong between them.\n\n1. Start from the newest main branch.\n2. Use the whole thing from start to end, as a person would. Go where these changes meet: in the same place, with the same key, at the same moment.\n3. Repair small faults here, and hand in as usual. For anything larger: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". Then go on.\n4. If there is nothing to merge: done {name} --note \"what you did with it, and the worst you found\".", joined(merged.iter().take(40), "\n", |t| format!("- {} {}", task_ref(t.id), t.title)));
+        self.change(|| {
+            self.run("UPDATE tasks SET body = ? WHERE id = ?", params![body, id])?;
+            self.run("UPDATE projects SET check_task = ?, checked_at = ? WHERE id = ?", [id, self.now(), p.id])?;
+            self.log("board", "check.made", &json!({ "project": p.name, "id": name, "merged": merged.len() }))?;
+            let task = self.task(id)?;
+            let mut best: Option<(usize, String)> = None;
+            for reviewer in self.reviewers()? {
+                if self.has_task(&reviewer)? || !self.handed_in(&reviewer)?.is_empty() || self.unfit(&self.seat(&reviewer)?, &task)?.is_some() || !self.directs(&Actor::new(&boss, "coordinator"), &reviewer)? {
+                    continue;
+                }
+                // Who made the least of it sees it with the freshest eyes.
+                let own = merged.iter().filter(|t| t.owner.as_ref() == Some(&reviewer)).count();
+                if best.as_ref().is_none_or(|(least, _)| own < *least) {
+                    best = Some((own, reviewer));
+                }
+            }
+            // Otherwise whoever is free next gets it, like any other task.
+            match best {
+                Some((_, reviewer)) => self.give_to(&BOARD, id, &reviewer),
+                None => Ok(()),
+            }
+        })
+    }
+
     // ---- tests ----
 
     /// How work in this project is tested, for whoever does it.
@@ -6150,10 +6363,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     fn hand_over(&self, task: &TaskRow) -> Res<String> {
         let preview = self.project_of(task)?.map_or(String::new(), |project| project.preview);
         let (link, how) = if preview.is_empty() { ("", String::new()) } else { (" --preview URL", format!("\n\nBefore you approve it, put it where the leader can try it. The leader wrote how:\n{preview}")) };
-        Ok(format!("--changes \"what is new for the people who use it, and what to try\"{link}. Everyone will see it, so look first for what is not for everyone: names, addresses, private links, notes about the work, also in pictures. Do not merge it: it goes online only when the leader says yes, and the board tells you.{how}"))
+        Ok(format!("--changes \"what is new for the people who use it, and what to try\"{link}. Everyone will see it, so look first for what is not for everyone: names, addresses, private links, notes about the work, also in pictures, in comments of the code and inside downloads. Do not merge it: it goes online only when the leader says yes, and the board tells you.{how}"))
     }
     /// Keys and passwords that were found in what is handed on. A key of the team is never let through. The others can be a mistake of the search, so somebody may say so.
-    pub fn note_leaks(&self, _actor: &Actor, input: &Value, LeakCheck { leaks, missed }: &LeakCheck) -> Res<()> {
+    pub fn note_leaks(&self, _actor: &Actor, input: &Value, LeakCheck { leaks, notes, missed }: &LeakCheck) -> Res<()> {
         let id = input.string("id");
         let task = self.task(re!(r"(?i)^T-").replace(&id, "").parse().unwrap_or(0))?;
         let name = task_ref(task.id);
@@ -6165,6 +6378,19 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         if !ours.is_empty() || (!leaks.is_empty() && said.is_none()) {
             let (which, rest) = if ours.is_empty() { (leaks, " If you looked and it is no secret, add --not-secret \"what it is\".") } else { (&ours, "") };
             refuse!("Not handed on. The branch of {name} holds {}. Whoever can see the repository can read it, also in older commits. Make a new branch without it, from the main branch, and tell the leader which key must be replaced.{rest}", leak_list(which));
+        }
+        // Only what this board knows: a tank can be called T-34.
+        let wanted = *input.at("action") == "submit" && said.is_none();
+        let notes = keep(if wanted { notes.clone() } else { vec![] }, |one: &Leak| {
+            Ok(match one.what.split_once('-') {
+                Some(("T", id)) => self.exists("SELECT 1 FROM tasks WHERE id = ?", [id.parse::<i64>().unwrap_or(0)])?,
+                Some(("M", id)) => self.exists("SELECT 1 FROM messages WHERE id = ?", [id.parse::<i64>().unwrap_or(0)])?,
+                _ => true,
+            })
+        })?;
+        if !notes.is_empty() {
+            let more = if notes.len() > 8 { format!(" and {} more", notes.len() - 8) } else { String::new() };
+            refuse!("Not handed in. Everybody can read this repository, and your change holds notes about the team's own work: {}{more}. Nobody outside knows what those are. Say there why the code is as it is, without tasks, messages, members or paths of your VM. Push, and hand in again. If it is something else, add --not-secret \"what it is\".", joined(notes.iter().take(8), ", ", |one| format!("{} in {}", one.what, one.file)));
         }
         let words = match missed.as_ref().filter(|missed| !missed.is_empty()) {
             Some(missed) => format!("Not searched: {missed}."),
@@ -6849,7 +7075,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     }
                     body = format!("{body}\n\n{}", self.how_to_test(&of)?);
                     tested = Some(of.id);
-                } else if !actor.is("leader") && *input.at("anyway") != true && only_a_number(&title) && of.as_ref().is_none_or(|of| of.version_none.is_empty()) {
+                } else if !actor.is("leader") && *input.at("anyway") != true && only_a_number(&title) && of.as_ref().is_none_or(|of| of.version_none.is_empty()) && !self.only_its_number_is_left(of.as_ref(), &title)? {
                     let which = of.map_or("P-1".into(), |of| format!("P-{}", of.id));
                     refuse!("No task only raises a number: a version stands for a milestone, and the build tells merges apart. Say what the next version holds with milestone {which} NUMBER --holds \"...\", and name the task that finishes it with --last T-3. That one sets the number. If yours is something else, add --anyway.");
                 }
@@ -7752,6 +7978,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             let more = if others.len() > 8 { format!(" and {} more", others.len() - 8) } else { String::new() };
             found.push(format!("the other tasks of {} must be done first: {}{more}", task_ref(goal), joined(others.iter().take(8), ", ", |id| task_ref(*id))));
         }
+        found.extend(self.unchecked_before(task)?.into_iter().map(|(p, _)| match p.check_task {
+            Some(id) if self.task(id).is_ok_and(|task| !is_over(&task.status)) => format!("{} must be done first: it tries all of {} together", task_ref(id), p.name),
+            _ => format!("somebody has to try all of {} together first. The board makes that task", p.name),
+        }));
         found.extend(self.needs_of(task.id)?.iter().filter(|n| n.met_at.is_none()).map(|n| format!("{} (N-{}) must be there first", n.title, n.id)));
         found.extend(self.still_open(task.goal_id)?.iter().filter(|q| q.holds.as_ref().is_some_and(|holds| holds.contains(&task.id))).map(|q| format!("the leader must answer first: \"{}\"", q.question)));
         Ok(found)

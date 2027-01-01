@@ -73,9 +73,15 @@ Then press **Publish**, or write what is wrong and press **Ask for changes**. Wo
 
 The board does not let the agents finish the task without your yes, but it cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
 
+## Everything together
+
+Each change is reviewed alone, and two good changes can still be wrong together. So the board makes a task in which one agent uses everything that was merged since the last time, as a person would. They repair small faults there, and make tasks of larger ones.
+
+It comes when a project has nothing left to do for five minutes, and when a task in another project is about to put its work online. At least two changes must have been merged. Other work goes on meanwhile. Turn it off under **Settings, How the team works**, or for one project in its settings.
+
 ## When a reviewer finds something
 
-Choose this for the whole board under Settings, **Who may change code**, or for one project in its settings:
+Choose this for the whole board under **Settings, How the team works**, or for one project in its settings:
 
 - **Only who made it.** The reviewer sends it back, with what is wrong.
 - **The reviewer repairs it and approves it.** One review finishes the work: the reviewer repairs what is wrong or missing, runs the tests, and says what changed. It goes back only when it has to be built in another way. This is the fastest. Nobody but the tests looks at the repair again.
@@ -91,7 +97,7 @@ One minute after you stop an agent that has work, the board tells its coordinato
 
 ## How work is merged
 
-Choose this for the whole board under Settings, **How work is merged**, or for one project in its settings, under Publishing:
+Choose this for the whole board under **Settings, How the team works**, or for one project in its settings:
 
 - **The board, once the tests pass.** Every pull request is tested by itself. Work that clashes with other work, or changes the same files, goes to an agent.
 - **The board straight away, and tests run on main.** Nothing waits for its own tests, so several merges share one test run. For this, the tests on GitHub must run on every push to the main branch. The board asks the coordinator to set that up. Until then, the board merges as in the first choice.
@@ -105,10 +111,12 @@ A version stands for a milestone, such as 0.2 with police and weapons. The team 
 
 Next to the number the app shows its **build**, such as `0.2 · build a1b2c3d`. That is the commit on GitHub, and Git fills it in. Name it when you report a problem.
 
+When ten tasks were finished under the same number and no task finishes the next one, the board reminds the coordinator once a day.
+
 The board asks the coordinator once to set this up, for each project with an open goal and something finished. Projects that share a repository each have their own number.
 
 ## Keys and passwords
 
 The board searches every commit of a branch on GitHub when it is handed in, when it is ready for you, and when you press Publish. It knows the common kinds of keys, and the keys that you gave the team. If it finds one, the work is not handed on. If one of your own keys is on GitHub, the bell tells you to replace it. The agents' `push` command searches as well, before anything leaves the VM.
 
-A search misses things, such as a password in a picture, a file that is not text or a very large change. The task says when it could not search. So the reviewer also looks for names, addresses and private links before the work goes online.
+A search misses things, such as a password in a picture, a file that is not text or a very large change. The task says when it could not search. When everybody can read the repository, the board also looks for notes about the team's own work in comments and texts, such as the number of a task, and asks the agent to say it in another way. The reviewer also looks for names, addresses and private links before the work goes online.

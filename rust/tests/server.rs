@@ -442,7 +442,7 @@ fn work_with_a_key_in_it_is_not_handed_on() {
     let first = AtomicBool::new(true);
     let looks = move |_: &str, _: Option<&str>, _: &str| {
         let leaks = if first.swap(false, Ordering::SeqCst) { vec![Leak { what: "a GitHub key".into(), file: "x.js".into(), commit: "abc1234".into(), ours: false }] } else { vec![] };
-        Ok(LeakCheck { leaks, missed: None })
+        Ok(LeakCheck { leaks, ..Default::default() })
     };
     let running = serve(&board, ServerOptions { leaks: Some(Box::new(looks)), ..ServerOptions::default() });
     let enter = |name: &str, role: &str| {
