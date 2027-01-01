@@ -294,7 +294,7 @@ function usageButton() {
   // A phone has room for the words of one plan.
   const first = bad.find((plan) => worst(plan).state === "full") ?? bad[0];
   const parts = look === "quiet" ? [bad.length ? null : icon("gauge"), ...(small ? [first].filter(Boolean) : bad).map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), words(worst(plan))))]
-    : small ? [...all.flatMap(bars), first ? el("span", { className: "plan-bars" }, logo(first.provider), words(worst(first))) : null]
+    : small ? all.flatMap((plan) => [el("span", { className: `plan-box ${LOOKS[worst(plan).state]}` }, el("span", { className: "plan-bars" }, ...bars(plan)), logo(plan.provider)), plan === first ? words(worst(plan)) : null])
     : all.map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), ...bars(plan), plan.more ? el("small", { textContent: `+${plan.more}` }) : null, worst(plan).state === "ok" ? null : words(worst(plan))));
   const said = all.flatMap((plan) => plan.accounts.map((one) => `${PROVIDERS[plan.provider][0]}: ${one.limits.map((limit) => `${WINDOWS[limit.name] ?? limit.name} ${percent(limit.percent)}${limit.state === "ok" ? "" : `, ${trouble(limit)}`}`).join("; ")}`)).join("\n");
   return el("button", { id: "usage", className: `${small ? "compact" : ""} ${size}`, title: said, "aria-label": `Usage. ${said}`, onpointerdown: () => { usageWasOpen = !!document.querySelector(".usage-card"); }, onclick: usageCard }, ...parts);
