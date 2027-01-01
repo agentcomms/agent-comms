@@ -13,6 +13,8 @@ const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720
   PAGE is a link or a file. It prints the errors of the page and its text, and saves a picture.
   --do  what a person does, in order: "click #start; hold ArrowUp 3000; press Space; type #name Ann; wait 500; shot turn.png"
         hold keeps several keys down together: hold ArrowUp+ArrowLeft 800. A button on the screen: hold #left 800
+        run 30 plays 30 seconds of the page's own time as fast as it can, without drawing 3D meanwhile. Use it to test what happens, such as who wins a chase.
+        With keys held down: run 5 ArrowUp+ArrowLeft. How smooth it is, only --3d without run can say.
   --js  prints the value of this expression at the end, such as "game.speed". It can also be a file, for a longer test. In it, person() uses the page
         with real keys, and gives back what you watch every 100 ms, so do not write that yourself:
         (async () => { const way = await person("hold ArrowUp 2000; hold ArrowDown 800", () => [car.x, car.y]); return way.at(-1); })()
@@ -46,6 +48,7 @@ type Page = {
   exposeFunction(name: string, work: (it: string) => Promise<void>): Promise<void>;
   keyboard: { down(key: string): Promise<void>; up(key: string): Promise<void>; press(key: string): Promise<void> };
   waitForTimeout(ms: number): Promise<void>; screenshot(options: object): Promise<unknown>; evaluate(code: string): Promise<unknown>;
+  clock: { install(): Promise<void>; runFor(ms: number): Promise<void> }; addInitScript(code: string): Promise<void>;
 };
 type Browser = { newPage(options: object): Promise<Page>; close(): Promise<void> };
 type Chromium = { launch(options: object): Promise<Browser>; connect(where: string, options: object): Promise<Browser> };
@@ -55,18 +58,46 @@ export type Step = { act: string; what: string; more: string };
 export function steps(script: string): Step[] {
   return script.split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
     const [, act = "", what = "", more = ""] = /^(\S+)\s*(\S*)\s*([\s\S]*)$/.exec(part) ?? [];
-    if (!["click", "hold", "press", "type", "wait", "shot"].includes(act) || !what) throw new Error(`"${part}" is not something to do.\n${HELP}`);
+    if (!["click", "hold", "press", "type", "wait", "shot", "run"].includes(act) || !what || (act === "run" && !(Number(what) > 0 && Number(what) <= 600))) throw new Error(`"${part}" is not something to do.\n${HELP}`);
     return { act, what, more };
   });
 }
 
-async function use(page: Page, script: string): Promise<void> {
+/** Whether a test steps the clock of the page. That has to be set up before the page opens. */
+export const stepped = (...scripts: string[]): boolean => scripts.some((script) => /\brun\s+\d/.test(script));
+/** Runs in the page before its own code. While the clock is stepped nobody sees the picture, and drawing it is nearly all of the work. */
+const DRAWS_LESS = `for (const kind of [self.WebGLRenderingContext, self.WebGL2RenderingContext]) for (const name of ["drawArrays", "drawElements", "drawRangeElements", "drawArraysInstanced", "drawElementsInstanced"]) {
+  const draw = kind?.prototype[name];
+  if (draw) kind.prototype[name] = function (...all) { if (!self.boardRuns) return draw.apply(this, all); };
+}`;
+/** Steps the clock of the page. A page that computes a lot gets no further than it can in the time there is, and the developer hears how far. */
+async function run(page: Page, seconds: number, now = Date.now, most = 150_000): Promise<void> {
+  const from = now();
+  await page.evaluate("void (self.boardRuns = true)");
+  try {
+    for (let done = 0; done < seconds; done = Math.min(seconds, done + 1)) {
+      if (now() - from > most) throw new Error(`run ${seconds} got ${done} seconds far in ${Math.round(most / 1000)} seconds. The page computes too much for more: run less.`);
+      await page.clock.runFor(Math.round(Math.min(1, seconds - done) * 1000));
+    }
+  } finally {
+    await page.evaluate("void (self.boardRuns = false)");
+  }
+  // One picture of how it stands now.
+  await page.waitForTimeout(300);
+}
+
+export async function use(page: Page, script: string, now = Date.now): Promise<void> {
   for (const { act, what, more } of steps(script)) {
     if (act === "click") await page.click(what, { timeout: 5000 });
     else if (act === "type") await page.fill(what, more, { timeout: 5000 });
     else if (act === "press") await page.keyboard.press(what);
     else if (act === "wait") await page.waitForTimeout(Number(what));
     else if (act === "shot") await page.screenshot({ path: what });
+    else if (act === "run") {
+      const keys = more.split("+").filter(Boolean);
+      for (const key of keys) await page.keyboard.down(key);
+      try { await run(page, Number(what), now); } finally { for (const key of keys) await page.keyboard.up(key); }
+    }
     else if (/^[#.[]/.test(what)) {
       await page.hover(what, { timeout: 5000 });
       await page.mouse.down();
@@ -255,6 +286,8 @@ async function look(): Promise<void> {
   // The 3D machine would look for a file:// address on its own disk.
   const place = localFile(given);
   steps(wanted.do);
+  const js = wanted.js && existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js;
+  const runs = stepped(wanted.do, js ?? "");
   const enough = oneMore(wanted.js !== undefined);
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
@@ -265,6 +298,10 @@ async function look(): Promise<void> {
     : await chromium().launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   try {
     const page = await browser.newPage({ viewport: { width, height } });
+    if (runs) {
+      await page.clock.install();
+      await page.addInitScript(DRAWS_LESS);
+    }
     const wrong: string[] = [];
     page.on("console", (message: { type(): string; text(): string }) => { if (message.type() === "error") wrong.push(message.text()); });
     page.on("pageerror", (error: Error) => wrong.push(String(error.stack ?? error)));
@@ -284,13 +321,14 @@ async function look(): Promise<void> {
     }
     console.log(wrong.length ? `Errors of the page:\n${[...new Set(wrong)].slice(0, 15).join("\n")}` : "The page has no errors.");
     console.log(`Text: ${words.replace(/\s+/g, " ").slice(0, 800) || "none"}`);
-    if (wanted.js) {
+    if (js) {
       await page.exposeFunction("personUses", (script) => use(page, script));
       await page.evaluate(PERSON);
-      console.log(`Value: ${JSON.stringify(await page.evaluate(existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js))}`);
+      console.log(`Value: ${JSON.stringify(await page.evaluate(js))}`);
     }
-    if (far) console.log(smoothness(await page.evaluate(FRAMES) as number));
-    else if (await page.evaluate(IN_3D) === true && await viewerThere()) console.log("This page draws in 3D, and here that is slow. With --3d a real graphics card draws it, and tells you how smoothly it runs.");
+    if (far && runs) console.log("The frames a second were not measured, because run steps the clock of the page. Look without run for that.");
+    else if (far) console.log(smoothness(await page.evaluate(FRAMES) as number));
+    else if (await page.evaluate(IN_3D) === true && await viewerThere()) console.log("This page draws in 3D, and here that is slow. With --3d a real graphics card draws it, and tells you how smoothly it runs. To test what happens in it, not how it looks, step its time: --do \"run 30\".");
     console.log(`Picture: ${resolve(picture)}`);
     if (enough) console.log(enough);
     if (wrong.length) process.exitCode = 1;

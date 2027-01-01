@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, forTurn, reachable, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
+import { countLooks, endLooks, forTurn, reachable, stepped, steps, use, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -76,4 +76,21 @@ test("a look waits for the 3D machine through a restart, and hears at once when 
 test("the 3D machine also opens pages at the address of the VM that looks", () => {
   const card = (address: string, family: "IPv4" | "IPv6", internal: boolean) => ({ address, family, internal, netmask: "", mac: "", cidr: null, scopeid: 0 }) as never;
   assert.equal(reachable({ lo: [card("127.0.0.1", "IPv4", true)], eth0: [card("10.87.0.20", "IPv4", false), card("fe80::1", "IPv6", false)] }), "<loopback>,10.87.0.20");
+});
+
+test("run steps the time of the page with keys held down, draws again after it, and says how far a slow page got", async () => {
+  assert.deepEqual([stepped("click #a; wait 500"), stepped("click #a; run 30"), stepped("", 'person("run 5 ArrowUp")')], [false, true, true]);
+  assert.throws(() => steps("run fast"), /not something to do/);
+  const did: string[] = [];
+  let time = 0;
+  const page = {
+    evaluate: async (code: string) => void did.push(code.includes("true") ? "still" : "draws"), waitForTimeout: async () => {},
+    clock: { runFor: async (ms: number) => void (did.push(String(ms)), time += 40_000) },
+    keyboard: { down: async (key: string) => void did.push(`+${key}`), up: async (key: string) => void did.push(`-${key}`) },
+  } as never;
+  await use(page, "run 2.5 ArrowUp+a", () => time);
+  assert.deepEqual(did, ["+ArrowUp", "+a", "still", "1000", "1000", "500", "draws", "-ArrowUp", "-a"]);
+  did.length = 0;
+  await assert.rejects(use(page, "run 30 ArrowUp", () => time), /got 4 seconds far/);
+  assert.deepEqual(did.slice(-2), ["draws", "-ArrowUp"]);
 });
