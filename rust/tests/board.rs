@@ -4144,3 +4144,85 @@ fn what_a_coordinator_writes_in_general_reaches_its_team() {
     eq!(board.waiting("dev-a").unwrap(), 0, "nobody is woken for it");
     matches(&join(&texts(&v(board.inbox(&team.a))["messages"]), "\n"), "only the car");
 }
+
+#[test]
+fn a_changed_role_is_named_with_who_changed_it_and_only_the_newest_notice_stays_unread() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.inbox(a));
+    let notices = || filter(&v(board.inbox(a))["messages"], |m| s(&m["text"]).starts_with("Your instructions or your place"));
+    v(board.place_seat(lead, &json!({ "name": "dev-a", "role": "pr" })));
+    matches(s(&v(board.briefing("dev-a"))["about_your_role"]), "^You are Reviewer for now, and your own role is Coder");
+    v(board.place_seat(lead, &json!({ "name": "dev-a", "role": "dev" })));
+    v(board.place_seat(lead, &json!({ "name": "dev-a", "role": "pr" })));
+    let seen = notices();
+    eq!(count(&seen), 1, "the older ones are out of date");
+    matches(s(&seen[0]["text"]), r"Your role is Reviewer for now, from lead\. Your own role is Coder\. Read ~/src/AGENTS\.md again");
+    v(board.place_seat(lead, &json!({ "name": "dev-a", "role": "dev" })));
+    matches(s(&notices()[0]["text"]), r"Your role is Coder, from lead\. Read");
+    matches(s(&v(board.briefing("dev-a"))["about_your_role"]), "^It can change at any time, so keep it out of your memory");
+}
+
+#[test]
+fn a_review_goes_to_who_has_no_task_of_their_own_and_moves_on_when_its_reviewer_is_at_one() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    // "arev" comes before "rev" in every list.
+    for (name, vm, address) in [("arev", "agent-8", "10.87.0.18"), ("rev", "agent-9", "10.87.0.19")] {
+        v(board.open_seat(&LEADER, &json!({ "name": name, "role": "pr", "reports_to": "lead" })));
+        v(board.add_vm(&LEADER, &json!({ "name": vm, "address": address })));
+        v(board.join(&json!({ "code": v(board.set_vm(&LEADER, &json!({ "seat": name, "vm": vm })))["code"], "thread": "vibe" }), Some(vm)));
+        board.note_vm(vm, "ready", "").unwrap();
+    }
+    let arev = json!({ "name": "arev", "role": "pr" });
+    let own = |title: &str| {
+        let id = v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "x", "assignee": "arev", "allow_overlap": true })))["id"].clone();
+        v(board.update(&actor(&arev), &json!({ "id": id, "action": "claim" })));
+        id
+    };
+    let hand_in = |title: &str| {
+        let id = v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "x", "assignee": "dev-a", "allow_overlap": true })))["id"].clone();
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "all", "next": "hand in" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ran it", "branch": format!("b-{}", s(&id)) })));
+        id
+    };
+    let early = hand_in("Early");
+    eq!(v(board.to_review("arev")), json!([early]), "both are free");
+    own("Build it");
+    let next = hand_in("Next");
+    eq!(v(board.to_review("rev")), json!([next]), "who builds something comes last");
+    v(board.update(&actor(&json!({ "name": "rev", "role": "pr" })), &json!({ "id": next, "action": "reject", "note": "no" })));
+    board.share_reviews().unwrap();
+    eq!(v(board.to_review("arev")), json!([early]), "it just came");
+    team.pass(6);
+    board.share_reviews().unwrap();
+    eq!(json!([v(board.to_review("arev")), v(board.to_review("rev"))]), json!([[], [early]]));
+}
+
+#[test]
+fn nobody_gets_another_role_while_a_reviewer_has_nothing_to_do() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    for (name, vm, address) in [("arev", "agent-8", "10.87.0.18"), ("rev", "agent-9", "10.87.0.19")] {
+        v(board.open_seat(&LEADER, &json!({ "name": name, "role": "pr", "reports_to": "lead" })));
+        v(board.add_vm(&LEADER, &json!({ "name": vm, "address": address })));
+        v(board.join(&json!({ "code": v(board.set_vm(&LEADER, &json!({ "seat": name, "vm": vm })))["code"], "thread": "vibe" }), Some(vm)));
+        board.note_vm(vm, "ready", "").unwrap();
+    }
+    for title in ["One", "Two", "Three", "Four", "Five", "Six"] {
+        let id = v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "x", "assignee": "dev-a", "allow_overlap": true })))["id"].clone();
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        v(board.save(a, &json!({ "id": id, "done": "all", "next": "hand in" })));
+        v(board.update(a, &json!({ "id": id, "action": "submit", "note": "ran it", "branch": format!("b-{}", s(&id)) })));
+        // Refused when it is there already.
+        let _ = board.update(lead, &json!({ "id": id, "action": "assign", "to": "arev" }));
+    }
+    team.pass(6);
+    eq!(v(board.to_review("rev")), json!([]));
+    board.offer_tasks().unwrap();
+    let role = |name: &str| find(&v(board.seats()), |x| x["name"] == name)["role"].clone();
+    eq!(json!([role("dev-a"), role("dev-b")]), json!(["dev", "dev"]), "rev can take them");
+    board.share_reviews().unwrap();
+    eq!(count(&v(board.to_review("rev"))), 1);
+}

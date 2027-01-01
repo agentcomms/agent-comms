@@ -12,7 +12,7 @@ title: The team
 
 The coordinator takes on as many members as the goal needs, and can change their roles as the work changes. You can do the same in the settings of an agent, beside its chat. Every member reports to a coordinator, or to you.
 
-**Who may change roles.** The board changes roles too: a free developer becomes a reviewer when reviews pile up, and a reviewer with nothing to do becomes a developer when a task waits. In **Settings, Who may change roles** you choose who may do it: only you, also the coordinator, or also the board. A project can have its own choice on its page, which goes before that of the whole board. It counts for an agent whose last task or review was in that project.
+**Who may change roles.** The board changes roles too: a free developer becomes a reviewer when reviews pile up, and a reviewer with nothing to do becomes a developer when a task waits. It leaves the roles alone while somebody who has the right one is free. The agent is told its role, who changed it, and which role is its own. In **Settings, Who may change roles** you choose who may do it: only you, also the coordinator, or also the board. A project can have its own choice on its page, which goes before that of the whole board. It counts for an agent whose last task or review was in that project.
 
 **One agent.** In its settings, **Role** shows the role that you chose. When the coordinator or the board gave it another one for a while, that stands below, with who did it and when. **Make it Coder now** gives it your role back at once, but they may change it again. Tick **Only I change its role** to stop that.
 
