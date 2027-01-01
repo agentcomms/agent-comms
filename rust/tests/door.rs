@@ -439,3 +439,53 @@ fn a_reviewer_takes_nothing_over_when_nobody_else_could_check_it() {
     v(act(&team.a, "submit", json!({ "odd": "nothing", "branch": "T-1-boat", "commit": "1", "pushed": true, "tests": "none: x" })));
     throws(act(&monday, "take", json!({})), "stays with dev-a");
 }
+
+#[test]
+fn what_a_small_goal_does_not_ask_for_waits_for_the_leader() {
+    let world = World::new();
+    let team = &world.team;
+    let board = || team.board();
+    let reviewer = &team.enter("monday", "reviewer");
+    v(board().create_task(&LEADER, &json!({ "kind": "goal", "title": "Put it online", "body": "x", "project": "P-1", "scale": "quick" })));
+    v(board().create_task(&team.lead, &json!({ "title": "Page", "summary": "s", "body": "x", "goal": "T-1", "assignee": "dev-a" })));
+    let issue = |title: &str| board().raise_issue(reviewer, &json!({ "id": "T-2", "title": title, "summary": "The hole looks odd.", "body": "Draw it dark." }));
+    matches(s(&v(issue("The golf hole looks odd"))), "waits in a list for the leader");
+    v(issue("The cards are uneven"));
+    throws(issue("the golf HOLE looks odd"), "has heard of that already");
+    throws(board().show_task(3, false), "no task T-3");
+    let asked = v(board().requests());
+    eq!(json!([asked[0]["kind"], asked[0]["link"], asked[0]["author"]]), json!(["idea", "T-1", "monday"]));
+    v(board().decide_request(&LEADER, &json!({ "id": asked[1]["id"], "yes": false })));
+    throws(issue("The cards are uneven"), "has heard of that already");
+    v(board().decide_request(&LEADER, &json!({ "id": asked[0]["id"], "yes": true, "note": "Only the colour." })));
+    let made = v(board().show_task(3, false));
+    eq!(json!([made["title"], made["goal"]]), json!(["The golf hole looks odd", "T-1"]));
+    matches(s(&made["body"]), "Draw it dark(.|\n)*The leader adds: Only the colour");
+    eq!(v(board().requests()), json!([]));
+
+    // In a larger goal it becomes a task, unless the reviewer says that it is about something else.
+    v(board().edit_task(&LEADER, &json!({ "id": "T-1", "scale": "normal" })));
+    eq!(v(issue("The page is slow"))["id"], "T-4");
+    v(board().raise_issue(reviewer, &json!({ "id": "T-2", "title": "Another app is slow", "summary": "s", "body": "x", "outside": true })));
+    eq!(count(&v(board().requests())), 1);
+}
+
+#[test]
+fn nothing_more_comes_of_the_branch_of_a_cancelled_task() {
+    let world = World::new();
+    let team = &world.team;
+    v(team.board().create_task(&team.lead, &json!({ "title": "Golf", "summary": "s", "body": "x", "assignee": "dev-a", "project": "P-1" })));
+    v(team.board().update(&team.a, &json!({ "id": "T-1", "action": "claim" })));
+    let open = || world.api("POST", "repos/me/game/pulls", r#"{"title":"Golf","head":"T-1-golf","base":"main"}"#);
+    let push = || world.push("me/game", &[(A, B, "refs/heads/T-1-golf")]);
+    push().unwrap();
+    open().unwrap();
+    v(team.board().update(&team.lead, &json!({ "id": "T-1", "action": "cancel", "note": "Nobody asked for it." })));
+    world.seen();
+    no(push(), "T-1 was cancelled: Nobody asked for it, so nothing more");
+    no(open(), "T-1 was cancelled");
+    no(world.api("POST", "repos/me/game/pulls", r#"{"title":"Golf","head":"me:T-1-golf","base":"main"}"#), "T-1 was cancelled");
+    assert!(world.seen().iter().all(|what| !what.starts_with("POST")), "nothing reached GitHub");
+    v(team.board().update(&team.lead, &json!({ "id": "T-1", "action": "reopen", "note": "After all." })));
+    open().unwrap();
+}

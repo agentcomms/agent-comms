@@ -4067,3 +4067,80 @@ fn the_coordinator_is_asked_once_a_day_to_let_github_run_the_tests() {
     team.pass(25 * 60);
     eq!(asked(), 2);
 }
+
+#[test]
+fn a_small_goal_wants_no_more_than_the_leader_named() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/me/game" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Cars", "body": "x", "project": "P-1", "scale": "quick" })));
+    let told = |words: &str| {
+        board.ask_for_tests().unwrap();
+        board.ask_for_versions().unwrap();
+        board.ask_for_work().unwrap();
+        count(&filter(&v(board.history(&format!("dm:{}+leader", lead.name), None, 50)), |m| s(&m["text"]).contains(words)))
+    };
+    let submit = json!({ "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "tests": "one", "pushed": true });
+    for (id, title) in [("T-2", "Wheels"), ("T-3", "Horn")] {
+        v(board.create_task(lead, &json!({ "title": title, "summary": "s", "body": "x", "goal": "T-1", "assignee": "dev-a" })));
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        if id == "T-2" {
+            v(board.save(a, &json!({ "id": id, "done": "x", "next": "y" })));
+            v(board.update(a, &merge(&[&submit, &json!({ "id": id, "branch": id, "link": "https://github.com/me/game/pull/1" })])));
+            v(board.update(&LEADER, &json!({ "id": id, "action": "done" })));
+        }
+    }
+    let before = told("no assigned work");
+    team.pass(24 * 60 + 10);
+    eq!(told("no assigned work"), before, "dev-b is free, and that is all right");
+    eq!(told("run the tests of Game"), 0);
+    eq!(told("Set up versions for Game"), 0);
+    v(board.report(lead, &json!({ "as": "waiting", "note": "For the horn." })));
+    v(board.edit_task(&LEADER, &json!({ "id": "T-1", "scale": "normal" })));
+    eq!(told("run the tests of Game"), 1);
+    eq!(told("Set up versions for Game"), 1);
+}
+
+#[test]
+fn a_yes_to_a_question_publishes_what_the_question_names() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let pr = &team.enter("pr-1", "pr");
+    let project = v(board.save_project(&LEADER, &json!({ "name": "Site", "target": "https://github.com/me/site", "live": true })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Site", "body": "x", "project": project["id"] })));
+    v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": "Page", "body": "x" })));
+    v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": "More", "body": "x" })));
+    let ask = |words: &str, publish: Value| board.open_question(lead, &json!({ "id": "T-1", "questions": [format!("The new page is ready and was tried by the team. {words} | Yes")], "needs": "permission", "looked": "nothing", "publish": publish }));
+    throws(ask("May we publish it?", json!(["T-2"])), "T-2 does not wait to go online");
+    v(board.update(a, &json!({ "id": "T-2", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-2", "done": "x", "next": "y", "branch": "page" })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "x", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x" })));
+    v(board.update(pr, &json!({ "id": "T-2", "action": "approve", "note": "tried it", "link": "https://github.com/me/site/pull/1", "changes": "a new page" })));
+    let waits = || v(board.show_task(2, false))["to_publish"].clone();
+    let answer = |words: &str| {
+        let open = v(board.show_task(1, false))["questions"]["list"][0]["question"].clone();
+        v(board.answer(&LEADER, &json!({ "id": "T-1", "questions": [open], "answers": [words] })))
+    };
+    throws(ask("May we publish it?", Value::Null), "T-2 waits for the leader to publish.*--publish T-2");
+    v(ask("May we publish it?", json!(["T-2"])));
+    eq!(v(board.show_task(1, false))["questions"]["list"][0]["choice"], "Yes, publish");
+    answer("You decide");
+    eq!(waits(), true, "no yes");
+    v(ask("May we publish it today?", json!(["T-2"])));
+    answer("Yes, but without the picture");
+    eq!(waits(), true, "that is no plain yes");
+    v(ask("May we publish it now?", json!(["T-2"])));
+    answer("Approved");
+    eq!(waits(), false);
+    matches(&join(&texts(&v(board.inbox(a))["messages"]), "\n"), "says yes to T-2: put it online now");
+}
+
+#[test]
+fn what_a_coordinator_writes_in_general_reaches_its_team() {
+    let team = setup();
+    let board = team.board();
+    let told = v(board.post(&team.lead, &json!({ "to": "general", "text": "The leader wants only the car." })))["told"].clone();
+    eq!(told, json!(["dev-a", "dev-b"]));
+    eq!(board.waiting("dev-a").unwrap(), 0, "nobody is woken for it");
+    matches(&join(&texts(&v(board.inbox(&team.a))["messages"]), "\n"), "only the car");
+}

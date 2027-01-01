@@ -52,8 +52,9 @@ The agents hear by themselves when a pull request is merged or closed, or its ch
 The board keeps the GitHub key. `git` and `gh` in a VM reach GitHub only through the board, which decides:
 
 - **Without asking:** read, push a branch, and open a pull request, in the repositories that you chose for a project, goal or task. Merge a pull request whose task is approved and may go online.
-- **After your yes, once:** push to the main branch, delete a branch, make a release or a repository, and everything else. It waits in Kanban under **GitHub**, with exactly what would be sent.
+- **After your yes, once:** push to the main branch, delete a branch, make a release or a repository, and everything else. It waits in Kanban under **GitHub**, with exactly what would be sent, and in your chat with that agent.
 - **After your yes, from then on:** work in a repository that a coordinator named and you did not.
+- **Not at all:** push to the branch of a cancelled task, or open a pull request from it.
 - **Never directly:** comments and reviews. An agent asks for an answer with `reply`.
 
 Agents can still read what is public on the internet, and that can be wrong or mean harm. It gives them no more rights on GitHub.
@@ -68,7 +69,7 @@ Every project has its own way. Open the project under Kanban, choose **Settings*
 
 With the second and the third, the reviewer checks the work and the bell tells you that it is ready. The task shows what is new, and where to try it. **Playtest it** shows it on your own computer. If you would rather have a link, write under **How I can try it first** how to put a preview online, and the agents do that before they ask you.
 
-Then press **Publish**, or write what is wrong and press **Ask for changes**. Work that was sent back needs a new yes. After your yes the agent does the rest, looks at the result online, and closes the task.
+Then press **Publish**, or write what is wrong and press **Ask for changes**. Work that was sent back needs a new yes. A question of the team can also name the work that it is about: a plain yes there counts as **Publish**. After your yes the agent does the rest, looks at the result online, and closes the task.
 
 The board does not let the agents finish the task without your yes, but it cannot stop an agent that has access to the repository from merging. If one does, the bell tells you. To rule it out, protect the branch on GitHub.
 
@@ -81,6 +82,8 @@ Choose this for the whole board under Settings, **Who may change code**, or for 
 - **The reviewer takes the task over, and another one checks it.** You need two reviewers for this.
 
 In each of them, a reviewer who notices a wider problem makes a task of it, and the review goes on. If somebody has to decide first, the coordinator gets the question, and asks you only when it cannot answer it.
+
+In a goal of the size Quick, only what you named is made. What a reviewer notices besides waits in Kanban under **Noticed in reviews**: **Make it a task** or **Leave it**. The same goes for a problem in a larger goal that the goal is not about. In a Quick goal the board also asks for no versions or tests, and lets who is free wait.
 
 ## When you stop an agent
 

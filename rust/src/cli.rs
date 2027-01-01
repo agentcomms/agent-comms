@@ -40,14 +40,14 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 60] = {
+const OPTIONS: [(&str, Kind); 62] = {
     use Kind::{List, Switch, Text};
     [
         ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
         ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
         ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
-        ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List), ("fixed", Text), ("ask", Text),
+        ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List), ("fixed", Text), ("ask", Text), ("outside", Switch), ("publish", List),
     ]
 };
 const MORE_OPTIONS: [(&str, Kind); 5] = [("autostart", Kind::Switch), ("restart", Kind::Switch), ("now", Kind::Switch), ("help", Kind::Switch), ("open", Kind::Switch)];
@@ -515,9 +515,9 @@ impl Cli {
             "question" if self.flag("told").is_some_and(|told| !told.is_empty()) => act("stop_asking", object([("id", id()), ("told", self.words("told"))])),
             "question" => {
                 let questions = second.filter(|words| !words.is_empty()).map(|words| json!([words])).or_else(|| self.list("question"));
-                act("raise", object([("id", id()), ("questions", questions), ("holds", self.list("holds")), ("needs", self.text("needs")), ("looked", self.words("looked")), ("instead", self.words("instead"))]))
+                act("raise", object([("id", id()), ("questions", questions), ("holds", self.list("holds")), ("needs", self.text("needs")), ("publish", self.list("publish")), ("looked", self.words("looked")), ("instead", self.words("instead"))]))
             }
-            "issue" => act("issue", object([("id", id()), ("title", also()), ("summary", self.words("summary")), ("body", self.words("body")), ("paths", self.list("path")), ("ask", self.words("ask")), ("anyway", self.on("anyway"))])),
+            "issue" => act("issue", object([("id", id()), ("title", also()), ("summary", self.words("summary")), ("body", self.words("body")), ("paths", self.list("path")), ("ask", self.words("ask")), ("outside", self.on("outside")), ("anyway", self.on("anyway"))])),
             "step" => act("step", object([("id", id()), ("title", also())])),
             "need" => act("need", object([("id", id()), ("title", also()), ("met", self.words("note")), ("link", self.text("link")), ("until", self.text("until"))])),
             "met" => act("met", object([("id", id()), ("note", self.words("note")), ("done", Some((!self.is("undo")).into()))])),

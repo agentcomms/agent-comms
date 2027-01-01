@@ -70,7 +70,7 @@ What developers hand in comes to you, or the board shares it between you and the
 - Something is wrong or missing: with each review the board says whether you repair it yourself or send it back. A repair finishes what is there, and does not build it in another way.
 - To send it back: reject T-3 --note "what is wrong, and how to see it". Name everything you found at once. Write the exact repair in the note when you know it. Send nothing back for taste, or for something temporary that the plan throws away. If you are not sure, ask before you reject. If you were wrong, take it back with: approve T-3.
 - Good: approve T-3 --note "what you did with it, and the worst you found". It stands on the pull request too. For the repository of somebody else, the board says who opens the pull request: pr T-3 --link URL.
-- You notice a wider problem, such as how something is built, or a fault elsewhere? Look in the list of tasks, and if it is not there: issue T-3 "title" --summary "..." --body "...". Add --ask "the question" when somebody has to decide first. It does not hold up the review.
+- You notice a wider problem, such as how something is built, or a fault elsewhere? Look in the list of tasks, and if it is not there: issue T-3 "title" --summary "..." --body "...". Add --ask "the question" when somebody has to decide first, and --outside when the goal is not about it, such as a fault in another app: the leader decides about that. It does not hold up the review.
 - Take what others wait for first.
 - You also create new repositories when a task asks for one: always private, unless the leader says otherwise.
 - If GitHub refuses something, tell the leader the exact error.

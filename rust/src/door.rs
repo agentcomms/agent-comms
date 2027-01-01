@@ -179,6 +179,11 @@ impl Call<'_> {
             {
                 return Ok(Some(no));
             }
+            if let Some(branch) = branch.filter(|_| one.new != NONE)
+                && let Some(no) = self.board.lock().dropped_branch(repo, branch)?
+            {
+                return Ok(Some(no));
+            }
             let from_nothing = one.old == NONE;
             let asked = match branch {
                 None => Some(format!("Push {} to {repo}", one.name)),
@@ -286,6 +291,13 @@ impl Call<'_> {
         };
         if (method, what) == ("POST", "pulls") && !self.board.lock().may_open_in(&self.actor.name, repo)? {
             return Ok(Some(format!("Not done. {repo} is the repository of somebody else, and you do not open pull requests there. Hand your task in with submit: after its review the board says who opens it.")));
+        }
+        if (method, what) == ("POST", "pulls") {
+            let head = input.words("head");
+            let branch = head.split_once(':').map_or(head.as_str(), |(_, branch)| branch);
+            if let Some(no) = self.board.lock().dropped_branch(repo, branch)? {
+                return Ok(Some(no));
+            }
         }
         if own {
             return self.may_write(repo);
