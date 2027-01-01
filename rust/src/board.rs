@@ -7313,8 +7313,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         if let Some(instead) = optional(input.at("instead"), "instead")? {
             return self.say_again(actor, &goal, &instead, input.at("questions"));
         }
-        if goal.status != "open" {
-            refuse!("{name} is {}, so there is nothing left to ask.", goal.status);
+        // A goal that waits for the leader's yes often goes on: what is chosen meanwhile belongs in its list too.
+        if !["open", "submitted"].contains(&goal.status.as_str()) {
+            refuse!("{name} is {}, so there is nothing left to ask. Write a choice that the leader would notice in the note of your task.", goal.status);
         }
         if task.kind == "goal" && !actor.is("leader") {
             self.must_lead_task(actor, &task)?;
@@ -7347,6 +7348,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             refuse!("Only the coordinator asks the leader. Tell them what you need.");
         }
         let signed = |q: &Question| Question { by: Some(actor.name.clone()), at: Some(task_ref(task.id)), ..q.clone() };
+        if needs.is_some() && goal.status != "open" {
+            refuse!("{name} waits for the yes of the leader, so its questions are closed. Write to the leader what you need: post leader \"...\".");
+        }
         // The brief is there to choose by. The leader is not asked for every decision.
         let Some(needs) = needs else {
             if !holds.is_empty() {
@@ -7408,7 +7412,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 Some((now, at))
             });
             let Some((mut now, at)) = found else { refuse!("That is no choice of the team any more.") };
-            if goal.status != "open" {
+            if !["open", "submitted"].contains(&goal.status.as_str()) {
                 refuse!("{} is {}. Write what you want instead as a comment.", task_ref(goal.id), goal.status);
             }
             let answer = text(input.at("answer"), "answer", 1000)?;

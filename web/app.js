@@ -337,7 +337,7 @@ function pauseButton() {
   if (state.paused === undefined || !state.seats.some((s) => s.vm)) return null;
   const busy = busyNow().length;
   const words = !state.paused ? "Pause work" : state.paused.updating ? "Updating" : busy ? `Pausing, ${busy} still ${busy === 1 ? "works" : "work"}` : state.paused.leaving ? "Shutting down" : "Paused";
-  return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), el("span", { className: state.paused ? "" : "wide-only", textContent: state.paused && busy ? `Pausing (${busy})` : words }));
+  return el("button", { id: "pause", className: `with-icon ${state.paused ? "high" : ""}`, title: words, "aria-label": words, onclick: pauseWindow }, icon("pause"), el("span", { className: state.paused ? "" : "wide-only", textContent: phone.matches && state.paused ? busy || "" : state.paused && busy ? `Pausing (${busy})` : words }));
 }
 function pauseWindow() {
   const node = dialog("", el("div", { id: "pausing", className: "stack" }));
@@ -391,7 +391,7 @@ function drawBar() {
         id: `v-${view}`, "aria-pressed": shown.includes(view), title: `Show ${title}`, onclick: () => space.reveal(view),
       }, icon(picture), title, view === "vms" ? vmBadge() : null),
       el("button", { className: "tool", title: `Open ${title} in a window`, "aria-label": `Open ${title} in a window`, "aria-pressed": space.isFloating(view), onclick: () => space.float(view) }, icon("window"))))),
-    state.seats.length ? el("button", { id: "overview", className: "plain overview", title: "What everyone does, and what the statuses mean", onclick: statusGuide }, ...overview()) : null,
+    state.seats.length ? el("button", { id: "overview", className: "plain overview", title: `What everyone does: ${doingNow().map(([word, seats]) => counted(word, seats)).join(", ")}`, onclick: statusGuide }, ...overview()) : null,
     el("div", { className: "end" },
       pauseButton(),
       usageButtons(),
@@ -406,7 +406,16 @@ function drawBar() {
       el("button", { id: "bell", className: `bell ${unread ? "hot" : ""}`, popovertarget: "alerts", "aria-label": unread ? `${unread} new alerts` : "Alerts" },
         icon("bell"), unread ? el("span", { className: "count hot", textContent: unread }) : null)),
   ]);
+  fitOverview();
 }
+/** The statuses stand there with words when all of them fit, and otherwise as small signs with the number of agents. */
+function fitOverview() {
+  const bar = $("bar");
+  bar.classList.remove("tight");
+  const line = bar.querySelector(".overview");
+  bar.classList.toggle("tight", phone.matches || Boolean(line) && line.scrollWidth > line.clientWidth + 1);
+}
+addEventListener("resize", () => { if (state) fitOverview(); });
 
 // ---- alerts ----
 
@@ -1806,11 +1815,16 @@ function condition(seat) {
   return say("Sleeping", handed ? `Waits for the review of ${handed.id}.` : "Nothing to do. The board wakes it when something comes up.");
 }
 const membersWho = (word) => state.seats.filter((seat) => condition(seat).word === word);
-/** How many members do what, for the top bar. */
+/** Each status that somebody has now, the most important one first, with who has it. */
+const doingNow = () => Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length);
+const counted = (word, seats) => `${seats.length} ${word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase()}`;
+/** How many members do what, for the top bar: in words, and as signs for where the words do not fit. */
 function overview() {
-  return Object.keys(STATUSES).map((word) => [word, membersWho(word)]).filter(([, seats]) => seats.length)
-    .map(([word, seats]) => el("span", { className: "row nowrap" }, seats.length === 1 ? dot(seats[0]) : mark(STATUSES[word][0], "", AT_WORK.includes(word)),
-      String(seats.length), el("span", { className: "words", textContent: word === "VM problem" ? "with a VM problem" : word === "No VM" ? "without a VM" : word === "Waits for you" && seats.length > 1 ? "wait for you" : word.toLowerCase() })));
+  const now = doingNow(), sign = ([word]) => mark(STATUSES[word][0], "", AT_WORK.includes(word));
+  return [
+    ...now.map(([word, seats]) => el("span", { className: "said row nowrap" }, sign([word]), counted(word, seats))),
+    el("span", { className: "signs" }, el("span", { className: "pile" }, ...now.map((one) => el("span", {}, sign(one)))), el("b", { textContent: state.seats.length })),
+  ];
 }
 function historyWindow() {
   const node = dialog("",
@@ -2075,7 +2089,7 @@ function chosenPart(goal) {
     form(q.question, "Send", () => call("overrule", { id: goal.id, question: q.question, answer: answer.value }).then(async () => { if (openTask) { await loadLog(); setTimeout(drawTask); } }), el("p", { className: "muted", textContent: `Now: ${q.choice}` }), label("What you want instead", answer));
   };
   return el("details", { id: `chosen-${goal.id}`, className: "chosen" }, el("summary", { textContent: `What the team chose itself (${chosen.length})` }),
-    ...chosen.map((q) => el("div", { className: "row spread nowrap" }, el("p", {}, el("span", { className: "muted", textContent: `${q.scene ? `${q.scene} ` : ""}${q.question} ` }), q.choice), goal.status === "open" ? el("button", { textContent: "Change", onclick: change(q) }) : null)));
+    ...chosen.map((q) => el("div", { className: "row spread nowrap" }, el("p", {}, el("span", { className: "muted", textContent: `${q.scene ? `${q.scene} ` : ""}${q.question} ` }), q.choice), ["open", "submitted"].includes(goal.status) ? el("button", { textContent: "Change", onclick: change(q) }) : null)));
 }
 /** On the page of a member without a VM: what is missing, and the ways to fix it. */
 function needsVm(seat) {
