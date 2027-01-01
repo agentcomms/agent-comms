@@ -4425,6 +4425,58 @@ fn a_review_reads_first_and_tries_its_own_change_and_the_whole_is_used_once_for_
 }
 
 #[test]
+fn work_is_reviewed_on_another_model_when_possible() {
+    let team = housed();
+    let (board, lead) = (team.board(), &team.lead);
+    for (n, name) in ["pr-like", "pr-other"].iter().enumerate() {
+        v(board.open_seat(&LEADER, &json!({ "name": name, "role": "pr", "reports_to": "lead" })));
+        let vm = format!("agent-{}", 8 + n);
+        v(board.add_vm(&LEADER, &json!({ "name": vm, "address": format!("10.87.0.{}", 18 + n) })));
+        v(board.join(&json!({ "code": v(board.set_vm(&LEADER, &json!({ "seat": name, "vm": vm })))["code"], "thread": "vibe" }), Some(&vm)));
+        board.note_vm(&vm, "ready", "").unwrap();
+    }
+    let (like, other) = (Actor::new("pr-like", "pr"), Actor::new("pr-other", "pr"));
+    for (name, model) in [("dev-a", "small"), ("dev-b", "small"), ("pr-like", "small-2"), ("pr-other", "large")] {
+        board.note_model(name, model).unwrap();
+    }
+    let hand_in = |id: i64, by: &Actor| {
+        v(board.create_task(lead, &json!({ "summary": "s", "title": format!("Task {id}"), "body": "b" })));
+        v(board.update(by, &json!({ "id": format!("T-{id}"), "action": "claim" })));
+        v(board.save(by, &json!({ "id": format!("T-{id}"), "done": "x", "next": "y" })));
+        v(board.update(by, &json!({ "id": format!("T-{id}"), "action": "submit", "note": "ok" })));
+        v(board.show_task(id, true))["reviewer"].clone()
+    };
+    eq!(json!([hand_in(1, &team.a), hand_in(2, &team.a)]), json!(["pr-other", "pr-other"]));
+    // Too much there, so one on the same model helps.
+    eq!(hand_in(3, &team.a), "pr-like");
+    board.set_care(&LEADER, &json!({ "review_model": "always" })).unwrap();
+    eq!(hand_in(4, &team.a), "pr-other");
+    board.set_care(&LEADER, &json!({ "review_model": "any" })).unwrap();
+    eq!(hand_in(5, &team.a), "pr-like");
+    // pr-like becomes free. What waits at pr-other stays there for a while, and always when that is chosen.
+    for id in [3, 5] {
+        v(board.update(&like, &json!({ "id": format!("T-{id}"), "action": "done", "note": "ok" })));
+    }
+    let at = |who: &str| board.to_review(who).unwrap().len();
+    board.set_care(&LEADER, &json!({ "review_model": "first" })).unwrap();
+    v(board.read(&other, &json!({ "id": "T-1" })));
+    team.pass(6);
+    board.share_reviews().unwrap();
+    eq!(json!([at("pr-like"), at("pr-other")]), json!([0, 3]));
+    board.set_care(&LEADER, &json!({ "review_model": "always" })).unwrap();
+    team.pass(20);
+    board.share_reviews().unwrap();
+    eq!(json!([at("pr-like"), at("pr-other")]), json!([0, 3]));
+    board.set_care(&LEADER, &json!({ "review_model": "first" })).unwrap();
+    board.share_reviews().unwrap();
+    eq!(json!([at("pr-like"), at("pr-other")]), json!([1, 2]));
+    // Without a reviewer on another model, one on the same does it.
+    v(board.set_duty(&LEADER, &json!({ "seat": "pr-other", "duty": "off" })));
+    board.set_care(&LEADER, &json!({ "review_model": "always" })).unwrap();
+    eq!(hand_in(6, &team.b), "pr-like");
+}
+
+#[test]
 fn the_leader_chooses_how_thorough_the_team_works_and_the_choice_of_a_project_goes_first() {
     let team = setup();
     let (board, lead, a) = (team.board(), &team.lead, &team.a);

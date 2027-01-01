@@ -39,6 +39,7 @@ Choose **Quick**, **Normal**, **Thorough** or **As thorough as possible, without
 | A developer says what it saw | Always | Only if it wants to |
 | Looks before work is handed in | About 15 | 5, 30, no limit |
 | Remind an agent to finish | After 20 minutes | 10, 40, 60, never |
+| A different model reviews | When possible | Always, or it makes no difference |
 
 A new choice counts from the next task or review. The change is always read and its tests always run.
 

@@ -791,7 +791,7 @@ fn known_merge_rule(rule: &str) -> Res<()> {
     Ok(())
 }
 /// How thorough the team works: what can be chosen for every project and for one, the usual choice, and all of them.
-const CARE: [(&str, &str, &[&str]); 7] = [
+const CARE: [(&str, &str, &[&str]); 8] = [
     // What a reviewer opens and uses: what a person notices, all that changed, or nothing.
     ("review_opens", "seen", &["seen", "all", "never"]),
     // After how many looks the board tells a reviewer to decide.
@@ -806,6 +806,8 @@ const CARE: [(&str, &str, &[&str]); 7] = [
     ("dev_looks", "15", &["5", "15", "30", "none"]),
     // After how many minutes on one task or review the board reminds of the end.
     ("long_work", "20", &["10", "20", "40", "60", "never"]),
+    // Whether who reviews runs on another model than who made it: when possible, always, or it makes no difference.
+    ("review_model", "first", &["first", "always", "any"]),
 ];
 fn known_care(key: &str, choice: &str) -> Res<()> {
     let Some((_, _, choices)) = CARE.iter().find(|(name, _, _)| *name == key) else { refuse!("There is no choice named {key}.") };
@@ -2909,7 +2911,7 @@ impl Board {
     }
     /// Whether this member may take over what it reviews. Somebody else has to be there who reviews it then.
     fn may_take_over(&self, name: &str, task: &TaskRow) -> Res<bool> {
-        Ok(self.code_rule_in(task)? == "reviewer" && task.status == "submitted" && task.reviewer.as_deref() == Some(name) && !is_empty(&task.branch) && self.reviewer_for(name, None)?.is_some())
+        Ok(self.code_rule_in(task)? == "reviewer" && task.status == "submitted" && task.reviewer.as_deref() == Some(name) && !is_empty(&task.branch) && self.reviewer_for(task, name, None)?.is_some())
     }
     fn code_rule_in(&self, task: &TaskRow) -> Res<String> {
         match self.project_of(task)? {
@@ -6252,10 +6254,53 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         };
         Ok((queue.into_iter().filter(|t| Some(t.id) != doing && self.now() - t.updated_at >= UNCLAIMED_MS).collect(), doing))
     }
-    /// The reviewers who could check this now, because they have nothing else to do.
+    /// The reviewers who could check this now, because they have nothing else to do. Who runs on another model than its maker comes first.
     fn free_to_check(&self, task: &TaskRow) -> Res<Vec<String>> {
         let there = self.reviewers()?;
-        keep(self.pr_for(task.owner.as_deref())?, |n| Ok(Some(n) != task.owner.as_ref() && there.contains(n) && self.handed_in(n)?.is_empty() && !self.has_task(n)?))
+        let can = keep(self.pr_for(task.owner.as_deref())?, |n| Ok(Some(n) != task.owner.as_ref() && there.contains(n)))?;
+        let (others, alike) = self.by_model(task, task.owner.as_deref().unwrap_or(""), can)?;
+        let free = |names: Vec<String>| keep(names, |n| Ok(self.handed_in(n)?.is_empty() && !self.has_task(n)?));
+        // It waits a while for another model, unless it does not have one now either.
+        let has_other = task.reviewer.as_ref().is_some_and(|now| others.contains(now));
+        let only_others = match self.care_in(task)?["review_model"].as_str() {
+            "always" => !others.is_empty(),
+            _ => has_other && self.now() - task.updated_at < REVIEW_STAYS,
+        };
+        let mut found = free(others)?;
+        if !only_others {
+            found.extend(free(alike)?);
+        }
+        Ok(found)
+    }
+    /// Whether two members run on the same model. One can have a short name for it, or none yet.
+    fn same_model(&self, a: &str, b: &str) -> Res<bool> {
+        let (one, two) = (self.model_of(a)?.to_lowercase(), self.model_of(b)?.to_lowercase());
+        if one.is_empty() || two.is_empty() {
+            return Ok(self.seat(a)?.program == self.seat(b)?.program);
+        }
+        Ok(one.contains(&two) || two.contains(&one))
+    }
+    /// Those who run on another model than who made this, and those who run on the same. When it makes no difference, all are in the first.
+    fn by_model(&self, task: &TaskRow, maker: &str, names: Vec<String>) -> Res<(Vec<String>, Vec<String>)> {
+        if maker.is_empty() || self.care_in(task)?["review_model"] == "any" {
+            return Ok((names, vec![]));
+        }
+        let alike = keep(names.clone(), |n| self.same_model(n, maker))?;
+        Ok((names.into_iter().filter(|n| !alike.contains(n)).collect(), alike))
+    }
+    /// Who of these checks it: on another model than its maker. When those have two to check already, and one on the same model has less to do, that one.
+    fn best_to_check(&self, task: &TaskRow, maker: &str, names: Vec<String>) -> Res<Option<String>> {
+        let (others, alike) = self.by_model(task, maker, names)?;
+        let Some(other) = self.least_to_check(others)? else { return self.least_to_check(alike) };
+        if self.care_in(task)?["review_model"] == "always" {
+            return Ok(Some(other));
+        }
+        let busy = |n: &str| -> Res<(bool, usize)> { Ok((self.has_task(n)?, self.handed_in(n)?.len())) };
+        let much = busy(&other)?;
+        if (much.0 || much.1 >= 2) && let Some(same) = self.least_to_check(alike)? && busy(&same)? < much {
+            return Ok(Some(same));
+        }
+        Ok(Some(other))
     }
     /// Who of these has the least to check. Who has a task of its own comes last.
     fn least_to_check(&self, names: Vec<String>) -> Res<Option<String>> {
@@ -6268,12 +6313,12 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         Ok(found.map(|(_, name)| name))
     }
-    /// The reviewer for work of this member: who knows it already, or else who has the least to check.
-    fn reviewer_for(&self, owner: &str, before: Option<&str>) -> Res<Option<String>> {
+    /// The reviewer for work of this member: who knows it already, or else who fits best.
+    fn reviewer_for(&self, task: &TaskRow, owner: &str, before: Option<&str>) -> Res<Option<String>> {
         let can = keep(self.pr_for(Some(owner))?, |n| Ok(n != owner && self.seat(n)?.duty == "on"))?;
         match can.iter().find(|n| Some(n.as_str()) == before) {
             Some(name) => Ok(Some(name.clone())),
-            None => self.least_to_check(can),
+            None => self.best_to_check(task, owner, can),
         }
     }
     /// The coordinator gives a review to another reviewer, unless somebody is at it already.
@@ -6334,7 +6379,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 continue;
             }
             let can: Vec<String> = self.pr_for(t.owner.as_deref())?.into_iter().filter(|n| Some(n) != t.owner.as_ref() && reviewers.contains(n)).collect();
-            if let Some(other) = self.least_to_check(can)? {
+            if let Some(other) = self.best_to_check(&t, t.owner.as_deref().unwrap_or(""), can)? {
                 give(&t, &other, format!("{now} does not review now"), None)?;
             }
         }
@@ -9297,7 +9342,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                         refuse!("Tick off these steps first: {}.", joined(open, "; ", |s| format!("S-{} {}", s.id, s.title)));
                     }
                     // One member checks it and merges it. The coordinator only does that when there is nobody for it.
-                    let reviewer = self.reviewer_for(&actor.name, task.reviewer.as_deref())?;
+                    let reviewer = self.reviewer_for(&task, &actor.name, task.reviewer.as_deref())?;
                     let commit = optional(input.at("commit"), "commit")?;
                     let tests = tests.map_or(String::new(), |tests| format!("\n\nTests: {tests}"));
                     let unseen = if *input.at("looks") == 0 { "\nThe board counted no look at a page, so look at this yourself." } else { "" };
