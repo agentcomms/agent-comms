@@ -24,7 +24,7 @@ use agent_comms::usage::{Members, Plan, UsageWatch, Window};
 use agent_comms::viewer::{Driver, ThreeD, ViewerHost, ViewerWatch};
 use agent_comms::vm_keeper::{KeeperOptions, VmKeeper};
 use agent_comms::vms::{self, VmOptions, Vms};
-use agent_comms::waker::{Shared, WakerOptions, push_command, push_if_there, start_waker};
+use agent_comms::waker::{Shared, WakerOptions, push_command, copy_command, push_if_there, start_copies, start_waker};
 use agent_comms::watcher::{start_merger, start_watcher};
 use parking_lot::ReentrantMutex;
 use serde_json::{Value, json};
@@ -502,6 +502,10 @@ fn start() -> Res<()> {
                     let board = board.clone();
                     move |work| ask_vm(&board, &work.vm, &push_command(&work.folder, &work.branch), 60).map(drop)
                 }),
+                renew_copy: Box::new({
+                    let board = board.clone();
+                    move |copy| Ok(ask_vm(&board, &copy.vm, &copy_command(copy), 600)?.trim() == "new")
+                }),
             };
             let watching = vms::start_vms(
                 board.clone(),
@@ -519,10 +523,12 @@ fn start() -> Res<()> {
                 },
             )?;
             let _ = parts.vms.set(watching);
+            let woken = Arc::new(woken);
             Ok((
+                start_copies(board.clone(), woken.clone()),
                 start_waker(
                     board.clone(),
-                    Arc::new(woken),
+                    woken,
                     WakerOptions {
                         browse_minutes,
                         cli,

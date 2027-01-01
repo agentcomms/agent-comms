@@ -455,6 +455,19 @@ pub struct Unfinished {
     pub folder: String,
     pub branch: String,
 }
+/// The newest code of a project, for a coordinator to look things up in. It has no clone of its own.
+#[derive(Clone, Debug)]
+pub struct CodeCopy {
+    pub seat: String,
+    pub vm: String,
+    pub project: String,
+    pub folder: String,
+    pub repo: String,
+    /// Empty: the default one.
+    pub branch: String,
+}
+/// Where the copies stand, in ~/src.
+pub const COPIES: &str = "read-only";
 /// When a plan has something left again, as its program says it: "resets 5:10am (UTC)". VMs run on UTC. Without a clear answer, or one that is far off, it is None.
 fn resets(error: &str, now: i64) -> Option<i64> {
     let found = re!(r"(?i)(?:resets|again)(?: at)? (\d{1,2})(?::(\d\d))? ?(am|pm)\b").captures(error)?;
@@ -5097,6 +5110,29 @@ impl Board {
         }
         Ok(())
     }
+    /// The copies that the coordinators on duty should have. A project that is fetched in a way of its own has none.
+    pub fn copies(&self) -> Res<Vec<CodeCopy>> {
+        let mut found = Vec::new();
+        for seat in self.seats()?.into_iter().filter(|s| s.role == "coordinator" && s.duty == "on") {
+            let Some(vm) = seat.vm.clone() else { continue };
+            found.extend(self.copied(&seat)?.into_iter().filter_map(|p| {
+                let (repo, branch) = if p.upstream_repo.as_ref().is_some_and(|repo| !repo.is_empty()) { (p.upstream_repo, p.upstream_branch) } else { (p.target_repo, p.target_branch) };
+                Some(CodeCopy { seat: seat.name.clone(), vm: vm.clone(), project: p.name, folder: p.folder, repo: repo?, branch: branch.unwrap_or_default() })
+            }));
+        }
+        Ok(found)
+    }
+    fn copied(&self, seat: &Seat) -> Res<Vec<ProjectRow>> {
+        let all: Vec<ProjectRow> = self.all("SELECT * FROM projects WHERE closed_at IS NULL AND coalesce(target_repo, '') <> '' AND trim(checkout) = '' ORDER BY id", [])?;
+        Ok(all.into_iter().filter(|p| p.team_id == seat.team_id).collect())
+    }
+    /// A copy stands there for the first time. Its agent reads this with its next work.
+    pub fn copy_made(&self, copy: &CodeCopy) -> Res<()> {
+        let words = format!("The newest code of {} is in ~/src/{COPIES}/{} now, and the board keeps it up to date. Use your code tools in that folder before you read files from GitHub. Do not answer this.", copy.project, copy.folder);
+        self.store(&BOARD, &dm("board", &copy.seat), &words, vec![copy.seat.clone()], Extra { quiet: vec![copy.seat.clone()], ..Default::default() })?;
+        Ok(())
+    }
+
     /// The files that the board writes in the work folder of a member's VM, ~/src. Its agent has the text of AGENTS.md in front of it
     /// all the time, also after it sums up a long conversation. What it only read once is gone by then. So nothing that changes often belongs here.
     pub fn guide(&self, name: &str) -> Res<Map<String, Value>> {
@@ -5134,7 +5170,7 @@ impl Board {
                 main.push(format!("## Your tools\n\n{}", tools.join("\n\n")));
             }
         }
-        let role: Vec<String> = [self.role_text(name)?, seat.instructions].into_iter().filter(|part| !trim(part).is_empty()).collect();
+        let role: Vec<String> = [self.role_text(name)?, seat.instructions.clone()].into_iter().filter(|part| !trim(part).is_empty()).collect();
         main.push(format!("## Your role\n\n{}", down(&role.join("\n\n"))));
         if seat.program == "vibe" {
             main.push("## Waiting\n\nEach question whether something is ready costs you a turn. So run a look, a test or a script directly with bash, with a timeout of 300 seconds, and wait for its answer. Start in the background only what has to keep running, such as a server, or the first of two players: then run the second directly. If you have to wait for something in the background, wait once, in one command that ends when it is ready: timeout 280 sh -c 'until grep -q DONE /tmp/out.txt; do sleep 2; done'.".into());
@@ -5146,6 +5182,9 @@ impl Board {
         let mut files = vec!["- ~/src/AGENTS.md: this file".to_string()];
         files.extend(texts.iter().map(|p| format!("- ~/src/{}: what {} is about, and its rules", p.file, p.name)));
         files.extend(texts.iter().filter(|p| p.repo).map(|p| format!("- ~/src/{}: the code of {}. `board clone T-3` puts it there", p.folder, p.name)));
+        if seat.role == "coordinator" && seat.vm.is_some() {
+            files.extend(self.copied(&seat)?.iter().map(|p| format!("- ~/src/{COPIES}/{}: the newest code of {}, to look things up in. Use your code tools there before you read files from GitHub. The board renews it every few minutes, so a change in it is lost", p.folder, p.name)));
+        }
         files.push(format!("- ~/src/.board/{}: your memory. Read it when you start. Keep out what passes: that something was refused, slow, full, broken or missing is true for that day only. If it matters, write the date, and try it again before you rely on it", memory_file(name)));
         files.push(format!("- ~/src/.board/{}: what you did before", history_folder(name)));
         files.extend(texts.iter().map(|p| format!("- ~/src/.board/{}: files the team shares about {}", p.files, p.name)));

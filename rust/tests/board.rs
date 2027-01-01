@@ -9,7 +9,7 @@ use agent_comms::leaks::{Leak, LeakCheck};
 use agent_comms::paths::overlaps;
 use agent_comms::repo::{Code, Target, clone, own_checkout, parse_target};
 use agent_comms::vm_keys::apply_keys;
-use agent_comms::waker::{WakerOptions, wake_round};
+use agent_comms::waker::{WakerOptions, renew_copies, wake_round};
 use common::*;
 use parking_lot::Mutex;
 use rusqlite::Connection;
@@ -4837,4 +4837,56 @@ fn what_stands_still_is_listed_until_it_goes_on() {
     eq!(count(&filter(&v(board.notifications()), |n| is(s(&n["text"]), "does not react"))), 0);
     board.pause(&LEADER, true).unwrap();
     eq!(still(), json!([]), "nothing goes on then");
+}
+
+#[test]
+fn a_coordinator_has_the_newest_code_to_look_things_up_in() {
+    let team = housed();
+    let save = |input: Value| v(team.board().save_project(&LEADER, &input));
+    save(json!({ "name": "Game", "about": "x", "target": "https://github.com/me/game" }));
+    save(json!({ "name": "Own", "about": "x", "target": "https://github.com/me/own", "checkout": "Run get.sh" }));
+    save(json!({ "name": "Plans", "about": "x" }));
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let answers = |answer: fn() -> agent_comms::error::Res<bool>| {
+        let asked = asked.clone();
+        Runs { renew_copy: Some(Box::new(move |copy| { asked.lock().push(format!("{} {} {} {}", copy.seat, copy.vm, copy.folder, copy.repo)); answer() })), ..runs(json!({})) }
+    };
+    let told = || texts(&v(team.board().inbox(&team.lead))["messages"]).to_string();
+    told();
+    renew_copies(&team.shared, &answers(|| Err(agent_comms::error::Error::Other("no way in".into())))).unwrap();
+    eq!(*asked.lock(), ["lead agent-1 game https://github.com/me/game"], "only the coordinator, and only what it can clone");
+    lacks(&told(), "newest code");
+    renew_copies(&team.shared, &answers(|| Ok(true))).unwrap();
+    matches(&told(), "The newest code of Game is in ~/src/read-only/game now");
+    renew_copies(&team.shared, &answers(|| Ok(false))).unwrap();
+    lacks(&told(), "newest code");
+    matches(s(&v(team.board().guide("lead"))["AGENTS.md"]), "~/src/read-only/game: the newest code of Game");
+    lacks(s(&v(team.board().guide("dev-a"))["AGENTS.md"]), "read-only");
+    team.board().pause(&LEADER, true).unwrap();
+    renew_copies(&team.shared, &answers(|| Ok(false))).unwrap();
+    eq!(asked.lock().len(), 3, "not while the work is paused");
+}
+
+/// Only where the VMs are: bash on Windows may be that of WSL.
+#[cfg(unix)]
+#[test]
+fn a_copy_follows_the_main_branch_and_drops_changes() {
+    use agent_comms::{board::CodeCopy, waker::copy_command};
+    let home = Folder::new("copy");
+    let run = |words: &str| {
+        let done = std::process::Command::new("bash").args(["-c", words]).current_dir(&*home).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
+    };
+    let save = "git add -A; git -c user.name=a -c user.email=a@b.c commit -qm x";
+    run(&format!("git init -q -b trunk game; cd game; git config uploadpack.allowFilter true; echo one > a; {save}"));
+    let repo = format!("file://{}/game", home.display());
+    let copy = |branch: &str| CodeCopy { seat: "lead".into(), vm: "agent-1".into(), project: "Game".into(), folder: "game".into(), repo: repo.clone(), branch: branch.into() };
+    let renew = |branch: &str| run(&format!("export HOME=\"$PWD\"; {}", copy_command(&copy(branch))));
+    eq!(renew(""), "new");
+    run(&format!("cd game; echo two > a; {save}; git branch other; echo three > a; {save}; cd ../src/read-only/game; echo mine > a; echo mine > b"));
+    eq!(renew(""), "");
+    eq!(run("cd src/read-only/game; cat a; ls"), "three\na");
+    eq!(renew("other"), "");
+    eq!(run("cat src/read-only/game/a"), "two");
 }
