@@ -70,7 +70,7 @@ test("a limit says whether it is used faster than its time goes, and where that 
 test("the top shows each plan, and only one that runs out early or is used up is in trouble", () => {
   const now = Date.parse("2027-01-01T15:45:00Z"), at = (time: string) => `2027-01-01T${time}:00Z`;
   const plan = (provider: string, ...windows: [string, number, string | null][]) => ({ provider, windows: windows.map(([name, percent, resets_at]) => ({ name, percent, resets_at })) });
-  const first = (...windows: [string, number, string | null][]) => plansAtTop([plan("claude", ...windows)], now, 5)[0].bars[0];
+  const first = (...windows: [string, number, string | null][]) => plansAtTop([plan("claude", ...windows)], now, 5)[0].accounts[0].worst;
   // Nearly used, but it starts again in a quarter of an hour.
   assert.equal(first(["session", 91, at("16:00")]).state, "ok");
   // Halfway through the 5 hours with three quarters used: 50 minutes are left.
@@ -82,7 +82,11 @@ test("the top shows each plan, and only one that runs out early or is used up is
   assert.equal(first(["plan", 95, null]).state, "early");
   // Of many accounts the worst go first, and the rest is a number.
   const many = plansAtTop([plan("codex", ["week", 10, "2027-01-02T00:00:00Z"]), plan("mistral", ["session", 5, at("18:15")]), plan("codex", ["session", 100, at("19:00")]), plan("codex", ["session", 75, at("18:15")]), plan("codex")], now, 2);
-  assert.deepEqual(many.map((one: { provider: string; bars: { state: string }[]; more: number }) => [one.provider, one.bars.map((bar) => bar.state), one.more]), [["codex", ["full", "early"], 1], ["mistral", ["ok"], 0]]);
+  type Shown = { provider: string; accounts: { worst: { state: string } }[]; more: number };
+  assert.deepEqual(many.map((one: Shown) => [one.provider, one.accounts.map((own) => own.worst.state), one.more]), [["codex", ["full", "early"], 1], ["mistral", ["ok"], 0]]);
+  // Each limit has its bar, in the order of the program.
+  const claude = plansAtTop([plan("claude", ["session", 20, at("18:15")], ["week", 85, "2027-01-02T00:00:00Z"], ["This week, Fable", 0, "2027-01-02T00:00:00Z"])], now, 3)[0].accounts[0];
+  assert.deepEqual(claude.limits.map((one: { name: string; percent: number }) => [one.name, one.percent]), [["session", 20], ["week", 85], ["This week, Fable", 0]]);
 });
 const KINDS = [[1, "Coding"], [2, "Reviews"], [3, "Planning"], [4, "Hard tasks"], [5, "3D tasks"], [6, "Upstream pull requests"]].map(([id, name]) => ({ id, name }));
 test("what a role does is said in words", () => {

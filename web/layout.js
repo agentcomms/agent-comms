@@ -447,11 +447,14 @@ export function limitState(limit, now) {
 const WORRY = ["full", "early", "ok"];
 /** Those that hold up the work the longest or the soonest go first. */
 const worse = (a, b) => WORRY.indexOf(a.state) - WORRY.indexOf(b.state) || (a.state === "full" ? (b.at ?? Infinity) - (a.at ?? Infinity) || 0 : a.state === "early" ? (a.at ?? 0) - (b.at ?? 0) : b.end - a.end || b.percent - a.percent);
-/** The plans for the top of the page, by program: of each account the limit that matters most, and of many accounts only the first `most`. */
+/** The plans for the top of the page, by program: of each account all limits in their own order, and the one that matters most. Of many accounts only the first `most`. */
 export function plansAtTop(usage, now, most) {
   return [...Map.groupBy(usage.filter((plan) => plan.windows.length), (plan) => plan.provider)].map(([provider, plans]) => {
-    const all = plans.map((plan) => plan.windows.map((one) => limitState(one, now)).sort(worse)[0]).sort(worse);
-    return { provider, bars: all.slice(0, most), more: Math.max(0, all.length - most) };
+    const all = plans.map((plan) => {
+      const limits = plan.windows.map((one) => ({ name: one.name, ...limitState(one, now) }));
+      return { limits, worst: limits.toSorted(worse)[0] };
+    }).sort((a, b) => worse(a.worst, b.worst));
+    return { provider, accounts: all.slice(0, most), more: Math.max(0, all.length - most) };
   });
 }
 

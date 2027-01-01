@@ -16,7 +16,7 @@ title: The page
 
 **Pause** lets everyone save and stop, and starts nothing new until you continue. **Pause, then shut down** also ends the board once the last one has stopped. After the next start the board is paused. Choose **Continue work**, and they go on where they were. A VM that is off then stays off, and its agent is off duty until you start the VM. `agent-comms start --autostart` does that by itself.
 
-**Your plans** are at the top, each with the logo of its program and a small bar for each account. Grey lasts until it starts again. Orange runs out before that, and says when. Red is used up, and says when it is back. Of a plan with several limits, the one that matters most counts. Click it to see every limit, and to choose another design or size for this device.
+**Your plans** are at the top, each with the logo of its program and a small bar for each limit: for Claude Code the 5 hours, the week, and the week of one model. The bars of one account stand together. Grey lasts until it starts again. Orange runs out before that, and says when. Red is used up, and says when it is back. Click it to see every limit, and to choose another design or size for this device.
 
 In there, the mark on a bar is where you would be at an even pace. **Ahead of pace** means that you use it faster than its time goes, and the line says when it would run out.
 

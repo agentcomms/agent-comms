@@ -680,11 +680,12 @@ dialog > * + * { margin-top: 14px; }
 /* How much of the plan is used */
 #release { white-space: nowrap; }
 #pause.high { color: var(--accent); }
-#usage { --tall: 18px; display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; } #usage.large { --tall: 24px; gap: 14px; } #usage.compact { gap: 3px; }
+#usage { --tall: 18px; display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; } #usage.large { --tall: 24px; gap: 14px; } #usage.compact { gap: 5px; } #usage.compact .limits + .limits { margin: 0; }
 #usage .plan-bars { display: inline-flex; align-items: center; gap: 4px; } #usage.compact .plan-bars { margin-left: 4px; } #usage img { width: 16px; height: 16px; margin-right: 1px; } #usage.large img { width: 20px; height: 20px; }
-#usage em { margin-left: 2px; font-size: 12px; font-style: normal; font-weight: 600; } #usage em.high, #usage .number.high { color: var(--accent); } #usage em.full, #usage .number.full { color: var(--bad); } #usage small { color: var(--muted); } #usage.large em, #usage.large .number { font-size: 15px; }
-.upright, .level { position: relative; flex: none; border-radius: 2px; background: var(--line); } .upright { width: 6px; height: var(--tall); overflow: hidden; } .large .upright { width: 8px; } .level { width: 38px; height: 6px; } .large .level { width: 60px; height: 9px; }
-.upright i, .level i { position: absolute; left: 0; bottom: 0; border-radius: 2px; background: var(--muted); } .upright i { right: 0; } .level i { top: 0; } .level b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); }
+#usage em { margin-left: 2px; font-size: 12px; font-style: normal; font-weight: 600; } #usage em.high, #usage .number.high { color: var(--accent); } #usage em.full, #usage .number.full { color: var(--bad); } #usage small { color: var(--muted); } #usage.large em, #usage.large .number { font-size: 15px; } #usage.large.compact em { font-size: 12px; } #usage.large.compact { gap: 4px; }
+.limits { display: inline-flex; gap: 2px; } .limits + .limits { margin-left: 4px; } .limits.numbers { gap: 7px; } .limits.wide { flex-direction: column; gap: 3px; }
+.upright, .level { position: relative; flex: none; border-radius: 2px; background: var(--line); } .upright { width: 6px; height: var(--tall); overflow: hidden; } .large .upright { width: 8px; } .level { width: 44px; height: 4px; } .large .level { width: 64px; height: 6px; }
+.upright i, .level i { position: absolute; left: 0; bottom: 0; border-radius: 2px; background: var(--muted); } .upright i { right: 0; } .level i { top: 0; } .level b { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: var(--text); }
 .upright.high i, .level.high i { background: var(--accent); } .upright.full i, .level.full i { background: var(--bad); }
 .usage-looks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 4px 2px; } .usage-looks label { display: grid; gap: 4px; min-width: 0; } .usage-looks select { width: 100%; min-width: 0; }
 .meter { display: block; width: 44px; height: 5px; overflow: hidden; border-radius: 3px; background: var(--line); } .meter i { display: block; height: 100%; min-width: 2px; border-radius: 3px; background: var(--good); }

@@ -275,24 +275,28 @@ phone.addEventListener("change", () => { if (state) render(); });
 const shortly = (ms) => { const minutes = Math.max(1, Math.round(ms / 60_000)); return minutes < 90 ? `${minutes} min` : minutes < 2880 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`; };
 const backAt = (at) => new Date(at).toLocaleString([], at - Date.now() < 20 * 3_600_000 ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const trouble = ({ state: look, at, percent: used }) => (look === "full" ? (at ? `back ${backAt(at)}` : "used up") : at ? `out in ${shortly(at - Date.now())}` : `${percent(used)} used`);
-/** Every plan, small. Only one that runs out before it starts again has a colour. */
+/** Every limit of every plan, small. Only one that runs out before it starts again has a colour. */
 function usageButton() {
   const small = phone.matches, size = usageSet("size", USAGE_SIZES);
   const wanted = usageSet("look", USAGE_LOOKS), look = small && wanted !== "quiet" ? "bars" : wanted;
-  const accounts = (state.usage ?? []).filter((plan) => plan.windows.length).length;
-  const all = plansAtTop(state.usage ?? [], Date.now(), small && accounts > 4 ? 1 : look === "bars" ? 5 : innerWidth <= 1250 ? 1 : 2);
+  const plans = state.usage ?? [], limits = plans.reduce((sum, plan) => sum + plan.windows.length, 0);
+  // With too many for a phone, each program shows only the limit that matters most.
+  const few = small && limits > 8;
+  const all = plansAtTop(plans, Date.now(), few ? 1 : innerWidth <= (look === "wide" ? 1700 : 1250) ? (look === "bars" ? 2 : 1) : look === "bars" ? 3 : 2);
   if (!all.length) return null;
-  const bad = all.filter((one) => one.bars[0].state !== "ok");
+  const worst = (plan) => plan.accounts[0].worst;
+  const bad = all.filter((plan) => worst(plan).state !== "ok");
   const logo = (provider) => el("img", { src: PROVIDERS[provider][1], alt: "" });
   const words = (bar) => el("em", { className: LOOKS[bar.state], textContent: trouble(bar) });
-  const one = (bar) => (look === "numbers" ? el("span", { className: `number ${LOOKS[bar.state]}`, textContent: percent(bar.percent) })
-    : el("span", { className: `${look === "wide" ? "level" : "upright"} ${LOOKS[bar.state]}` }, el("i", { style: `${look === "wide" ? "width" : "height"}: ${Math.min(100, Math.max(6, bar.percent))}%` }), look === "wide" && bar.gone ? el("b", { style: `left: ${bar.gone * 100}%` }) : null));
+  const bar = (one) => (look === "numbers" ? el("span", { className: `number ${LOOKS[one.state]}`, textContent: percent(one.percent) })
+    : el("span", { className: `${look === "wide" ? "level" : "upright"} ${LOOKS[one.state]}` }, el("i", { style: `${look === "wide" ? "width" : "height"}: ${Math.min(100, Math.max(6, one.percent))}%` }), look === "wide" && one.gone ? el("b", { style: `left: ${one.gone * 100}%` }) : null));
+  const bars = (plan) => plan.accounts.map(({ limits: own, worst: most }) => el("span", { className: `limits ${look}` }, ...(few || (look === "numbers" && plan.accounts.length > 1) ? [most] : own).map(bar)));
   // A phone has room for the words of one plan.
-  const first = bad.find((plan) => plan.bars[0].state === "full") ?? bad[0];
-  const parts = look === "quiet" ? [bad.length ? null : icon("gauge"), ...(small ? [first].filter(Boolean) : bad).map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), words(plan.bars[0])))]
-    : small ? [...all.flatMap((plan) => plan.bars.map(one)), first ? el("span", { className: "plan-bars" }, logo(first.provider), words(first.bars[0])) : null]
-    : all.map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), ...plan.bars.map(one), plan.more ? el("small", { textContent: `+${plan.more}` }) : null, plan.bars[0].state === "ok" ? null : words(plan.bars[0])));
-  const said = all.map((plan) => `${PROVIDERS[plan.provider][0]} ${plan.bars.map((bar) => `${percent(bar.percent)}${bar.state === "ok" ? "" : `, ${trouble(bar)}`}`).join("; ")}`).join("\n");
+  const first = bad.find((plan) => worst(plan).state === "full") ?? bad[0];
+  const parts = look === "quiet" ? [bad.length ? null : icon("gauge"), ...(small ? [first].filter(Boolean) : bad).map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), words(worst(plan))))]
+    : small ? [...all.flatMap(bars), first ? el("span", { className: "plan-bars" }, logo(first.provider), words(worst(first))) : null]
+    : all.map((plan) => el("span", { className: "plan-bars" }, logo(plan.provider), ...bars(plan), plan.more ? el("small", { textContent: `+${plan.more}` }) : null, worst(plan).state === "ok" ? null : words(worst(plan))));
+  const said = all.flatMap((plan) => plan.accounts.map((one) => `${PROVIDERS[plan.provider][0]}: ${one.limits.map((limit) => `${WINDOWS[limit.name] ?? limit.name} ${percent(limit.percent)}${limit.state === "ok" ? "" : `, ${trouble(limit)}`}`).join("; ")}`)).join("\n");
   return el("button", { id: "usage", className: `${small ? "compact" : ""} ${size}`, title: said, "aria-label": `Usage. ${said}`, onpointerdown: () => { usageWasOpen = !!document.querySelector(".usage-card"); }, onclick: usageCard }, ...parts);
 }
 /** The choice stands where the plans are. */
