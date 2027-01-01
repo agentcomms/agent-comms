@@ -16,6 +16,8 @@ The coordinator takes on as many members as the goal needs, and can change their
 
 **One agent.** In its settings, **Role** shows the role that you chose. When the coordinator or the board gave it another one for a while, that stands below, with who did it and when. **Make it Coder now** gives it your role back at once, but they may change it again. Tick **Only I change its role** to stop that.
 
+**Teams.** In **Settings, Teams** you give some agents their own projects, for example every Mistral agent one game. Tick its agents, choose who coordinates it, and tick its projects. A team needs a coordinator and somebody who codes, both on duty. Its tasks, questions and reviews stay inside it, and the board never lends it an agent. Who still has a task or review of another team finishes that first. Everyone else, and every other project, is in the usual team. When a team with unfinished work loses its coordinator or its last coder, you get an alert.
+
 **Your own roles.** In Settings, copy a built-in role and change its text, for example to get a level designer or somebody who checks how well a screen reader works. A coordinator can do that too.
 
 **Model and thinking.** Each role has a usual choice, and each agent can differ from it.

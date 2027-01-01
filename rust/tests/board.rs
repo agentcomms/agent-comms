@@ -4661,3 +4661,118 @@ fn the_leader_closes_a_goal_that_was_handed_in_also_when_more_was_planned_into_i
     matches(&join(&texts(&v(board.inbox(lead))["messages"]), "\n"), "Nobody had begun T-3, so it goes on without it");
     v(board.update(a, &json!({ "id": "T-3", "action": "claim" })));
 }
+
+/// Two teams: the usual one with lead, dev-a and dev-b, and one with solo and pal, which works on P-2.
+fn two_teams() -> (Team, Actor, Actor) {
+    let team = setup();
+    let (solo, pal) = (team.enter("solo", "dev"), team.enter("pal", "dev"));
+    let board = team.board();
+    for name in ["Race", "Shop"] {
+        v(board.save_project(&LEADER, &json!({ "name": name, "about": "x", "target": format!("https://github.com/me/{}", name.to_lowercase()) })));
+    }
+    v(board.save_team(&LEADER, &json!({ "name": "Mistral", "agents": ["solo", "pal"], "coordinator": "solo", "projects": ["P-2"] })));
+    drop(board);
+    (team, Actor::new("solo", "coordinator"), pal)
+}
+
+#[test]
+fn a_team_works_on_its_own_projects_and_nobody_else_does() {
+    let (team, solo, pal) = two_teams();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    eq!(json!([board.seat("solo").unwrap().role, board.seat("solo").unwrap().team_id, board.seat("dev-a").unwrap().team_id]), json!(["coordinator", 1, null]));
+    matches(&texts(&v(board.inbox(&solo))["messages"]).to_string(), r"You coordinate the team Mistral now\. New in it: Shop \(P-2\)");
+    v(board.inbox(lead));
+    for (title, project) in [("Race", "P-1"), ("Shop", "P-2")] {
+        v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": title, "body": "b", "project": project })));
+    }
+    // Each coordinator hears of its own goal only, and plans only that.
+    matches(&texts(&v(board.inbox(&solo))["messages"]).to_string(), "T-2");
+    lacks(&texts(&v(board.inbox(lead))["messages"]).to_string(), "T-2");
+    let add = |by: &Actor, goal: &str| board.create_task(by, &json!({ "summary": "s", "title": format!("For {goal}"), "body": "b", "goal": goal }));
+    throws(add(lead, "T-2"), "Shop belongs to the team Mistral, and you are in the usual team");
+    throws(add(&solo, "T-1"), "Race belongs to the usual team");
+    throws(board.create_task(&solo, &json!({ "summary": "s", "title": "x", "body": "b" })), "Say for which project");
+    v(add(lead, "T-1"));
+    v(add(&solo, "T-2"));
+    throws(board.update(a, &json!({ "id": "T-4", "action": "claim" })), "T-4 is for the team Mistral, and dev-a is in another one");
+    throws(board.update(&pal, &json!({ "id": "T-3", "action": "claim" })), "T-3 is for the usual team");
+    throws(board.update(lead, &json!({ "id": "T-4", "action": "assign", "to": "pal" })), "belongs to the team Mistral");
+    throws(board.update(lead, &json!({ "id": "T-2", "action": "submit", "note": "x", "short": "nothing" })), "belongs to the team Mistral");
+    throws(board.place_seat(&LEADER, &json!({ "name": "pal", "reports_to": "lead" })), "another team");
+    v(board.update(&pal, &json!({ "id": "T-4", "action": "claim" })));
+    v(board.save(&pal, &json!({ "id": "T-4", "done": "x", "next": "y", "branch": "b" })));
+    v(board.inbox(lead));
+    v(board.inbox(&solo));
+    v(board.update(&pal, &json!({ "id": "T-4", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "seen": "x" })));
+    // Without a reviewer its coordinator checks it.
+    eq!(json!([board.waiting("lead").unwrap(), board.waiting("solo").unwrap()]), json!([0, 1]));
+}
+
+#[test]
+fn a_reviewer_of_another_team_gets_no_work_but_finishes_what_it_has() {
+    let (team, solo, pal) = two_teams();
+    let pr = team.enter("pr-1", "pr");
+    let (board, lead) = (team.board(), &team.lead);
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Shop", "body": "b", "project": "P-2" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "b", "project": "P-1" })));
+    let hand_in = |id: &str, by: &Actor, boss: &Actor, goal: &str| {
+        v(board.create_task(boss, &json!({ "summary": "s", "title": id, "body": "b", "goal": goal })));
+        v(board.update(by, &json!({ "id": id, "action": "claim" })));
+        v(board.save(by, &json!({ "id": id, "done": "x", "next": "y", "branch": id })));
+        v(board.update(by, &json!({ "id": id, "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "seen": "x" })));
+    };
+    hand_in("T-3", &pal, &solo, "T-1");
+    eq!(board.to_review("pr-1").unwrap(), Vec::<String>::new());
+    hand_in("T-4", &team.a, lead, "T-2");
+    eq!(board.to_review("pr-1").unwrap(), ["T-4"]);
+    v(board.update(&pr, &json!({ "id": "T-4", "action": "reject", "note": "wheels are missing" })));
+    v(board.save(&team.a, &json!({ "id": "T-4", "done": "wheels", "next": "y" })));
+    v(board.update(&team.a, &json!({ "id": "T-4", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "seen": "x" })));
+    v(board.save_team(&LEADER, &json!({ "id": 1, "name": "Mistral", "agents": ["solo", "pal", "pr-1"], "coordinator": "solo", "projects": ["P-2"] })));
+    eq!(json!(board.to_review("pr-1").unwrap()), json!(["T-3", "T-4"]));
+    v(board.update(&pr, &json!({ "id": "T-4", "action": "approve", "note": "ok" })));
+}
+
+#[test]
+fn a_team_needs_a_coordinator_and_somebody_who_codes_and_the_others_go_on() {
+    let (team, solo, _) = two_teams();
+    let board = team.board();
+    let save = |id: Option<i64>, name: &str, agents: Value, boss: &str, projects: Value| board.save_team(&LEADER, &json!({ "id": id, "name": name, "agents": agents, "coordinator": boss, "projects": projects }));
+    throws(board.save_team(&solo, &json!({ "name": "x", "agents": ["solo"], "coordinator": "solo", "projects": [] })), "leader");
+    throws(save(None, "mistral", json!(["dev-a"]), "dev-a", json!([])), "Another team has this name");
+    throws(save(Some(1), "Mistral", json!(["solo"]), "solo", json!(["P-2"])), "lacks somebody who codes");
+    throws(save(Some(1), "Mistral", json!(["pal"]), "solo", json!(["P-2"])), "has to be in it");
+    // The usual team still has work.
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "b", "project": "P-1" })));
+    throws(save(None, "All", json!(["lead", "dev-a"]), "lead", json!([])), "Then the usual team has unfinished work and lacks a coordinator");
+    eq!(count(&json!(board.teams().unwrap())), 1, "nothing of it was kept");
+    // One that stops later is no surprise for long.
+    let told = || filter(&v(board.history("#alerts", None, 30)), |m| is(s(&m["text"]), "cannot go on"));
+    v(board.set_duty(&LEADER, &json!({ "seat": "pal", "duty": "off" })));
+    board.check_teams().unwrap();
+    eq!(count(&told()), 0, "it has no work");
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Shop", "body": "b", "project": "P-2" })));
+    board.check_teams().unwrap();
+    board.check_teams().unwrap();
+    eq!(count(&told()), 1);
+    matches(s(&told()[0]["text"]), "The team Mistral cannot go on: it has unfinished work, and lacks somebody who codes");
+    // Work that was given and not begun goes to whoever works there, and who only coordinated gets its role back.
+    v(board.create_task(&team.lead, &json!({ "summary": "s", "title": "Road", "body": "b", "goal": "T-1", "assignee": "dev-a" })));
+    v(save(Some(1), "Mistral", json!(["solo", "pal", "dev-a"]), "solo", json!(["P-2"])));
+    eq!(v(board.show_task(3, true))["assignee"], json!(null));
+    v(board.delete_team(&LEADER, &json!({ "id": 1 })));
+    let seat = board.seat("solo").unwrap();
+    eq!(json!([seat.role, seat.team_id, board.teams().unwrap()]), json!(["dev", null, []]));
+    eq!(v(board.projects())[1]["team"], json!(null));
+}
+
+#[test]
+fn a_saved_setup_also_keeps_the_teams() {
+    let (team, ..) = two_teams();
+    let board = team.board();
+    let id = v(board.save_lineup(&LEADER, &json!({ "name": "Two" })))["id"].clone();
+    v(board.save_team(&LEADER, &json!({ "id": 1, "name": "Mistral", "agents": ["solo", "pal", "dev-b"], "coordinator": "solo", "projects": ["P-2"] })));
+    matches(&v(board.lineups()).to_string(), r#""field":"team""#);
+    v(board.use_lineup(&LEADER, &json!({ "id": id })));
+    eq!(json!([board.seat("dev-b").unwrap().team_id, board.seat("solo").unwrap().role, board.seat("pal").unwrap().team_id]), json!([null, "coordinator", 1]));
+}
