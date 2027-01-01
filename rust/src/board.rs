@@ -1721,17 +1721,30 @@ impl Board {
     }
     /// The team of a member. 0 is the usual one.
     fn team_id(&self, name: &str) -> Res<i64> {
-        Ok(self.seat(name)?.team_id.unwrap_or(0))
+        Ok(match self.value("SELECT coalesce(team_id, 0) FROM seats WHERE name = ?", [name])? {
+            Some(team) => team,
+            None => self.seat(name)?.team_id.unwrap_or(0),
+        })
     }
     /// The team that works on a task or goal: that of its project.
     fn team_for(&self, task: &TaskRow) -> Res<i64> {
+        if !self.has_teams()? {
+            return Ok(0);
+        }
         Ok(self.project_of(task)?.and_then(|project| project.team_id).unwrap_or(0))
     }
     /// The coordinators of the team that works on this.
     fn top_for(&self, task: &TaskRow) -> Res<Vec<String>> {
         self.top_in(self.team_for(task)?)
     }
+    /// Whether there is another team than the usual one. This is asked for every task, so it comes before the rest.
+    fn has_teams(&self) -> Res<bool> {
+        self.exists("SELECT 1 FROM teams", [])
+    }
     fn for_team(&self, team: i64, tasks: Vec<TaskRow>) -> Res<Vec<TaskRow>> {
+        if team == 0 && !self.has_teams()? {
+            return Ok(tasks);
+        }
         keep(tasks, |t| Ok(self.team_for(t)? == team))
     }
     fn team_name(&self, team: i64) -> Res<String> {
@@ -10004,7 +10017,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             for s in seats.iter().filter(|s| s.team_id.unwrap_or(0) == team && s.role != "coordinator" && s.thread_id.is_some() && s.alert.is_none()) {
                 workers += 1;
                 let last = self.last_output(&s.name)?;
-                if last > 0 && !self.has_task(&s.name)? && self.handed_in(&s.name)?.is_empty() && self.free_for(&s.name, 20 * 60_000)? {
+                if last > 0 && long(last, 20) && !self.has_task(&s.name)? && self.handed_in(&s.name)?.is_empty() && self.free_for(&s.name, 20 * 60_000)? {
                     free.push(s.name.clone());
                     since = since.min(last);
                 }
