@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, forTurn, reachable, stepped, steps, use, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
+import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, oneMore, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -93,4 +93,14 @@ test("run steps the time of the page with keys held down, draws again after it, 
   did.length = 0;
   await assert.rejects(use(page, "run 30 ArrowUp", () => time), /got 4 seconds far/);
   assert.deepEqual(did.slice(-2), ["draws", "-ArrowUp"]);
+});
+
+test("a line that breaks while the board starts again is tried again, and another fault is not", async () => {
+  let tries = 0;
+  const after = (times: number, words: string) => () => (++tries > times ? Promise.resolve("browser" as never) : Promise.reject(new Error(words)));
+  assert.equal(await farBrowser(after(2, "WebSocket error: socket hang up"), async () => {}, 0), "browser");
+  assert.equal(tries, 3);
+  tries = 0;
+  await assert.rejects(farBrowser(after(2, "Playwright version mismatch"), async () => {}, 0), /mismatch/);
+  await assert.rejects(farBrowser(after(99, "socket hang up"), async () => {}, 0), /hang up/);
 });

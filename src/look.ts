@@ -193,6 +193,18 @@ export async function openFar(chromium: Chromium): Promise<Browser> {
   }
   throw new Error("There is no browser on the 3D machine.");
 }
+/** Right after a restart of the board the line to the 3D machine can break once more, so it tries again. */
+export async function farBrowser(open = () => openFar(sameAsThere()), ready = forTurn, pause = 3000): Promise<Browser> {
+  for (let left = 5; ; left--) {
+    await ready();
+    try {
+      return await open();
+    } catch (error) {
+      if (!left || !/socket hang up|ECONNREFUSED|ECONNRESET|code=1006/.test((error as Error).message)) throw error;
+    }
+    await new Promise((done) => setTimeout(done, pause));
+  }
+}
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
 /** The other machine cannot open a file from here, so it gets the folder of the page, or the whole repository, as a site. */
 export async function serve(file: string): Promise<{ url: string; close(): void }> {
@@ -291,10 +303,9 @@ async function look(): Promise<void> {
   const enough = oneMore(wanted.js !== undefined);
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
-  if (far) await forTurn();
   const site = far && existsSync(place) ? await serve(place) : null;
   const browser = far
-    ? await openFar(sameAsThere())
+    ? await farBrowser()
     : await chromium().launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   try {
     const page = await browser.newPage({ viewport: { width, height } });
