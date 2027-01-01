@@ -5120,10 +5120,17 @@ impl Board {
         let mut found = Vec::new();
         for seat in self.seats()?.into_iter().filter(|s| s.role == "coordinator" && s.duty == "on") {
             let Some(vm) = seat.vm.clone() else { continue };
-            found.extend(self.copied(&seat)?.into_iter().filter_map(|p| {
-                let (repo, branch) = if p.upstream_repo.as_ref().is_some_and(|repo| !repo.is_empty()) { (p.upstream_repo, p.upstream_branch) } else { (p.target_repo, p.target_branch) };
-                Some(CodeCopy { seat: seat.name.clone(), vm: vm.clone(), project: p.name, folder: p.folder, repo: repo?, branch: branch.unwrap_or_default() })
-            }));
+            for p in self.copied(&seat)? {
+                // The newest goal that is not done says where the work goes now. The project may still name an older branch.
+                let goal: Option<TaskRow> = self.get("SELECT * FROM tasks WHERE kind = 'goal' AND project_id = ? AND status NOT IN ('done', 'cancelled') ORDER BY id DESC LIMIT 1", [p.id])?;
+                let own = |repo: Option<String>, branch: Option<String>| repo.filter(|repo| !repo.is_empty()).map(|repo| (repo, branch));
+                let from = match goal.map(|goal| self.target(&goal)).transpose()?.flatten() {
+                    Some(code) => code.upstream.map(|up| (up.repo, up.branch)).or(Some((code.repo, code.branch))),
+                    None => own(p.upstream_repo, p.upstream_branch).or(own(p.target_repo, p.target_branch)),
+                };
+                let Some((repo, branch)) = from else { continue };
+                found.push(CodeCopy { seat: seat.name.clone(), vm: vm.clone(), project: p.name, folder: p.folder, repo, branch: branch.unwrap_or_default() });
+            }
         }
         Ok(found)
     }

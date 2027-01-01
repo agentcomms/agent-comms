@@ -92,7 +92,9 @@ fn git_and_gh_work_in_a_vm_that_holds_no_key() {
     good(&repos, "git init -q --bare -b main me/game.git && git init -q -b main w && cd w && echo hi > a && git add a && git -c user.name=x -c user.email=x@x commit -qm one && git push -q ../me/game.git main");
 
     // The board, with the key.
-    let shared = Arc::new(setup().shared);
+    let team = setup();
+    let clock = team.clock();
+    let shared = Arc::new(team.shared);
     let board = || shared.lock();
     let secret = "ghp_theRealKeyOfTheLeader00000000000000";
     v(board().save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/me/game" })));
@@ -136,7 +138,7 @@ fn git_and_gh_work_in_a_vm_that_holds_no_key() {
     // What the board fetches there is no sign of life of the agent.
     let last = || board().seat("dev-a").unwrap().last_seen;
     let before = last();
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    clock.fetch_add(60_000, std::sync::atomic::Ordering::SeqCst);
     good(&game, "AGENT_COMMS_FOR_BOARD=1 git fetch -q");
     eq!(last(), before);
     good(&game, "git fetch -q");

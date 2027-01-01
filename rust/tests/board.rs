@@ -4862,6 +4862,12 @@ fn a_coordinator_has_the_newest_code_to_look_things_up_in() {
     lacks(&told(), "newest code");
     matches(s(&v(team.board().guide("lead"))["AGENTS.md"]), "~/src/read-only/game: the newest code of Game");
     lacks(s(&v(team.board().guide("dev-a"))["AGENTS.md"]), "read-only");
+    // A goal can go into another branch than its project.
+    let branch = || join(&json!(team.board().copies().unwrap().iter().map(|copy| copy.branch.clone()).collect::<Vec<_>>()), ",");
+    save(json!({ "id": "P-1", "name": "Game", "about": "x", "target": "https://github.com/me/game#old" }));
+    eq!(branch(), "old");
+    v(team.board().create_task(&LEADER, &json!({ "kind": "goal", "title": "More", "body": "b", "project": "P-1", "target": "https://github.com/me/game" })));
+    eq!(branch(), "");
     team.board().pause(&LEADER, true).unwrap();
     renew_copies(&team.shared, &answers(|| Ok(false))).unwrap();
     eq!(asked.lock().len(), 3, "not while the work is paused");

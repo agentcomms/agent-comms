@@ -45,6 +45,9 @@ impl Team {
         let joined = v(board.join(&json!({ "code": code, "thread": format!("thread:{name}") }), None));
         board.login(s(&joined["token"]), None).unwrap()
     }
+    pub fn clock(&self) -> Arc<AtomicI64> {
+        self.clock.clone()
+    }
     pub fn pass(&self, minutes: i64) -> i64 {
         self.clock.fetch_add(minutes * 60_000, Ordering::SeqCst) + minutes * 60_000
     }
