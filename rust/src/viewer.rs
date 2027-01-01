@@ -456,6 +456,10 @@ impl Inner {
     }
 }
 impl ViewerWatch {
+    /// Whether the agents can use a 3D machine, now or in a moment.
+    pub fn comes(&self) -> bool {
+        self.0.comes()
+    }
     /// Without a file, the one beside the keys of the VMs.
     pub fn new(host: Option<Box<dyn ViewerHost>>, file: Option<&Path>) -> Res<Self> {
         let file = file.map_or_else(|| keys().join("viewer.json"), PathBuf::from);

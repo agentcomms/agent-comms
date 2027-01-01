@@ -22,6 +22,18 @@ pub enum State {
 pub trait Runner: Send + Sync {
     fn state(&self, seat: &str) -> Res<State>;
     fn send(&self, seat: &str, message: &str) -> Res<()>;
+    /// Whether it is in a turn that can be cut into. Right after a start of the board, the way to its VM is not there yet.
+    fn hears(&self, seat: &str) -> Res<bool> {
+        Ok(self.state(seat)? == State::Busy)
+    }
+    /// Says this during its turn, which goes on with it.
+    fn cut_in(&self, _seat: &str, _message: &str) -> Res<()> {
+        Ok(())
+    }
+    /// Whether there is a 3D machine that the agents can use.
+    fn has_3d(&self) -> bool {
+        false
+    }
     /// Whether its last turn broke off before the end.
     fn cut_off(&self, _seat: &str) -> bool {
         false
@@ -203,6 +215,15 @@ fn hand_over(shared: &Shared, runner: &dyn Runner) -> Res<()> {
     Ok(())
 }
 
+fn interject(shared: &Shared, runner: &dyn Runner, seat: &Seat) -> Res<()> {
+    if seat.vm.is_none() || seat.duty == "off" || !runner.hears(&seat.name)? {
+        return Ok(());
+    }
+    let has_3d = runner.has_3d();
+    let words = shared.lock().interjection(&seat.name, has_3d)?;
+    words.map_or(Ok(()), |words| runner.cut_in(&seat.name, &words))
+}
+
 /// One round over all seats. One seat's failure does not stop the others.
 pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) -> Res<()> {
     let (paused, seats) = {
@@ -238,7 +259,7 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
         if paused {
             continue;
         }
-        if let Err(error) = roused.and_then(|()| visit(shared, runner, seat, options)) {
+        if let Err(error) = roused.and_then(|()| interject(shared, runner, seat)).and_then(|()| visit(shared, runner, seat, options)) {
             shared.lock().log("board", "wake.failed", &json!({ "seat": seat.name, "error": error.to_string() }))?;
         }
     }

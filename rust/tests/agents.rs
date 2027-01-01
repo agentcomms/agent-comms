@@ -269,6 +269,19 @@ fn a_waiting_message_can_be_taken_back_or_be_read_at_once() {
     throws(team.agents.send_now(ME, id(2)), "already read");
 }
 #[test]
+fn the_board_can_say_something_during_a_turn_and_only_then() {
+    let team = setup().ready();
+    team.say("hang");
+    team.until(|| !team.texts("tool").is_empty());
+    team.say("later");
+    team.agents.cut_in(ME, "Hand it in.").unwrap();
+    team.until(|| team.texts("you").len() == 2);
+    team.idle();
+    assert_eq!(team.texts("board").iter().filter(|text| *text == "Hand it in.").count(), 1);
+    team.agents.cut_in(ME, "Too late.").unwrap();
+    eq!(team.agents.of(ME)["waiting"], 0);
+}
+#[test]
 fn a_chosen_model_stays_after_a_restart_in_the_same_conversation() {
     let team = setup().ready();
     team.ask("hi");
@@ -712,7 +725,8 @@ fn an_older_holder_is_replaced_once_its_agent_has_nothing_to_do() {
     wait(100);
     assert_eq!(team.started(), 1, "not while it works");
     // It counts as busy before the board has reached it again.
-    team.until(|| team.agents.interrupt(ME).is_ok());
+    team.until(|| team.agents.hears(ME));
+    team.agents.interrupt(ME).unwrap();
     team.until(|| team.is("off"));
     matches(&team.ask("hi"), "^mode");
     assert_eq!((team.started(), team.session()), (2, session));

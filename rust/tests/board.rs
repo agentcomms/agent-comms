@@ -485,6 +485,86 @@ fn an_agent_that_goes_on_step_by_step_raises_no_alarm_unless_it_takes_much_too_l
     matches(s(&last(&v(other.board().history(&format!("task:{}", number(next)), None, 30)), 1)["text"]), "for 91 minutes without a save");
 }
 
+fn ran(team: &Team, name: &str, title: &str, status: &str) {
+    let board = team.board();
+    board.add_output(name, &Piece { kind: "tool", key: Some(&format!("{title}{}", board.now())), title: Some(title), status: Some(status), text: "", ..Piece::default() }).unwrap();
+}
+#[test]
+fn an_agent_that_runs_no_board_command_hears_in_its_turn_that_it_takes_long() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let id = &v(board.create_task(lead, &json!({ "summary": "s", "title": "Camera", "body": "x", "assignee": "dev-a" })))["id"];
+    v(board.update(a, &json!({ "id": id, "action": "claim" })));
+    let busy = runs(json!({ "dev-a": "busy" }));
+    let heard = |minutes: i64, title: &str, status: &str| {
+        for _ in 0..minutes {
+            team.pass(1);
+            ran(&team, "dev-a", title, status);
+        }
+        busy.clear();
+        wake_round(&team.shared, &busy, &options()).unwrap();
+        filter(&json!(busy.sent()), |said| is(s(said), "^dev-a in its turn")).as_array().unwrap().iter().map(|one| s(one).to_string()).collect::<Vec<_>>().join("|")
+    };
+    eq!(heard(19, "bash: ls", "completed"), "");
+    // What a command says itself is not said twice.
+    eq!(heard(2, "bash: cd x && board save T-1", "completed"), "");
+    eq!(heard(10, "bash: ls", "completed"), "");
+    eq!(heard(4, "bash: node --test", "in_progress"), "", "its tests may be about to end");
+    board.close_output("dev-a").unwrap();
+    team.pass(3);
+    matches(&heard(0, "", ""), "You work on T-1 for 38 minutes now[\\s\\S]*interrupted you");
+    eq!(heard(19, "bash: ls", "completed"), "");
+    matches(&heard(1, "bash: ls", "completed"), "for 58 minutes");
+    // A night without work does not count, and never is never.
+    v(board.save_project(&LEADER, &json!({ "name": "Shop", "about": "x" })));
+    board.set_care(&LEADER, &json!({ "long_work": "never" })).unwrap();
+    eq!(heard(70, "bash: ls", "completed"), "");
+    board.set_care(&LEADER, &json!({ "long_work": "60" })).unwrap();
+    matches(&heard(1, "bash: ls", "completed"), "You work on T-1");
+    // Whoever does nothing is woken as always, and not cut into.
+    let idle = runs(json!({}));
+    team.pass(61);
+    wake_round(&team.shared, &idle, &options()).unwrap();
+    eq!(count(&filter(&json!(idle.sent()), |said| is(s(said), "in its turn"))), 0);
+}
+#[test]
+fn a_browser_of_its_own_is_only_wrong_where_a_3d_machine_is() {
+    let own = "bash: cd /tmp/r1; C=$(ls -d ~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome | head -1); CHROME=$C timeout 550 node e.js ~/src/game";
+    let fine = [
+        "bash: which chromium google-chrome; ls ~/.cache/ms-playwright",
+        "bash: grep -rn 'chromium.launch(' test; node build.js",
+        "bash: C=~/.cache/chrome; CHROME=$C CI=1 timeout 590 npx -y node@22 --test test/*.test.js",
+        "bash: export CHROME=$C; node --test test/game.test.js",
+        "bash: look index.html out.png --3d",
+    ];
+    for has_3d in [true, false] {
+        let team = housed();
+        let (board, lead, a) = (team.board(), &team.lead, &team.a);
+        let busy = Runs { has_3d, ..runs(json!({ "dev-a": "busy" })) };
+        let round = |title: &str| {
+            team.pass(3);
+            ran(&team, "dev-a", title, "completed");
+            busy.clear();
+            wake_round(&team.shared, &busy, &options()).unwrap();
+            busy.sent().join("|")
+        };
+        let id = &v(board.create_task(lead, &json!({ "summary": "s", "title": "Camera", "body": "x", "assignee": "dev-a" })))["id"];
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        for title in fine {
+            lacks(&round(title), "in its turn");
+        }
+        let said = round(own);
+        eq!(is(&said, "dev-a in its turn: .*a browser of your own[\\s\\S]*--3d"), has_3d);
+        lacks(&round("bash: /usr/bin/chromium --no-sandbox --headless=new --screenshot index.html"), "in its turn");
+    }
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let id = &v(board.create_task(lead, &json!({ "summary": "s", "title": "Camera", "body": "x", "assignee": "dev-a" })))["id"];
+    v(board.update(a, &json!({ "id": id, "action": "claim" })));
+    ran(&team, "dev-a", "bash: $CHROME --no-sandbox --headless=new --screenshot index.html", "in_progress");
+    eq!(board.interjection("dev-a", true).unwrap().is_some(), true);
+}
+
 #[test]
 fn only_a_new_question_in_help_wakes_an_agent_and_only_when_it_has_no_work() {
     let team = housed();

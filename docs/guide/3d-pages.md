@@ -29,7 +29,7 @@ Several pages at the same time make each other slow, and then the frames a secon
 
 The card on the page shows how many look and how many wait. If agents often wait, choose more **Processors** there. The machine restarts for that when nobody looks, which takes about a minute.
 
-While the machine is there, a look at a 3D page in an ordinary VM stops at once and tells the agent to use the 3D machine. An agent that only tests rules or sums can still go on without it.
+While the machine is there, a look at a 3D page in an ordinary VM stops at once and tells the agent to use the 3D machine. An agent that only tests rules or sums can still go on without it. When an agent starts a browser of its own, the board tells it about the 3D machine, once for each task. Without a 3D machine, agents use the browser in their own VM and hear nothing about it.
 
 ## Test what happens, not how it looks
 
