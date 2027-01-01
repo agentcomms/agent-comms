@@ -576,6 +576,10 @@ UPDATE projects SET checked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000;
 -- The VM of others that a member moves into when its turn is over, as JSON.
 ALTER TABLE seats ADD COLUMN moves TEXT;
 `,
+  `
+-- How thorough the team works here, as JSON: what differs from every project.
+ALTER TABLE projects ADD COLUMN care TEXT NOT NULL DEFAULT '{}';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

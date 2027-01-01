@@ -1089,6 +1089,46 @@ const TEAM_RULES = [
     "The board makes a free developer a reviewer when reviews pile up, and a reviewer with nothing to do a developer when a task waits. Without that, you or the coordinator do it.",
     "In a project, this counts for an agent whose last task or review was there. Only I change its role, in the settings of an agent, goes before both."] },
 ];
+/** How thorough the team works. The first four places of CARES fill all of them in at once. */
+const CARE_RULES = [
+  { key: "review_opens", field: "j-opens", title: "What a reviewer opens and uses", choices: { seen: "What can be seen, heard or felt", all: "Everything that changed", never: "Nothing: the code and the tests decide" }, hint: "The change is always read, and its tests always run." },
+  { key: "review_looks", field: "j-looks", title: "Looks in a review", choices: { 2: "About 2", 5: "About 5", 10: "About 10", 20: "About 20", none: "No limit" }, hint: "After that the board tells the reviewer to decide. It can still look at its own repair." },
+  { key: "review_repairs", field: "j-repairs", title: "What a reviewer repairs", choices: { 10: "What takes up to 10 minutes", 30: "What takes up to 30 minutes", any: "Everything that is wrong" }, hint: "Only where a reviewer repairs and approves: see Who may change code in review. The rest goes back to who made it." },
+  { key: "review_whole", field: "j-whole", title: "Use the whole in a review", choices: { version: "Once for each version, and at the end of a goal", change: "In every review", never: "Never" }, hint: "From start to end, as you would. Looks are not counted then." },
+  { key: "dev_seen", field: "j-seen", title: "A developer says what it saw", choices: { yes: "Always", no: "Only if it wants to" }, hint: "When it hands in code. What is too faint or too small to see is noticed before the review." },
+  { key: "dev_looks", field: "j-dev-looks", title: "Looks before work is handed in", choices: { 5: "About 5", 15: "About 15", 30: "About 30", none: "No limit" }, hint: "After that the board tells the developer to hand in. After twice as many it plays the page by script no more." },
+  { key: "long_work", field: "j-long", title: "Remind an agent to finish", choices: { 10: "After 10 minutes", 20: "After 20 minutes", 40: "After 40 minutes", 60: "After an hour", never: "Never" }, hint: "For one task or review, and again after half that time. Breaks do not count. Nothing is stopped." },
+];
+const careOf = (...choices) => Object.fromEntries(CARE_RULES.map((rule, n) => [rule.key, choices[n]]));
+const CARES = {
+  quick: ["Quick", careOf("seen", "2", "10", "version", "yes", "5", "10")],
+  usual: ["Normal", careOf("seen", "5", "10", "version", "yes", "15", "20")],
+  thorough: ["Thorough", careOf("all", "20", "any", "change", "yes", "30", "60")],
+  most: ["As thorough as possible, without limits", careOf("all", "none", "any", "change", "yes", "none", "never")],
+};
+const careNamed = (chosen) => Object.keys(CARES).find((name) => CARE_RULES.every((rule) => CARES[name][1][rule.key] === chosen[rule.key])) ?? "own";
+const careWords = (chosen) => (CARES[careNamed(chosen)]?.[0] ?? "Your own choice");
+/** One choice for how thorough, and under it each part of it. `save` gets what was chosen: in a project nothing, until all of it is saved. */
+function careChoices(id, chosen, every, save) {
+  const names = { ...(every ? { "": `As in every project: ${careWords(every)}` } : {}), ...Object.fromEntries(Object.entries(CARES).map(([name, [words]]) => [name, words])), own: "Your own choice" };
+  const read = () => Object.fromEntries(parts.map(([rule, choice]) => [rule.key, choice.value]));
+  const nameOf = (now) => (every && Object.values(now).every((one) => !one) ? "" : careNamed(every ? Object.fromEntries(Object.entries(now).map(([key, one]) => [key, one || every[key]])) : now));
+  const parts = CARE_RULES.map((rule) => {
+    const choice = select(every ? rule.field : `every-${rule.key}`, [...(every ? [""] : []), ...Object.keys(rule.choices)], { ...(every ? { "": `As in every project: ${rule.choices[every[rule.key]]}` } : {}), ...rule.choices }, chosen[rule.key] ?? "");
+    choice.onchange = () => { all.value = nameOf(read()); save?.({ [rule.key]: choice.value }); };
+    return [rule, choice];
+  });
+  const all = select(id, Object.keys(names), names, nameOf(read()));
+  const each = el("details", { id: `${id}-each`, className: "care" }, el("summary", { textContent: "Choose each part" }),
+    el("div", { className: "stack" }, ...parts.map(([rule, choice]) => el("div", { className: "stack rule" }, label(rule.title, choice), el("p", { className: "muted", textContent: rule.hint })))));
+  all.onchange = () => {
+    if (all.value === "own") return void (each.open = true);
+    const now = CARES[all.value]?.[1];
+    for (const [rule, choice] of parts) choice.value = now?.[rule.key] ?? "";
+    save?.(now);
+  };
+  return [label("How thorough", all), each];
+}
 const TESTERS = { dev: "The developer", pr: "The reviewer" };
 const TEST_TIMES = { change: "For every change", version: "Before a version is there", asked: "Only when a task asks for it" };
 /** A test that the leader describes: what, who does it, and when. */
@@ -1111,7 +1151,7 @@ let testsShown = { of: null, rows: [], changed: false, next: 0 };
 /** What a project is about, its repository and its files. */
 function projectPage(project) {
   const save = act(async () => {
-    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...Object.fromEntries(TEAM_RULES.filter((rule) => $(rule.field)).map((rule) => [rule.key, $(rule.field).value])), testing: $("j-testing").value, other_tests: testsShown.rows.map((row) => row.read()).filter((test) => test.what), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
+    const saved = await call("project_save", { id: project?.id, name: $("j-name").value, about: $("j-about").value, target: $("j-repo").value.trim(), upstream: $("j-up").value.trim(), checkout: $("j-checkout").value, ...Object.fromEntries(TEAM_RULES.filter((rule) => $(rule.field)).map((rule) => [rule.key, $(rule.field).value])), ...(state.care ? Object.fromEntries(CARE_RULES.map((rule) => [rule.key, $(rule.field).value])) : {}), testing: $("j-testing").value, other_tests: testsShown.rows.map((row) => row.read()).filter((test) => test.what), live: $("j-live").value !== "", preview: $("j-preview").value, publish: $("j-live").value === "steps" ? $("j-publish").value : "" });
     for (const node of panes.tasks.main.querySelectorAll("[data-original]")) node.dataset.original = node.value;
     testsShown.of = null;
     say("Saved.");
@@ -3204,7 +3244,14 @@ function teamRulesPage() {
       return el("section", { className: "stack" }, label(rule.title, choice),
         others.length ? el("ul", { className: "muted" }, ...others.map((p) => el("li", {}, "Different in ", el("button", { type: "button", className: "link", textContent: p.name, onclick: show(p.id, true) }), `: ${rule.choices[p[rule.key]]}`))) : el("p", { className: "muted", textContent: "The same in all projects." }),
         el("details", {}, el("summary", { textContent: "What this means" }), ...rule.hints.map((hint) => el("p", { className: "muted", textContent: hint }))));
-    }))];
+    }), careSection())];
+}
+function careSection() {
+  if (!state.care) return null;
+  const others = state.projects.filter((p) => !p.closed && CARE_RULES.some((rule) => p[rule.key] && p[rule.key] !== state.care[rule.key]));
+  return el("section", { className: "stack" }, ...careChoices("every-care", state.care, null, act(async (chosen) => { await call("care", chosen); say("Saved. It counts from the next task or review."); await refresh(); })),
+    others.length ? el("ul", { className: "muted" }, ...others.map((p) => el("li", {}, "Different in ", el("button", { type: "button", className: "link", textContent: p.name, onclick: show(p.id, true) }), `: ${careWords({ ...state.care, ...Object.fromEntries(CARE_RULES.filter((rule) => p[rule.key]).map((rule) => [rule.key, p[rule.key]])) })}`))) : el("p", { className: "muted", textContent: "The same in all projects." }),
+    el("details", {}, el("summary", { textContent: "What this means" }), el("p", { className: "muted", textContent: "Quick finds the obvious and goes on. Thorough finds more, takes longer and uses more of your plans. Each choice fills in the parts, and you can change any of them." })));
 }
 /** The same rules in a project, each with where its choice comes from. */
 function projectRules(project) {
@@ -3218,7 +3265,7 @@ function projectRules(project) {
     choice.onchange = tell;
     tell();
     return el("div", { className: "stack rule" }, label(rule.title, choice), from);
-  }), el("p", { className: "muted" }, "What each of them means stands in ", el("button", { type: "button", className: "link", textContent: "Settings, How the team works", onclick: setupPage("team rules") }), "."));
+  }), ...(state.care ? careChoices("j-care", project ?? {}, state.care) : []), el("p", { className: "muted" }, "What each of them means stands in ", el("button", { type: "button", className: "link", textContent: "Settings, How the team works", onclick: setupPage("team rules") }), "."));
 }
 function rolePage(role) {
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
@@ -3726,6 +3773,7 @@ const HAPPENED = {
   "version.wanted": (d) => `asked ${d.seat} to set up versions for ${d.project}`,
   "task.repaired": (d) => `repaired ${d.id} in the review: ${d.note}`,
   "merge.rule": (d) => `chose how work is merged: ${MERGE_RULES[d.may]?.toLowerCase()}`,
+  care: (d) => `chose how thorough the team works: ${CARE_RULES.filter((rule) => d[rule.key]).map((rule) => `${rule.title}: ${rule.choices[d[rule.key]].toLowerCase()}`).join(". ")}`,
   "main.good": (d) => `saw the tests of ${d.project} pass on main again`,
   "main.fluke": (d) => `saw the tests of ${d.project} fail on main, and pass the second time`,
   "main.flaky": (d) => `asked for a repair of tests of ${d.project} that sometimes fail`,

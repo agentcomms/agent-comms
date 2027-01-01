@@ -249,8 +249,8 @@ fn an_agent_that_goes_on_by_itself_is_busy_and_hears_the_next_message_after_that
     assert!(team.agents.is_busy(ME));
     team.say("hi");
     eq!(team.agents.of(ME)["waiting"], 1);
-    team.idle();
-    matches(team.said().last().unwrap(), "^mode");
+    // Between the two turns it is idle for a moment.
+    team.until(|| team.said().last().is_some_and(|said| said.starts_with("mode")));
 }
 #[test]
 fn a_waiting_message_can_be_taken_back_or_be_read_at_once() {
@@ -711,7 +711,8 @@ fn an_older_holder_is_replaced_once_its_agent_has_nothing_to_do() {
     team.until(|| team.is("busy"));
     wait(100);
     assert_eq!(team.started(), 1, "not while it works");
-    team.agents.interrupt(ME).unwrap();
+    // It counts as busy before the board has reached it again.
+    team.until(|| team.agents.interrupt(ME).is_ok());
     team.until(|| team.is("off"));
     matches(&team.ask("hi"), "^mode");
     assert_eq!((team.started(), team.session()), (2, session));

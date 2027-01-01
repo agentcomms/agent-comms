@@ -18,11 +18,28 @@ There are two exceptions:
 
 ## How the team works
 
-**Settings, How the team works** holds these four, and names the projects that have another choice. The page of a project shows the same four in the same order, and says when a choice is only for that project.
+**Settings, How the team works** holds these, and names the projects that have another choice. The page of a project shows the same ones in the same order, and says when a choice is only for that project.
 
 - **Who may change code in review**: see [When a reviewer finds something](how-a-task-moves.md#when-a-reviewer-finds-something).
 - **How work is merged**: by the board or by an agent, and when the tests run.
 - **Try everything together**: see [Everything together](how-a-task-moves.md#everything-together).
 - **Who may change roles**: see [The team](the-team.md).
+- **How thorough**: see below.
+
+### How thorough
+
+Choose **Quick**, **Normal**, **Thorough** or **As thorough as possible, without limits**. Thorough finds more, takes longer and uses more of your plans. Each choice fills in the parts below, and **Choose each part** lets you change any of them:
+
+| Part | Normal | Other choices |
+|---|---|---|
+| What a reviewer opens and uses | What can be seen, heard or felt | Everything that changed, or nothing |
+| Looks in a review | About 5 | 2, 10, 20, no limit |
+| What a reviewer repairs | What takes up to 10 minutes | 30 minutes, everything |
+| Use the whole in a review | Once for each version, and at the end of a goal | In every review, never |
+| A developer says what it saw | Always | Only if it wants to |
+| Looks before work is handed in | About 15 | 5, 30, no limit |
+| Remind an agent to finish | After 20 minutes | 10, 40, 60, never |
+
+A new choice counts from the next task or review. The change is always read and its tests always run.
 
 When something goes online is no rule of the team. You choose it in each project, under **Publishing**.

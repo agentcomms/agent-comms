@@ -1,6 +1,6 @@
 //! test/look.test.ts, as far as it counts
 mod common;
-use agent_comms::look::{count_looks, count_review, end_looks, looked, one_more, overtime};
+use agent_comms::look::{count_looks, count_review, end_looks, keep_limits, looked, one_more, overtime};
 use common::*;
 use serde_json::json;
 
@@ -85,4 +85,37 @@ fn long_work_on_one_task_is_told_now_and_then_and_a_break_does_not_count() {
     count_review(&json!({ "id": "T-5", "your_review": "this change" }), &file).unwrap();
     assert_eq!(after(12), None);
     matches(&after(24).unwrap(), "review T-5 for 2[34] minutes.*reject T-5");
+}
+
+#[test]
+fn what_the_leader_chose_goes_before_the_usual_limits() {
+    let folder = Folder::new("look-limits");
+    let file = folder.join("looks.json");
+    let look = || one_more(true, &file).unwrap();
+    let review = |limits| count_review(&json!({ "id": "T-3", "your_review": "this change", "limits": limits }), &file).unwrap();
+    review(json!({ "review_looks": "2", "long_work": "10" }));
+    assert_eq!(look(), None);
+    matches(&look().unwrap(), "2 times for the review");
+    let after = |minutes: i64| overtime(agent_comms::away::now() + minutes * 60_000, &file).unwrap();
+    matches(&after(11).unwrap(), "You review T-3");
+    assert_eq!(after(14), None);
+    matches(&after(17).unwrap(), "You review T-3");
+    // A new choice counts from the next time the task is read, and the count goes on.
+    review(json!({ "review_looks": "none", "long_work": "never" }));
+    for _ in 0..40 {
+        assert_eq!(look(), None);
+    }
+    assert_eq!(after(25), None);
+    assert_eq!(looked("T-3", &file), Some(42));
+    review(json!(null));
+    matches(&look().unwrap(), "43 times");
+    count_looks("T-4", true, &file).unwrap();
+    keep_limits(&json!({ "id": "T-4", "limits": { "dev_looks": "5" } }), &file).unwrap();
+    for _ in 0..4 {
+        assert_eq!(look(), None);
+    }
+    for _ in 0..6 {
+        matches(&look().unwrap(), "submit T-4");
+    }
+    throws(one_more(true, &file), "no more scripts");
 }
