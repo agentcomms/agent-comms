@@ -6541,6 +6541,17 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         self.log("board", "merge.given", &json!({ "id": task_ref(id), "to": to }))
     }
+    /// Who merged it and who approved it. The board merges what fits, and a member what it could not.
+    fn who_merged(&self, task: &TaskRow, actor: &Actor) -> Res<String> {
+        let who = if actor.name == BOARD.name { "The board" } else if actor.is("leader") { "The leader" } else { &actor.name };
+        let why: Option<String> = self.value("SELECT json_extract(detail, '$.why') FROM events WHERE kind = 'merge.failed' AND json_extract(detail, '$.id') = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM events WHERE kind = 'task.submit' AND json_extract(detail, '$.id') = ?1) ORDER BY seq DESC LIMIT 1", [task_ref(task.id)])?;
+        let after = if why.is_some_and(|why| why.starts_with("It clashes")) { " after a clash" } else { "" };
+        Ok(match task.reviewer.as_deref().filter(|reviewer| !reviewer.is_empty()) {
+            Some(reviewer) if reviewer == who => format!(" {who} approved it and merged it{after}."),
+            Some(reviewer) => format!(" {who} merged it{after}, and {reviewer} approved it."),
+            None => format!(" {who} merged it{after}."),
+        })
+    }
     /// What the board merges by itself now. What most others wait for goes first.
     pub fn ready_to_merge(&self) -> Res<Vec<Ready>> {
         if self.paused()? {
@@ -6576,6 +6587,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             }),
             Tried::No(why) => self.change(|| {
                 let merger = self.merger_of(&task)?.unwrap_or_default();
+                self.log("board", "merge.failed", &json!({ "id": name, "why": why }))?;
                 self.give_merge(task.id, &merger)?;
                 if merger.is_empty() {
                     return Ok(());
@@ -9298,7 +9310,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                             refuse!("Say why it is done without a review: --note \"...\".");
                         }
                     }
-                    let mut fields = change! { link: link };
+                    let mut fields = change! { link: link.clone() };
                     if passed {
                         fields.extend(change! { reviewer: actor.name });
                     }
@@ -9318,7 +9330,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                         to.extend(all_of(coordinators()?));
                     }
                     let shown = if input.truthy("link") { format!(" {}", input.string("link")) } else { String::new() };
-                    self.tell(actor, id, &format!("{name} is done.{shown} {said}{over}"), to, task.owner.iter().cloned().collect())?;
+                    let merged = if status == "approved" && !is_empty(&link) { self.who_merged(&task, actor)? } else { String::new() };
+                    self.tell(actor, id, &format!("{name} is done.{merged}{shown} {said}{over}"), to, task.owner.iter().cloned().collect())?;
                 }
                 "reclaim" => {
                     self.must_lead_task(actor, &task)?;

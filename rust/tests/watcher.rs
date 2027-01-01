@@ -274,8 +274,12 @@ fn approved_work_is_merged_by_the_board_first_what_others_wait_for_and_else_by_o
     assert_eq!(first, "2 aaaaaaa1 key, 1 aaaaaaa1 key, 3 aaaaaaa1 key");
     eq!(v(board().show_task(2, false))["status"], "done");
     eq!(v(board().show_task(1, false))["merger"], "dev-a");
-    matches(&told(&team.a), r"dev-a, rev approved T-1, and the board could not merge it by itself\. It clashes[\s\S]*merge T-1");
+    let said = told(&team.a);
+    matches(&said, r"T-2 is done\. The board merged it, and rev approved it\. https://github.com/o/r/pull/2");
+    matches(&said, r"dev-a, rev approved T-1, and the board could not merge it by itself\. It clashes[\s\S]*merge T-1");
     assert_eq!(round(&|_| Tried::Later), "3 bbbbbbb2 key", "what a member merges, the board leaves alone");
+    v(board().update(&team.a, &json!({ "id": "T-1", "action": "done", "link": "https://github.com/o/r/pull/1" })));
+    matches(&told(&team.lead), r"T-1 is done\. dev-a merged it after a clash, and rev approved it\.");
     // After half an hour without an answer a member does it.
     team.pass(31);
     assert_eq!(round(&|_| Tried::Merged), "");

@@ -3636,6 +3636,7 @@ const HAPPENED = {
   "channel.changed": (d) => `changed the settings of ${d.channel}`,
   "agent.revived": (d) => `restarted ${d.seat}, because it did not react`,
   "task.kept": (d) => `could not push what ${d.seat} has of ${d.id}, so the task stays there: ${d.why}`,
+  "merge.failed": (d) => `could not merge ${d.id} by itself: ${d.why}`,
   "merge.given": (d) => `${d.to || "Nobody"} has to merge ${d.id}`,
   "merge.brought": (d) => `brought the newest main branch into ${d.id}, and its tests run again`,
   "review.shared": (d) => `gave the review of ${d.id} to ${d.to}`,
