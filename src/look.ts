@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 /** Runs inside a VM as `look`: opens a page as a person would, uses it, and says what went wrong. */
-const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720] [--3d] [--fresh "what it is"]
+const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720] [--3d | --here] [--fresh "what it is"]
   PAGE is a link or a file. It prints the errors of the page and its text, and saves a picture.
   --do  what a person does, in order: "click #start; hold ArrowUp 3000; press Space; type #name Ann; wait 500; shot turn.png"
         hold keeps several keys down together: hold ArrowUp+ArrowLeft 800. A button on the screen: hold #left 800
@@ -19,7 +19,8 @@ const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720
         with real keys, and gives back what you watch every 100 ms, so do not write that yourself:
         (async () => { const way = await person("hold ArrowUp 2000; hold ArrowDown 800", () => [car.x, car.y]); return way.at(-1); })()
   --3d  opens the page on a machine with a real graphics card, and says how many frames a second it draws. For a page in 3D, or one that must run smoothly.
-        A file is opened through a small web server then, so also look once without it.
+        A file is opened through a small web server then, so also look once with --here.
+  --here  opens a page in 3D in this VM all the same, a few frames a second. Only to test rules or sums in it.
   --fresh "a car race seen from above, built of toy bricks"
         lets somebody read and see the page who knows nothing about your work, and prints what would bother them. Takes half a minute.
         Say in one line what a person should see there. Do not say what you worry about.`;
@@ -177,7 +178,6 @@ export async function forTurn(ask = turn, pause = 2000, most = [45_000, 100_000]
     await new Promise((done) => setTimeout(done, pause));
   }
 }
-const viewerThere = () => fetch(`http://${VIEWER}/`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
 /** What the browser of the 3D machine opens through this VM: localhost, and the addresses of this VM itself. A game for several players gives out such an address. */
 export const reachable = (cards = networkInterfaces()): string => ["<loopback>", ...Object.values(cards).flatMap((all) => all ?? []).filter((one) => one.family === "IPv4" && !one.internal).map((one) => one.address)].join(",");
 /** Edge on a Windows machine, Chromium on a Linux one. The server takes no arguments for them from here: any agent could run anything there then. vm/viewer.sh sets those that Chromium needs. */
@@ -234,7 +234,12 @@ const FRAMES = "new Promise((done) => { let n = 0; const start = performance.now
 /** That machine has a strong card, so what is only a little slow there is far too slow for others. */
 export const smoothness = (frames: number) => `Frames a second: ${frames}. That machine draws at most 60.${frames >= 50 ? ""
   : " Too slow: its graphics card is strong, and on a laptop this stutters. Look at the main branch in the same place. If this change makes it slow, repair it, or send it back when you review it. If it was slow before, tell the coordinator, with the place and both numbers, unless there is a task for it."}`;
-const IN_3D = "[...document.querySelectorAll('canvas')].some((c) => { try { return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } })";
+/** Notes when the page draws in 3D. To ask a canvas for it would take the canvas away from a page that wants to draw flat on it. */
+export const NOTES_3D = `{ const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...more) { const made = get.call(this, kind, ...more); if (made && /^(experimental-)?webgl|^webgpu/.test(kind)) window.__drawsIn3D = true; return made; }; }`;
+const IN_3D = "window.__drawsIn3D === true";
+/** A page in 3D that is opened in a VM without a graphics card. Old notes keep agents from the machine that has one, so this also says that they are over. */
+export const ELSEWHERE = `This page draws in 3D, and this VM has no graphics card: it would run with a few frames a second and slow down everybody in this VM. So this look stopped, and it does not count. Run the same with --3d. That machine is there now, and it opens files, localhost and the address of this VM. If your memory says that --3d is refused, missing or cannot reach you, that is over: take it out.
+Only to test rules or sums in the page, not how it looks or plays: --do "run 30", or --here.`;
 
 /** Somebody new who may only look at files: the same program as the agent, because that is the one with a key or a sign-in here. */
 export const freshEyes = (program: string | undefined, folder: string, prompt: string): [name: string, args: string[]] => (program === "claude"
@@ -294,6 +299,13 @@ export function overtime(now = Date.now(), file = LOOKS): string | null {
     ? `You review ${task} for ${minutes} minutes now. Decide: approve it with what you repaired, or if it still needs more than you may repair, reject ${task} with everything that is wrong. Write in the note what you did not try.`
     : `You work on ${task} for ${minutes} minutes now. If what ${task} asks for works, hand it in: what you did not try goes in --odd, and the rest becomes a task of its own: tell the coordinator. If it does not work yet, do only what it asks for.`;
 }
+/** A look that was stopped does not count. */
+export function notThisOne(file = LOOKS): void {
+  try {
+    const count: Count = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...count, looks: Math.max(0, count.looks - 1) }));
+  } catch { /* Nobody counts. */ }
+}
 /** Counts this look. It gives what to tell the developer, and throws when a script plays the page once too often. */
 export function oneMore(script: boolean, file = LOOKS): string | null {
   let count: Count;
@@ -316,7 +328,7 @@ export function oneMore(script: boolean, file = LOOKS): string | null {
 }
 
 async function look(): Promise<void> {
-  const { values: wanted, positionals: [given, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
+  const { values: wanted, positionals: [given, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, here: { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
   if (!given || wanted.help) return console.log(HELP);
   // The 3D machine would look for a file:// address on its own disk.
   const place = localFile(given);
@@ -332,6 +344,13 @@ async function look(): Promise<void> {
     : await chromium().launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
   try {
     const page = await browser.newPage({ viewport: { width, height } });
+    await page.addInitScript(NOTES_3D);
+    // It is known when the page is there, or when somebody began to use it. What takes long comes after that.
+    const fits = async () => {
+      if (far || runs || wanted.here || await page.evaluate(IN_3D) !== true || !(await turn())?.machine) return;
+      notThisOne();
+      throw new Error(ELSEWHERE);
+    };
     if (runs) {
       await page.clock.install();
       await page.addInitScript(DRAWS_LESS);
@@ -342,7 +361,9 @@ async function look(): Promise<void> {
     page.on("response", (answer: { status(): number; url(): string }) => { if (answer.status() >= 400) wrong.push(`${answer.status()} ${answer.url()}`); });
     await page.goto(site ? site.url : existsSync(place) ? pathToFileURL(resolve(place)).href : place, { waitUntil: "load", timeout: 20_000 });
     await page.waitForTimeout(700);
+    await fits();
     await use(page, wanted.do);
+    await fits();
     await page.screenshot({ path: picture });
     const words = String(await page.evaluate("document.body.innerText")).trim();
     // In a drawn picture, such as a game, small faults need enlarging. A page of text only gets misread that way.
@@ -362,7 +383,7 @@ async function look(): Promise<void> {
     }
     if (far && runs) console.log("The frames a second were not measured, because run steps the clock of the page. Look without run for that.");
     else if (far) console.log(smoothness(await page.evaluate(FRAMES) as number));
-    else if (await page.evaluate(IN_3D) === true && await viewerThere()) console.log("This page draws in 3D, and here that is slow. With --3d a real graphics card draws it, and tells you how smoothly it runs. To test what happens in it, not how it looks, step its time: --do \"run 30\".");
+    else if (await page.evaluate(IN_3D) === true && (await turn())?.machine) console.log("This page draws in 3D, and here that is slow. How it looks and plays, only --3d shows.");
     console.log(`Picture: ${resolve(picture)}`);
     if (enough) console.log(enough);
     if (wrong.length) process.exitCode = 1;

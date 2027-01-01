@@ -912,6 +912,17 @@ struct Tidy {
     age: i64,
     every: i64,
 }
+/// Notes about a tool or a machine that are only true for a while. An agent that wrote one does not try again.
+fn passing_notes(memory: &str) -> Vec<String> {
+    let passes = re!(r"(?i)\b(lately|for now|right now|currently|at the moment|timed out|times out|time-?outs?|unavailable|unreachable|(not|cannot|can't) (be )?reach\w*|(does|do|did) not answer|doesn't answer|is (down|full|broken)|no (gpu|3d) machine|contention|contended)\b");
+    let lines = memory.lines().filter_map(|line| {
+        let found = passes.find(line)?;
+        let (before, after) = (&line[..found.start()], &line[found.end()..]);
+        let before: String = before.chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
+        Some(trim(&format!("{before}{}{}", found.as_str(), after.chars().take(50).collect::<String>())).to_string())
+    });
+    lines.take(5).collect()
+}
 const TIDY: Tidy = Tidy { memory: 8_000, month: 1_500, age: 30 * 24 * 60 * 60_000, every: 7 * 24 * 60 * 60_000 };
 /// Whoever saves its memory this often in an hour writes down what the board keeps already. It hears so once in a while.
 const OFTEN: i64 = 6;
@@ -4761,8 +4772,17 @@ impl Board {
             if !self.is_free(&seat)? {
                 continue;
             }
-            let asked = self.count("SELECT max(at) at FROM events WHERE kind = 'memory.tidy' AND json_extract(detail, '$.seat') = ?", [name])?;
-            if self.now() - asked < TIDY.every {
+            let long_ago = |kind: &str| -> Res<bool> { Ok(self.now() - self.count("SELECT max(at) at FROM events WHERE kind = ? AND json_extract(detail, '$.seat') = ?", [kind, name])? >= TIDY.every) };
+            let memory = self.file_text(&memory_file(name))?;
+            let passing = if long_ago("memory.passing")? { passing_notes(&memory) } else { vec![] };
+            if !passing.is_empty() {
+                self.change(|| {
+                    self.log("board", "memory.passing", &json!({ "seat": name }))?;
+                    let words = format!("Some notes in your memory may be over, and then they keep you from what works again:\n{}\n\nTry each one when you next need it. Delete what is over, and write the date beside what is still true. Get the file with: pull agents/{name} - and put it back.", joined(&passing, "\n", |one| format!("- ...{one}...")));
+                    self.store(&BOARD, &dm("leader", name), &words, vec![name.clone()], Extra { quiet: vec![name.clone()], ..Default::default() })
+                })?;
+            }
+            if !long_ago("memory.tidy")? {
                 continue;
             }
             let mut old = Vec::new();
@@ -4779,7 +4799,7 @@ impl Board {
                 }
             }
             let mut jobs = Vec::new();
-            if len(&self.file_text(&memory_file(name))?) > TIDY.memory {
+            if len(&memory) > TIDY.memory {
                 jobs.push(format!("{} is getting long. Merge lines that say the same, delete what is no longer true, and move what you rarely need to your history with note. Aim for half its size.", memory_file(name)));
             }
             if !old.is_empty() {
@@ -4842,7 +4862,7 @@ impl Board {
         let mut files = vec!["- ~/src/AGENTS.md: this file".to_string()];
         files.extend(texts.iter().map(|p| format!("- ~/src/{}: what {} is about, and its rules", p.file, p.name)));
         files.extend(texts.iter().filter(|p| p.repo).map(|p| format!("- ~/src/{}: the code of {}. `board clone T-3` puts it there", p.folder, p.name)));
-        files.push(format!("- ~/src/.board/{}: your memory. Read it when you start", memory_file(name)));
+        files.push(format!("- ~/src/.board/{}: your memory. Read it when you start. Keep out what passes: that something was refused, slow, full, broken or missing is true for that day only. If it matters, write the date, and try it again before you rely on it", memory_file(name)));
         files.push(format!("- ~/src/.board/{}: what you did before", history_folder(name)));
         files.extend(texts.iter().map(|p| format!("- ~/src/.board/{}: files the team shares about {}", p.files, p.name)));
         files.push("\n`board pull` brings the files in ~/src/.board up to date. `board help` lists all commands.".into());
