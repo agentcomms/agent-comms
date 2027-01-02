@@ -4644,7 +4644,7 @@ impl Board {
         let who = |t: &TaskRow| -> Res<String> {
             Ok(match t.status.as_str() {
                 "submitted" => format!("{} reviews it", t.reviewer.as_deref().unwrap_or("Nobody yet")),
-                "approved" => if self.held(t)? { "the leader decides when it goes online" } else if self.waits_for_main(t)?.is_some() { "it is approved and waits until the tests pass on the main branch" } else { "it is approved and gets merged" }.into(),
+                "approved" => if self.held(t)? { "the leader decides when it goes online" } else { "it is approved and gets merged" }.into(),
                 _ => match (&t.owner, &t.blocked_by) {
                     (Some(owner), _) => format!("{owner} works on it"),
                     (_, Some(by)) => format!("{by} blocked it"),
@@ -6487,7 +6487,7 @@ impl Board {
         let (when, see) = if self.merge_rule_of(project)? == "main" {
             let main = self.main_branch(project)?.map_or("main".into(), |(_, branch)| or(&branch, "main").to_string());
             (format!("The file .github/workflows/{file} runs that command after merging: on push to the branch {main}, not for pull requests. The board looks for this name. So that one run tests all that was merged meanwhile, give it concurrency with the group {file} and cancel-in-progress: false."),
-             format!("See it work before you hand in: add your own branch beside {main} in the file for a moment, break one test on purpose, see it fail there, and put both back.\n- When it fails on {main}, the board runs it once more. Fails it again, somebody repairs it, and nothing else is merged meanwhile. So a test that sometimes fails holds up everybody."))
+             format!("See it work before you hand in: add your own branch beside {main} in the file for a moment, break one test on purpose, see it fail there, and put both back.\n- When it fails on {main}, the board runs it once more. Fails it again, somebody repairs it before all other work. So a test that sometimes fails costs everybody time."))
         } else {
             (format!("The file .github/workflows/{file} runs that command for every pull request."),
              "See it work on your own pull request: break one test on purpose, see it fail there, and put it back.\n- The board merges by itself what passes, so a test that sometimes fails holds up everybody.".to_string())
@@ -6574,12 +6574,6 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         }
     }
     /// Why this is not merged now: the tests fail on the main branch, and only the repair goes in.
-    fn waits_for_main(&self, task: &TaskRow) -> Res<Option<String>> {
-        Ok(self.main_of(task)?.filter(|on| on.state != "good" && on.task != Some(task.id)).map(|on| match on.task {
-            Some(repair) => format!("The tests fail on the main branch, so nothing is merged before {} repairs them. The board tells you when you can. Go on with other work.", task_ref(repair)),
-            None => "The tests failed on the main branch, and the board runs them once more. It tells you when you can merge. Go on with other work.".into(),
-        }))
-    }
     fn repairs_main(&self, id: i64) -> Res<bool> {
         self.exists("SELECT 1 FROM settings WHERE key LIKE 'main:%' AND json_extract(value, '$.state') = 'broken' AND json_extract(value, '$.task') = ?", [id])
     }
@@ -6643,12 +6637,6 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
                     }
                     if let Some(repair) = busy.as_ref().filter(|task| Some(task.id) == repair) {
                         self.tell(&BOARD, repair.id, &format!("The tests of {} pass on the main branch again. If nothing is left to do here, finish {} without code: done {1} --note \"what it was\".", project.name, task_ref(repair.id)), vec![repair.who()], vec![])?;
-                    }
-                    // They were told to wait.
-                    for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status = 'approved' ORDER BY id", [])? {
-                        if self.project_of(&task)?.map(|p| p.id) == Some(project.id) && !self.held(&task)? && let Some(to) = self.merge_given(task.id)?.filter(|to| !to.is_empty()) {
-                            self.tell(&BOARD, task.id, &format!("The tests pass on the main branch again, so {to}, merge it now: merge {}.", task_ref(task.id)), vec![Some(to)], vec![])?;
-                        }
                     }
                     Ok(())
                 })?;
@@ -6721,7 +6709,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         let mut input = json!({
             "anyway": true, "allow_overlap": true,
             "title": format!("{}: Repair the tests on the main branch", project.name),
-            "summary": "The tests fail there, so nothing else is merged before this is repaired.",
+            "summary": "The tests fail there. Other work is still merged meanwhile, so repair this first.",
             "body": format!("{failed}: {}\nCommit {}.\n\n{came}{before}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. If that takes longer than about 20 minutes, take the change that did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
         });
         if goal > 0 { input["goal"] = json!(task_ref(goal)) } else { input["project"] = json!(format!("P-{}", project.id)) }
@@ -6854,7 +6842,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let mut sorted = Vec::new();
         for t in found {
             let at = handed.get(&task_ref(t.id)).copied().unwrap_or(t.updated_at);
-            // Nothing is merged before a repair of the main branch.
+            // While the main branch is broken, no test there says anything about newer work.
             sorted.push(((!self.repairs_main(t.id)?, at, t.id), t));
         }
         sorted.sort_by_key(|(order, _)| *order);
@@ -6862,7 +6850,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     /// How many tasks cannot go on before this one is done.
     fn holds_up(&self, id: i64) -> Res<usize> {
-        // Nothing is merged before it.
+        // While the main branch is broken, no test there says anything about newer work.
         if self.repairs_main(id)? {
             return Ok(usize::MAX);
         }
@@ -7346,7 +7334,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     /// What is approved, and this member has to merge.
     fn to_merge(&self, name: &str) -> Res<Vec<TaskRow>> {
         keep(self.all(&format!("SELECT * FROM tasks WHERE status = 'approved' AND (link IS NOT NULL OR branch IS NOT NULL) AND {GOES_ON} ORDER BY id"), [])?, |t: &TaskRow| {
-            Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)? && self.merge_key(t)?.is_none() && self.waits_for_main(t)?.is_none())
+            Ok(self.merger_of(t)?.as_deref() == Some(name) && !self.has_upstream(t)? && !self.held(t)? && self.merge_key(t)?.is_none())
         })
     }
     /// The key with which the board merges this by itself. None when a member does it.
@@ -7363,9 +7351,9 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         if rule == "agent" {
             return Ok(None);
         }
-        // Waiting for the main branch is no reason to give it to somebody.
+        // It may have waited until the board knew the main branch.
         let since = task.updated_at.max(self.main_of(task)?.map_or(0, |on| on.back_at));
-        if self.now() - since >= BOARD_MERGES_MS && self.waits_for_main(task)?.is_none() {
+        if self.now() - since >= BOARD_MERGES_MS {
             return Ok(None);
         }
         let Some(pull) = task.link.as_deref().and_then(place) else { return Ok(None) };
@@ -7409,9 +7397,6 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let mut found = vec![];
         for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE status = 'approved' AND link IS NOT NULL AND {GOES_ON} ORDER BY id"), [])? {
             let Some(key) = self.merge_key(&task)? else { continue };
-            if self.waits_for_main(&task)?.is_some() {
-                continue;
-            }
             let on_main = self.main_of(&task)?.is_some();
             let brought: Option<i64> = self.value("SELECT max(at) FROM events WHERE kind = 'merge.brought' AND json_extract(detail, '$.id') = ?1 AND json_extract(detail, '$.commit') = ?2", params![task_ref(task.id), task.commit_id])?;
             let brought = brought.map(|at| self.now() - at);
@@ -7877,7 +7862,6 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             "changes": task.changes,
             "leaks": task.leaks,
             "to_publish": to_publish,
-            "merge_waits": if task.status == "approved" { self.waits_for_main(&task)? } else { None },
             "merger": if task.status != "approved" { None } else if self.merge_key(&task)?.is_some() { Some("board".into()) } else { self.merger_of(&task)? },
             "last_checkpoint": last.into_iter().next(),
         })))
@@ -9347,7 +9331,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 None => !branch.is_empty() && task.branch.as_deref() == Some(branch) && self.target(&task)?.and_then(|code| on_github(&code.repo)).is_some_and(|own| own.eq_ignore_ascii_case(repo)),
             };
             if same {
-                return Ok(!self.held(&task)? && self.waits_for_main(&task)?.is_none());
+                return Ok(!self.held(&task)?);
             }
         }
         Ok(false)
@@ -10362,10 +10346,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     }, at, false);
                 }
                 "approved" if long(at, 45) && !(!is_empty(&task.link) && self.held(task)?) && self.waits_for(task)?.is_empty() => {
-                    say(match self.waits_for_main(task)? {
-                        Some(_) => "It is approved. The tests fail on the main branch, and nothing is merged before they pass.".into(),
-                        None => "It is approved, and not merged yet.".into(),
-                    }, at, false);
+                    say("It is approved, and not merged yet.".into(), at, false);
                 }
                 "open" if long(at, 10) && self.can_do(self.team_for(task)?, self.needs(&task.work)?)?.is_empty() && self.waits_for(task)?.is_empty() => {
                     say(format!("Nobody on duty does {}. Change that in Settings, under Permissions.", if task.work.is_empty() { "coding" } else { &task.work }), at, false);

@@ -307,7 +307,7 @@ fn github_says_how_the_newest_tests_on_main_ended_and_what_was_merged_since() {
 }
 
 #[test]
-fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_is_merged() {
+fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_meanwhile() {
     let team = setup();
     let board = || team.board();
     give_key(&team);
@@ -354,18 +354,14 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_i
     assert_eq!(look(2, 1, None), 0);
     assert_eq!(look(2, 1, Some(false)), 1);
     assert_eq!(look(2, 1, Some(false)), 1, "it is asked once");
-    assert_eq!(merged(), [], "nobody knows yet whether it is real");
-    matches(s(&v(board().show_task(2, false))["merge_waits"]), "runs them once more");
+    assert_eq!(merged(), [(2, true)], "merging goes on");
     // The second time they pass, so nobody is called.
     look(2, 2, Some(true));
     eq!(v(board().show_task(3, false).map_or(Ok(Value::Null), Ok::<_, agent_comms::error::Error>)), Value::Null);
-    assert_eq!(merged(), [(2, true)]);
     look(1, 1, Some(true));
     make("Map");
     approve(3);
     look(2, 1, Some(false));
-    team.pass(40);
-    assert_eq!(merged(), [], "also when it takes long, nobody is told to merge it");
     look(2, 2, Some(false));
     let repair = v(board().show_task(4, false));
     matches(s(&repair["title"]), "Game: Repair the tests on the main branch");
@@ -373,12 +369,10 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_i
     eq!(repair["assignee"], "dev-a", "who made the only change");
     look(2, 2, Some(false));
     eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 1);
-    matches(s(&v(board().show_task(3, false))["merge_waits"]), "before T-4 repairs them");
-    assert!(!board().may_merge("https://github.com/o/r/pull/3", "o/r", "T-3").unwrap());
+    assert!(board().may_merge("https://github.com/o/r/pull/3", "o/r", "T-3").unwrap());
     approve(4);
-    assert_eq!(merged(), [(4, true)], "only the repair");
+    assert_eq!(merged(), [(4, true), (3, true)], "the repair first, and the rest too");
     look(5, 1, None);
-    assert_eq!(merged(), []);
     // The repair was not enough, and the key may not have them run again.
     *refuses.lock() = true;
     let before = look(5, 1, Some(false));
@@ -391,7 +385,6 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_i
     approve(5);
     assert_eq!(merged(), [(5, true)]);
     look(6, 1, Some(true));
-    assert_eq!(merged(), [(3, true)]);
 }
 
 #[test]
