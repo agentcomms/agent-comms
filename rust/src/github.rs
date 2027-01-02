@@ -61,8 +61,8 @@ pub struct MainRun {
     pub commit: String,
     /// Whether they passed. None while they run.
     pub ended: Option<bool>,
-    /// While they run: whether the ones before failed.
-    pub failed_before: bool,
+    /// Whether a newer one runs or waits.
+    pub newer: bool,
     pub link: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,18 +302,20 @@ impl GitHub {
             Checks::Passed
         })
     }
-    /// The newest run of a workflow for a branch. None when there is none yet. What was cancelled made room for a newer one.
+    /// The newest run of a workflow for a branch that ended, or else the one that runs. None when there is none yet. What was cancelled made room for a newer one.
     pub fn main_run(&self, repo: &str, branch: &str, file: &str, key: &str) -> Res<Option<MainRun>> {
         let branch = if branch.is_empty() { self.get(repo, Some(key))?.words("default_branch") } else { branch.to_string() };
-        let all = self.get(&format!("{repo}/actions/workflows/{file}/runs?event=push&per_page=20&branch={}", encode(&branch)), Some(key))?;
+        let all = self.get(&format!("{repo}/actions/workflows/{file}/runs?event=push&per_page=50&branch={}", encode(&branch)), Some(key))?;
         let runs: Vec<&Value> = all["workflow_runs"].as_array().into_iter().flatten().filter(|run| !["cancelled", "skipped", "neutral", "stale"].contains(&run["conclusion"].as_str().unwrap_or(""))).collect();
         let ended = |run: &Value| (run["status"] == "completed").then(|| run["conclusion"] == "success");
-        Ok(runs.first().map(|run| MainRun {
+        // While work is merged, a newer one nearly always runs or waits.
+        let newest = runs.iter().position(|run| ended(run).is_some()).unwrap_or(0);
+        Ok(runs.get(newest).map(|run| MainRun {
             run: run["id"].as_i64().unwrap_or(0),
             attempt: run["run_attempt"].as_i64().unwrap_or(1),
             commit: run.words("head_sha"),
             ended: ended(run),
-            failed_before: runs.get(1).is_some_and(|run| ended(run) == Some(false)),
+            newer: newest > 0,
             link: run.words("html_url"),
         }))
     }
