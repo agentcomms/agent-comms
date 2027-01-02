@@ -3626,7 +3626,9 @@ fn when_reviews_pile_up_the_board_asks_for_no_more_work_and_a_free_developer_rev
     eq!(count(&filter(&v(board.seats()), |s| s["role"] == "pr")), 1, "one of them helps, the other goes on");
     let helper = &find(&v(board.seats()), |s| s["role"] == "pr")["name"];
     eq!(helper, "dev-b", "the one who can check it, because the rest is by dev-a");
-    eq!(v(board.to_review("dev-b"))[0], two[1], "first what others wait for");
+    v(board.edit_task(lead, &json!({ "id": two[0], "summary": "changed later" })));
+    eq!(v(board.to_review("dev-b")), json!([two[0], two[1], third]), "the oldest first, also after an edit, and when others wait for a newer one");
+    matches(s(&v(board.briefing("dev-b"))["now"]), &format!("^Review {}, .*go on from there.* in this order: {}, {}", s(&two[0]), s(&two[1]), s(&third)));
     eq!(v(board.reviewing("dev-b")), Value::Null);
     board.add_output("dev-b", &Piece { kind: "tool", key: Some("k"), title: Some(&format!("bash: git checkout b-{}", number(&third))), text: "", ..Piece::default() }).unwrap();
     eq!(v(board.reviewing("dev-b")), third);
