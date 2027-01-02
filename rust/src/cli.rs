@@ -40,10 +40,10 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 63] = {
+const OPTIONS: [(&str, Kind); 64] = {
     use Kind::{List, Switch, Text};
     [
-        ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
+        ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("instead", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
         ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("seen", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
         ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
@@ -527,7 +527,7 @@ impl Cli {
             "tick" => act("tick", object([("id", id()), ("done", Some((!self.is("undo")).into()))])),
             "project" => act("project_save", object([("id", id()), ("about", self.words("about")), ("target", self.text("repo")), ("upstream", self.text("upstream"))])),
             "milestone" => act("milestone", object([("project", id()), ("version", also()), ("holds", self.list("holds")), ("last", self.text("last")), ("why", self.words("why")), ("remove", self.on("undo"))])),
-            "test-release" => act("test_release", object([("project", id()), ("version", also()), ("to", self.text("to"))])),
+            "test-release" => act("test_release", object([("project", id()), ("version", also()), ("to", self.text("to")), ("instead", self.text("instead"))])),
             "testing" => act("testing", object([("project", id()), ("what", also()), ("why", self.words("why"))])),
             "projects" | "roles" | "files" => act(command, json!({})),
             "attach" => act("attach", object([("id", id()), ("path", also()), ("remove", self.on("undo"))])),
