@@ -27,13 +27,13 @@ fn the_3d_machine_shows_what_its_file_says_and_nothing_without_a_file() {
     assert_eq!(TcpStream::connect(("127.0.0.1", port)).unwrap().read(&mut [0; 8]).unwrap_or(0), 0);
     // look.ts hears at once that there is none, instead of waiting for it.
     let turn = || serde_json::from_str::<Value>(&load(&format!("http://127.0.0.1:{port}/turn"), &vec![], Duration::from_secs(5)).unwrap().text()).unwrap();
-    eq!(turn(), json!({ "machine": false, "ready": false, "ahead": 0 }));
+    eq!(turn(), json!({ "machine": false, "ready": false, "ahead": 0, "waiting": 0 }));
     let machine = Viewer { address: "127.0.0.1".into(), command: Some("none".into()), ..Viewer::default() };
     none.set(Some(Viewer { off: true, ..machine })).unwrap();
     eq!(turn()["machine"], false);
     // For another size it is gone only for a moment.
     none.empty();
-    eq!(turn(), json!({ "machine": true, "ready": false, "ahead": 0 }));
+    eq!(turn(), json!({ "machine": true, "ready": false, "ahead": 0, "waiting": 0 }));
     none.open_again();
     eq!(turn()["machine"], false);
     none.stop();
