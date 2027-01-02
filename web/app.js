@@ -3069,8 +3069,12 @@ const homeRole = (seat) => state.roles.find((r) => r.id === (seat.home_role ?? s
 const modelWorks = (program, model) => JSON.parse(state.model_works.find((one) => one.program === program && one.model === model)?.works ?? "{}");
 const VALUE = { yes: "Yes", no: "No", first: "First" };
 const setWorks = async (input) => { await call("works", input); say("Saved. Whoever it changes is told."); await refresh(); };
+/** The release tester gets one kind of task and no other, so there is nothing to tick. */
+const testsReleases = (role) => role.id === state.release_role;
+const roleDoes = (role) => (testsReleases(role) ? "Tests whole versions" : roleWords(state.work_kinds, role.works));
 /** The boxes of a role. */
 function roleBoxes(role) {
+  if (testsReleases(role)) return el("p", { textContent: "Tests a whole version before you get it, and repairs small faults that it finds. It gets no other tasks." });
   const draft = permits.boxes?.role === role.id ? permits.boxes.works : null, now = draft ?? role.works;
   const kinds = inOrder(role.kind === "coordinator" ? [6] : state.work_kinds.map((one) => one.id).filter((id) => id !== 3));
   const tick = (works) => { permits.boxes = { role: role.id, works }; render(); };
@@ -3118,15 +3122,16 @@ function whyPanel(seat, role, model) {
   const why = result.length ? permissionLayers(result, (role ?? homeRole(seat)).works, its, own) : { model: inOrder(Object.keys(its).map(Number)).map((id) => ({ id, value: its[id], by: null })) };
   const names = { role: role?.name, model: model && modelName(model.program, model.model), agent: seat?.name };
   const layer = (level, where, works, inner) => {
-    const open = permits.edit === level, lines = why[level];
+    const only = level === "role" && testsReleases(role);
+    const open = permits.edit === level && !only, lines = why[level];
     const line = ({ id, value, by }) => el("div", { className: `why-line${by ? " lost" : ""}` }, el("span", { textContent: kindOf(id).name }),
       el("span", {}, el("span", { className: "value", textContent: VALUE[value] }), by ? ` changed by ${names[by]}` : "",
         open && level !== "role" ? el("button", { type: "button", className: "tool", title: "Remove", "aria-label": `Remove the exception for ${kindOf(id).name}`, onclick: act(() => { const rest = { ...works }; delete rest[id]; return setWorks({ ...where, works: rest }); }) }, icon("close")) : null));
     return el("div", { className: "layer" },
       el("div", { className: "row spread nowrap" }, el("strong", { textContent: `${{ role: "Role", model: "Model", agent: "Agent" }[level]}: ${names[level]}` }),
-        el("button", { type: "button", className: "link", textContent: open ? "Done" : "Change", "aria-label": `${open ? "Done with" : "Change"} ${names[level]}`, onclick: () => { permits.edit = open ? null : level; permits.boxes = null; render(); } })),
+        only ? null : el("button", { type: "button", className: "link", textContent: open ? "Done" : "Change", "aria-label": `${open ? "Done with" : "Change"} ${names[level]}`, onclick: () => { permits.edit = open ? null : level; permits.boxes = null; render(); } })),
       open ? el("p", { className: "muted", textContent: { role: `For everybody with the role ${names.role}`, model: `For every agent on ${names.model}`, agent: `Only for ${names.agent}` }[level] }) : null,
-      open && level === "role" ? roleBoxes(role) : lines.length ? lines.map(line) : el("p", { className: "muted", textContent: "No exceptions" }),
+      only || (open && level === "role") ? roleBoxes(role) : lines.length ? lines.map(line) : el("p", { className: "muted", textContent: "No exceptions" }),
       open && level !== "role" ? addException(where, works, plans) : null, inner);
   };
   const agent = seat ? layer("agent", { scope: "agent", target: seat.name }, own) : null;
@@ -3134,7 +3139,7 @@ function whyPanel(seat, role, model) {
   return el("section", { className: "why panel", "aria-label": "Why" },
     el("h2", { textContent: seat ? `Why ${seat.name} does this` : names.role ?? names.model }),
     role ? layer("role", null, null, middle) : middle,
-    seat ? el("div", { className: "result" }, el("strong", { textContent: "Result" }), ...why.result.map(({ id, value }) => el("div", { className: "why-line" }, el("span", { textContent: kindOf(id).name }), el("strong", { className: `value ${value}`, textContent: VALUE[value] })))) : null);
+    seat && !(testsReleases(role) && !seat.works) ? el("div", { className: "result" }, el("strong", { textContent: "Result" }), ...why.result.map(({ id, value }) => el("div", { className: "why-line" }, el("span", { textContent: kindOf(id).name }), el("strong", { className: `value ${value}`, textContent: VALUE[value] })))) : null);
 }
 /** Where an agent differs from its role, and where that was set. */
 const exceptionLines = (seat) => differs(seat.works_from, homeRole(seat).works).map((one) => el("span", { className: "differs", textContent: `${exceptionWords(kindOf(one.id).name, one.value)} (set for ${one.from === "agent" ? seat.name : modelName(seat.program, seat.model)})` }));
@@ -3162,7 +3167,7 @@ function permissionsPage() {
     el("div", { className: "body agent permissions", "data-scroll": "setup" },
       el("div", { className: "permission-tree" },
         ...roles.map(({ role, all, agents }) => el("div", {},
-          node(`role ${role.id}`, "of-team", el("strong", { textContent: role.name }), el("span", { className: "muted", textContent: roleWords(state.work_kinds, role.works) })),
+          node(`role ${role.id}`, "of-team", el("strong", { textContent: role.name }), el("span", { className: "muted", textContent: roleDoes(role) })),
           el("div", { className: "of-role" }, ...agents.map((seat) => node(`agent ${seat.name}`, "", el("span", {}, el("strong", { textContent: seat.name }), " ", el("span", { className: "muted", textContent: modelName(seat.program, seat.model) })), ...exceptionLines(seat))),
             all.length ? null : el("p", { className: "muted", textContent: "Nobody has this role" })))),
         others.length ? el("div", {}, el("p", { className: "muted", textContent: "Models with exceptions that no agent uses now" }), ...others.map((one) => node(`model ${one.program} ${one.model}`, "", el("strong", { textContent: modelName(one.program, one.model) })))) : null,
@@ -3172,7 +3177,7 @@ function permissionsPage() {
 /** Opens that page at an agent or a role. */
 const permissionsOf = (who, edit = null) => () => { Object.assign(permits, { who, edit, boxes: null, show: "" }); return setupPage("work")(); };
 /** What an agent does, on its own page. */
-const useField = (seat) => el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), el("span", { textContent: roleWords(state.work_kinds, homeRole(seat).works) }), ...exceptionLines(seat),
+const useField = (seat) => el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), el("span", { textContent: roleDoes(homeRole(seat)) }), ...exceptionLines(seat),
   el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`agent ${seat.name}`) }));
 
 // ---- saved setups of the team ----
@@ -3338,7 +3343,7 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), ...(state.code_rule ? [page("team rules", "How the team works")] : []), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", [page("work", "Permissions"), ...(state.teams ? [page("teams", "Teams", { after: state.teams.some((t) => t.lacks) ? el("span", { className: "count hot", textContent: "!" }) : null })] : []), page("lineups", "Saved setups"), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
+    group("Roles", [page("work", "Permissions"), ...(state.teams ? [page("teams", "Teams", { after: state.teams.some((t) => t.lacks) ? el("span", { className: "count hot", textContent: "!" }) : null })] : []), page("lineups", "Saved setups"), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.stays ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
@@ -3448,31 +3453,38 @@ function projectRules(project) {
 /** The model and effort of a role for members on this program. */
 const roleChoices = (role, program) => (program === role.program ? role.choices : role.others[program]) ?? {};
 function rolePage(role) {
-  const tests = role.id === state.release_role;
+  const tests = testsReleases(role);
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
   // The one that is chosen on the page now, also before it is saved.
   const chosen = $(`r-program-${role.id}`)?.value ?? role.program;
   const program = select(`r-program-${role.id}`, Object.keys(state.programs), programNames(), role.program);
   program.onchange = () => render();
   // One choice for each program, because each has its own models.
-  const models = Object.keys(state.programs).map((id) => [id, ...defaultPicks({ choices: roleChoices(role, id) }, `r-${id}`, tests ? "None" : "As the agent starts", id)]);
+  const models = Object.keys(state.programs).map((id) => [id, ...defaultPicks({ choices: roleChoices(role, id) }, `r-${id}`, "Default", id)]);
   const picks = models.filter(([, model]) => model);
   const save = act(async () => {
-    await call("role_edit", { id: role.id, text: $("r-text").value, program: program.value, models: Object.fromEntries(picks.map(([id, model, level]) => [id, { model: model.value, thinking: level.value }])), ...(role.builtin ? {} : { name: $("r-name").value }) });
+    await call("role_edit", { id: role.id, text: $("r-text").value, program: program.value, models: Object.fromEntries(picks.map(([id, model, level]) => [id, { model: model.value, thinking: level.value }])), ...(role.stays ? {} : { name: $("r-name").value }) });
     for (const id of ["r-text", "r-name", program.id, ...picks.flatMap(([, model, level]) => [model.id, level.id])]) if ($(id)) $(id).dataset.original = $(id).value;
     say("Saved. Members with this role are told.");
     await refresh();
   });
   return [heading(role.name, `${MAY[role.kind]}. ${users.length ? `Used by ${users.join(", ")}` : "Nobody has this role yet"}.`),
     el("form", { className: "body editor", onsubmit: save },
-      role.builtin ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
+      role.stays ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
       field("textarea", "r-text", role.text, { "aria-label": "Instructions", required: true, className: "words" }),
-      el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), roleBoxes(role), el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`role ${role.id}`) })),
-      tests ? null : el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
-      el("div", { className: "stack" }, el("strong", { textContent: tests ? "Models that test releases" : "Usual models" }),
+      el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), roleBoxes(role), tests ? null : el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`role ${role.id}`) })),
+      el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
+      el("div", { className: "stack" }, el("strong", { textContent: "Usual models" }),
         ...models.map(([id, model, level]) => (model ? el("div", { className: "keys" }, label(state.programs[id].name, model), label("Effort", level))
           : el("p", { className: "muted", textContent: `${state.programs[id].name}: its models show here once an agent has started on it.` })))),
-      el("p", { className: "muted", textContent: tests ? "Choose one for each program that may test releases. The board then asks only agents on those programs, and for the test this choice goes before the agent's own. With none chosen it asks anybody, with the model they have." : "For every member with this role that has no choice of its own. It counts from their next turn." }),
+      el("p", { className: "muted", textContent: tests ? "An agent uses this for the test, also when it has a model of its own. With Default it keeps the one it has." : "For every member with this role that has no choice of its own. Default is what its program starts with. It counts from their next turn." }),
+      tests ? el("div", { className: "stack" }, el("strong", { textContent: "Who may test" }), ...Object.keys(state.programs).map((id) => el("label", { className: "check" }, el("input", { type: "checkbox", checked: state.release_programs.includes(id), onchange: act(async ({ target }) => {
+        const testers = target.checked ? [...state.release_programs, id] : state.release_programs.filter((one) => one !== id);
+        target.checked = !target.checked;
+        await call("role_edit", { id: role.id, testers });
+        say("Saved.");
+        await refresh();
+      }) }), `Agents on ${state.programs[id].name}`))) : null,
       el("div", { className: "keys" }, keyChoice("role", role.id, "github"), chosen === "vibe" ? keyChoice("role", role.id, "mistral") : null),
       el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member. {base} stands for the built-in text." }),
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
@@ -3483,7 +3495,7 @@ function rolePage(role) {
           clear("r-text");
           await refresh();
         }) }) : null,
-        role.builtin ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
+        role.stays ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
           if (!(await sure(`Delete the role ${role.name}?`))) return;
           await call("role_delete", { id: role.id });
           team.page = "project";
