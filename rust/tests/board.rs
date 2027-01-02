@@ -5135,3 +5135,34 @@ fn the_test_of_a_release_is_given_out_before_other_work() {
     board.offer_tasks().unwrap();
     eq!([key, test].map(|id| v(board.show_task(number(&id), false))["assignee"].clone()), json!([null, "dev-b"]));
 }
+
+#[test]
+fn whoever_works_on_a_task_gets_the_files_that_its_messages_name() {
+    let team = setup();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Wall", "body": "b" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    for name in ["grey.png", "other.png"] {
+        v(board.save_file(b, &json!({ "path": format!("agents/dev-b/{name}"), "base64": "AAAA" })));
+    }
+    v(board.post(b, &json!({ "to": "T-1", "text": "It is still grey, as in agents/dev-b/grey.png." })));
+    let got = |have: Value| map(&filter(&v(board.pull(a, &json!({ "have": have })))["files"], |f| is(s(&f["path"]), "dev-b")), |f| f["path"].clone());
+    eq!(got(json!({})), json!(["agents/dev-b/grey.png"]));
+    eq!(got(json!({ "agents/dev-b/grey.png": 1 })), json!([]));
+}
+
+#[test]
+fn a_plan_has_one_row_that_says_when_it_was_written_last() {
+    let team = setup();
+    let board = team.board();
+    let add = |kind, key: &str, text: &str| board.add_output("dev-a", &Piece { kind, key: Some(key), text, ..Piece::default() }).unwrap();
+    add("plan", "plan-1", "[>] a");
+    for n in 0..450 {
+        add("note", &format!("n{n}"), "x");
+    }
+    team.pass(5);
+    add("plan", "plan-1", "[x] a");
+    let rows = v(board.output(&json!({ "seat": "dev-a" })));
+    let plans = filter(&rows, |row| row["kind"] == "plan");
+    eq!((count(&plans), plans[0]["text"].clone(), plans[0]["at"].clone()), (1, json!("[x] a"), json!(board.now())));
+}

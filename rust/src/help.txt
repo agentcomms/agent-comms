@@ -40,7 +40,7 @@ Agents:
   setup U-1 --done "the name and version, and where it is"     when the board asked you to set something up in your VM; or --failed "why, or your question"
 Shared files:
   files                     list them
-  pull [T-3|PATH]           copy everyone's files and those of your task and its project into ~/src/.board/, and update what is there
+  pull [T-3|PATH]           copy everyone's files, those of your task and its project and those that its messages name into ~/src/.board/, and update what is there
   put FILE [PATH]           share a file; without PATH it goes to your own folder on the board
                             projects/NAME/... is shared by everyone who works on that project
   attach T-3 PATH [--undo]  give a shared file or folder to a task

@@ -1,6 +1,6 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
 import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, pictureUrl, redraw, resizing, reuse, say, secret, select, ticked, time, timeOfDay } from "./dom.js";
-import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
+import { COMPACTS, describe, looked, numbered, planned, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { attachedPath, splitFiles, withFiles } from "./markdown.js";
 import { face, person } from "./faces.js";
@@ -2615,9 +2615,10 @@ function outputRow(row, seat = null, atIt = false) {
     el("div", { className: "steps-in" }, el("p", { textContent: row.worked ? "Its conversation was full, so a summary took the place of the older part. You can still read all of it here." : "Its conversation is full, and making it shorter did not work." })));
   if (row.kind === "you") return said("leader", { rows: String(row.id) }, ...withAttached(row.text), underIt("leader", row.at, wordsOf(row.text)));
   if (row.kind === "plan") {
-    // One step can have more than one line.
-    const steps = row.text.split(/\n(?=\[[x> ]\] )/).map((line) => ({ state: { x: "done", ">": "now" }[line[1]] ?? "todo", words: line.slice(4) }));
-    return el("div", { className: "plan" }, el("div", { className: "row spread" }, el("strong", { textContent: "Plan" }), el("span", { className: "muted", textContent: `${steps.filter((step) => step.state === "done").length} of ${steps.length} done` })),
+    const steps = planned(row.text);
+    const now = steps.find((step) => step.state === "now");
+    // On a phone it would push what happens now off the screen.
+    return el("details", { id: `o-${row.id}`, className: "plan", open: !(live.planShut ?? matchMedia("(max-width: 760px)").matches) }, el("summary", { onclick: ({ currentTarget }) => { live.planShut = currentTarget.parentElement.open; } }, el("strong", { textContent: "Plan" }), now ? el("span", { className: "cut", textContent: now.words }) : null, el("span", { className: "muted", textContent: `${steps.filter((step) => step.state === "done").length} of ${steps.length} done` })),
       el("ul", {}, ...steps.map((step) => el("li", { className: step.state }, inStep(ticked(step.state)), el("span", {}, ...rich(step.words))))));
   }
   return el("div", { className: row.kind }, formatted(row.text, links));
@@ -2892,7 +2893,11 @@ function agentPage(seat) {
   let shown = false;
   keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
-  const rows = spoken([...live.rows.values()], working);
+  const output = [...live.rows.values()];
+  // The plan for what it does now stays in sight, under its newest words.
+  const newest = output.filter((row) => row.kind === "plan").sort((a, b) => a.at - b.at).at(-1);
+  const plan = working && newest && newest.at > Date.now() - 2 * 3600_000 && planned(newest.text).some((step) => step.state !== "done") ? newest : null;
+  const rows = spoken(output.filter((row) => row !== plan), working);
   // What it works on now. A message from the board can come in meanwhile, and stands below it.
   const going = working && !["you", "board", "note"].includes(rows.at(-1)?.kind) ? rows.at(-1) : null;
   const talk = [
@@ -2929,10 +2934,10 @@ function agentPage(seat) {
       const node = part.draw(part === thinking && !compacting ? busy : null, Boolean(busy && !compacting));
       if (part.own.kind === "agent") node.classList.toggle("still", Boolean(busy));
       return node;
-    }), ...(busy && !compacting ? latest(thinking?.own) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
+    }), ...(busy && !compacting ? latest(thinking?.own) : []), busy && plan ? outputRow(plan) : null, underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
     return busy ? bubble() : kept(`bubble-${parts[0].own.id}`, parts.map((part) => part.own), bubble);
   });
-  if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest(), underIt(seat.name, agent.since || Date.now(), "")));
+  if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest(), plan ? outputRow(plan) : null, underIt(seat.name, agent.since || Date.now(), "")));
   // An agent reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });

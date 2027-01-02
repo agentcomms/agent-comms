@@ -4177,14 +4177,14 @@ impl Board {
         let rev = self.count("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", [seat])?;
         self.run(
             "INSERT INTO output (seat, rev, at, kind, key, title, status, text) VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ''), coalesce(?7, ''), ?8)
-         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, title = coalesce(?6, title), status = coalesce(?7, status),
+         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, at = CASE WHEN ?4 = 'plan' THEN ?3 ELSE at END, title = coalesce(?6, title), status = coalesce(?7, status),
            text = CASE WHEN ?9 THEN text || ?8 WHEN ?8 = '' THEN text ELSE ?8 END",
             params![seat, rev, self.now(), piece.kind, piece.key, piece.title, piece.status, text, piece.append],
         )?;
-        // Commands and thoughts are counted apart from what was said, so many of them do not push out the conversation.
+        // Commands and thoughts are counted apart from what was said, so many of them do not push out the conversation. A plan has one row, which stays.
         if rev % 200 == 0 {
             for work in [0, 1] {
-                self.run("DELETE FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 AND id < (SELECT id FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 ORDER BY id DESC LIMIT 1 OFFSET 2000)", params![seat, work])?;
+                self.run("DELETE FROM output WHERE seat = ?1 AND kind <> 'plan' AND (kind IN ('tool', 'thought')) = ?2 AND id < (SELECT id FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 ORDER BY id DESC LIMIT 1 OFFSET 2000)", params![seat, work])?;
             }
         }
         Ok(())
@@ -4202,6 +4202,12 @@ impl Board {
         let mut found: Vec<OutputRow> = Vec::new();
         for work in [0, 1] {
             found.extend(self.all::<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? AND (kind IN ('tool', 'thought')) = ? ORDER BY id DESC LIMIT 400", params![name, after, work])?);
+        }
+        // A plan can be old and still be written anew, so it does not count as an old row.
+        for row in self.all::<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? AND kind = 'plan' ORDER BY at DESC LIMIT 20", params![name, after])? {
+            if !found.iter().any(|one| one.id == row.id) {
+                found.push(row);
+            }
         }
         found.sort_by_key(|row| row.id);
         found
@@ -11016,6 +11022,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let what = input.words("what");
         let what = trim(&what);
         let mut paths = Vec::new();
+        let mut told = String::new();
         if !what.is_empty() && !re!(r"(?i)^T-\d+$").is_match(what) {
             paths.push(clean_path(what)?);
         } else {
@@ -11023,6 +11030,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             paths.extend([EVERYONE.to_string(), memory_file(&actor.name)]);
             if let Some(task) = task {
                 paths.push(format!("tasks/{}", task_ref(task.id)));
+                // Such as the picture of a fault that a reviewer names.
+                told = self.column::<String>("SELECT text FROM messages WHERE place = ?", [format!("task:{}", task.id)])?.join("\n");
                 paths.extend(self.attached(task.id)?);
                 if let Some(goal) = task.goal_id {
                     paths.extend(self.attached(goal)?);
@@ -11034,7 +11043,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let mut files = Vec::new();
         for f in self.file_rows()? {
             let old = have.and_then(|have| have.get(&f.path));
-            if paths.iter().any(|path| within(&f.path, path)) || old.is_some_and(|old| old.as_f64() != Some(f.version as f64)) {
+            if paths.iter().any(|path| within(&f.path, path)) || (told.contains(&f.path) && old.is_none()) || old.is_some_and(|old| old.as_f64() != Some(f.version as f64)) {
                 files.push(json!({ "path": f.path, "version": f.version, "base64": BASE64_STANDARD.encode(self.content(f.id, f.version)?) }));
             }
         }
