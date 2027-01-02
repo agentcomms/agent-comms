@@ -5073,3 +5073,50 @@ fn a_release_is_tested_only_by_those_whose_role_and_program_allow_it() {
     let car = v(board.create_task(lead, &json!({ "summary": "s", "project": "P-1", "title": "Car", "body": "b", "work": "3d", "work_why": "Shapes" })))["id"].clone();
     eq!(v(board.update(a, &json!({ "id": car, "action": "claim" })))["limits"], json!({ "review_looks": "5" }));
 }
+
+#[test]
+fn what_gets_in_the_way_again_goes_to_one_place_and_wakes_the_coordinator_once() {
+    let team = setup();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    let first = v(board.trouble(a, &json!({ "text": "The view is slow beside the hangar, 12 frames a second." })));
+    let id = first["id"].as_str().unwrap().to_string();
+    eq!(first["told"], json!(["lead"]));
+    eq!(board.waiting("lead").unwrap(), 0);
+    // Whoever meets it too is shown what is there.
+    throws(board.trouble(b, &json!({ "text": "Slow near the hangar" })), &format!("{id}: The view is slow"));
+    v(board.trouble(b, &json!({ "text": "Also at the gate", "same": id })));
+    eq!(board.waiting("lead").unwrap(), 1);
+    v(board.trouble(a, &json!({ "text": "Again", "same": id })));
+    eq!(board.waiting("lead").unwrap(), 1);
+    let words = v(board.read(lead, &json!({ "id": "trouble" }))).to_string();
+    assert!(words.contains("This comes again, for dev-b and dev-a") || words.contains("This comes again, for dev-a and dev-b"), "{words}");
+    // After an answer it counts anew.
+    v(board.inbox(lead));
+    v(board.post(lead, &json!({ "to": id, "text": "T-9 makes it fast." })));
+    v(board.trouble(b, &json!({ "text": "Still slow with T-9", "same": id })));
+    eq!(board.waiting("lead").unwrap(), 1);
+    v(board.trouble(b, &json!({ "text": "push fails at night", "anyway": true })));
+    throws(board.trouble(b, &json!({ "text": "x", "same": "M-999" })), "M-999");
+}
+
+#[test]
+fn the_test_of_a_release_is_given_out_before_other_work() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    board.make_release_role().unwrap();
+    v(board.save_project(&LEADER, &json!({ "name": "Race" })));
+    let make = |title: &str, more: Value| v(board.create_task(lead, &joined_with(json!({ "summary": "s", "project": "P-1", "title": title, "body": "b" }), more)))["id"].clone();
+    make("Road", json!({}));
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.2", "holds": ["A road"] })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y", "branch": "road" })));
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done", "note": "ok" })));
+    let busy = make("Busy", json!({ "assignee": "dev-a" }));
+    v(board.update(a, &json!({ "id": busy, "action": "claim" })));
+    let key = make("Key", json!({}));
+    make("Later", json!({ "depends_on": [key] }));
+    let test = v(board.test_release(lead, &json!({ "project": "P-1", "version": "0.2" })))["id"].clone();
+    team.pass(6);
+    board.offer_tasks().unwrap();
+    eq!([key, test].map(|id| v(board.show_task(number(&id), false))["assignee"].clone()), json!([null, "dev-b"]));
+}

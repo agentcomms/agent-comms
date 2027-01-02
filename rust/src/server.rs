@@ -570,6 +570,7 @@ impl Hub {
             "save" => json(self.board().save(actor, input)?),
             "pull" => json(self.board().pull(actor, input)?),
             "note" => json(self.board().note(actor, input)?),
+            "trouble" => json(self.board().trouble(actor, input)?),
             "setup" => {
                 let said = self.board().report_setup(actor, input)?;
                 // An agent finds new tools only when its program starts.
@@ -1560,8 +1561,8 @@ impl Hub {
 /// What a proxy adds to a call.
 const FORWARDED: [&str; 5] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "tailscale-funnel-request"];
 const SIGN_IN: &str = "Sign in with a code from the PC of the board.";
-const AGENT_ACTIONS: [&str; 46] = [
-    "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "issue", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "reply", "met",
+const AGENT_ACTIONS: [&str; 47] = [
+    "trouble", "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "issue", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "reply", "met",
     "roles", "role_make", "projects", "project_save", "milestone", "test_release", "testing", "project_text", "files", "file_read", "file_save", "file_move", "file_delete", "attach", "channel", "duty", "new_vm", "check", "restart", "seat",
 ];
 enum Answer {

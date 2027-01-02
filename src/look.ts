@@ -236,9 +236,51 @@ export async function serve(file: string): Promise<{ url: string; close(): void 
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${path}`, close: () => (server.closeAllConnections(), server.close()) };
 }
 const FRAMES = "new Promise((done) => { let n = 0; const start = performance.now(); (function next() { const t = performance.now() - start; if (t > 3000) return done(Math.round(n / t * 1000)); n++; requestAnimationFrame(next); })(); })";
+const SMOOTH = 50;
 /** That machine has a strong card, so what is only a little slow there is far too slow for others. */
-export const smoothness = (frames: number) => `Frames a second: ${frames}. That machine draws at most 60.${frames >= 50 ? ""
-  : " Too slow: its graphics card is strong, and on a laptop this stutters. Look at the main branch in the same place. If this change makes it slow, repair it, or send it back when you review it. If it was slow before, tell the coordinator, with the place and both numbers, unless there is a task for it."}`;
+export const smoothness = (frames: number) => `Frames a second: ${frames}. That machine draws at most 60.${frames >= SMOOTH ? ""
+  : " Too slow: its graphics card is strong, and on a laptop this stutters. Look at the main branch in the same place. If this change makes it slow, repair it, or send it back when you review it. If it was slow before, and there is no task for it: trouble \"the place, both numbers, and what the time goes to\"."}`;
+type Call = { functionName: string; url: string; lineNumber: number };
+export type Profile = { nodes: { id: number; callFrame: Call; children?: number[] }[]; samples: number[]; timeDeltas: number[] };
+const OWN = /^\((root|program|idle)\)$/;
+/** What the page spends its time on, in parts of 100: each function with all that it calls. One that only calls the next is left out. */
+export function busiest({ nodes, samples, timeDeltas }: Profile, most = 8): string[] {
+  const all = new Map(nodes.map((node) => [node.id, node]));
+  const own = new Map<number, number>();
+  samples.forEach((id, i) => own.set(id, (own.get(id) ?? 0) + Math.max(0, timeDeltas[i] ?? 0)));
+  const whole = [...own.values()].reduce((a, b) => a + b, 0) || 1;
+  const named = ({ functionName, url, lineNumber }: Call) => `${functionName || "(no name)"}${url ? ` ${url.split(/[?#]/)[0]!.split("/").pop()}:${lineNumber + 1}` : ""}`;
+  const spent = new Map<string, number>();
+  const passes = new Set<string>();
+  const add = (id: number, above: string[]): number => {
+    const node = all.get(id)!;
+    const name = named(node.callFrame);
+    const parts = (node.children ?? []).map((child) => [child, add(child, [...above, name])] as const);
+    const time = (own.get(id) ?? 0) + parts.reduce((sum, [, part]) => sum + part, 0);
+    // One that calls itself counts once.
+    if (!above.includes(name) && !OWN.test(name)) spent.set(name, (spent.get(name) ?? 0) + time);
+    if (parts.some(([, part]) => part > time * 0.9)) passes.add(name);
+    return time;
+  };
+  if (nodes[0]) add(nodes[0].id, []);
+  return [...spent].filter(([name, time]) => !passes.has(name) && time >= whole * 0.03).sort((a, b) => b[1] - a[1]).slice(0, most).map(([name, time]) => `${Math.round(time / whole * 100)}% ${name}`);
+}
+/** How long the same small sum takes there now, in milliseconds. */
+const SUM = "(() => { const all = []; for (let n = 0; n < 7; n++) { const start = performance.now(); let x = 0; for (let i = 0; i < 1e7; i++) x = (x * 31 + i) | 0; all.push(performance.now() - start + (x === 0.5 ? 1 : 0)); } return all.sort((a, b) => a - b)[3]; })()";
+const SPEED = join(homedir(), ".cache", "board-speed.json");
+/** How many times slower that machine is now than at its best. The first looks from here cannot know. */
+export function slower(took: number, file = SPEED): number | null {
+  let seen: number[] = [];
+  try { seen = JSON.parse(readFileSync(file, "utf8")); } catch { /* The first look. */ }
+  seen = [...seen, took].slice(-40);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(seen));
+  return seen.length < 5 ? null : took / Math.min(...seen);
+}
+/** Whether it is the machine or the page that is slow. Without this nobody can tell. */
+export const cause = (times: number | null, busy: string[]) => `${times === null ? "" : times >= 1.5
+  ? `That machine is now ${times.toFixed(1)} times slower than at its best, because others use it too. So part of this is the machine: compare with the main branch right after this, not with an older number. `
+  : "That machine is about as fast as ever now, so it is the page that is slow. "}${busy.length ? `The time goes to, each with all that it calls: ${busy.join(", ")}.` : ""}`.trim();
 /** Notes when the page draws in 3D. To ask a canvas for it would take the canvas away from a page that wants to draw flat on it. */
 export const NOTES_3D = `{ const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...more) { const made = get.call(this, kind, ...more); if (made && /^(experimental-)?webgl|^webgpu/.test(kind)) window.__drawsIn3D = true; return made; }; }`;
 const IN_3D = "window.__drawsIn3D === true";
@@ -393,6 +435,18 @@ export function tooLong(js: string, minutes: number): void {
 }
 const begin = Date.now();
 
+/** What the page does for two seconds. A browser that cannot say it is no reason to lose the look. */
+async function spends(page: any): Promise<string[]> {
+  try {
+    const tools = await page.context().newCDPSession(page);
+    await tools.send("Profiler.enable");
+    await tools.send("Profiler.start");
+    await page.waitForTimeout(2000);
+    return busiest((await tools.send("Profiler.stop")).profile);
+  } catch {
+    return [];
+  }
+}
 async function look(again = false): Promise<void> {
   const { values: wanted, positionals: [given, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, when: { type: "string" }, minutes: { type: "string", default: "4" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, here: { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
   if (!given || wanted.help) return console.log(HELP);
@@ -463,7 +517,12 @@ async function look(again = false): Promise<void> {
       late();
     }
     if (far && runs) console.log("The frames a second were not measured, because run steps the clock of the page. Look without run for that.");
-    else if (far) console.log(smoothness(await page.evaluate(FRAMES) as number));
+    else if (far) {
+      const frames = await page.evaluate(FRAMES) as number;
+      const times = slower(await page.evaluate(SUM) as number);
+      console.log(smoothness(frames));
+      if (frames < SMOOTH) console.log(cause(times, await spends(page)));
+    }
     else if (await page.evaluate(IN_3D) === true && (await turn())?.machine) console.log("This page draws in 3D, and here that is slow. How it looks and plays, only --3d shows.");
     console.log(`Picture: ${resolve(picture)}`);
     if (!wanted.when && /\b(loading|progress)\b/i.test(words.slice(0, 300))) console.log(`The ${js ? "text seems" : "picture and the text seem"} to be from while the page still loaded. With --when "#what-shows-then" the look waits for that first.`);

@@ -601,6 +601,10 @@ ALTER TABLE milestones ADD COLUMN release_id INTEGER REFERENCES tasks(id);
 -- The model and effort of a role for each program but its usual one, as {program: {model, thinking}}.
 ALTER TABLE roles ADD COLUMN others TEXT NOT NULL DEFAULT '{}';
 "#,
+    r#"
+-- One place for what gets in the way of work again and again.
+INSERT OR IGNORE INTO channels (name, topic) VALUES ('trouble', 'What gets in the way again and again. Coordinators find out why');
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

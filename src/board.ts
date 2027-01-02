@@ -241,7 +241,7 @@ type VmSetupRow = { setup_id: number; vm: string; state: "asked" | "done" | "fai
 const SETUP_TIME = 45 * 60_000;
 type McpRow = { id: number; name: string; run: string; install: string; rule: string; names: string; sealed: string; version: number };
 type VmMcpRow = { server_id: number; vm: string; state: "busy" | "ready" | "failed"; note: string };
-const RESERVED = new Set(["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"]);
+const RESERVED = new Set(["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "trouble", "alerts"]);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 /** The numbers of the kinds of work that every board has. */
 const [CODER, REVIEWER, COORDINATOR, HARD, THREE_D, UPSTREAM] = [1, 2, 3, 4, 5, 6];
