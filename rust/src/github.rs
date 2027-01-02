@@ -83,6 +83,10 @@ const TURNED_DOWN: [&str; 3] = ["invalid", "duplicate", "wontfix"];
 const ME: &str = "/user";
 const FAILED: [&str; 4] = ["failure", "timed_out", "startup_failure", "action_required"];
 
+/// Whether two changes of this file can break each other, although Git puts them together. Texts, lists and pages seldom do.
+fn is_code(file: &str) -> bool {
+    !re!(r"(?i)\.(md|txt|html?|css|json|lock|svg|png|jpe?g|webp)$").is_match(file)
+}
 /// Reads the link of a pull request or an issue.
 pub fn place(link: &str) -> Option<Place> {
     let found = re!(r"(?i)^https://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d{1,10})(?:[/?#]\S*)?$").captures(trim(link))?;
@@ -398,8 +402,15 @@ impl GitHub {
             Ok(compared["files"].as_array().filter(|files| files.len() < 300).map(|files| files.iter().map(|file| file.words("filename")).collect()))
         };
         let (Some(mine), Some(theirs)) = (files(&main, &head)?, files(&head, &main)?) else { return no("It changes more files than the board can compare.") };
-        // Tests on the main branch show whether both work together.
-        let both = if on_main { vec![] } else { both_changed(&mine, &theirs) };
+        let mut both = both_changed(&mine, &theirs);
+        if on_main {
+            // Tests on the main branch show whether the rest works together. When two change the same code, they often do not, and then everybody has the fault.
+            both.retain(|file| is_code(file));
+            if !both.is_empty() {
+                let shown = both.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+                return no(&format!("Others changed the same code since this branch took in the main branch: {shown}. Run: git fetch origin && git merge origin/{main}. Then run only the tests of these files, push, and merge. Nobody has to review it again."));
+            }
+        }
         let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
         let send = |way: &Post, path: &str, body: Value| -> Res<Answer> {
             let answer = way(&format!("https://api.github.com/repos/{repo}/{path}"), &headers, body.to_string().as_bytes(), Duration::from_secs(30)).map_err(Error::Other)?;

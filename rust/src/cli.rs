@@ -40,14 +40,14 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 65] = {
+const OPTIONS: [(&str, Kind); 66] = {
     use Kind::{List, Switch, Text};
     [
         ("same", Text), ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("instead", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
         ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("seen", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
         ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
-        ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("attach", List), ("path", List), ("after", List), ("fixed", Text), ("ask", Text), ("outside", Switch), ("publish", List),
+        ("title", Text), ("preview", Text), ("changes", Text), ("not-secret", Text), ("undo", Switch), ("step", List), ("tick", List), ("attach", List), ("path", List), ("after", List), ("fixed", Text), ("ask", Text), ("outside", Switch), ("publish", List),
     ]
 };
 const MORE_OPTIONS: [(&str, Kind); 5] = [("autostart", Kind::Switch), ("restart", Kind::Switch), ("now", Kind::Switch), ("help", Kind::Switch), ("open", Kind::Switch)];
@@ -282,6 +282,10 @@ impl Cli {
     fn place(&self, at: usize) -> Option<&str> {
         self.line.positionals.get(at).map(String::as_str)
     }
+    /// All words from this place on.
+    fn rest(&self, from: usize) -> Value {
+        json!(self.line.positionals.get(from..).unwrap_or_default())
+    }
     /// A text, or what comes from stdin when it is `-`.
     fn read<'a>(&'a self, words: Option<&'a str>) -> Option<&'a str> {
         if words != Some("-") {
@@ -400,7 +404,7 @@ impl Cli {
                 if let Some(task) = first.filter(|task| !task.is_empty()) {
                     count_looks(task, false, &looks())?;
                 }
-                act("save", object([("id", id()), ("done", self.words("done")), ("next", self.words("next")), ("blocker", self.words("blocker")), ("branch", self.text("branch")), ("commit", self.text("commit"))]))
+                act("save", object([("id", id()), ("done", self.words("done")), ("next", self.words("next")), ("blocker", self.words("blocker")), ("branch", self.text("branch")), ("commit", self.text("commit")), ("tick", self.list("tick"))]))
             }
             "reply" => act("reply", object([("link", words(first)), ("text", words(second))])),
             "report" => act("report", object([("as", id()), ("note", words(second)), ("looked", self.words("looked"))])),
@@ -522,10 +526,10 @@ impl Cli {
                 act("raise", object([("id", id()), ("questions", questions), ("holds", self.list("holds")), ("needs", self.text("needs")), ("publish", self.list("publish")), ("looked", self.words("looked")), ("instead", self.words("instead"))]))
             }
             "issue" => act("issue", object([("id", id()), ("title", also()), ("summary", self.words("summary")), ("body", self.words("body")), ("paths", self.list("path")), ("ask", self.words("ask")), ("outside", self.on("outside")), ("anyway", self.on("anyway"))])),
-            "step" => act("step", object([("id", id()), ("title", also())])),
+            "step" => act("step", object([("id", id()), if self.place(3).is_some() { ("titles", Some(self.rest(2))) } else { ("title", also()) }])),
             "need" => act("need", object([("id", id()), ("title", also()), ("met", self.words("note")), ("link", self.text("link")), ("until", self.text("until"))])),
             "met" => act("met", object([("id", id()), ("note", self.words("note")), ("done", Some((!self.is("undo")).into()))])),
-            "tick" => act("tick", object([("id", id()), ("done", Some((!self.is("undo")).into()))])),
+            "tick" => act("tick", object([if second.is_some() { ("ids", Some(self.rest(1))) } else { ("id", id()) }, ("done", Some((!self.is("undo")).into()))])),
             "project" => act("project_save", object([("id", id()), ("about", self.words("about")), ("target", self.text("repo")), ("upstream", self.text("upstream"))])),
             "milestone" => act("milestone", object([("project", id()), ("version", also()), ("holds", self.list("holds")), ("last", self.text("last")), ("why", self.words("why")), ("remove", self.on("undo"))])),
             "test-release" => act("test_release", object([("project", id()), ("version", also()), ("to", self.text("to")), ("instead", self.text("instead"))])),
