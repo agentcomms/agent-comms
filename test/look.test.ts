@@ -34,10 +34,10 @@ test("a developer hears when a page was looked at often enough, and plays it no 
     assert.equal(after(25), null, "not with every look");
     assert.match(after(625)!, /2[45] minutes/, "a night away does not count");
     writeFileSync(file, JSON.stringify({ task: "T-5", looks: 0, review: true }));
-    for (let i = 0; i < 4; i++) assert.equal(oneMore(true, file), null);
-    assert.match(oneMore(true, file)!, /5 times for the review of T-5.*approve T-5.*did not try/);
+    assert.equal(oneMore(true, file), null);
+    assert.match(oneMore(true, file)!, /2 times for the review of T-5.*approve T-5.*did not try/);
     for (let i = 0; i < 40; i++) oneMore(true, file);
-    assert.match(oneMore(true, file)!, /46 times for the review/, "nothing is refused to a reviewer");
+    assert.match(oneMore(true, file)!, /43 times for the review/, "nothing is refused to a reviewer");
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 test("a page for the 3D machine comes with the files of its repository, and no others", async () => {

@@ -30,24 +30,21 @@ fn a_developer_hears_when_a_page_was_looked_at_often_enough_and_plays_it_no_more
 }
 
 #[test]
-fn a_reviewer_hears_after_five_looks_to_decide_and_one_who_uses_the_whole_does_not() {
+fn a_reviewer_hears_after_two_looks_to_decide_and_one_who_uses_the_whole_does_not() {
     let folder = Folder::new("look-review");
     let file = folder.join("looks.json");
     let look = || one_more(true, &file).unwrap();
     let part = json!({ "id": "T-3", "your_review": "this change" });
     count_review(&part, &file).unwrap();
-    for _ in 0..3 {
-        assert_eq!(look(), None);
-    }
+    assert_eq!(look(), None);
     // To read the task again does not begin again.
     count_review(&part, &file).unwrap();
-    assert_eq!(look(), None);
-    matches(&look().unwrap(), "5 times for the review of T-3.*approve T-3.*did not try");
+    matches(&look().unwrap(), "2 times for the review of T-3.*approve T-3.*did not try");
     // Nothing is refused: it may want to see its own repair.
     for _ in 0..40 {
         look();
     }
-    matches(&look().unwrap(), "46 times");
+    matches(&look().unwrap(), "43 times");
     count_review(&json!({ "id": "T-4", "your_review": "the whole" }), &file).unwrap();
     for _ in 0..20 {
         assert_eq!(look(), None);
