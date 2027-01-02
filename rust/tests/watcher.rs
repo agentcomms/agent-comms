@@ -341,8 +341,9 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     let refuses = Mutex::new(false);
     let newer = Mutex::new(false);
     let took = Mutex::new(170);
+    let passed = Mutex::new(vec![]);
     let look = |run: i64, attempt: i64, ended: Option<bool>| {
-        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, newer: *newer.lock(), took: *took.lock(), link: format!("https://github.com/o/r/actions/runs/{run}") };
+        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, newer: *newer.lock(), took: *took.lock(), passed: passed.lock().clone(), link: format!("https://github.com/o/r/actions/runs/{run}") };
         main_round(&team.shared, &|one, _| {
             assert_eq!(one.file, "test-game.yml");
             Ok(Some(found.clone()))
@@ -402,6 +403,17 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     look(6, 1, Some(true));
     look(6, 1, Some(true));
     assert_eq!(slow(), 1);
+    // They got fast and are slow again.
+    let quick = team.pass(60);
+    team.pass(300);
+    *passed.lock() = vec![(quick, 120)];
+    look(6, 1, Some(true));
+    assert_eq!(slow(), 1, "one quick run can be luck");
+    *passed.lock() = vec![(quick + 1, 120), (quick, 120)];
+    look(6, 1, Some(true));
+    look(6, 1, Some(true));
+    assert_eq!(slow(), 2);
+    assert!(s(&v(board().history("dm:lead+leader", None, 50)).as_array().unwrap().last().unwrap()["text"]).contains("minutes again, because newer ones are slow"));
     // Merging goes on, so a newer run always waits. Two that fail in a row are enough, and one is not.
     *newer.lock() = true;
     let before = look(7, 1, Some(false));
