@@ -370,6 +370,7 @@ dialog.viewer[open] { display: grid; }
 /* Opened, the thinking itself shows the newest part. */
 .thinking[open] ~ .latest, .thinking[open] ~ .runs { display: none; }
 .step > summary { min-width: 0; font-size: 13.5px; }
+.step > summary > .began { flex: none; color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .step > summary > .mark { flex: none; } .step > summary > .cut { min-width: 0; } .step > summary > .words { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step > summary > code { flex: 1; padding: 0; background: none; font-size: 12px; } .step > summary > .spinner { align-self: center; }
 /* Small under the line of a closed step, and large in an open one. */

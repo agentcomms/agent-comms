@@ -68,7 +68,7 @@ export function looked(text) {
 export const COMPACTS = /^(Compacting|Compacted|Compaction|Context compact)/;
 /**
  * What an agent says, without what it runs. All that comes before an answer is one row of kind "thinking".
- * Its steps are the updates it gave on the way, each with the thoughts that led to it, and what it ran in between.
+ * Its steps are the updates it gave on the way, each with the thoughts that led to it, and what it ran in between. Each has the time `at` which it began.
  * While it is `working`, nobody knows yet whether the last thing it says is its answer, so that is an update too.
  */
 export function spoken(all, working = false) {
@@ -79,7 +79,7 @@ export function spoken(all, working = false) {
   const thinking = (row) => {
     if (rows.at(-1)?.kind !== "thinking") rows.push({ kind: "thinking", id: row.id, at: row.at, steps: [] });
     const { steps } = rows.at(-1);
-    if (!steps.length || steps.at(-1).text !== null || steps.at(-1).ran) steps.push({ id: row.id, text: null, thoughts: "" });
+    if (!steps.length || steps.at(-1).text !== null || steps.at(-1).ran) steps.push({ id: row.id, at: row.at, text: null, thoughts: "" });
     return steps.at(-1);
   };
   sorted.forEach((row, i) => {
@@ -90,7 +90,7 @@ export function spoken(all, working = false) {
         if (over || (working && i === sorted.length - 1)) rows.push({ id: row.id, at: row.at, kind: "compacted", now: !over, worked: row.status === "completed" });
       } else {
         const step = thinking(row);
-        if (step.thoughts) rows.at(-1).steps.push({ id: row.id, text: null, thoughts: "", ran: row });
+        if (step.thoughts) rows.at(-1).steps.push({ id: row.id, at: row.at, text: null, thoughts: "", ran: row });
         else step.ran = row;
       }
       return;

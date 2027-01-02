@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, pictureUrl, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, pictureUrl, redraw, resizing, reuse, say, secret, select, ticked, time, timeOfDay } from "./dom.js";
 import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { attachedPath, splitFiles, withFiles } from "./markdown.js";
@@ -2545,20 +2545,21 @@ function sight(name) {
 const gave = (status, text, pictures) => (text === "client interrupt" ? "It was stopped before it was done." : text || (pictures.length ? "" : ["completed", "failed", "stopped"].includes(status) ? "No output" : "Still running"));
 /** One line of what an agent did: an update, what it thought, or what it ran. A click shows the rest. Its sign moves while the agent is `atIt`. */
 function stepRow(step, id, atIt = false) {
+  const began = el("span", { className: "began", textContent: timeOfDay(step.at), title: `Started ${new Date(step.at).toLocaleString()}` });
   if (step.ran) {
     const { words, command } = describe(step.ran.title);
     const { status } = step.ran;
     const { text, pictures } = looked(step.ran.text);
     const result = [command, gave(status, text, pictures)].filter(Boolean).join("\n\n");
-    return el("details", { id, className: "step" }, el("summary", {}, mark("\u{1F527}", "", !["completed", "failed", "stopped"].includes(status)), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
+    return el("details", { id, className: "step" }, el("summary", {}, began, mark("\u{1F527}", "", !["completed", "failed", "stopped"].includes(status)), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
       status === "completed" ? null : status === "failed" && text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
         : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })), ...pictures.map(sight)),
       result ? el("pre", { className: "box", textContent: result }) : null, ...pictures.map(sight));
   }
   const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
   // Folded it is one line, so that the message does not jump while the agent works. Open, all of it stands in that place.
-  if (step.text !== null) return el("details", { id, className: "step told" }, el("summary", {}, mark(step.thoughts ? BRAIN : STATUSES.Writing[0], "", atIt), el("span", { className: "cut", textContent: named(short(step.text.replace(/[`*#>]/g, "").replace(/\s+/g, " ").trim(), 300)) }), formatted(step.text, links)), step.thoughts ? thoughts() : null);
-  return el("details", { id, className: "step" }, el("summary", {}, mark(BRAIN, "", atIt), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
+  if (step.text !== null) return el("details", { id, className: "step told" }, el("summary", {}, began, mark(step.thoughts ? BRAIN : STATUSES.Writing[0], "", atIt), el("span", { className: "cut", textContent: named(short(step.text.replace(/[`*#>]/g, "").replace(/\s+/g, " ").trim(), 300)) }), formatted(step.text, links)), step.thoughts ? thoughts() : null);
+  return el("details", { id, className: "step" }, el("summary", {}, began, mark(BRAIN, "", atIt), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
 }
 /** So many steps show while an agent works. The earlier ones fold away, so the message does not grow for ever. */
 const STEPS = 8;

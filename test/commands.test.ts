@@ -38,6 +38,11 @@ test("what comes before an answer is one row with steps", () => {
   ]);
 });
 
+test("each step has the time it began", () => {
+  const rows = [{ id: 1, at: 10, kind: "thought", text: "a" }, { id: 2, at: 20, kind: "tool", text: "" }, { id: 3, at: 30, kind: "tool", text: "" }, { id: 4, at: 40, kind: "thought", text: "b" }, { id: 5, at: 50, kind: "agent", text: "Half" }, { id: 6, at: 60, kind: "tool", text: "" }];
+  assert.deepEqual(spoken(rows)[0].steps.map((s: { at: number }) => s.at), [10, 20, 30, 40, 60]);
+});
+
 test("another model after the answer does not fold the answer away", () => {
   const rows = [{ id: 1, kind: "thought", text: "a" }, { id: 2, kind: "agent", text: "Done" }, { id: 3, kind: "tool", title: "Model changed to large", text: "" }];
   assert.deepEqual(spoken(rows).map((r: { kind: string }) => r.kind), ["thinking", "agent"]);
