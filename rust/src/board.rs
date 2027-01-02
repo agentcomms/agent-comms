@@ -6656,6 +6656,8 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             }
             // Somebody repairs it already.
             Some(false) if on.state == "broken" && busy.is_some() => return Ok(MainNext::Nothing),
+            // The repair is over, they still fail, and GitHub does not run them again: somebody has to look once more.
+            Some(false) if on.state == "broken" && same && on.refused => return Ok(MainNext::Broken),
             Some(false) if on.state == "broken" && same => {
                 // The repair is over, but the tests did not run since. They may need a moment to begin.
                 let over = on.task.map_or(0, |id| self.task(id).map_or(0, |task| task.updated_at));
@@ -6667,6 +6669,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             }
             Some(false) if run.attempt < 2 && on.asked != run.run => {
                 (on.run, on.attempt, on.asked, on.asked_at) = (run.run, run.attempt, run.run, self.now());
+                on.refused = false;
                 if on.state != "broken" {
                     on.state = "suspect".into();
                 }
@@ -6710,11 +6713,16 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         let came = if since.is_empty() { "The board does not know which change did it.".into() } else {
             format!("Merged since they passed last:\n{}", joined(&since, "\n", |t| format!("- {} {}, by {}: {}", task_ref(t.id), t.title, t.owner.as_deref().unwrap_or("nobody"), t.link.as_deref().unwrap_or(""))))
         };
+        let failed = if run.attempt < 2 { "The tests failed" } else { "GitHub ran the tests twice, and they failed both times" };
+        let before = match self.on_main(one.project)?.filter(|on| on.state == "broken").and_then(|on| on.task) {
+            Some(id) => format!("\n\n{} was the repair before this one, and it was not enough. Read what it found. The same cause may be in other tests too.", task_ref(id)),
+            None => String::new(),
+        };
         let mut input = json!({
             "anyway": true, "allow_overlap": true,
             "title": format!("{}: Repair the tests on the main branch", project.name),
             "summary": "The tests fail there, so nothing else is merged before this is repaired.",
-            "body": format!("GitHub ran the tests twice, and they failed both times: {}\nCommit {}.\n\n{came}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. If that takes longer than about 20 minutes, take the change that did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
+            "body": format!("{failed}: {}\nCommit {}.\n\n{came}{before}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. If that takes longer than about 20 minutes, take the change that did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
         });
         if goal > 0 { input["goal"] = json!(task_ref(goal)) } else { input["project"] = json!(format!("P-{}", project.id)) }
         let made = self.create_task(&Actor::new(&boss, "coordinator"), &input)?;
