@@ -303,6 +303,10 @@ fn github_says_how_the_newest_tests_on_main_ended_and_what_was_merged_since() {
     let newest = ask(json!([run(4, "completed", json!("cancelled")), run(3, "queued", json!(null)), run(2, "completed", json!("failure"))])).unwrap();
     assert_eq!((newest.run, newest.ended, newest.newer), (2, Some(false), true), "the newest that ended");
     assert_eq!(ask(json!([run(3, "queued", json!(null))])).unwrap().ended, None);
+    let timed = |id: i64, from: &str, to: &str| merge(&[&run(id, "completed", json!("success")), &json!({ "run_started_at": format!("2027-01-02T{from}Z"), "updated_at": format!("2027-01-02T{to}Z") })]);
+    let three = [timed(3, "10:00:00", "10:07:00"), timed(2, "23:58:00", "00:02:10"), timed(1, "09:00:00", "09:05:00")];
+    assert_eq!(ask(json!(three)).unwrap().took, 250, "without the time that one waited for another");
+    assert_eq!(ask(json!(three[..2])).unwrap().took, 0);
     assert_eq!(ask(json!([run(2, "completed", json!("timed_out"))])).unwrap().ended, Some(false));
     assert_eq!(ask(json!([run(2, "completed", json!("success"))])).unwrap().ended, Some(true));
 }
@@ -333,8 +337,9 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     let asked = Mutex::new(0);
     let refuses = Mutex::new(false);
     let newer = Mutex::new(false);
+    let took = Mutex::new(170);
     let look = |run: i64, attempt: i64, ended: Option<bool>| {
-        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, newer: *newer.lock(), link: format!("https://github.com/o/r/actions/runs/{run}") };
+        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, newer: *newer.lock(), took: *took.lock(), link: format!("https://github.com/o/r/actions/runs/{run}") };
         main_round(&team.shared, &|one, _| {
             assert_eq!(one.file, "test-game.yml");
             Ok(Some(found.clone()))
@@ -386,6 +391,13 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     approve(5);
     assert_eq!(merged(), [(5, true)]);
     look(6, 1, Some(true));
+    // Slow tests are said once.
+    let slow = || count(&filter(&v(board().history("dm:lead+leader", None, 50)), |m| is(s(&m["text"]), "tests of Game take 3.5 minutes")));
+    assert_eq!(slow(), 0);
+    *took.lock() = 210;
+    look(6, 1, Some(true));
+    look(6, 1, Some(true));
+    assert_eq!(slow(), 1);
     // Merging goes on, so a newer run always waits. Two that fail in a row are enough, and one is not.
     *newer.lock() = true;
     let before = look(7, 1, Some(false));
