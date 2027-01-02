@@ -10,8 +10,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 /** Runs inside a VM as `look`: opens a page as a person would, uses it, and says what went wrong. */
-const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720] [--3d | --here] [--fresh "what it is"]
+const HELP = `look PAGE [picture.png] [--when "#start"] [--do "..."] [--js "..."] [--size 1280x720] [--3d | --here] [--fresh "what it is"]
   PAGE is a link or a file. It prints the errors of the page and its text, and saves a picture.
+  --when "#start"  waits until this shows and nothing covers it, up to 4 minutes, and only then takes the picture, reads the text and does the rest. For a page that loads for a while.
   --do  what a person does, in order: "click #start; hold ArrowUp 3000; press Space; type #name Ann; wait 500; shot turn.png"
         hold keeps several keys down together: hold ArrowUp+ArrowLeft 800. A button on the screen: hold #left 800
         run 30 plays 30 seconds of the page's own time as fast as it can, without drawing 3D meanwhile. Use it to test what happens, such as who wins a chase.
@@ -19,6 +20,7 @@ const HELP = `look PAGE [picture.png] [--do "..."] [--js "..."] [--size 1280x720
   --js  prints the value of this expression at the end, such as "game.speed". It can also be a file, for a longer test. In it, person() uses the page
         with real keys, and gives back what you watch every 100 ms, so do not write that yourself:
         (async () => { const way = await person("hold ArrowUp 2000; hold ArrowDown 800", () => [car.x, car.y]); return way.at(-1); })()
+        It may run 4 minutes, or up to 9 with --minutes 9. Then the look ends and says what the page shows.
   --3d  opens the page on a machine with a real graphics card, and says how many frames a second it draws. For a page in 3D, or one that must run smoothly.
         A file is opened through a small web server then, so also look once with --here.
   --here  opens a page in 3D in this VM all the same, a few frames a second. Only to test rules or sums in it.
@@ -166,13 +168,14 @@ export function sameAsThere(root = join(homedir(), ".agent-comms"), usual = () =
 /** The browser of the 3D machine, through the board. src/viewer.ts knows the same number. */
 const VIEWER = "127.0.0.1:47601";
 /** What the board says of it. Nothing at all while the board restarts. */
-const turn = (): Promise<{ machine: boolean; ready: boolean; ahead: number } | null> => fetch(`http://${VIEWER}/turn`, { signal: AbortSignal.timeout(5000) }).then((answer) => answer.json() as Promise<{ machine: boolean; ready: boolean; ahead: number }>).catch(() => null);
+type Turn = { machine: boolean; ready: boolean; ahead: number; waiting?: number };
+const turn = (): Promise<Turn | null> => fetch(`http://${VIEWER}/turn`, { signal: AbortSignal.timeout(5000) }).then((answer) => answer.json() as Promise<Turn>).catch(() => null);
 /** Waits until the 3D machine is ready. Without it a page is drawn so slowly that nobody should go there for a short break. */
 export async function forTurn(ask = turn, pause = 2000, most = [45_000, 100_000]): Promise<void> {
   for (let waited = 0, said = false; ; waited += pause) {
     const now = await ask();
     if (now && !now.machine) throw new Error("There is no machine with a graphics card now. Look without --3d.");
-    if (now?.ready) return void (now.ahead && console.log(`The 3D machine is full, ${now.ahead} ahead of you. This look waits for its turn.`));
+    if (now?.ready) return void (now.ahead && console.log(`The 3D machine is full, and ${now.waiting ? `${now.waiting} wait before you` : "you are next"}. This look waits for its turn.`));
     if (waited >= most[now ? 1 : 0]!) throw new Error("The 3D machine does not answer. Try again in a few minutes, or look without --3d.");
     if (!said) console.log("The 3D machine is starting, or the board is. This look waits for it.");
     said = true;
@@ -343,16 +346,44 @@ export function oneMore(script: boolean, file = LOOKS): string | null {
   return count.looks >= enough ? `You looked ${count.looks} times for ${task}. Do not check again what worked before, also not after a merge, in another size or from another address. ${handIn}` : null;
 }
 
-async function look(): Promise<void> {
-  const { values: wanted, positionals: [given, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, here: { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
+/** Waits until a person could use it. Under a loading screen a button is there already, and a click on it does nothing. */
+export async function shows(page: Pick<Page, "evaluate">, where: string, pause = 300): Promise<void> {
+  const there = `((where) => { const n = document.querySelector(where); if (!n) return false; const r = n.getBoundingClientRect(), style = getComputedStyle(n);
+    if (!r.width || !r.height || style.visibility === "hidden") return false;
+    const x = r.x + r.width / 2, y = r.y + r.height / 2, top = document.elementFromPoint(x, y);
+    return !top || style.pointerEvents === "none" || top.contains(n) || n.contains(top); })(${JSON.stringify(where)})`;
+  // A page that goes to another one meanwhile cannot be asked for a moment.
+  while (await page.evaluate(there).catch((error: Error) => { if (/has been closed|not a valid selector/.test(error.message)) throw error; return false; }) !== true) await new Promise((done) => setTimeout(done, pause));
+}
+/** Ends it in the middle, such as with timeout, which must say something too. */
+let onStop: ((why: string) => void) | null = null;
+/** What takes too long ends with what the page shows then, because the agent sees nothing of it otherwise. */
+export async function within<T>(page: Pick<Page, "evaluate" | "screenshot">, work: Promise<T>, minutes: number, late: string, picture: string, stop = new Promise<string>((done) => { onStop = done; }), minute = 60_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const why = await Promise.race([work.then(() => null), stop, new Promise<string>((done) => { timer = setTimeout(done, minutes * minute, `${late} after ${minutes} minutes, so this look ended.`); })]).finally(() => { clearTimeout(timer); onStop = null; });
+  if (why === null) return work;
+  work.catch(() => {});
+  const soon = <R>(asked: Promise<R>) => Promise.race([asked.catch(() => null), new Promise<null>((done) => setTimeout(done, 4000, null).unref())]);
+  const [words, taken] = await Promise.all([soon(page.evaluate("document.body.innerText")), soon(page.screenshot({ path: picture }).then(() => true))]);
+  throw new Error(`${why}\n${words === null ? "The page does not answer: its code runs without a break, such as in a loop that waits for nothing." : `The page shows now: ${String(words).replace(/\s+/g, " ").trim().slice(0, 500) || "no text"}`}${taken ? `\nPicture: ${resolve(picture)}` : ""}`);
+}
+/** A script that waits for the page itself often waits for something that it looked up too early. */
+export const WAITS = /\bwhile\s*\(/;
+const ENDLESS = `What a script looked up before the page made it stays null for ever, so look it up again inside the loop. Or begin with --when "#its-id", and leave the waiting out.`;
+const begin = Date.now();
+
+async function look(again = false): Promise<void> {
+  const { values: wanted, positionals: [given, picture = "look.png"] } = parseArgs({ allowPositionals: true, options: { do: { type: "string", default: "" }, js: { type: "string" }, when: { type: "string" }, minutes: { type: "string", default: "4" }, size: { type: "string", default: "1280x720" }, "3d": { type: "boolean" }, here: { type: "boolean" }, fresh: { type: "string" }, help: { type: "boolean" } } });
   if (!given || wanted.help) return console.log(HELP);
   // The 3D machine would look for a file:// address on its own disk.
   const place = localFile(given);
   steps(wanted.do);
+  const minutes = Number(wanted.minutes);
+  if (!(minutes > 0 && minutes <= 9)) throw new Error("--minutes is 1 to 9.");
   const js = wanted.js && existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js;
   const runs = stepped(wanted.do, js ?? "");
   const script = js ? oneScript(js) : null;
-  const enough = [script, oneMore(wanted.js !== undefined), overtime()].filter(Boolean).join("\n");
+  const enough = again ? "" : [script, oneMore(wanted.js !== undefined), overtime()].filter(Boolean).join("\n");
   const [width, height] = wanted.size.split("x").map(Number);
   const far = wanted["3d"] === true;
   const site = far && existsSync(place) ? await serve(place) : null;
@@ -377,6 +408,7 @@ async function look(): Promise<void> {
     page.on("pageerror", (error: Error) => wrong.push(String(error.stack ?? error)));
     page.on("response", (answer: { status(): number; url(): string }) => { if (answer.status() >= 400) wrong.push(`${answer.status()} ${answer.url()}`); });
     await page.goto(site ? site.url : existsSync(place) ? pathToFileURL(resolve(place)).href : place, { waitUntil: "load", timeout: 20_000 });
+    if (wanted.when) await within(page, shows(page, wanted.when), 4, `${wanted.when} did not show`, picture);
     await page.waitForTimeout(700);
     await fits();
     await use(page, wanted.do);
@@ -396,12 +428,22 @@ async function look(): Promise<void> {
     if (js) {
       await page.exposeFunction("personUses", (script) => use(page, script));
       await page.evaluate(PERSON);
-      console.log(`Value: ${JSON.stringify(await page.evaluate(js))}`);
+      const before = new Set(wrong);
+      const late = () => { const more = [...new Set(wrong)].filter((one) => !before.has(one)); if (more.length) console.log(`Errors while the script ran:\n${more.slice(0, 15).join("\n")}`); };
+      try {
+        console.log(`Value: ${JSON.stringify(await within(page, page.evaluate(js), minutes, "Your script still ran", picture))}`);
+      } catch (error) {
+        late();
+        if (WAITS.test(js) && /still ran|stopped this look/.test((error as Error).message)) (error as Error).message += `\n${ENDLESS}`;
+        throw error;
+      }
+      late();
     }
     if (far && runs) console.log("The frames a second were not measured, because run steps the clock of the page. Look without run for that.");
     else if (far) console.log(smoothness(await page.evaluate(FRAMES) as number));
     else if (await page.evaluate(IN_3D) === true && (await turn())?.machine) console.log("This page draws in 3D, and here that is slow. How it looks and plays, only --3d shows.");
     console.log(`Picture: ${resolve(picture)}`);
+    if (!wanted.when && /\b(loading|progress)\b/i.test(words.slice(0, 300))) console.log('The picture and the text seem to be from while the page still loaded. With --when "#what-shows-then" the look waits for that first.');
     if (enough) console.log(enough);
     if (wrong.length) process.exitCode = 1;
     if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!, words.slice(0, 12_000), drawn ? PARTS : [])}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works or the plan does not name it.`);
@@ -412,7 +454,14 @@ async function look(): Promise<void> {
 }
 
 if (import.meta.main) {
-  await look().catch((error: Error) => { console.error(`look: ${error.message}`); process.exitCode = 1; });
+  process.once("SIGTERM", () => (onStop ? onStop(`Something stopped this look after ${Math.round((Date.now() - begin) / 1000)} seconds, such as timeout.`) : process.exit(143)));
+  // The browser goes away when the board restarts. Nothing of the look is lost when it begins anew.
+  const gone = (error: Error) => process.argv.includes("--3d") && /has been closed|code=1006/.test(error.message) && Date.now() - begin < 6 * 60_000;
+  await look().catch((error: Error) => {
+    if (!gone(error)) throw error;
+    console.log("The browser of the 3D machine went away, perhaps because the board restarted. This look starts again.");
+    return look(true);
+  }).catch((error: Error) => { console.error(`look: ${error.message}`); process.exitCode = 1; });
   // Playwright leaves the connection open on which there was no Edge, and that would keep this running.
   process.exit();
 }

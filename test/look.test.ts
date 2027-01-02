@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
+import { within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -167,4 +167,19 @@ test("who writes one test script after the other hears to stop, and then no new 
   oneScript(script(1), file);
   assert.match(oneScript(script(2), file)!, /decide about T-4/);
   rmSync(folder, { recursive: true, force: true });
+});
+
+test("what waits for nothing ends with what the page shows", async () => {
+  const page = { evaluate: async () => "Main menu\n New game", screenshot: async () => {} };
+  assert.equal(await within(page, Promise.resolve(7), 1, "Your script still ran", "a.png"), 7);
+  await assert.rejects(within(page, Promise.reject(new Error("no car")), 1, "Your script still ran", "a.png"), /^Error: no car$/);
+  await assert.rejects(within(page, new Promise(() => {}), 2, "Your script still ran", "a.png", undefined, 5), /still ran after 2 minutes, so this look ended\.\nThe page shows now: Main menu New game\nPicture: .*a\.png/);
+  await assert.rejects(within(page, new Promise(() => {}), 2, "x", "a.png", Promise.resolve("Something stopped this look.")), /stopped this look\.\nThe page shows now/);
+});
+test("a look waits until what it wants can be used", async () => {
+  const answers: unknown[] = [false, new Error("Execution context was destroyed"), false, true];
+  let asked = 0;
+  await shows({ evaluate: async () => { const next = answers[asked++]; if (next instanceof Error) throw next; return next; } }, "#start", 1);
+  assert.equal(asked, 4);
+  await assert.rejects(shows({ evaluate: async () => { throw new Error("'##x' is not a valid selector."); } }, "##x", 1), /valid selector/);
 });

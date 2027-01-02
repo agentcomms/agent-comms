@@ -301,7 +301,7 @@ impl Inner {
         let on = self.comes();
         let state = self.state.lock();
         let full = there >= state.machine.as_ref().map_or(0, places);
-        json!({ "machine": on, "ready": state.ready && !changing, "ahead": if full || waiting > 0 { there + waiting } else { 0 } })
+        json!({ "machine": on, "ready": state.ready && !changing, "ahead": if full || waiting > 0 { there + waiting } else { 0 }, "waiting": waiting })
     }
     /// The agents' VMs keep one address. Without a machine nothing answers there but the board, and never another program that got its port.
     fn let_in(self: &Arc<Self>, mut from: TcpStream) {
