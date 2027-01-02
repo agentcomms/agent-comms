@@ -1839,7 +1839,7 @@ function taskParts(t) {
         field("textarea", "t-note", "", { "aria-label": "Comment", placeholder: t.status === "submitted" ? "Write what you checked, or what should change" : "Write a comment", rows: 1, onkeydown: (event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
         } }),
-        el("div", { className: "row spread nowrap" }, el("span", { className: "muted keys", textContent: "Shift+Enter for a new line" }), el("button", { className: "main", textContent: "Send" }))),
+        el("div", { className: "row spread nowrap" }, el("span", { className: "muted shortcut", textContent: "Shift+Enter for a new line" }), el("button", { className: "main", textContent: "Send" }))),
       el("div", { className: "row moves" },
         goal ? pauseGoal(t) : null,
         goal && !isClosed ? move("done", "Close goal", t.status === "submitted") : null,
