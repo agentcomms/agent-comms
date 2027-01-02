@@ -566,6 +566,45 @@ fn a_browser_of_its_own_is_only_wrong_where_a_3d_machine_is() {
 }
 
 #[test]
+fn where_github_runs_all_tests_an_agent_runs_only_those_of_its_change() {
+    let team = housed();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "Game", "target": "https://github.com/me/game", "merge_rule": "main" })));
+    let claim = |title: &str| {
+        let id = v(board.create_task(lead, &json!({ "summary": "s", "title": title, "body": "x", "project": "P-1", "assignee": "dev-a", "allow_overlap": true })))["id"].clone();
+        v(board.update(a, &json!({ "id": id, "action": "claim" })));
+        id
+    };
+    let says = |title: &str| {
+        team.pass(3);
+        ran(&team, "dev-a", title, "in_progress");
+        board.interjection("dev-a", true).unwrap().unwrap_or_default()
+    };
+    let id = claim("Rain");
+    let testing = || s(&v(board.show_task(1, true))["project"]["testing"]).to_string();
+    matches(&testing(), "Run all of them once, just before you hand in");
+    eq!(says("bash: node --test test/*.test.js"), "");
+    let one = agent_comms::board::TestedMain { project: 1, repo: "me/game".into(), branch: "main".into(), file: "test-game.yml".into(), good: String::new(), key: "k".into() };
+    let run = agent_comms::github::MainRun { run: 1, attempt: 1, commit: "sha1".into(), ended: Some(true), newer: false, took: 0, passed: vec![], link: "link".into() };
+    board.saw_main(&one, &run).unwrap();
+    matches(&testing(), "Run only the tests of what you changed[\\s\\S]*GitHub runs all of them after each merge");
+    lacks(&testing(), "Run all of them once");
+    for part in ["bash: node --test test/rain.test.js test/road.test.js", "bash: node --test test/lan-*.test.js", "bash: npm test -- rain", "bash: cargo test rain", "bash: ls test/*.test.js", "bash: grep -l rain test/*.js; node --test test/rain.test.js"] {
+        eq!(says(part), "", "{part}");
+    }
+    matches(&says("bash: cd real-car && timeout 590 node --test --test-concurrency=2 real-car/test/*.test.js real-car/tests/*.cjs > /tmp/all.log 2>&1"), "only those of what you changed");
+    eq!(says("bash: npm test"), "", "once for each task");
+    // Who works on the tests needs all of them.
+    v(board.save(a, &json!({ "id": id, "done": "x", "next": "y" })));
+    v(board.update(a, &json!({ "id": id, "action": "release", "note": "x" })));
+    claim("Repair the tests on the main branch");
+    eq!(says("bash: node --test"), "");
+    // What the leader wrote goes before it.
+    v(board.save_project(&LEADER, &json!({ "id": "P-1", "testing": "Always run all." })));
+    eq!(testing(), "Always run all.");
+}
+
+#[test]
 fn only_a_new_question_in_help_wakes_an_agent_and_only_when_it_has_no_work() {
     let team = housed();
     let (board, a) = (team.board(), &team.a);
