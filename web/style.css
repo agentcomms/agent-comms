@@ -94,7 +94,7 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .bell .count { position: absolute; top: -6px; right: -7px; }
 #alerts { position: fixed; inset: 52px 12px auto auto; margin: 0; width: min(430px, 94vw); max-height: 76dvh; padding: 14px; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: 0 12px 40px rgb(0 0 0 / 35%); }
 #alerts:popover-open { display: flex; flex-direction: column; gap: 10px; }
-.alert-list { overflow-y: auto; min-height: 0; display: grid; gap: 6px; align-content: start; grid-template-columns: minmax(0, 1fr); }
+.alert-list { overflow-y: auto; min-height: 0; display: grid; grid-auto-rows: max-content; gap: 6px; align-content: start; grid-template-columns: minmax(0, 1fr); }
 .alert-list h3 { margin: 8px 0 0; font-size: 13px; }
 .alert-list > h3:first-child { margin-top: 0; }
 .wait { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; background: none; text-align: left; font-weight: 400; }
@@ -318,7 +318,7 @@ dialog.wide-dialog { width: min(1040px, 95vw); padding: 0; }
 dl { display: grid; gap: 1px; }
 dt { color: var(--muted); font-size: 12.5px; }
 dd { padding-bottom: 7px; overflow-wrap: anywhere; }
-.choices { max-height: 170px; overflow: auto; display: grid; gap: 3px; }
+.choices { max-height: 170px; overflow: auto; display: grid; grid-auto-rows: max-content; gap: 3px; }
 .choice { display: flex; gap: 8px; align-items: baseline; font-weight: 400; overflow-wrap: anywhere; }
 .choice .muted { margin-left: auto; }
 .check { display: flex; gap: 8px; align-items: baseline; }
