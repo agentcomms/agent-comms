@@ -145,3 +145,9 @@ fn only_a_few_look_at_the_same_time_and_the_others_go_in_turn() {
 fn enter_one(turns: &Arc<Turns>) -> agent_comms::viewer::Turn {
     turns.enter(&|| 1, &|| false).unwrap()
 }
+
+#[test]
+fn only_as_many_look_at_once_as_have_memory_and_processors() {
+    let places = |processors, memory| agent_comms::viewer::places(&agent_comms::viewer::Viewer { processors: Some(processors), memory: Some(memory), ..Default::default() });
+    assert_eq!([places(4, 8), places(12, 16), places(12, 24), places(4, 24)], [2, 3, 5, 2]);
+}
