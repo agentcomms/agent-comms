@@ -589,6 +589,10 @@ CREATE TABLE teams (
 ALTER TABLE seats ADD COLUMN team_id INTEGER REFERENCES teams (id);
 ALTER TABLE projects ADD COLUMN team_id INTEGER REFERENCES teams (id);
 `,
+  `
+-- The task in which somebody tried all of a version as the leader would.
+ALTER TABLE milestones ADD COLUMN release_id INTEGER REFERENCES tasks(id);
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

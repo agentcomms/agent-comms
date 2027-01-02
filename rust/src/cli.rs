@@ -530,6 +530,7 @@ impl Cli {
             "tick" => act("tick", object([("id", id()), ("done", Some((!self.is("undo")).into()))])),
             "project" => act("project_save", object([("id", id()), ("about", self.words("about")), ("target", self.text("repo")), ("upstream", self.text("upstream"))])),
             "milestone" => act("milestone", object([("project", id()), ("version", also()), ("holds", self.list("holds")), ("last", self.text("last")), ("why", self.words("why")), ("remove", self.on("undo"))])),
+            "test-release" => act("test_release", object([("project", id()), ("version", also()), ("to", self.text("to"))])),
             "testing" => act("testing", object([("project", id()), ("what", also()), ("why", self.words("why"))])),
             "projects" | "roles" | "files" => act(command, json!({})),
             "attach" => act("attach", object([("id", id()), ("path", also()), ("remove", self.on("undo"))])),

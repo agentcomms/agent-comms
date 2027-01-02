@@ -976,6 +976,9 @@ impl Agents {
     fn fit(&self, seat: &str) -> Result<(), Wrong> {
         for _ in CHOICES {
             if let Some((id, value)) = self.misfit(seat) {
+                if let Some(option) = self.option_of(seat, id) {
+                    noted(self.board().keep_before_release(seat, id, &option["value"]));
+                }
                 self.choose(seat, id, &value)?;
             }
         }

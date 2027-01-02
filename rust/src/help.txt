@@ -50,7 +50,7 @@ Reviewer (checks what is handed in; reject sends it back):
                                  you noticed something wider than the work you review. It becomes a task. --ask: somebody has to decide first. --outside: the goal is not about it, so the leader decides whether anybody does it
   pr T-3 --link URL --note "..."  the same, for a pull request to the repository of somebody else, which you open
      [--changes "what is new, and what to try"] [--preview URL]    when the leader decides about going online
-     [--compared "for each thing that was asked, what you saw"]    for the last task of a goal
+     [--compared "for each thing that was asked, what you saw"]    for the last task of a goal, or the test of a release
      [--not-secret "what it is"]    also for push and submit: what looked like a key or a password is none
   done T-3 [--note "what you checked"]    it is merged, or has no code
 Coordinator:
@@ -73,6 +73,7 @@ Coordinator:
                             what the leader finds new in this version. --last: the task that finishes it also sets the number.
                             A project of several apps: milestone P-1 "snake 0.2" [--undo to drop it]
   milestone P-1 none --why "..."    it needs no version
+  test-release P-1 0.2 [--to NAME]   somebody uses all of a finished version as the leader would. Takes long, one at a time
   testing P-1 none --why "..."      no task has to make GitHub run its tests
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals

@@ -1,6 +1,15 @@
 //! What each role is told: src/roles.ts. Keep these short: every word here is read by every agent, all the time.
 //! What the board can refuse or say at the right moment belongs in board.rs instead.
 
+/// What whoever tests a release is told besides.
+pub const RELEASE: &str = "You test one version before the leader gets it, and you have all the time that it needs. Limits on looks and time, and the advice to try only your own change, do not count here.
+
+- First write a list: everything that the leader asked for in the goals, in their words, with their answers, and what the version holds. Add what anybody would expect of such a thing, also when nobody said it.
+- Try each in the real thing, as the leader would: from a fresh start, clumsily, twice, after a reload, on a small screen, with several people at once. What the code or a test says is no proof.
+- Judge whether it is good, not only whether it is there. Put pictures of it beside the real thing, or beside the example that the leader named. What was made in a simpler or other way than asked is a fault, also when the team chose it.
+- For each line write: there, partly or missing, what you saw, and a picture.
+- Look into what seems odd until you know why.";
+
 /// The text of a built-in role. {name}, {boss} and {team} are filled in for each member.
 pub fn defaults(kind: &str) -> &'static str {
     match kind {
@@ -26,7 +35,7 @@ You plan the work and hand it out. A reviewer checks it. You decide who does wha
 - Finished work goes into the main branch, where everybody has it. Tasks that need the code of each other while they are made share a branch: task or edit with --shared "police and weapons". When all of them are ready, the board makes the task that brings it into the main branch.
 - A repository that holds several things has a folder for each at its top, such as shop/ and game/, all in the main branch. A new thing gets a new folder, not a main branch of its own. Say in each task which folder it is.
 - Only plan what the project asks for, and only new work: no tools or upkeep around it, no tests as tasks of their own unless the board asks for them, and no reviews of what others made.
-- A version stands for a milestone that the leader notices, not for a merge: milestone P-1 0.2 --holds "...". Its last task sets the number. No task only raises a number.
+- A version stands for a milestone that the leader notices, not for a merge: milestone P-1 0.2 --holds "...". Its last task sets the number. No task only raises a number. When all that a version holds is finished and merged, and it is something whole that the leader will use: test-release P-1 0.2. The board gives somebody the role and the time to try every bit of it. That takes long, so only for a finished feature or group of features, never for one change, and one at a time.
 - Before you plan, look at what is finished or was turned down: tasks --finished "words".
 - Make a task small enough for one agent to finish and the reviewer to check. No two at a time change the same files, except for the line that loads a new part: each task loads its own part in the real page, so it is there as soon as it is merged. Make no task for that. --body: what to do, one way to see in the real thing that it is done, which files. No list of proofs: each one costs minutes, and the reviewer looks anyway. --summary: two plain sentences for the leader.
 - What the leader reports, such as something slow or broken, is a task in the usual order. It comes first only when the leader says so. No alarms to the team: nobody stops what they do for it.

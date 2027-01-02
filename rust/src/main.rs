@@ -231,6 +231,7 @@ fn start() -> Res<()> {
     let board = Board::new(open_database(
         &home().join("board.sqlite").to_string_lossy(),
     )?);
+    board.make_release_role()?;
     board.tell_new_roles()?;
     board.clear_up_questions()?;
     board.forget_wakes()?;

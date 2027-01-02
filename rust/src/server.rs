@@ -403,6 +403,7 @@ impl Hub {
             "projects" => json(self.board().projects()?),
             "project_save" => json(self.board().save_project(actor, input)?),
             "milestone" => json(self.board().save_milestone(actor, input)?),
+            "test_release" => json(self.board().test_release(actor, input)?),
             "testing" => json(self.board().no_tests(actor, input)?),
             "project_text" => json(self.board().project_text(input)?),
             "files" => json(self.board().files()?),
@@ -1193,6 +1194,7 @@ impl Hub {
                 "release": board.release_state(leave.as_ref().is_some_and(|leave| leave.updates()))?,
                 "pictures": board.pictures()?,
                 "roles": board.roles()?,
+                "release_role": board.release_role()?,
                 "work_kinds": board.work_kinds()?,
                 "model_works": board.model_works()?,
                 // What each agent program offered last, and the ways to sign in to it.
@@ -1558,9 +1560,9 @@ impl Hub {
 /// What a proxy adds to a call.
 const FORWARDED: [&str; 5] = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "tailscale-funnel-request"];
 const SIGN_IN: &str = "Sign in with a code from the PC of the board.";
-const AGENT_ACTIONS: [&str; 45] = [
+const AGENT_ACTIONS: [&str; 46] = [
     "me", "inbox", "save", "pull", "note", "setup", "post", "read", "search", "tasks", "finished", "task_create", "issue", "task_update", "ask", "task_edit", "task_log", "task_mentions", "raise", "stop_asking", "step", "tick", "need", "report", "reply", "met",
-    "roles", "role_make", "projects", "project_save", "milestone", "testing", "project_text", "files", "file_read", "file_save", "file_move", "file_delete", "attach", "channel", "duty", "new_vm", "check", "restart", "seat",
+    "roles", "role_make", "projects", "project_save", "milestone", "test_release", "testing", "project_text", "files", "file_read", "file_save", "file_move", "file_delete", "attach", "channel", "duty", "new_vm", "check", "restart", "seat",
 ];
 enum Answer {
     Said(Said),
