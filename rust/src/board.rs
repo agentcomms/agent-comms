@@ -9879,7 +9879,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             }
         }
         let gives = if others.len() > assigned { "gives" } else { "assigns to" };
-        Ok(if others.is_empty() { String::new() } else { format!("\n\n(Board: {}. Work only on what the board {gives} you.)", others.join(", ")) })
+        Ok(if others.is_empty() { String::new() } else { format!("\n\n(Board: {}. Work only on what the board {gives} you. If you are asked for something that you know or have, answer.)", others.join(", ")) })
     }
 
     fn give_to(&self, actor: &Actor, id: i64, who: &str) -> Res<()> {
