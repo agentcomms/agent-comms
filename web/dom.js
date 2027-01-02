@@ -359,4 +359,7 @@ export const base64 = (blob) => new Promise((resolve, reject) => {
   reader.onerror = () => reject(new Error("This file could not be read."));
   reader.readAsDataURL(blob);
 });
+const KINDS_OF_PICTURE = { iVBO: "png", "/9j/": "jpeg", R0lG: "gif", UklG: "webp" };
+/** An address for a picture. Without its type a new tab shows it as text. Anything else gets no type, so that a page or an SVG in it cannot run as a part of the board. */
+export const pictureUrl = (base64) => { const kind = KINDS_OF_PICTURE[base64.slice(0, 4)]; return URL.createObjectURL(new Blob([bytes(base64)], kind ? { type: `image/${kind}` } : {})); };
 export const bytes = (value) => Uint8Array.from(atob(value), (c) => c.charCodeAt(0));

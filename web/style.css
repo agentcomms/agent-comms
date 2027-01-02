@@ -341,6 +341,13 @@ legend { font-weight: 500; padding: 0 4px; }
 .editor { display: flex; flex-direction: column; gap: 10px; }
 .editor textarea { flex: 1; min-height: 120px; font: 13px/1.55 "Cascadia Mono", Consolas, monospace; }
 .picture { max-width: 100%; justify-self: start; border-radius: 8px; }
+.sight, .picture, .attached img { cursor: zoom-in; }
+dialog.viewer { width: 96vw; max-width: none; height: 94dvh; max-height: none; padding: 12px; grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
+dialog.viewer[open] { display: grid; }
+.viewer > * + * { margin-top: 0; }
+.stage { display: grid; min-height: 0; min-width: 0; overflow: auto; border-radius: 8px; background: #000; }
+.stage img { margin: auto; max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; cursor: zoom-in; }
+.stage.large img { max-width: none; max-height: none; cursor: zoom-out; }
 .editor textarea.words { font: inherit; }
 .deep-1 { padding-left: 24px; } .deep-2 { padding-left: 40px; } .deep-3 { padding-left: 56px; } .deep-4 { padding-left: 72px; }
 .tall { min-height: 200px; }

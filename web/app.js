@@ -1,5 +1,5 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, pictureUrl, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
 import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { attachedPath, splitFiles, withFiles } from "./markdown.js";
@@ -996,11 +996,11 @@ function addFiles(list) {
 const dropFile = (one) => { if (one.url) URL.revokeObjectURL(one.url); chat.files = chat.files.filter((f) => f !== one); render(); $("message").focus(); };
 /** The pictures of messages that were loaded already, by path. */
 const loaded = new Map();
-const pictureOf = (path) => loaded.get(path) ?? loaded.set(path, call("file_read", { path }).then((file) => URL.createObjectURL(new Blob([bytes(file.base64)])))).get(path);
+const pictureOf = (path) => loaded.get(path) ?? loaded.set(path, call("file_read", { path }).then((file) => pictureUrl(file.base64))).get(path);
 /** What came with a message: pictures as they are, everything else as a link. */
 const attached = (paths) => (paths.length ? el("div", { className: "attached" }, ...paths.map((path) => {
   const name = path.split("/").at(-1).replace(/^\d{6}-/, "");
-  const node = el("button", { type: "button", className: PICTURE.test(path) ? "plain" : "with-icon", title: `Open ${name}`, onclick: openFile(path) }, PICTURE.test(path) ? "" : icon("clip"), name);
+  const node = el("button", { type: "button", className: PICTURE.test(path) ? "plain" : "with-icon", title: `Open ${name}`, onclick: (event) => { const shown = event.currentTarget.querySelector("img"); return shown ? viewPicture({ currentTarget: shown, preventDefault() {} }) : openFile(path)(event); } }, PICTURE.test(path) ? "" : icon("clip"), name);
   if (PICTURE.test(path)) pictureOf(path).then(async (src) => {
     const picture = el("img", { src, alt: name });
     await picture.decode();
@@ -2241,13 +2241,13 @@ const vmSteps = (now, detail, since, stuck = false) => [
 /** Somebody who shares a VM with the agent it was made for. */
 function guestRow(place) {
   const seat = state.seats.find((s) => s.name === place.seat);
-  const name = seat?.name ?? "Nobody";
+  const name = seat?.name ?? "Free place";
   const leaves = jobOn(place)?.action === "delete";
   const words = leaves ? "Removing" : place.problem ? "Problem" : place.state !== "ready" ? "Setting up" : seat ? condition(seat).word : "";
   return el("div", { className: "row spread nowrap" },
     el("div", { className: "row nowrap" }, leaves || (place.state !== "ready" && !place.problem) ? el("span", { className: "spinner" }) : seat ? dot(seat) : null, seat ? el("button", { className: "link", textContent: name, onclick: agentSet(name) }) : el("span", { textContent: name }), el("span", { className: "muted", textContent: words, title: place.problem ?? place.note })),
-    state.vm_helper && !leaves ? el("button", { className: "plain small", textContent: "Remove", title: `Take ${name} out of this VM`, onclick: act(async () => {
-      if (!(await sure(`Remove ${name} from ${vmTitle(place.inside)}, with its files there? What it has not pushed to GitHub or shared on the board is lost.${seat ? " It stays on the team, and you can give it another VM." : ""}`))) return;
+    state.vm_helper && !leaves ? el("button", { className: "plain small", textContent: "Remove", title: seat ? `Take ${name} out of this VM` : "Nobody works here any more", onclick: act(async () => {
+      if (!(await sure(`Remove ${seat ? name : "the free place"} from ${vmTitle(place.inside)}, with its files there? What it has not pushed to GitHub or shared on the board is lost.${seat ? " It stays on the team, and you can give it another VM." : ""}`))) return;
       call("vm", { action: "delete", name: place.name }).catch((error) => say(error.message)).finally(update);
     }) }) : null);
 }
@@ -2496,11 +2496,41 @@ async function loadAgent() {
   }
   live.agent = agent;
 }
+/** Shows a picture large, and the others that are on the page beside it. */
+function viewPicture(event) {
+  // In a folded step the click would open the step too.
+  event.preventDefault();
+  const all = [...new Map([...document.querySelectorAll(".sight, .attached img, .picture")].filter((one) => one.src).map((one) => [one.src, one.alt])).entries()];
+  let at = Math.max(0, all.findIndex(([src]) => src === event.currentTarget.src));
+  const image = el("img", {}), name = el("strong", { className: "cut" }), count = el("span", { className: "muted" }), stage = el("div", { className: "stage" }, image);
+  const tab = el("button", { type: "button", textContent: "Open in new tab", onclick: () => window.open(image.src, "_blank", "noopener") });
+  const down = el("button", { type: "button", textContent: "Download", onclick: () => el("a", { href: image.src, download: PICTURE.test(image.alt) ? image.alt : "picture" }).click() });
+  const size = el("button", { type: "button", onclick: () => large(!stage.classList.contains("large")) });
+  // The place that was clicked stays in view.
+  const large = (on, x = 0.5, y = 0.5) => {
+    stage.classList.toggle("large", on);
+    size.textContent = on ? "Fit" : "Full size";
+    if (on) stage.scrollTo(x * stage.scrollWidth - stage.clientWidth / 2, y * stage.scrollHeight - stage.clientHeight / 2);
+  };
+  const show = (to) => {
+    at = (to + all.length) % all.length;
+    const [src, words] = all[at];
+    image.src = src;
+    image.alt = name.textContent = words.split("/").at(-1);
+    count.textContent = all.length > 1 ? `${at + 1} of ${all.length}` : "";
+    large(false);
+  };
+  image.onclick = ({ offsetX, offsetY }) => large(!stage.classList.contains("large"), offsetX / image.clientWidth, offsetY / image.clientHeight);
+  const step = (by, picture, words) => (all.length > 1 ? el("button", { type: "button", title: words, ariaLabel: words, textContent: picture, onclick: () => show(at + by) }) : null);
+  const node = dialog("viewer", el("div", { className: "row spread" }, el("div", { className: "row" }, name, count), el("div", { className: "row" }, step(-1, "\u2039", "The one before"), step(1, "\u203a", "The next one"), size, tab, down, el("button", { type: "button", textContent: "Close", onclick: () => node.close() }))), stage);
+  node.addEventListener("keydown", ({ key }) => { if (key === "ArrowLeft" || key === "ArrowRight") show(at + (key === "ArrowLeft" ? -1 : 1)); });
+  show(at);
+}
 /** The pictures that agents looked at and that were loaded already, by name. */
 const seen = new Map();
 function sight(name) {
-  const node = el("img", { className: "sight", alt: "What the agent looked at" });
-  const known = seen.get(name) ?? seen.set(name, { src: null, all: call("agent_looked", { name }).then((file) => { known.src = URL.createObjectURL(new Blob([bytes(file.base64)])); }) }).get(name);
+  const node = el("img", { className: "sight", alt: "What the agent looked at", title: "Click to see it large", onclick: viewPicture });
+  const known = seen.get(name) ?? seen.set(name, { src: null, all: call("agent_looked", { name }).then((file) => { known.src = pictureUrl(file.base64); }) }).get(name);
   if (known.src) node.src = known.src;
   else known.all.then(async () => {
     const list = node.closest("[data-scroll]"), end = list && list.scrollHeight - list.scrollTop - list.clientHeight < 60;
@@ -3838,8 +3868,8 @@ function filesMain() {
 let shownPicture = null;
 function picture(file) {
   if (shownPicture) URL.revokeObjectURL(shownPicture);
-  shownPicture = URL.createObjectURL(new Blob([bytes(file.base64)]));
-  return el("img", { className: "picture", src: shownPicture, alt: file.path });
+  shownPicture = pictureUrl(file.base64);
+  return el("img", { className: "picture", src: shownPicture, alt: file.path, onclick: viewPicture });
 }
 function fileTools(file) {
   const open = state.tasks.filter((t) => !closed(t));
