@@ -5333,8 +5333,13 @@ impl Board {
             let now = self.own_role(&seat)?.map_or(String::new(), |own| format!("You are {} for now, and your own role is {own}. ", seat.role_name));
             fields.insert("about_your_role".into(), json!(format!("{now}It can change at any time, so keep it out of your memory. If your memory says something else, this here counts.")));
         }
-        // Otherwise it starts on a goal by itself, and asks the leader for work.
-        if task.is_none() && seat.role != "coordinator" && self.ready(name)?.is_none() {
+        let (review, merge) = (self.to_review(name)?, if task.is_none() && seat.role != "coordinator" { self.to_merge(name)? } else { vec![] });
+        if let Some(first) = review.first() {
+            let rest = if review.len() > 1 { format!(" After it, in this order: {}.", review[1..].join(", ")) } else { String::new() };
+            fields.insert("now".into(), json!(format!("Review {first}, before anything else. Run: read {first}. If you already began, go on from there, and push what you repaired.{rest}")));
+        } else if !merge.is_empty() {
+            fields.insert("now".into(), json!(format!("{} {} approved, and you merge {}. Run: read {}", refs(&merge), plural(merge.len(), "are", "is"), plural(merge.len(), "them", "it"), task_ref(merge[0].id))));
+        } else if task.is_none() && seat.role != "coordinator" && self.ready(name)?.is_none() {
             fields.insert("now".into(), json!("You have no task yet. End your turn: the board wakes you when there is one. Do not start on a goal, and ask nobody for work."));
         }
         let started = task.is_some_and(|task| task.saved_at.unwrap_or(0) != 0);
@@ -6815,6 +6820,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         Ok(false)
     }
+    /// What waits for this reviewer, the oldest first.
     fn handed_in(&self, name: &str) -> Res<Vec<TaskRow>> {
         if self.role_of(name)? != "pr" {
             return Ok(vec![]);
@@ -6825,11 +6831,26 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             // Who changed to another team still finishes the reviews that it has.
             let keeps = t.reviewer.as_deref() == Some(name) && self.team_for(&t)? != self.team_id(name)?;
             if t.reviewer.as_deref().is_none_or(|n| n.is_empty() || n == name) && t.owner.as_deref() != Some(name) && (keeps || self.pr_for(&t, t.owner.as_deref())?.iter().any(|n| n == name)) && self.waits_for(&t)?.is_empty() {
-                found.push((self.holds_up(t.id)?, t));
+                found.push(t);
             }
         }
-        found.sort_by_key(|(holds, _)| std::cmp::Reverse(*holds));
-        Ok(found.into_iter().map(|(_, t)| t).collect())
+        if found.len() < 2 {
+            return Ok(found);
+        }
+        // A task also changes when somebody edits it or another reviewer gets it, so that time does not count.
+        let since = found.iter().filter_map(|t| t.claimed_at).min().unwrap_or(0);
+        let handed: HashMap<String, i64> = self
+            .map("SELECT json_extract(detail, '$.id') id, max(at) at FROM events WHERE kind = 'task.submit' AND at >= ? GROUP BY 1", [since], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .into_iter()
+            .collect();
+        let mut sorted = Vec::new();
+        for t in found {
+            let at = handed.get(&task_ref(t.id)).copied().unwrap_or(t.updated_at);
+            // Nothing is merged before a repair of the main branch.
+            sorted.push(((!self.repairs_main(t.id)?, at, t.id), t));
+        }
+        sorted.sort_by_key(|(order, _)| *order);
+        Ok(sorted.into_iter().map(|(_, t)| t).collect())
     }
     /// How many tasks cannot go on before this one is done.
     fn holds_up(&self, id: i64) -> Res<usize> {

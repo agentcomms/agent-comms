@@ -151,16 +151,18 @@ fn reason(board: &Board, runner: &dyn Runner, seat: &Seat, options: &WakerOption
     let run = command(&options.cli, seat.vm.as_deref());
     let why = |for_work: bool, words: String| Ok(Some(Why { words, for_work }));
     let waiting = board.waiting(&seat.name)?;
+    let review = board.to_review(&seat.name)?;
     if waiting > 0 {
-        return why(false, format!("You have {waiting} new board item{}. Run: {run} inbox - and act on it.", if waiting == 1 { "" } else { "s" }));
+        // The newest hand-in is in the inbox, and the review that waits the longest is not.
+        let then = review.first().map_or(String::new(), |first| format!(" Then review {first}, which waits the longest."));
+        return why(false, format!("You have {waiting} new board item{}. Run: {run} inbox - and act on it.{then}", if waiting == 1 { "" } else { "s" }));
     }
     if runner.cut_off(&seat.name) {
         return why(false, format!("You stopped in the middle of your work. Run: {run} me - then go on from there."));
     }
     // Others wait for a review, so it goes before the own work.
-    let review = board.to_review(&seat.name)?;
     if let Some(first) = review.first() {
-        return why(true, format!("{} {} for your review. Run: {run} read {first}", review.join(", "), if review.len() > 1 { "wait" } else { "waits" }));
+        return why(true, format!("{} {} for your review{}. Run: {run} read {first}", review.join(", "), if review.len() > 1 { "wait" } else { "waits" }, if review.len() > 1 { ", the oldest first" } else { "" }));
     }
     let task = board.current(&seat.name)?;
     if let Some(task) = &task
