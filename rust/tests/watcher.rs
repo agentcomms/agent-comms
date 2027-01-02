@@ -330,6 +330,7 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_i
         seen.into_inner()
     };
     let asked = Mutex::new(0);
+    let refuses = Mutex::new(false);
     let look = |run: i64, attempt: i64, ended: Option<bool>| {
         let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, failed_before: false, link: format!("https://github.com/o/r/actions/runs/{run}") };
         main_round(&team.shared, &|one, _| {
@@ -337,9 +338,9 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_i
             Ok(Some(found.clone()))
         }, &|_, _, _| {
             *asked.lock() += 1;
-            Ok(true)
+            Ok(!*refuses.lock())
         }, &|one, to, _| {
-            assert_eq!((one.good.as_str(), to), ("sha1", "sha2"));
+            assert_eq!((one.good.as_str(), to), ("sha1", format!("sha{run}").as_str()));
             Ok(vec![1])
         }, &mut |sealed| Ok(sealed.into())).unwrap();
         *asked.lock()
@@ -378,7 +379,18 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_only_the_repair_i
     assert_eq!(merged(), [(4, true)], "only the repair");
     look(5, 1, None);
     assert_eq!(merged(), []);
-    look(5, 1, Some(true));
+    // The repair was not enough, and the key may not have them run again.
+    *refuses.lock() = true;
+    let before = look(5, 1, Some(false));
+    assert_eq!(look(5, 1, Some(false)), before, "it is asked once");
+    look(5, 1, Some(false));
+    let second = v(board().show_task(5, false));
+    matches(s(&second["title"]), "Repair the tests");
+    matches(s(&second["body"]), r"^The tests failed: [\s\S]*T-4 was the repair before this one");
+    eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 2);
+    approve(5);
+    assert_eq!(merged(), [(5, true)]);
+    look(6, 1, Some(true));
     assert_eq!(merged(), [(3, true)]);
 }
 
