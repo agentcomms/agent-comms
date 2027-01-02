@@ -527,6 +527,10 @@ const FLOOD: usize = 3;
 const RAN_OUT_MS: i64 = 5 * 60_000;
 /// So many finished tasks under one version number are a reason to ask for the next one.
 const UNDER_ONE_NUMBER: usize = 10;
+/// After so many, a planned version is closed and tested as a whole, and new work goes into the next one.
+const CLOSES_AFTER: usize = 40;
+/// So long the coordinator has to close it, before the board does it with what is merged.
+const CLOSE_MS: i64 = 3_600_000;
 /// So long the board does not tell a coordinator again that reviews pile up.
 const REVIEWS_AGAIN: i64 = 20 * 60_000;
 /// So long a reviewer who starts in another VM keeps its reviews, and so long a review stays with who just got it.
@@ -1267,6 +1271,10 @@ fn all_tests(title: &str) -> bool {
         || re!(r"\bnode(?:\s+-\S+)*\s+--test(?:\s+--\S+)*\s*(?:\d?>|[;|&\n]|$)").is_match(title)
         || re!(r"\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\s*(?:\d?>|[;|&\n]|$)").is_match(title)
         || re!(r"\b(?:pytest|cargo test|go test \./\.\.\.)(?:\s+-[qvx]+)*\s*(?:\d?>|[;|&\n]|$)").is_match(title)
+}
+/// Whether a task is there only to try the whole, going by its title.
+fn tries_all(title: &str) -> bool {
+    re!(r"(?i)\bplay-?\s?through\b|\b(?:test|try|check|play|use)\b.*\b(?:whole|everything|all of|together|version|release)\b").is_match(title)
 }
 /// Whether it runs a command of the board, or `look`.
 fn board_command(title: &str) -> bool {
@@ -3147,6 +3155,7 @@ impl Board {
         if !actor.is("pr") && !checks {
             refuse!("Only a reviewer uses this. Tell your coordinator what you noticed.");
         }
+        let during = if checks { "test" } else { "review of" };
         let (name, title) = (task_ref(from.id), text(input.at("title"), "title", 200)?);
         let question = optional(input.at("ask"), "ask")?;
         brief(actor, question.as_deref(), BRIEF.reason)?;
@@ -3161,7 +3170,7 @@ impl Board {
         if input.truthy("outside") || goal.as_ref().is_some_and(|goal| goal.scale == "quick") {
             return self.note_idea(actor, &from, goal.as_ref(), project, &title, question.as_deref(), input);
         }
-        let mut new = json!({ "title": title, "summary": input.at("summary"), "body": format!("{}\n\n{} noticed this in the review of {name}.", text(input.at("body"), "body", LONG)?, actor.name), "paths": input.at("paths"), "anyway": input.at("anyway") });
+        let mut new = json!({ "title": title, "summary": input.at("summary"), "body": format!("{}\n\n{} noticed this in the {during} {name}.", text(input.at("body"), "body", LONG)?, actor.name), "paths": input.at("paths"), "anyway": input.at("anyway") });
         match (&goal, project) {
             (Some(goal), _) => new["goal"] = json!(task_ref(goal.id)),
             (None, Some(project)) => new["project"] = json!(format!("P-{project}")),
@@ -3175,7 +3184,7 @@ impl Board {
                 self.tell(actor, id, &format!("{} needs a decision before anybody starts: {question}", task_ref(id)), all_of(bosses), vec![])?;
             } else {
                 // Whoever is free gets it, so nobody has to be woken for it.
-                self.tell(actor, id, &format!("New task {} from the review of {name}: {title}", task_ref(id)), all_of(bosses.clone()), bosses)?;
+                self.tell(actor, id, &format!("New task {} from the {during} {name}: {title}", task_ref(id)), all_of(bosses.clone()), bosses)?;
             }
             self.show_task(id, false)
         })
@@ -6099,10 +6108,9 @@ impl Board {
             if milestones.iter().any(|m| m.reached_at.is_none() && m.task_id.is_some()) {
                 continue;
             }
-            let last = milestones.iter().filter(|m| m.reached_at.is_some()).max_by_key(|m| m.reached_at);
-            let since = last.and_then(|m| m.reached_at).unwrap_or(p.version_task.map_or(Ok(0), |id| self.task(id).map(|task| task.updated_at))?);
-            let finished = self.merged_since(p.id, since)?.len();
-            if finished < UNDER_ONE_NUMBER {
+            let (last, finished) = (milestones.iter().filter(|m| m.reached_at.is_some()).max_by_key(|m| m.reached_at), self.under_one_number(&p, &milestones)?);
+            // From then on close_versions does it.
+            if finished < UNDER_ONE_NUMBER || finished >= CLOSES_AFTER && self.checks_all(&p)? && milestones.iter().any(|m| m.reached_at.is_none()) {
                 continue;
             }
             let shows = last.map_or("its first number".into(), |m| m.version.clone());
@@ -6116,6 +6124,66 @@ impl Board {
                 self.log("board", "version.late", &json!({ "project": p.name, "seat": boss, "finished": finished }))?;
                 self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
             })?;
+        }
+        Ok(())
+    }
+
+    /// How much was finished since the last version was there.
+    fn under_one_number(&self, p: &ProjectRow, milestones: &[MilestoneRow]) -> Res<usize> {
+        let last = milestones.iter().filter_map(|m| m.reached_at).max();
+        let since = match (last, p.version_task) {
+            (Some(at), _) => at,
+            (None, Some(id)) => self.task(id)?.updated_at,
+            (None, None) => 0,
+        };
+        Ok(self.merged_since(p.id, since)?.len())
+    }
+    /// A version to which work is added all the time is never finished, and so nobody ever tries it as a whole. When much is merged, the coordinator closes it. If it does not, the board lets it be tested as it is.
+    pub fn close_versions(&self) -> Res<()> {
+        for p in self.all::<ProjectRow>("SELECT * FROM projects WHERE closed_at IS NULL AND upstream_repo IS NULL AND version_none = '' ORDER BY id", [])? {
+            let team = p.team_id.unwrap_or(0);
+            let Some(boss) = self.top_in(team)?.into_iter().next() else { continue };
+            if !self.checks_all(&p)? || self.release_under_way(|of| Ok(self.project(&format!("P-{of}"))?.team_id.unwrap_or(0) == team))?.is_some() {
+                continue;
+            }
+            let milestones = self.milestones(p.id)?;
+            let Some(m) = milestones.iter().find(|m| m.reached_at.is_none() && m.release_id.is_none()) else { continue };
+            let last = m.task_id.map(|id| self.task(id)).transpose()?;
+            // Somebody finishes it already.
+            if last.as_ref().is_some_and(|task| task.status != "open") {
+                continue;
+            }
+            let finished = self.under_one_number(&p, &milestones)?;
+            if finished < CLOSES_AFTER {
+                continue;
+            }
+            let (pid, name, version) = (format!("P-{}", p.id), &p.name, &m.version);
+            let when = |kind: &str| self.count("SELECT coalesce(max(at), 0) FROM events WHERE kind = ?1 AND json_extract(detail, '$.project') = ?2 AND json_extract(detail, '$.version') = ?3", params![kind, name, version]);
+            let asked = when("version.close")?;
+            if asked == 0 {
+                let instead = last.as_ref().filter(|task| tries_all(&task.title)).map(|task| task_ref(task.id));
+                let with = instead.as_ref().map_or(String::new(), |id| format!(" --instead {id}"));
+                let closes = instead.map_or(String::new(), |id| format!(" {id} closes then, its list goes to the tester, and what waits for {id} waits for the test."));
+                let words = format!("{finished} tasks were finished in {name} since its last version, and {version} still grows, so nobody tries it as a whole. Close it now:\n1. Put into it only what is merged: milestone {pid} {version} --holds \"...\". What is not there yet goes into the next version: milestone {pid} NUMBER --holds \"...\".\n2. Begin the test: test-release {pid} {version}{with}.{closes}\n\nThe others go on meanwhile, and all their work counts for the next version. Add nothing more to {version}, and no checks. What the test finds becomes tasks. In an hour the board begins the test by itself, with what is merged then.");
+                self.change(|| {
+                    self.log("board", "version.close", &json!({ "project": name, "version": version, "finished": finished }))?;
+                    self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
+                })?;
+                continue;
+            }
+            if self.now() - asked < CLOSE_MS || self.now() - when("version.stuck")? < 24 * 3_600_000 {
+                continue;
+            }
+            let mut input = json!({ "project": pid, "version": version });
+            if let Some(task) = last.filter(|task| tries_all(&task.title)) {
+                input["instead"] = json!(task_ref(task.id));
+            }
+            if let Err(Error::Board(why)) = self.begin_release(&Actor::new(&boss, "coordinator"), &input, true) {
+                self.change(|| {
+                    self.log("board", "version.stuck", &json!({ "project": name, "version": version }))?;
+                    self.store(&BOARD, &dm("leader", &boss), &format!("{name} {version} should be tested as a whole now, and the board could not begin it: {why}"), vec![boss.clone(), "leader".into()], Extra::default()).map(drop)
+                })?;
+            }
         }
         Ok(())
     }
@@ -6361,6 +6429,10 @@ impl Board {
     /// The coordinator lets somebody try all of a version. It takes long, so only what is finished, and one at a time.
     pub fn test_release(&self, actor: &Actor, input: &Value) -> Res<Value> {
         self.lead(actor)?;
+        self.begin_release(actor, input, false)
+    }
+    /// `as_it_is`: what of it is not finished is left out of the test, instead of holding it up.
+    fn begin_release(&self, actor: &Actor, input: &Value, as_it_is: bool) -> Res<Value> {
         let p = self.project(&input.string("project"))?;
         let version = trim(&text(input.at("version"), "version", 60)?).to_string();
         let pid = format!("P-{}", p.id);
@@ -6374,11 +6446,21 @@ impl Board {
         if let Some((other, task)) = self.release_under_way(|of| Ok(self.project(&format!("P-{of}"))?.team_id.unwrap_or(0) == team))? {
             refuse!("{} tests version {} now. Such a test takes long, so there is one at a time. Ask again when it is done.", task_ref(task.id), other.version);
         }
-        let mut open: Vec<i64> = m.task_id.into_iter().collect();
+        let instead = match optional(input.at("instead"), "instead")? {
+            Some(id) => {
+                let task = self.task(reference(&id, 'T')?)?;
+                if task.kind != "task" || task.status != "open" || self.project_of(&task)?.map(|of| of.id) != Some(p.id) {
+                    refuse!("{} is no open task of {}, so the test cannot take its place.", task_ref(task.id), p.name);
+                }
+                Some(task)
+            }
+            None => None,
+        };
+        let mut open: Vec<i64> = m.task_id.into_iter().filter(|id| instead.as_ref().is_none_or(|task| task.id != *id)).collect();
         open.extend(re!(r"\bT-(\d+)").captures_iter(&m.holds).filter_map(|found| found[1].parse::<i64>().ok()));
         let open = keep(unique(open), |id| Ok(self.get::<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task'", [*id])?.is_some_and(|t| !is_over(&t.status))))?;
-        if !open.is_empty() {
-            refuse!("{version} is not finished: {}. Only what is finished is tested as a release. Wait for it, or take it out of this version: milestone {pid} {version} --holds \"...\".", joined(&open, ", ", |id| task_ref(*id)));
+        if !open.is_empty() && !as_it_is {
+            refuse!("{version} is not finished: {}. Only what is finished is tested as a release. Wait for it, or take it out of this version: milestone {pid} {version} --holds \"...\". If one of them only tries the whole, the test takes its place: add --instead T-3.", joined(&open, ", ", |id| task_ref(*id)));
         }
         let merged = self.merged_since(p.id, 0)?;
         if merged.is_empty() {
@@ -6418,11 +6500,30 @@ impl Board {
         let id = reference(&self.create_task(actor, &new)?.words("id"), 'T')?;
         let name = task_ref(id);
         let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND project_id = ? AND status <> 'cancelled' ORDER BY id DESC LIMIT 12", [p.id])?;
-        let body = format!("Version {version} holds:\n{}\n\nWhat the leader asked for stands in these goals, with their answers. Read each: read T-N.\n{}\n\n1. Start from the newest main branch.\n2. Work through your list, as your role says. Keep it in the shared files: put list.md projects/{}/releases/{version}.md.\n3. Repair small faults here. Anything larger: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If {version} cannot be used with it: need {name} \"what\".\n4. Hand in as usual, or done {name} --note \"...\" if there is nothing to merge. Add --compared \"for each thing that was asked: there, partly or missing, and what you saw\".", joined(m.holds.lines(), "\n", |one| format!("- {one}")), joined(&goals, "\n", |t| format!("- {} {}", task_ref(t.id), t.title)), p.folder);
+        let mut more = String::new();
+        if let Some(old) = &instead {
+            more.push_str(&format!("\n\n{0} was planned for this before. Its list counts too, and so do its files: read {0}.", task_ref(old.id)));
+        }
+        if !open.is_empty() {
+            more.push_str(&format!("\n\nNot finished yet, so leave it out: {}.", joined(&open, ", ", |id| task_ref(*id))));
+        }
+        let body = format!("Version {version} holds:\n{}\n\nWhat the leader asked for stands in these goals, with their answers. Read each: read T-N.\n{}\n\n1. Start from the newest main branch.\n2. Work through your list, as your role says. Keep it in the shared files: put list.md projects/{}/releases/{version}.md.\n3. Repair small faults here. Anything larger: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If {version} cannot be used with it: need {name} \"what\".\n4. Hand in as usual, or done {name} --note \"...\" if there is nothing to merge. Add --compared \"for each thing that was asked: there, partly or missing, and what you saw\".\n\nThe others work on the next version meanwhile. Judge the commit that you begin with, and take in the main branch only when the board says that your work clashes.{more}", joined(m.holds.lines(), "\n", |one| format!("- {one}")), joined(&goals, "\n", |t| format!("- {} {}", task_ref(t.id), t.title)), p.folder);
         self.change(|| {
             self.run("UPDATE tasks SET body = ? WHERE id = ?", params![body, id])?;
             self.run("UPDATE milestones SET release_id = ?1, task_id = CASE WHEN reached_at IS NULL THEN ?1 ELSE task_id END WHERE id = ?2", [id, m.id])?;
-            self.log(&actor.name, "release.test", &json!({ "project": p.name, "version": version, "id": name }))?;
+            self.log(if as_it_is { "board" } else { &actor.name }, "release.test", &json!({ "project": p.name, "version": version, "id": name }))?;
+            if let Some(old) = &instead {
+                // What waited for it, such as the publishing, waits for the test. First, or it would begin.
+                for task in self.all::<TaskRow>("SELECT * FROM tasks WHERE status NOT IN ('done', 'cancelled') AND id <> ?", [id])? {
+                    let before = numbers(&task.depends_on);
+                    if before.contains(&old.id) {
+                        let after: Vec<i64> = unique(before.into_iter().map(|one| if one == old.id { id } else { one }));
+                        self.run("UPDATE tasks SET depends_on = ? WHERE id = ?", params![json!(after).to_string(), task.id])?;
+                    }
+                }
+                self.set(old.id, "cancelled", change! { assignee: NOBODY, closed_as: "not_needed", closed_by: "board", closed_why: format!("{name} tests {version} as a whole and has this list.") })?;
+                self.tell(&BOARD, old.id, &format!("{name} tests {version} as a whole, so {} is closed. Its list goes with it.", task_ref(old.id)), vec![], vec![])?;
+            }
             // Otherwise whoever is free next gets it, like any other task.
             to.map_or(Ok(()), |who| self.give_to(actor, id, &who))
         })?;

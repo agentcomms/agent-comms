@@ -4993,6 +4993,40 @@ fn a_finished_version_is_tested_by_somebody_who_gets_the_role_and_its_model_for_
 }
 
 #[test]
+fn a_version_that_grows_and_grows_is_closed_and_tested_as_it_is() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    v(board.save_project(&LEADER, &json!({ "name": "Race", "target": "https://github.com/me/race" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "b", "project": "P-1" })));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Race: Finish it in a full playthrough", "body": "Drive.", "goal": "T-1" })));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Put it online", "body": "b", "goal": "T-1", "depends_on": ["T-2"] })));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Boats", "body": "b", "goal": "T-1" })));
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.5", "holds": ["Roads", "Boats (T-4)"], "last": "T-2" })));
+    let make = made_in(&board, lead, a);
+    let told = |words: &str| count(&filter(&v(board.read(&LEADER, &json!({ "id": "leader+lead" })))["messages"], |m| is(s(&m["text"]), words)));
+    for n in 0..39 {
+        make("T-1", &format!("Part {n}"));
+    }
+    board.close_versions().unwrap();
+    eq!(told("still grows"), 0);
+    make("T-1", "Part 40");
+    board.close_versions().unwrap();
+    board.close_versions().unwrap();
+    eq!(told("40 tasks were finished in Race[\\s\\S]*test-release P-1 0.5 --instead T-2"), 1);
+    throws(board.test_release(lead, &json!({ "project": "P-1", "version": "0.5", "instead": "T-2" })), "not finished: T-4");
+    team.pass(61);
+    board.close_versions().unwrap();
+    let test = v(board.show_task(45, true));
+    matches(s(&test["title"]), "Race: Test 0.5");
+    matches(s(&test["body"]), "- Boats[\\s\\S]*next version meanwhile[\\s\\S]*T-2 was planned for this[\\s\\S]*leave it out: T-4");
+    eq!(v(board.show_task(2, true))["status"], "cancelled");
+    eq!(v(board.show_task(3, true))["depends_on"], json!(["T-45"]));
+    throws(board.update(a, &json!({ "id": "T-3", "action": "claim" })), "T-45");
+    board.close_versions().unwrap();
+    eq!(count(&filter(&v(board.tasks(false)), |t| is(s(&t["title"]), "Race: Test"))), 1);
+}
+
+#[test]
 fn a_release_is_tested_only_by_those_whose_role_and_program_allow_it() {
     let team = setup();
     let (board, lead, a) = (team.board(), &team.lead, &team.a);

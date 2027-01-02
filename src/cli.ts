@@ -85,7 +85,8 @@ Coordinator:
                             what the leader finds new in this version. --last: the task that finishes it also sets the number.
                             A project of several apps: milestone P-1 "snake 0.2" [--undo to drop it]
   milestone P-1 none --why "..."    it needs no version
-  test-release P-1 0.2 [--to NAME]   somebody uses all of a finished version as the leader would. Takes long, one at a time
+  test-release P-1 0.2 [--to NAME] [--instead T-3]   somebody uses all of a finished version as the leader would. Takes long, one at a time.
+                                     Instead of T-3, if that only tries the whole
   testing P-1 none --why "..."      no task has to make GitHub run its tests
   submit T-1 --note "how to open it, and what it does" --short "what is missing or different from what the leader asked, and what stays odd"
                             tell the leader that a goal is reached; only the leader closes goals

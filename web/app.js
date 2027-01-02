@@ -1154,7 +1154,7 @@ const TEAM_RULES = [
     "Work is only merged after its review. If you want to decide yourself what goes online, choose that in the project, under Publishing.", MERGE_HINT] },
   { key: "check_rule", field: "j-check", title: "Try everything together", choices: CHECK_RULES, hints: [
     "Each change is reviewed alone. This adds a task in which one agent uses everything that was merged since the last time, and repairs what does not fit. Other work goes on meanwhile.",
-    "It comes when nothing is left to do for five minutes, and before another project puts this work online."] },
+    "It comes when nothing is left to do for five minutes, and before another project puts this work online. A planned version is also closed and tried as a whole after 40 finished tasks, by a release tester. New work then goes into the next version."] },
   { key: "role_rule", field: "j-roles", title: "Who may change roles", choices: ROLE_RULES, hints: [
     "The board makes a free developer a reviewer when reviews pile up, and a reviewer with nothing to do a developer when a task waits. Without that, you or the coordinator do it.",
     "In a project, this counts for an agent whose last task or review was there. Only I change its role, in the settings of an agent, goes before both."] },
@@ -3934,6 +3934,9 @@ const HAPPENED = {
   "task.repaired": (d) => `repaired ${d.id} in the review: ${d.note}`,
   "merge.rule": (d) => `chose how work is merged: ${MERGE_RULES[d.may]?.toLowerCase()}`,
   care: (d) => `chose how thorough the team works: ${CARE_RULES.filter((rule) => d[rule.key]).map((rule) => `${rule.title}: ${rule.choices[d[rule.key]].toLowerCase()}`).join(". ")}`,
+  "version.close": (d) => `asked to close ${d.project} ${d.version} and test it as a whole, after ${d.finished} finished tasks`,
+  "version.stuck": (d) => `could not begin the test of ${d.project} ${d.version}`,
+  "release.test": (d) => `let ${d.project} ${d.version} be tested as a whole: ${d.id}`,
   "main.good": (d) => `saw the tests of ${d.project} pass on main again`,
   "main.fluke": (d) => `saw the tests of ${d.project} fail on main, and pass the second time`,
   "main.slow": (d) => `asked to make the tests of ${d.project} faster. They take ${d.minutes} minutes`,
