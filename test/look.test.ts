@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { busiest, cause, slower, scripted, tooLong, within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
+import { failedAgain, busiest, cause, slower, scripted, tooLong, within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -216,4 +216,13 @@ test("a slow page says whether it is the machine or the page, and what takes the
   assert.match(cause(2.5, []), /^That machine is now 2\.5 times slower.*main branch right after this, not with an older number\.$/);
   assert.match(cause(1, ["76% update game.js:20"]), /it is the page that is slow\. The time goes to, .*: 76% update game\.js:20\.$/);
   assert.match(cause(null, ["76% update"]), /^The time goes to/);
+});
+
+test("a look that fails again sends the agent to the place where all write it", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "failed-")), "failed.json");
+  const hour = 3_600_000;
+  assert.equal(failedAgain("--do: no such step", 0, file), "");
+  assert.equal(failedAgain("#start did not show after 4 minutes, so this look ended.", 0, file), "");
+  assert.match(failedAgain("page.goto: net::ERR_INSUFFICIENT_RESOURCES", hour, file), /failed look 2 of yours.*trouble "/s);
+  assert.equal(failedAgain("Your script still ran after 4 minutes", 5 * hour, file), "", "the earlier ones are long ago");
 });

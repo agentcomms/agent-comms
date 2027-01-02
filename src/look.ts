@@ -435,6 +435,17 @@ export function tooLong(js: string, minutes: number): void {
 }
 const begin = Date.now();
 
+const FAILED = join(homedir(), ".cache", "board-failed-looks.json");
+/** When a look fails again within three hours, and not because of what was asked, the others have to hear of it. Agents note that for themselves and work around it. */
+export function failedAgain(message: string, now = Date.now(), file = FAILED): string {
+  if (!/did not show after|still ran after|stopped this look|does not answer|has been closed|ERR_(INSUFFICIENT|SOCKS|CONNECTION)|graphics stopped/.test(message)) return "";
+  let seen: number[] = [];
+  try { seen = JSON.parse(readFileSync(file, "utf8")); } catch { /* The first one. */ }
+  seen = [...seen.filter((at) => now - at < 3 * 3_600_000), now];
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(seen));
+  return seen.length < 2 ? "" : `\nThat is failed look ${seen.length} of yours in three hours. Others may meet the same, and only together it shows why. Say it once: trouble "what you looked at, how the looks failed, since when". Then go on.`;
+}
 /** What the page does for two seconds. A browser that cannot say it is no reason to lose the look. */
 async function spends(page: any): Promise<string[]> {
   try {
@@ -543,7 +554,7 @@ if (import.meta.main) {
     if (!gone(error)) throw error;
     console.log("The browser of the 3D machine went away, perhaps because the board restarted. This look starts again.");
     return look(true);
-  }).catch((error: Error) => { console.error(`look: ${error.message}`); process.exitCode = 1; });
+  }).catch((error: Error) => { console.error(`look: ${error.message}${process.argv.includes("--3d") ? failedAgain(error.message) : ""}`); process.exitCode = 1; });
   // Playwright leaves the connection open on which there was no Edge, and that would keep this running.
   process.exit();
 }

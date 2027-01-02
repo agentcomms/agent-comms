@@ -85,9 +85,10 @@ pub trait ThreeD: Send + Sync {
 /// Its processors when it is made: vm/helper.ps1 and kvm.rs.
 pub const PROCESSORS: i64 = 4;
 pub const MEMORY: i64 = 8;
-/// A browser with a game takes about two of its processors and up to 2 GB, and its system takes 2 GB. More at a time only make each other fail.
+/// A browser with a large game takes about two of its processors and 3 to 4 GB, measured, and its system takes about 3 GB. More at a time only make each other fail:
+/// pages stop loading, and lose their graphics.
 pub fn places(machine: &Viewer) -> usize {
-    (machine.processors.unwrap_or(PROCESSORS) / 2).min((machine.memory.unwrap_or(MEMORY) - 2) / 2).max(2) as usize
+    (machine.processors.unwrap_or(PROCESSORS) / 2).min((machine.memory.unwrap_or(MEMORY) - 3) / 4).max(2) as usize
 }
 /// One that stays longer than this no longer keeps the others out. A look may take almost ten minutes, and until then it needs its place.
 const LONG_VISIT: Duration = Duration::from_secs(660);
