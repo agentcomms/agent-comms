@@ -358,3 +358,10 @@ pub fn node(script: &str) -> String {
         Err(error) => panic!("{}", error.message),
     }
 }
+/// One input with more in it.
+pub fn joined_with(mut one: Value, more: Value) -> Value {
+    for (key, value) in more.as_object().unwrap() {
+        one[key] = value.clone();
+    }
+    one
+}

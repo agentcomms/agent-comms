@@ -4896,3 +4896,84 @@ fn a_copy_follows_the_main_branch_and_drops_changes() {
     eq!(renew("other"), "");
     eq!(run("cat src/read-only/game/a"), "two");
 }
+
+#[test]
+fn a_finished_version_is_tested_by_somebody_who_gets_the_role_and_its_model_for_that() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let pr = &team.enter("pr-1", "pr");
+    let role = board.make_release_role().unwrap();
+    eq!(board.make_release_role().unwrap(), role);
+    throws(board.delete_role(&LEADER, &json!({ "id": role.to_string() })), "so it stays");
+    let program = board.seat("dev-b").unwrap().program;
+    v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "program": program, "choices": { "model": "big", "thinking": "max" } })));
+    v(board.save_project(&LEADER, &json!({ "name": "Race", "target": "https://github.com/me/race" })));
+    v(board.create_task(&LEADER, &json!({ "kind": "goal", "title": "Race", "body": "A race.", "project": "P-1" })));
+    for title in ["Road", "Police"] {
+        v(board.create_task(lead, &json!({ "summary": "s", "goal": "T-1", "title": title, "body": "b" })));
+    }
+    let ask = |more: Value| board.test_release(lead, &joined_with(json!({ "project": "P-1", "version": "0.2" }), more));
+    throws(ask(json!({})), "no version 0.2");
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.2", "holds": ["A road (T-2)", "Police"] })));
+    throws(board.test_release(a, &json!({ "project": "P-1", "version": "0.2" })), "Only the coordinator");
+    throws(ask(json!({})), "not finished: T-2");
+    v(board.update(a, &json!({ "id": "T-2", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-2", "done": "x", "next": "y", "branch": "road" })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "submit", "note": "ok", "odd": "nothing", "decided": ["nothing"], "pushed": true, "tests": "none: x", "seen": "a road" })));
+    v(board.update(pr, &json!({ "id": "T-2", "action": "approve", "note": "read it" })));
+    v(board.update(a, &json!({ "id": "T-2", "action": "done", "note": "ok" })));
+
+    // Whoever made none of it gets it, with the role, and its model goes before the own choice.
+    let task = v(ask(json!({})));
+    eq!(task["id"], "T-4");
+    let seat = || board.seat("dev-b").unwrap();
+    eq!((seat().role_id, seat().home_role), (role, Some(2)));
+    eq!(board.agent_of("dev-b").unwrap().choices["model"], "big");
+    board.keep_before_release("dev-b", "model", &json!("small")).unwrap();
+    board.keep_before_release("dev-b", "model", &json!("big")).unwrap();
+    matches(&board.role_text("dev-b").unwrap(), "all the time that it needs");
+    throws(ask(json!({})), "T-4 tests Race 0.2");
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.3", "holds": ["Weapons"] })));
+    throws(board.test_release(lead, &json!({ "project": "P-1", "version": "0.3" })), "one at a time");
+
+    let b = &team.b;
+    v(board.update(b, &json!({ "id": "T-4", "action": "claim" })));
+    board.lend_release().unwrap();
+    eq!(seat().role_id, role, "it keeps the role while it tests");
+    eq!(v(board.raise_issue(b, &json!({ "id": "T-4", "title": "Police drive through walls", "summary": "s", "body": "b" })))["goal"], "T-1");
+    let done = |more: Value| board.update(b, &joined_with(json!({ "id": "T-4", "action": "done", "note": "nothing to merge" }), more));
+    throws(done(json!({})), "--compared");
+    v(done(json!({ "compared": "A road: there, with bends and lanes. Police: partly, they drive through walls." })));
+    board.lend_release().unwrap();
+    eq!((seat().role_id, seat().home_role), (2, None::<i64>));
+    eq!(board.agent_of("dev-b").unwrap().choices, json!({ "model": "small" }));
+    matches(&join(&texts(&v(board.inbox(&LEADER))["messages"]), "\n"), "I tested 0.2:[\\s\\S]*drive through walls");
+    throws(ask(json!({})), "belongs to the next version");
+}
+
+#[test]
+fn a_release_is_tested_only_by_those_whose_role_and_program_allow_it() {
+    let team = setup();
+    let (board, lead, a) = (team.board(), &team.lead, &team.a);
+    let role = board.make_release_role().unwrap();
+    v(board.save_project(&LEADER, &json!({ "name": "Race" })));
+    v(board.create_task(lead, &json!({ "summary": "s", "project": "P-1", "title": "Road", "body": "b" })));
+    v(board.save_milestone(lead, &json!({ "project": "P-1", "version": "0.2", "holds": ["A road"] })));
+    let ask = |more: Value| board.test_release(lead, &joined_with(json!({ "project": "P-1", "version": "0.2" }), more));
+    throws(ask(json!({})), "Nothing was merged");
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y", "branch": "road" })));
+    v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done", "note": "ok" })));
+    for name in ["dev-a", "dev-b"] {
+        v(board.place_seat(&LEADER, &json!({ "name": name, "fixed": true })));
+    }
+    throws(ask(json!({ "to": "dev-b" })), "Only the leader changes the role of dev-b");
+    throws(ask(json!({})), "Nobody on duty can test it");
+    eq!(count(&v(board.tasks(false))), 0, "nothing is left of what was refused");
+    // The leader gave it the role for good, so it keeps that.
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-b", "role": role.to_string() })));
+    v(ask(json!({})));
+    board.lend_release().unwrap();
+    eq!((board.seat("dev-b").unwrap().role_id, board.seat("dev-b").unwrap().home_role), (role, None::<i64>));
+    v(board.update(&team.b, &json!({ "id": "T-2", "action": "claim" })));
+}

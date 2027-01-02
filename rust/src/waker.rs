@@ -286,6 +286,7 @@ pub fn wake_round(shared: &Shared, runner: &dyn Runner, options: &WakerOptions) 
             board.untangle()?;
             board.tell_new_keys()?;
             board.offer_tasks()?;
+            board.lend_release()?;
             board.remind_checks()?;
             board.share_reviews()?;
             board.remind_merges()?;

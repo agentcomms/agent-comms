@@ -3434,7 +3434,7 @@ function rolePage(role) {
       el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), roleBoxes(role), el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`role ${role.id}`) })),
       el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
       model ? el("div", { className: "keys" }, label("Usual model", model), label("Usual effort", level)) : el("p", { className: "muted", textContent: "Once an agent has started, you can choose the usual model and effort of this role here." }),
-      model ? el("p", { className: "muted", textContent: `For every member with this role that runs on ${state.programs[chosen].name} and has no choice of its own. It counts from their next turn.` }) : null,
+      model ? el("p", { className: "muted", textContent: `For every member with this role that runs on ${state.programs[chosen].name} and has no choice of its own. It counts from their next turn.${role.id === state.release_role ? " Whoever gets this role for a while uses this model even if it has a choice of its own, and gets its own back after the test. Only agents on this program are asked then." : ""}` }) : null,
       el("div", { className: "keys" }, keyChoice("role", role.id, "github"), chosen === "vibe" ? keyChoice("role", role.id, "mistral") : null),
       el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member. {base} stands for the built-in text." }),
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),

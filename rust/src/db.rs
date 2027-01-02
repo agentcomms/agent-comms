@@ -593,6 +593,10 @@ CREATE TABLE teams (
 ALTER TABLE seats ADD COLUMN team_id INTEGER REFERENCES teams (id);
 ALTER TABLE projects ADD COLUMN team_id INTEGER REFERENCES teams (id);
 "#,
+    r#"
+-- The task in which somebody tried all of a version as the leader would.
+ALTER TABLE milestones ADD COLUMN release_id INTEGER REFERENCES tasks(id);
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

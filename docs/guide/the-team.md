@@ -20,6 +20,8 @@ The coordinator takes on as many members as the goal needs, and can change their
 
 **Your own roles.** In Settings, copy a built-in role and change its text, for example to get a level designer or somebody who checks how well a screen reader works. A coordinator can do that too.
 
+**Release tester.** When everything that a version holds is finished, the coordinator lets one agent try all of it as you would, before you get it. That agent gets the role **Release tester** for the test, and its own role back afterwards. It has no limit on looks or time, repairs small faults, makes tasks for larger ones, and tells you for each thing that you asked for whether it is there, partly there or missing. The list stands in the shared files, in the folder **releases** of the project. There is one such test at a time. In **Settings, Roles** you choose its program, model and effort. That choice goes before the own one of the agent during the test, and only agents on that program are asked.
+
 **Model and thinking.** Each role has a usual choice, and each agent can differ from it.
 
 **Memory.** Every agent keeps notes on the board. They outlive a restart, a new VM, and a new agent in the same place.

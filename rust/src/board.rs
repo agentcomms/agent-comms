@@ -10,7 +10,7 @@ use crate::paths::overlaps;
 use crate::picture::{check_picture, hex};
 use crate::release::{Outcome, Release};
 use crate::repo::{Code, Target, branch_name, parse_target};
-use crate::roles::defaults;
+use crate::roles::{RELEASE, defaults};
 use crate::secret::{key_of, lock_with, unlock_with};
 use crate::vm_design::{Design, standard};
 use crate::{re, refuse};
@@ -169,7 +169,7 @@ rows! {
     }
     /// What a version holds, one thing in a line. It is reached when its task is done.
     MilestoneRow {
-        id: i64, project_id: i64, version: String, holds: String, task_id: Option<i64>, reached_at: Option<i64>,
+        id: i64, project_id: i64, version: String, holds: String, task_id: Option<i64>, reached_at: Option<i64>, release_id: Option<i64>,
     }
     /// What somebody asks for on GitHub. Its state is new, approved or declined.
     Asked { id: i64, project_id: Option<i64>, kind: String, maintainer: bool, seat: Option<String>, link: String, title: String, text: String, author: String, state: String, created_at: i64 }
@@ -881,6 +881,14 @@ fn usual_works(kind: &str, builtin: bool) -> Vec<i64> {
         "pr" => vec![REVIEWER, UPSTREAM],
         _ => vec![CODER, HARD, THREE_D],
     }
+}
+/// The second goes first where both say something.
+fn joined_choices(mut one: Map<String, Value>, more: Map<String, Value>) -> Map<String, Value> {
+    one.extend(more.into_iter().filter(|(_, value)| truthy(value)));
+    one
+}
+fn program_name(id: &str) -> &str {
+    PROGRAMS.iter().find(|(one, _)| *one == id).map_or(id, |(_, name)| name)
 }
 /// How a command names a kind of work.
 fn mark(kind: &WorkKind) -> String {
@@ -1984,6 +1992,9 @@ impl Board {
             if role.builtin {
                 refuse!("A built-in role stays. You can change its text.");
             }
+            if self.release_role()? == Some(role.id) {
+                refuse!("The board gives this role to whoever tests a version, so it stays. You can change its text.");
+            }
             let users = self.with_role(role.id)?;
             if !users.is_empty() {
                 refuse!("{} still has this role. Give them another one first.", users.join(", "));
@@ -2415,6 +2426,11 @@ impl Board {
         let team = self.team_for(task)?;
         if seat.team_id.unwrap_or(0) != team {
             return Ok(Some(format!("{id} is for {}, and {} is in another one.", self.team_name(team)?, seat.name)));
+        }
+        if self.tests_release(task.id)?.is_some()
+            && let Some(why) = self.no_release_tester(seat, self.project_of(task)?.as_ref())?
+        {
+            return Ok(Some(why));
         }
         if does.contains(&need) || seat.role == "coordinator" {
             return Ok(None);
@@ -2995,6 +3011,12 @@ impl Board {
         if let Some(project) = self.project_of(task)? {
             care.extend(serde_json::from_str::<BTreeMap<String, String>>(&project.care)?);
         }
+        // It takes the time that it needs, and its reviewer does not do it all again.
+        if self.tests_release(task.id)?.is_some() {
+            for (key, value) in [("dev_looks", "none"), ("test_scripts", "none"), ("long_work", "never"), ("review_whole", "never")] {
+                care.insert(key.into(), value.into());
+            }
+        }
         Ok(care)
     }
     /// One choice or several at once.
@@ -3072,7 +3094,7 @@ impl Board {
     pub fn raise_issue(&self, actor: &Actor, input: &Value) -> Res<Value> {
         let from = self.task(reference(&input.string("id"), 'T')?)?;
         // Who tries everything together finds things too, whatever their role is.
-        let checks = from.owner.as_ref() == Some(&actor.name) && self.exists("SELECT 1 FROM projects WHERE check_task = ?", [from.id])?;
+        let checks = from.owner.as_ref() == Some(&actor.name) && (self.tests_release(from.id)?.is_some() || self.exists("SELECT 1 FROM projects WHERE check_task = ?", [from.id])?);
         if !actor.is("pr") && !checks {
             refuse!("Only a reviewer uses this. Tell your coordinator what you noticed.");
         }
@@ -3613,11 +3635,33 @@ impl Board {
         let found = self.map("SELECT session_id, choices FROM seats WHERE name = ?", [name], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?.pop();
         let Some((session, own)) = found else { return Err(Error::Other(format!("no seat {name}"))) };
         let own = object(&own);
-        let Seat { program, role_id, .. } = self.seat(name)?;
-        let role = self.role_by(role_id)?;
-        let mut choices = if role.program == program { role.choices } else { Map::new() };
-        choices.extend(own.clone());
+        let seat = self.seat(name)?;
+        let lent = self.lent_release(&seat)?;
+        let role = self.role_by(seat.role_id)?;
+        let program = seat.program;
+        let of_role = if role.program == program { role.choices } else { Map::new() };
+        let choices = if lent {
+            // The leader chose this model for exactly this work.
+            joined_choices(own.clone(), of_role)
+        } else {
+            let before = serde_json::from_str(&or(&self.setting(&format!("before-release:{program}:{name}"))?, "{}"))?;
+            joined_choices(joined_choices(before, of_role), own.clone())
+        };
         Ok(AgentOf { session, program, choices, own })
+    }
+    /// What an agent ran with before it tests a release, so that it gets that back. Nothing else says it when neither the agent nor its role has a choice.
+    pub fn keep_before_release(&self, name: &str, id: &str, value: &Value) -> Res<()> {
+        let seat = self.seat(name)?;
+        if !self.lent_release(&seat)? {
+            return Ok(());
+        }
+        let key = format!("before-release:{}:{name}", seat.program);
+        let mut before: Map<String, Value> = serde_json::from_str(&or(&self.setting(&key)?, "{}"))?;
+        if before.contains_key(id) {
+            return Ok(());
+        }
+        before.insert(id.into(), value.clone());
+        self.change(|| self.keep_setting(&key, &json!(before)))
     }
     /// Notes the program that a member changes to when its turn is over.
     pub fn program_later(&self, actor: &Actor, input: &Value) -> Res<()> {
@@ -5908,6 +5952,9 @@ impl Board {
             if m.reached_at.is_none() && let Some(id) = m.task_id && self.task(id)?.status == "cancelled" {
                 m.task_id = None;
             }
+            if let Some(id) = m.release_id && self.task(id)?.status == "cancelled" {
+                m.release_id = None;
+            }
         }
         all.sort_by_key(|m| version_of(&m.version));
         Ok(all)
@@ -6007,7 +6054,7 @@ impl Board {
             let shows = last.map_or("its first number".into(), |m| m.version.clone());
             let (name, id) = (&p.name, p.id);
             let words = match milestones.iter().find(|m| m.reached_at.is_none()) {
-                Some(m) => format!("{name} still shows {shows}, and {finished} tasks were finished since. {0} is planned, but no task finishes it. It holds:\n{1}\n\nThe leader goes by the number, so finish it now:\n1. Is something of it not there yet? Name only what is: milestone P-{id} {0} --holds \"...\", and plan the rest for a later number. Add the most important of what came besides.\n2. Choose a task that is not handed in yet, before it goes online the next time: milestone P-{id} {0} --last T-3. That one sets the number. If none fits, make one: task \"{name}: set the version to {0}\".", m.version, joined(m.holds.lines(), "\n", |one| format!("- {one}"))),
+                Some(m) => format!("{name} still shows {shows}, and {finished} tasks were finished since. {0} is planned, but no task finishes it. It holds:\n{1}\n\nThe leader goes by the number, so finish it now:\n1. Is something of it not there yet? Name only what is: milestone P-{id} {0} --holds \"...\", and plan the rest for a later number. Add the most important of what came besides.\n2. Choose a task that is not handed in yet, before it goes online the next time: milestone P-{id} {0} --last T-3. That one sets the number. If none fits, make one: task \"{name}: set the version to {0}\".\nIs all of it finished and merged, and is it a whole that the leader will use as such? Then let it be tested instead, which also sets the number: test-release P-{id} {0}.", m.version, joined(m.holds.lines(), "\n", |one| format!("- {one}"))),
                 None => format!("{name} still shows {shows}, and {finished} tasks were finished since. No next version is planned. The leader goes by the number, so say what the next one holds, also what is there already: milestone P-{id} NUMBER --holds \"...\". Then name the task that finishes it, before it goes online the next time: milestone P-{id} NUMBER --last T-3."),
             };
             self.change(|| {
@@ -6029,6 +6076,10 @@ impl Board {
     }
     /// After a task is done: the versions that it finished are there.
     fn reached(&self, task: &TaskRow) -> Res<()> {
+        // All that was there when the test began was tried together.
+        if let Some(m) = self.tests_release(task.id)? {
+            self.run("UPDATE projects SET checked_at = max(checked_at, ?) WHERE id = ?", [task.claimed_at.unwrap_or(self.now()), m.project_id])?;
+        }
         for m in self.all::<MilestoneRow>("SELECT * FROM milestones WHERE task_id = ? AND reached_at IS NULL ORDER BY id", [task.id])? {
             self.run("UPDATE milestones SET reached_at = ? WHERE id = ?", [self.now(), m.id])?;
             // Its reviewer used the whole, so nobody has to do that again for the same work.
@@ -6145,7 +6196,7 @@ impl Board {
             waited.extend(self.unchecked_before(&task)?.into_iter().map(|(p, _)| p.id));
         }
         for p in self.all::<ProjectRow>("SELECT * FROM projects WHERE closed_at IS NULL ORDER BY id", [])? {
-            if p.check_task.map(|id| self.task(id)).transpose()?.is_some_and(|task| !is_over(&task.status)) {
+            if p.check_task.map(|id| self.task(id)).transpose()?.is_some_and(|task| !is_over(&task.status)) || self.release_under_way(|of| Ok(of == p.id))?.is_some() {
                 continue;
             }
             let merged = self.unchecked(&p)?;
@@ -6195,6 +6246,168 @@ impl Board {
                 None => Ok(()),
             }
         })
+    }
+
+    // ---- the test of a version before the leader gets it ----
+
+    /// The role of whoever tests a release. The leader chooses its model and may change its text.
+    pub fn release_role(&self) -> Res<Option<i64>> {
+        let Ok(id) = self.setting("release-role")?.parse::<i64>() else { return Ok(None) };
+        self.value("SELECT id FROM roles WHERE id = ?", [id])
+    }
+    /// Makes that role when it is not there yet.
+    pub fn make_release_role(&self) -> Res<i64> {
+        if let Some(id) = self.release_role()? {
+            return Ok(id);
+        }
+        let taken = self.roles()?;
+        let name = ["Release tester".to_string()].into_iter().chain((2..).map(|n| format!("Release tester {n}"))).find(|name| !taken.iter().any(|r| r.name.eq_ignore_ascii_case(name))).unwrap_or_default();
+        self.change(|| {
+            let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, 'dev', ?, ?, '{}') RETURNING id", params![name, format!("{{base}}\n\n## As {name}\n\n{RELEASE}"), self.role("dev")?.program])?;
+            self.keep_setting("release-role", &json!(id))?;
+            Ok(id)
+        })
+    }
+    /// The version that this task tests.
+    fn tests_release(&self, task: i64) -> Res<Option<MilestoneRow>> {
+        self.get("SELECT * FROM milestones WHERE release_id = ? LIMIT 1", [task])
+    }
+    /// Whether a member tests releases only for now, and goes back to its own role after it.
+    fn lent_release(&self, seat: &Seat) -> Res<bool> {
+        Ok(seat.home_role.is_some() && self.release_role()? == Some(seat.role_id))
+    }
+    /// Why this member cannot test a release. None: it can, or it has the role already.
+    fn no_release_tester(&self, seat: &Seat, project: Option<&ProjectRow>) -> Res<Option<String>> {
+        let Some(id) = self.release_role()? else { return Ok(None) };
+        let role = self.role_by(id)?;
+        if role.choices.values().any(truthy) && seat.program != role.program {
+            return Ok(Some(format!("{} does not run on {}, which the leader chose for {}.", seat.name, program_name(&role.program), role.name)));
+        }
+        if seat.role_id == id || seat.home_role == Some(id) {
+            return Ok(None);
+        }
+        let fixed = seat.role_fixed != 0 || self.role_rule_in(project)? == "leader" || seat.role == "coordinator";
+        Ok(fixed.then(|| format!("Only the leader changes the role of {}, so it cannot be {} for now.", seat.name, role.name)))
+    }
+    /// The unfinished test of a release in one of these projects.
+    fn release_under_way(&self, ours: impl Fn(i64) -> Res<bool>) -> Res<Option<(MilestoneRow, TaskRow)>> {
+        for m in self.all::<MilestoneRow>("SELECT m.* FROM milestones m JOIN tasks t ON t.id = m.release_id WHERE t.status NOT IN ('done', 'cancelled') ORDER BY m.id", [])? {
+            if ours(m.project_id)? {
+                let task = self.task(m.release_id.unwrap_or(0))?;
+                return Ok(Some((m, task)));
+            }
+        }
+        Ok(None)
+    }
+    /// The coordinator lets somebody try all of a version. It takes long, so only what is finished, and one at a time.
+    pub fn test_release(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        self.lead(actor)?;
+        let p = self.project(&input.string("project"))?;
+        let version = trim(&text(input.at("version"), "version", 60)?).to_string();
+        let pid = format!("P-{}", p.id);
+        let Some(m) = self.milestones(p.id)?.into_iter().find(|m| m.version.eq_ignore_ascii_case(&version)) else {
+            refuse!("{} has no version {version}. Say first what it holds: milestone {pid} {version} --holds \"...\".", p.name);
+        };
+        if let Some(id) = m.release_id {
+            refuse!("{} tests {} {version}{}", task_ref(id), p.name, if is_over(&self.task(id)?.status) { " already. What came after it belongs to the next version." } else { "." });
+        }
+        let team = p.team_id.unwrap_or(0);
+        if let Some((other, task)) = self.release_under_way(|of| Ok(self.project(&format!("P-{of}"))?.team_id.unwrap_or(0) == team))? {
+            refuse!("{} tests version {} now. Such a test takes long, so there is one at a time. Ask again when it is done.", task_ref(task.id), other.version);
+        }
+        let mut open: Vec<i64> = m.task_id.into_iter().collect();
+        open.extend(re!(r"\bT-(\d+)").captures_iter(&m.holds).filter_map(|found| found[1].parse::<i64>().ok()));
+        let open = keep(unique(open), |id| Ok(self.get::<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task'", [*id])?.is_some_and(|t| !is_over(&t.status))))?;
+        if !open.is_empty() {
+            refuse!("{version} is not finished: {}. Only what is finished is tested as a release. Wait for it, or take it out of this version: milestone {pid} {version} --holds \"...\".", joined(&open, ", ", |id| task_ref(*id)));
+        }
+        let merged = self.merged_since(p.id, 0)?;
+        if merged.is_empty() {
+            refuse!("Nothing was merged in {} yet, so there is nothing to test.", p.name);
+        }
+        let role = self.make_release_role()?;
+        let to = if input.truthy("to") {
+            let seat = self.may_give(actor, &member(input, "to"))?;
+            if let Some(why) = self.no_release_tester(&seat, Some(&p))? {
+                refuse!("{why}");
+            }
+            Some(seat.name)
+        } else {
+            let can = keep(self.seats()?, |s| Ok(s.team_id.unwrap_or(0) == team && s.role != "coordinator" && s.duty == "on" && s.thread_id.is_some() && self.does(s)?.contains(&CODER) && self.directs(actor, &s.name)? && self.no_release_tester(s, Some(&p))?.is_none()))?;
+            if can.is_empty() {
+                let of = self.role_by(role)?;
+                let on = if of.choices.values().any(truthy) { format!(" and who runs on {}", program_name(&of.program)) } else { String::new() };
+                refuse!("Nobody on duty can test it: that needs somebody who codes, whose role the board may change{on}. Tell the leader: post leader \"...\".");
+            }
+            let mut free = vec![];
+            for s in can {
+                if s.alert.is_none() && !self.has_task(&s.name)? && self.handed_in(&s.name)?.is_empty() {
+                    // Whoever has the role for good goes first, then who made the least of it.
+                    let own = merged.iter().filter(|t| t.owner.as_ref() == Some(&s.name)).count();
+                    free.push((s.home_role.unwrap_or(s.role_id) != role, own, s.name));
+                }
+            }
+            free.into_iter().min().map(|(_, _, name)| name)
+        };
+        let goal = self.count("SELECT coalesce(max(id), 0) FROM tasks WHERE kind = 'goal' AND status = 'open' AND project_id = ?", [p.id])?;
+        let mut new = json!({
+            "anyway": true, "allow_overlap": true, "body": "...",
+            "title": format!("{}: Test {version} before the leader gets it", p.name),
+            "summary": format!("Somebody uses all of version {version} as you would, holds it against what you asked for, and repairs what falls short. This takes long."),
+        });
+        if goal > 0 && self.must_be_answered(goal).is_ok() { new["goal"] = json!(task_ref(goal)) } else { new["project"] = json!(&pid) }
+        let id = reference(&self.create_task(actor, &new)?.words("id"), 'T')?;
+        let name = task_ref(id);
+        let goals: Vec<TaskRow> = self.all("SELECT * FROM tasks WHERE kind = 'goal' AND project_id = ? AND status <> 'cancelled' ORDER BY id DESC LIMIT 12", [p.id])?;
+        let body = format!("Version {version} holds:\n{}\n\nWhat the leader asked for stands in these goals, with their answers. Read each: read T-N.\n{}\n\n1. Start from the newest main branch.\n2. Work through your list, as your role says. Keep it in the shared files: put list.md projects/{}/releases/{version}.md.\n3. Repair small faults here. Anything larger: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If {version} cannot be used with it: need {name} \"what\".\n4. Hand in as usual, or done {name} --note \"...\" if there is nothing to merge. Add --compared \"for each thing that was asked: there, partly or missing, and what you saw\".", joined(m.holds.lines(), "\n", |one| format!("- {one}")), joined(&goals, "\n", |t| format!("- {} {}", task_ref(t.id), t.title)), p.folder);
+        self.change(|| {
+            self.run("UPDATE tasks SET body = ? WHERE id = ?", params![body, id])?;
+            self.run("UPDATE milestones SET release_id = ?1, task_id = CASE WHEN reached_at IS NULL THEN ?1 ELSE task_id END WHERE id = ?2", [id, m.id])?;
+            self.log(&actor.name, "release.test", &json!({ "project": p.name, "version": version, "id": name }))?;
+            // Otherwise whoever is free next gets it, like any other task.
+            to.map_or(Ok(()), |who| self.give_to(actor, id, &who))
+        })?;
+        self.lend_release()?;
+        self.show_task(id, false)
+    }
+    /// Gives the role to whoever tests a release now, and takes it back after it. Only between turns, because the model changes with it.
+    pub fn lend_release(&self) -> Res<()> {
+        let Some(role) = self.release_role()? else { return Ok(()) };
+        let mut wanted = vec![];
+        for task in self.all::<TaskRow>("SELECT t.* FROM tasks t JOIN milestones m ON m.release_id = t.id WHERE t.status IN ('open', 'claimed', 'blocked')", [])? {
+            let Some(who) = task.owner.clone().or(task.assignee.clone()) else { continue };
+            if task.status == "open" && !self.obstacles(&task)?.is_empty() {
+                continue;
+            }
+            wanted.push((who, task));
+        }
+        for seat in self.seats()? {
+            let task = wanted.iter().find(|(who, _)| *who == seat.name).map(|(_, task)| task);
+            let current = self.current(&seat.name)?.map(|t| t.id);
+            if self.turn_open(&seat.name)? || (current.is_some() && current != task.map(|t| t.id)) {
+                continue;
+            }
+            match task {
+                Some(task) if seat.role_id != role && self.no_release_tester(&seat, self.project_of(task)?.as_ref())?.is_none() => self.change(|| {
+                    self.run("DELETE FROM settings WHERE key = ?", [format!("before-release:{}:{}", seat.program, seat.name)])?;
+                    self.lend(&seat, &self.role_by(role)?)
+                })?,
+                None if self.lent_release(&seat)? => self.change(|| self.lend(&seat, &self.role_by(seat.home_role.unwrap_or(seat.role_id))?))?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    /// What was there and what was not goes to the leader, and not only to the reviewer.
+    fn tell_release(&self, actor: &Actor, task: &TaskRow, input: &Value) -> Res<()> {
+        let Some(m) = self.tests_release(task.id)? else { return Ok(()) };
+        let compared = optional(input.at("compared"), "compared")?.unwrap_or_default();
+        if len(&compared) < 40 {
+            refuse!("Say what you found of {}: --compared \"for each thing that was asked: there, partly or missing, and what you saw\".", m.version);
+        }
+        let bosses: Vec<String> = self.leaders_of(task, None)?.into_iter().filter(|n| *n != actor.name).collect();
+        let to = all_of(bosses.clone()).into_iter().chain([Some("leader".into())]).collect();
+        self.tell(actor, task.goal_id.unwrap_or(task.id), &format!("I tested {}:\n\n{compared}", m.version), to, vec![])
     }
 
     // ---- tests ----
@@ -7188,10 +7401,15 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let seat = self.seat(name)?;
         // It goes on doing what its own role does, and gets that role back.
         let home = self.role_by(seat.home_role.unwrap_or(seat.role_id))?;
-        let (role, boss) = (if home.kind == kind { home.clone() } else { self.role(kind)? }, seat.reports_to);
-        self.run("UPDATE seats SET role = ?, role_id = ?, home_role = ? WHERE name = ?", params![role.kind, role.id, if role.id == home.id { None } else { Some(home.id) }, name])?;
+        let role = if home.kind == kind { home } else { self.role(kind)? };
+        self.lend(&seat, &role)
+    }
+    /// Gives a member this role for a while, or its own one back.
+    fn lend(&self, seat: &Seat, role: &Role) -> Res<()> {
+        let (name, home, boss) = (&seat.name, seat.home_role.unwrap_or(seat.role_id), &seat.reports_to);
+        self.run("UPDATE seats SET role = ?, role_id = ?, home_role = ? WHERE name = ?", params![role.kind, role.id, if role.id == home { None } else { Some(home) }, name])?;
         self.log("board", "seat.placed", &json!({ "seat": name, "role": role.name, "reports_to": boss.as_deref().unwrap_or("leader") }))?;
-        self.tell_change_by(&LEADER, Some("the board"), &[name.to_string()], &[])
+        self.tell_change_by(&LEADER, Some("the board"), std::slice::from_ref(name), &[])
     }
     /// Whether the leader made it a reviewer. One that the board made a reviewer for a while still finishes its own work.
     fn only_reviews(&self, seat: &Seat) -> Res<bool> {
@@ -9386,7 +9604,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
 
     /// Who works on a task finishes it when there is nothing to merge: it was there already, the fault does not show, or it asked for a report.
-    fn finish_own(&self, actor: &Actor, task: &TaskRow, as_: &str, note: Option<&str>) -> Res<Value> {
+    fn finish_own(&self, actor: &Actor, task: &TaskRow, as_: &str, note: Option<&str>, input: &Value) -> Res<Value> {
         let name = task_ref(task.id);
         if let Some(by) = task.blocked_by.as_ref().filter(|by| **by != actor.name) {
             refuse!("{by} blocked {name}: {}. Ask them to unblock it first.", task.blocked_why);
@@ -9395,6 +9613,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             refuse!("{name} has work that was handed in or stands in a branch, so a reviewer looks at it: submit {name}. If there is nothing to merge after all, add --no-code.");
         }
         let Some(note) = note else { refuse!("Say what you found, and where it is: --note \"...\".") };
+        self.tell_release(actor, task, input)?;
         let mut fields = free();
         fields.extend(change! { closed_as: as_, closed_by: actor.name, closed_why: note });
         self.set(task.id, "done", fields)?;
@@ -9433,7 +9652,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let (id, name, note) = (task.id, task_ref(task.id), note.unwrap_or(""));
         let bosses: Vec<String> = self.leaders_of(task, None)?.into_iter().filter(|n| *n != actor.name).collect();
         let compared = optional(input.at("compared"), "compared")?.unwrap_or_default();
-        if let Some(whole) = if passed { self.last_of(task)? } else { None } {
+        if let Some(whole) = if passed && self.tests_release(id)?.is_none() { self.last_of(task)? } else { None } {
             if len(&compared) < 40 {
                 refuse!("This is the last task of {0}. Take pictures of the whole and put them beside what the leader asked for, then add: --compared \"for each thing that was asked, what you saw\". Read it with: read {0}. If something is missing or poor, reject {name} instead.", task_ref(whole.id));
             }
@@ -9637,6 +9856,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                         let first = task_ref(merge.id);
                         refuse!("{first} is approved, so merge it first: merge {first}. Then claim {name}. If only the leader may merge it: block {first} --as decision --note \"why\".");
                     }
+                    let seat = self.seat(&actor.name)?;
+                    if self.tests_release(id)?.is_some() && self.release_role()? != Some(seat.role_id) && self.no_release_tester(&seat, self.project_of(&task)?.as_ref())?.is_none() {
+                        refuse!("You get the role for {name} first, and its model. End your turn: the board does that and wakes you.");
+                    }
                     let obstacles = self.obstacles(&task)?;
                     if !obstacles.is_empty() {
                         refuse!("{name} cannot start yet: {}.", obstacles.join("; "));
@@ -9756,6 +9979,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     if !open.is_empty() {
                         refuse!("Tick off these steps first: {}.", joined(open, "; ", |s| format!("S-{} {}", s.id, s.title)));
                     }
+                    self.tell_release(actor, &task, input)?;
                     // One member checks it and merges it. The coordinator only does that when there is nobody for it.
                     let reviewer = self.reviewer_for(&task, &actor.name, task.reviewer.as_deref())?;
                     let commit = optional(input.at("commit"), "commit")?;
@@ -9867,7 +10091,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 "done" => {
                     let merges = is_author && status == "approved";
                     if is_author && !actor.is("leader") && ["claimed", "blocked"].contains(&status) {
-                        return self.finish_own(actor, &task, "no_code", note);
+                        return self.finish_own(actor, &task, "no_code", note, input);
                     }
                     if actor.is("dev") && !merges {
                         refuse!("{name} is {status}. A task with code is done when a reviewer approved it and you merged it: merge {name}. One without code you finish yourself while you work on it: done {name} --note \"what you found, and where it is\".");
@@ -9939,7 +10163,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     self.tell(actor, id, &format!("{name} was taken back from @{owner}. Stop work on it. {said}"), vec![task.owner.clone()], vec![])?;
                 }
                 "close" if is_author && !actor.is("coordinator") && input.words("as").replace('-', "_") == "already_done" && ["claimed", "blocked"].contains(&status) => {
-                    return self.finish_own(actor, &task, "already_done", note);
+                    return self.finish_own(actor, &task, "already_done", note, input);
                 }
                 "cancel" | "close" => {
                     if is_author && actor.is("dev") {
