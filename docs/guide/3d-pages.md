@@ -27,7 +27,7 @@ On Windows, the VM must have the same graphics driver as your PC. The board copi
 
 Several pages at the same time make each other slow, and then the frames a second say nothing. So only a few look at once: three, or half the number of processors if that is more. The others wait, hear how many are before them, and go on by themselves. They also wait while the machine starts.
 
-The card on the page shows how many look and how many wait. If agents often wait, choose more **Processors** there. The machine restarts for that when nobody looks, which takes about a minute.
+The card on the page shows how many look and how many wait. If agents often wait, choose more **Processors** and **Memory** there. Each agent that looks needs 2 processors and 2 GB, and the machine itself 2 GB. With 12 processors and 14 GB or more, 6 can look at once. The machine restarts for that when nobody looks, which takes about a minute.
 
 While the machine is there, a look at a 3D page in an ordinary VM stops at once and tells the agent to use the 3D machine. An agent that only tests rules or sums can still go on without it. When an agent starts a browser of its own, the board tells it about the 3D machine, once for each task. Without a 3D machine, agents use the browser in their own VM and hear nothing about it.
 

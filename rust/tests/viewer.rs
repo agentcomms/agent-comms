@@ -39,7 +39,7 @@ fn the_3d_machine_shows_what_its_file_says_and_nothing_without_a_file() {
     none.stop();
     none.set(None).unwrap();
     fs::write(&file, json!({ "address": "10.87.0.90", "command": "secret-command" }).to_string()).unwrap();
-    eq!(ViewerWatch::new(None, Some(&file)).unwrap().state(), json!({ "name": "3D machine", "about": "", "address": "10.87.0.90", "ready": false, "note": "", "made": false, "off": false, "processors": 4, "looking": 0, "waiting": 0 }));
+    eq!(ViewerWatch::new(None, Some(&file)).unwrap().state(), json!({ "name": "3D machine", "about": "", "address": "10.87.0.90", "ready": false, "note": "", "made": false, "off": false, "processors": 4, "memory": 8, "places": 2, "looking": 0, "waiting": 0 }));
 }
 
 #[test]

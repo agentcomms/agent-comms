@@ -51,6 +51,9 @@ pub struct Viewer {
     /// How many processors the leader gave it. Without it, those it was made with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processors: Option<i64>,
+    /// The same for its memory, in GB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<i64>,
     /// Whether it was ready once.
     #[serde(default, skip_serializing_if = "no")]
     pub done: bool,
@@ -81,12 +84,13 @@ pub trait ThreeD: Send + Sync {
 }
 /// Its processors when it is made: vm/helper.ps1 and kvm.rs.
 pub const PROCESSORS: i64 = 4;
-/// A browser with a game takes about two of its processors, so more at a time only make each other fail.
-fn places(processors: Option<i64>) -> usize {
-    (processors.unwrap_or(PROCESSORS) / 2).max(3) as usize
+pub const MEMORY: i64 = 8;
+/// A browser with a game takes about two of its processors and up to 2 GB, and its system takes 2 GB. More at a time only make each other fail.
+pub fn places(machine: &Viewer) -> usize {
+    (machine.processors.unwrap_or(PROCESSORS) / 2).min((machine.memory.unwrap_or(MEMORY) - 2) / 2).max(2) as usize
 }
-/// One that stays longer than this no longer keeps the others out.
-const LONG_VISIT: Duration = Duration::from_secs(300);
+/// One that stays longer than this no longer keeps the others out. A look may take almost ten minutes, and until then it needs its place.
+const LONG_VISIT: Duration = Duration::from_secs(660);
 #[derive(Default)]
 struct Queue {
     there: Vec<(u64, Instant)>,
@@ -296,7 +300,7 @@ impl Inner {
         let changing = self.changing.load(Ordering::SeqCst);
         let on = self.comes();
         let state = self.state.lock();
-        let full = there >= places(state.machine.as_ref().and_then(|machine| machine.processors));
+        let full = there >= state.machine.as_ref().map_or(0, places);
         json!({ "machine": on, "ready": state.ready && !changing, "ahead": if full || waiting > 0 { there + waiting } else { 0 } })
     }
     /// The agents' VMs keep one address. Without a machine nothing answers there but the board, and never another program that got its port.
@@ -314,7 +318,7 @@ impl Inner {
             let _turn = if asked.contains("upgrade: websocket") {
                 let places = || {
                     let state = this.state.lock();
-                    if state.ready { places(state.machine.as_ref().and_then(|machine| machine.processors)) } else { 0 }
+                    if state.ready { state.machine.as_ref().map_or(0, places) } else { 0 }
                 };
                 let over = || this.closed.load(Ordering::SeqCst) || !this.comes() || gone(&from);
                 let Some(turn) = this.turns.enter(&places, &over) else { return };
@@ -538,7 +542,7 @@ impl server::Viewer for ViewerWatch {
             json!({
                 "name": machine.name.as_deref().unwrap_or("3D machine"), "about": machine.about.as_deref().unwrap_or(""), "address": machine.address,
                 "ready": state.ready, "note": state.note, "made": machine.vm.as_ref().is_some_and(|vm| !vm.is_empty()), "off": machine.off || state.rests,
-                "processors": machine.processors.unwrap_or(PROCESSORS), "looking": looking, "waiting": waiting
+                "processors": machine.processors.unwrap_or(PROCESSORS), "memory": machine.memory.unwrap_or(MEMORY), "places": places(machine), "looking": looking, "waiting": waiting
             })
         })
     }

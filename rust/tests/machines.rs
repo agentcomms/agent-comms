@@ -195,8 +195,11 @@ fn the_board_makes_and_deletes_vms_through_any_host() {
     v(with3d.act(&json!({ "action": "add", "name": "two", "memory": 2 })));
     assert_eq!(first().address, "10.87.0.12");
     throws(with3d.act(&json!({ "action": "change-3d", "processors": 1 })), "processors");
-    v(with3d.act(&json!({ "action": "change-3d", "processors": 2 })));
-    eq!([json!(three_d.machine().unwrap().processors), json!(three_d.machine().unwrap().off)], [json!(2), json!(false)]);
+    throws(with3d.act(&json!({ "action": "change-3d", "processors": 2, "memory": 4 })), "8 to 64 GB");
+    v(with3d.act(&json!({ "action": "change-3d", "processors": 2, "memory": 16 })));
+    let now = three_d.machine().unwrap();
+    eq!(json!([now.processors, now.memory, now.off]), json!([2, 16, false]));
+    assert_eq!(now.about.unwrap(), "Windows, 16 GB of memory, about 6 GB of the Card");
     matches(did.lock().last().unwrap(), "^change agent-3d-");
     v(with3d.act(&json!({ "action": "stop-3d" })));
     assert!(three_d.machine().unwrap().off);

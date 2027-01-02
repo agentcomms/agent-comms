@@ -33,6 +33,7 @@ Choose **Quick**, **Normal**, **Thorough** or **As thorough as possible, without
 | Part | Normal | Other choices |
 |---|---|---|
 | What a reviewer opens and uses | What can be seen, heard or felt | Everything that changed, or nothing |
+| Tests in a review | Those of what changed | All of the project |
 | Looks in a review | About 5 | 2, 10, 20, no limit |
 | What a reviewer repairs | What takes up to 10 minutes | 30 minutes, everything |
 | Use the whole in a review | Once for each version, and at the end of a goal | In every review, never |

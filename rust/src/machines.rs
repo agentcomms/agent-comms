@@ -7,7 +7,7 @@ use crate::hyperv::HyperV;
 use crate::js::{Fields, json_number, number_words, trim, unique};
 use crate::kvm::Kvm;
 use crate::server;
-use crate::viewer::{Driver, ThreeD, Viewer};
+use crate::viewer::{Driver, MEMORY, ThreeD, Viewer};
 use crate::vm_design::{Design, design, free_number, limits, standard};
 use crate::vms::{self, keys};
 use crate::waker::Shared;
@@ -354,22 +354,31 @@ impl Inner {
             if !(2..=most).contains(&processors) {
                 refuse!("Give the 3D machine 2 to {most} processors.");
             }
+            let memory = if input.has("memory") { json_number(input.number("memory")).as_i64().unwrap_or(0) } else { now.memory.unwrap_or(MEMORY) };
+            if !(8..=64).contains(&memory) {
+                refuse!("Give the 3D machine 8 to 64 GB of memory.");
+            }
             return Ok(self.queue(action, None, None, input, true, move |this, _| {
                 // Nobody is interrupted. Whoever wants to look meanwhile waits.
                 three_d.empty();
                 let change = || -> Res<()> {
                     // Otherwise the board would start it again in the middle.
                     three_d.set(Some(Viewer { off: true, ..now.clone() }))?;
-                    // Its memory and disk stay as they were made.
+                    // Its disk stays as it was made.
                     let linux = now.system.as_deref() == Some("linux");
-                    this.host.change(&vm, &Sizes { processors, memory: 8, dynamic: linux, disk: if linux { 60 } else { 80 } })
+                    this.host.change(&vm, &Sizes { processors, memory, dynamic: linux, disk: if linux { 60 } else { 80 } })
                 };
                 let changed = change();
-                let kept = if changed.is_ok() { Some(processors) } else { now.processors };
-                let on = three_d.set(Some(Viewer { processors: kept, ..now }));
+                let new = if changed.is_ok() {
+                    let about = now.about.as_deref().map(|about| re!(r"\d+ GB of memory").replace(about, format!("{memory} GB of memory")).into_owned());
+                    Viewer { processors: Some(processors), memory: Some(memory), about, ..now }
+                } else {
+                    now
+                };
+                let on = three_d.set(Some(new));
                 three_d.open_again();
                 changed.and(on)?;
-                this.board.lock().log("leader", "vm.changed", &json!({ "vm": vm, "processors": processors }))?;
+                this.board.lock().log("leader", "vm.changed", &json!({ "vm": vm, "processors": processors, "memory": memory }))?;
                 Ok(json!({ "vm": vm }))
             }));
         }

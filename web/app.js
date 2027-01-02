@@ -1162,6 +1162,7 @@ const TEAM_RULES = [
 /** How thorough the team works. The first four places of CARES fill all of them in at once. */
 const CARE_RULES = [
   { key: "review_opens", field: "j-opens", title: "What a reviewer opens and uses", choices: { seen: "What can be seen, heard or felt", all: "Everything that changed", never: "Nothing: the code and the tests decide" }, hint: "The change is always read, and its tests always run." },
+  { key: "review_tests", field: "j-tests", title: "Tests in a review", choices: { changed: "Those of what changed", all: "All of the project" }, hint: "Who made the change runs all of them once before handing in." },
   { key: "review_looks", field: "j-looks", title: "Looks in a review", choices: { 2: "About 2", 5: "About 5", 10: "About 10", 20: "About 20", none: "No limit" }, hint: "After that the board tells the reviewer to decide. It can still look at its own repair." },
   { key: "review_repairs", field: "j-repairs", title: "What a reviewer repairs", choices: { 10: "What takes up to 10 minutes", 30: "What takes up to 30 minutes", any: "Everything that is wrong" }, hint: "Only where a reviewer repairs and approves: see Who may change code in review. The rest goes back to who made it." },
   { key: "review_whole", field: "j-whole", title: "Use the whole in a review", choices: { version: "Once for each version, and at the end of a goal", change: "In every review", never: "Never" }, hint: "From start to end, as you would. Looks are not counted then." },
@@ -1173,10 +1174,10 @@ const CARE_RULES = [
 ];
 const careOf = (...choices) => Object.fromEntries(CARE_RULES.map((rule, n) => [rule.key, choices[n]]));
 const CARES = {
-  quick: ["Quick", careOf("seen", "2", "10", "version", "yes", "5", "2", "10", "first")],
-  usual: ["Normal", careOf("seen", "5", "10", "version", "yes", "15", "4", "20", "first")],
-  thorough: ["Thorough", careOf("all", "20", "any", "change", "yes", "30", "10", "60", "first")],
-  most: ["As thorough as possible, without limits", careOf("all", "none", "any", "change", "yes", "none", "none", "never", "always")],
+  quick: ["Quick", careOf("seen", "changed", "2", "10", "version", "yes", "5", "2", "10", "first")],
+  usual: ["Normal", careOf("seen", "changed", "5", "10", "version", "yes", "15", "4", "20", "first")],
+  thorough: ["Thorough", careOf("all", "changed", "20", "any", "change", "yes", "30", "10", "60", "first")],
+  most: ["As thorough as possible, without limits", careOf("all", "all", "none", "any", "change", "yes", "none", "none", "never", "always")],
 };
 const careNamed = (chosen) => Object.keys(CARES).find((name) => CARE_RULES.every((rule) => CARES[name][1][rule.key] === chosen[rule.key])) ?? "own";
 const careWords = (chosen) => (CARES[careNamed(chosen)]?.[0] ?? "Your own choice");
@@ -2382,23 +2383,28 @@ function designPage() {
       vm?.state === "ready" ? el("p", { className: "muted", textContent: "The PC keeps 10 GB for itself: a VM does not start when less would be left. A new size restarts the VM, which takes about half a minute. New programs are installed while it runs." }) : null)];
 }
 /** The machine with a graphics card that all agents share. Nobody lives there, so it has no agent and no settings. */
-function viewerCard({ name, about, address, ready, note, made, off, processors, looking, waiting }) {
+function viewerCard({ name, about, address, ready, note, made, off, processors, memory, places, looking, waiting }) {
   const job = state.vm_jobs.find((one) => one.action.endsWith("-3d") && !one.error);
   const [word, look] = job ? [{ "stop-3d": "Shutting down", "delete-3d": "Deleting", "change-3d": "Changing" }[job.action] ?? "Starting", "wait"] : off ? ["Off", ""] : ready ? ["Running", "good"] : ["Setting up", "wait"];
   // Not awaited: the card shows how it goes.
   const run = (action, question) => act(async () => { if (!question || (await sure(question))) call("vm", { action }).catch((error) => say(error.message)).finally(update); });
   const failed = state.vm_jobs.find((one) => one.action === "change-3d" && one.error);
   const cores = select("v-cores", [...new Set([2, 4, 6, 8, 12, 16, processors])].filter((n) => n <= state.vm_design.limits.processors).sort((a, b) => a - b).map(String), {}, String(processors));
-  cores.onchange = act(async () => {
-    if (await sure(`Give ${name} ${cores.value} processors? It restarts when nobody looks, which takes about a minute.`)) call("vm", { action: "change-3d", processors: Number(cores.value) }).catch((error) => say(error.message)).finally(update);
-    else cores.value = String(processors);
+  const ram = select("v-memory", [...new Set([8, 12, 16, 24, 32, memory])].filter((n) => n === memory || n <= state.vm_design.limits.memory).sort((a, b) => a - b).map(String), {}, String(memory));
+  for (const option of ram.options) option.textContent = `${option.value} GB`;
+  const change = act(async () => {
+    const room = Math.max(2, Math.min(Math.floor(cores.value / 2), Math.floor((ram.value - 2) / 2)));
+    if (await sure(`Give ${name} ${cores.value} processors and ${ram.value} GB of memory? Then ${room} agents can look at the same time. It restarts when nobody looks, which takes about a minute.`)) call("vm", { action: "change-3d", processors: Number(cores.value), memory: Number(ram.value) }).catch((error) => say(error.message)).finally(update);
+    else [cores.value, ram.value] = [String(processors), String(memory)];
   });
+  cores.onchange = ram.onchange = change;
   return el("section", { className: "panel vm" },
     el("div", { className: "row spread nowrap" }, el("h2", { textContent: name }), el("span", { className: `status ${look}` }, look === "wait" ? el("span", { className: "spinner" }) : null, word)),
     el("p", { className: "muted", textContent: about || address }),
     el("p", { textContent: "Every agent opens 3D pages here, to see how they look and how smoothly they run." }),
     ready && looking ? el("p", { className: "muted", textContent: `${looking} ${looking === 1 ? "looks" : "look"} now${waiting ? `, ${waiting} ${waiting === 1 ? "waits" : "wait"} for a turn` : ""}.` }) : null,
-    made && !job ? label("Processors", cores, "More let more agents look at the same time. It restarts for a change, when nobody looks.") : null,
+    made && !job ? label("Processors", cores) : null,
+    made && !job ? label("Memory", ram, `${places} agents can look at the same time. Each needs 2 processors and 2 GB, and the machine itself 2 GB.`) : null,
     failed ? el("p", { textContent: `Not changed. ${failed.error}` }) : null,
     ready || off || job ? null : el("p", { textContent: note ? `${note}.`.replace(/\.\.$/, ".") : "It does not answer yet. The board keeps trying." }),
     ready ? null : el("p", { className: "muted", textContent: "Until it runs, agents look at 3D pages in their own VM, which is slow." }),
