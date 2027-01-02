@@ -593,6 +593,10 @@ ALTER TABLE projects ADD COLUMN team_id INTEGER REFERENCES teams (id);
 -- The task in which somebody tried all of a version as the leader would.
 ALTER TABLE milestones ADD COLUMN release_id INTEGER REFERENCES tasks(id);
 `,
+  `
+-- The model and effort of a role for each program but its usual one, as {program: {model, thinking}}.
+ALTER TABLE roles ADD COLUMN others TEXT NOT NULL DEFAULT '{}';
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

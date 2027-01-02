@@ -597,6 +597,10 @@ ALTER TABLE projects ADD COLUMN team_id INTEGER REFERENCES teams (id);
 -- The task in which somebody tried all of a version as the leader would.
 ALTER TABLE milestones ADD COLUMN release_id INTEGER REFERENCES tasks(id);
 "#,
+    r#"
+-- The model and effort of a role for each program but its usual one, as {program: {model, thinking}}.
+ALTER TABLE roles ADD COLUMN others TEXT NOT NULL DEFAULT '{}';
+"#,
 ];
 
 /// They change no table, so an older version can open the database too. The page asks for all of this again after each change.

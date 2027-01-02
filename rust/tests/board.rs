@@ -3698,7 +3698,7 @@ fn each_member_has_its_program_first_from_its_role_and_choices_count_only_for_th
     edit(json!({ "choices": { "model": "opus" } }));
     eq!(role()["program"], "claude");
     eq!(v(board.seat("dev-a"))["program"], "vibe", "who is on the team stays on its program");
-    eq!(v(board.agent_of("dev-a"))["choices"], json!({}));
+    eq!(v(board.agent_of("dev-a"))["choices"], json!({ "model": "medium" }), "and keeps the model that the role has there");
     v(board.open_seat(&LEADER, &json!({ "name": "dev-x" })));
     eq!(runs_with("dev-x"), json!(["claude", { "model": "opus" }]));
     v(board.open_seat(&LEADER, &json!({ "name": "dev-y", "program": "vibe", "choices": { "model": "small" } })));
@@ -4964,6 +4964,21 @@ fn a_release_is_tested_only_by_those_whose_role_and_program_allow_it() {
     v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
     v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y", "branch": "road" })));
     v(board.update(&LEADER, &json!({ "id": "T-1", "action": "done", "note": "ok" })));
+    // A model for each of several programs: who runs on one of them can test, and each gets that of its own program.
+    let models = |models: Value| v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "models": models })));
+    models(json!({ "claude": { "model": "opus", "thinking": "high" }, "codex": { "model": "gpt" } }));
+    throws(ask(json!({ "to": "dev-b" })), "The leader chose a model on Claude Code and Codex for Release tester, and dev-b runs on Mistral Vibe");
+    throws(ask(json!({})), "who runs on Claude Code or Codex");
+    v(board.set_program(&LEADER, &json!({ "seat": "dev-b", "program": "codex" })));
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-b", "role": role.to_string() })));
+    eq!(board.agent_of("dev-b").unwrap().choices, json!({ "model": "gpt" }));
+    v(board.set_program(&LEADER, &json!({ "seat": "dev-b", "program": "claude" })));
+    eq!(board.agent_of("dev-b").unwrap().choices, json!({ "model": "opus", "thinking": "high" }));
+    v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "program": "claude" })));
+    eq!(board.agent_of("dev-b").unwrap().choices["model"], "opus", "the usual program changes no model");
+    models(json!({ "claude": { "model": "", "thinking": "" }, "codex": { "model": "" } }));
+    eq!(board.agent_of("dev-b").unwrap().choices, json!({}));
+    v(board.place_seat(&LEADER, &json!({ "name": "dev-b", "role": "dev" })));
     for name in ["dev-a", "dev-b"] {
         v(board.place_seat(&LEADER, &json!({ "name": name, "fixed": true })));
     }
