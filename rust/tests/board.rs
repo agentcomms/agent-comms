@@ -585,7 +585,7 @@ fn where_github_runs_all_tests_an_agent_runs_only_those_of_its_change() {
     matches(&testing(), "Run all of them once, just before you hand in");
     eq!(says("bash: node --test test/*.test.js"), "");
     let one = agent_comms::board::TestedMain { project: 1, repo: "me/game".into(), branch: "main".into(), file: "test-game.yml".into(), good: String::new(), key: "k".into() };
-    let run = agent_comms::github::MainRun { run: 1, attempt: 1, commit: "sha1".into(), ended: Some(true), newer: false, took: 0, passed: vec![], link: "link".into() };
+    let run = agent_comms::github::MainRun { run: 1, attempt: 1, began: i64::MAX, commit: "sha1".into(), ended: Some(true), newer: false, took: 0, passed: vec![], link: "link".into() };
     board.saw_main(&one, &run).unwrap();
     matches(&testing(), "Run only the tests of what you changed[\\s\\S]*GitHub runs all of them after each merge");
     lacks(&testing(), "Run all of them once");

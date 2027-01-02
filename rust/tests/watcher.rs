@@ -340,10 +340,11 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     let asked = Mutex::new(0);
     let refuses = Mutex::new(false);
     let newer = Mutex::new(false);
+    let began = Mutex::new(i64::MAX);
     let took = Mutex::new(170);
     let passed = Mutex::new(vec![]);
     let look = |run: i64, attempt: i64, ended: Option<bool>| {
-        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, newer: *newer.lock(), took: *took.lock(), passed: passed.lock().clone(), link: format!("https://github.com/o/r/actions/runs/{run}") };
+        let found = MainRun { run, attempt, began: *began.lock(), commit: format!("sha{run}"), ended, newer: *newer.lock(), took: *took.lock(), passed: passed.lock().clone(), link: format!("https://github.com/o/r/actions/runs/{run}") };
         main_round(&team.shared, &|one, _| {
             assert_eq!(one.file, "test-game.yml");
             Ok(Some(found.clone()))
@@ -446,6 +447,18 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     team.pass(21);
     look(17, 1, Some(false));
     assert_eq!(repairs(), 5, "no other run came");
+    // A run from before the repair says nothing about it. One that began later does.
+    let last = v(board().tasks(true)).as_array().unwrap().iter().filter(|t| is(s(&t["title"]), "Repair the tests")).filter_map(|t| s(&t["id"])[2..].parse::<i64>().ok()).max().unwrap();
+    *began.lock() = team.pass(1);
+    team.pass(1);
+    v(board().update(&LEADER, &json!({ "id": format!("T-{last}"), "action": "done", "note": "ok" })));
+    look(18, 1, Some(false));
+    look(18, 1, Some(false));
+    assert_eq!(repairs(), 5, "it began before the repair");
+    *began.lock() = team.pass(1);
+    look(19, 1, Some(false));
+    look(19, 1, Some(false));
+    assert_eq!(repairs(), 6);
 }
 
 #[test]
