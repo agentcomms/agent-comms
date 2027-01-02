@@ -292,7 +292,7 @@ fn github_says_how_the_newest_tests_on_main_ended_and_what_was_merged_since() {
     let ask = |runs: Value| {
         let (load, _) = fake(json!({
             "o/r": { "default_branch": "trunk" },
-            "o/r/actions/workflows/test-game.yml/runs?event=push&per_page=20&branch=trunk": { "workflow_runs": runs },
+            "o/r/actions/workflows/test-game.yml/runs?event=push&per_page=50&branch=trunk": { "workflow_runs": runs },
             "o/r/compare/a...b": { "commits": [{ "commit": { "message": "Merge pull request #7 from o/x\n\nMore" } }, { "commit": { "message": "Rain, see #9" } }] },
         }));
         let github = GitHub::new(load);
@@ -301,7 +301,8 @@ fn github_says_how_the_newest_tests_on_main_ended_and_what_was_merged_since() {
     };
     assert_eq!(ask(json!([])), None);
     let newest = ask(json!([run(4, "completed", json!("cancelled")), run(3, "queued", json!(null)), run(2, "completed", json!("failure"))])).unwrap();
-    assert_eq!((newest.run, newest.ended, newest.failed_before), (3, None, true));
+    assert_eq!((newest.run, newest.ended, newest.newer), (2, Some(false), true), "the newest that ended");
+    assert_eq!(ask(json!([run(3, "queued", json!(null))])).unwrap().ended, None);
     assert_eq!(ask(json!([run(2, "completed", json!("timed_out"))])).unwrap().ended, Some(false));
     assert_eq!(ask(json!([run(2, "completed", json!("success"))])).unwrap().ended, Some(true));
 }
@@ -331,8 +332,9 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     };
     let asked = Mutex::new(0);
     let refuses = Mutex::new(false);
+    let newer = Mutex::new(false);
     let look = |run: i64, attempt: i64, ended: Option<bool>| {
-        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, failed_before: false, link: format!("https://github.com/o/r/actions/runs/{run}") };
+        let found = MainRun { run, attempt, commit: format!("sha{run}"), ended, newer: *newer.lock(), link: format!("https://github.com/o/r/actions/runs/{run}") };
         main_round(&team.shared, &|one, _| {
             assert_eq!(one.file, "test-game.yml");
             Ok(Some(found.clone()))
@@ -340,7 +342,7 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
             *asked.lock() += 1;
             Ok(!*refuses.lock())
         }, &|one, to, _| {
-            assert_eq!((one.good.as_str(), to), ("sha1", format!("sha{run}").as_str()));
+            assert_eq!((one.good.as_str(), to), (if run < 7 { "sha2" } else { "sha8" }, format!("sha{run}").as_str()));
             Ok(vec![1])
         }, &mut |sealed| Ok(sealed.into())).unwrap();
         *asked.lock()
@@ -358,16 +360,15 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     // The second time they pass, so nobody is called.
     look(2, 2, Some(true));
     eq!(v(board().show_task(3, false).map_or(Ok(Value::Null), Ok::<_, agent_comms::error::Error>)), Value::Null);
-    look(1, 1, Some(true));
     make("Map");
     approve(3);
-    look(2, 1, Some(false));
-    look(2, 2, Some(false));
+    look(3, 1, Some(false));
+    look(3, 2, Some(false));
     let repair = v(board().show_task(4, false));
     matches(s(&repair["title"]), "Game: Repair the tests on the main branch");
     matches(s(&repair["body"]), r"T-1 Rain, by dev-a[\s\S]*git revert");
     eq!(repair["assignee"], "dev-a", "who made the only change");
-    look(2, 2, Some(false));
+    look(3, 2, Some(false));
     eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 1);
     assert!(board().may_merge("https://github.com/o/r/pull/3", "o/r", "T-3").unwrap());
     approve(4);
@@ -385,6 +386,16 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     approve(5);
     assert_eq!(merged(), [(5, true)]);
     look(6, 1, Some(true));
+    // Merging goes on, so a newer run always waits. Two that fail in a row are enough, and one is not.
+    *newer.lock() = true;
+    let before = look(7, 1, Some(false));
+    assert_eq!(look(7, 1, Some(false)), before, "the next run shows it, so none is done again");
+    look(8, 1, Some(true));
+    look(9, 1, Some(false));
+    eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 2);
+    look(8, 1, Some(true));
+    look(10, 1, Some(false));
+    eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 3);
 }
 
 #[test]

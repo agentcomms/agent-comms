@@ -444,8 +444,6 @@ struct OnMain {
     refused: bool,
     /// The task that repairs it.
     task: Option<i64>,
-    /// When it worked again.
-    back_at: i64,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainNext {
@@ -1404,6 +1402,8 @@ pub struct Board {
     listeners: RefCell<Vec<Box<dyn Fn() + Send>>>,
     /// What the database answered during `reading`.
     known: RefCell<Option<Known>>,
+    /// Since when this process tries to merge a task, by its number and when it last changed.
+    tried: RefCell<HashMap<(i64, i64), i64>>,
 }
 /// Answers, by the kind of answer and the query with its values.
 type Known = HashMap<(TypeId, String), Box<dyn Any + Send>>;
@@ -1483,7 +1483,7 @@ impl Board {
         Self::with_clock(db, || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |past| past.as_millis() as i64))
     }
     pub fn with_clock(db: Connection, now: impl Fn() -> i64 + Send + 'static) -> Self {
-        Board { db, now: Box::new(now), listeners: RefCell::default(), known: RefCell::default() }
+        Board { db, now: Box::new(now), listeners: RefCell::default(), known: RefCell::default(), tried: RefCell::default() }
     }
     pub fn now(&self) -> i64 {
         (self.now)()
@@ -6573,7 +6573,6 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             None => Ok(None),
         }
     }
-    /// Why this is not merged now: the tests fail on the main branch, and only the repair goes in.
     fn repairs_main(&self, id: i64) -> Res<bool> {
         self.exists("SELECT 1 FROM settings WHERE key LIKE 'main:%' AND json_extract(value, '$.state') = 'broken' AND json_extract(value, '$.task') = ?", [id])
     }
@@ -6611,11 +6610,8 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             None => None,
         };
         let next = match run.ended {
-            // Nothing new is known. One that failed before it is not forgotten.
-            None if run.failed_before && on.state == "good" => {
-                on.state = "suspect".into();
-                MainNext::Nothing
-            }
+            // While GitHub does one again, an older one is the newest that ended.
+            _ if run.run < on.run => return Ok(MainNext::Nothing),
             None => return Ok(MainNext::Nothing),
             Some(true) => {
                 if on.state == "good" && same {
@@ -6623,9 +6619,6 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
                 }
                 let (was, repair) = (std::mem::replace(&mut on.state, "good".into()), on.task.take());
                 (on.good, on.run, on.attempt) = (run.commit.clone(), run.run, run.attempt);
-                if old.is_some() && was != "good" {
-                    on.back_at = self.now();
-                }
                 self.change(|| {
                     self.keep_main(one.project, &on)?;
                     if old.is_none() || was == "good" {
@@ -6644,6 +6637,16 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             }
             // Somebody repairs it already.
             Some(false) if on.state == "broken" && busy.is_some() => return Ok(MainNext::Nothing),
+            // Two in a row, of different merges.
+            Some(false) if on.state == "suspect" && on.run != run.run => return Ok(MainNext::Broken),
+            // The next one is on its way, so there is no need to do this one again. It also has a repair that came after this one.
+            Some(false) if run.newer && run.attempt < 2 => {
+                if same && on.state == "suspect" {
+                    return Ok(MainNext::Nothing);
+                }
+                (on.state, on.run, on.attempt) = ("suspect".into(), run.run, run.attempt);
+                MainNext::Nothing
+            }
             // The repair is over, they still fail, and GitHub does not run them again: somebody has to look once more.
             Some(false) if on.state == "broken" && same && on.refused => return Ok(MainNext::Broken),
             Some(false) if on.state == "broken" && same => {
@@ -6702,7 +6705,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             format!("Merged since they passed last:\n{}", joined(&since, "\n", |t| format!("- {} {}, by {}: {}", task_ref(t.id), t.title, t.owner.as_deref().unwrap_or("nobody"), t.link.as_deref().unwrap_or(""))))
         };
         let failed = if run.attempt < 2 { "The tests failed" } else { "GitHub ran the tests twice, and they failed both times" };
-        let before = match self.on_main(one.project)?.filter(|on| on.state == "broken").and_then(|on| on.task) {
+        let before = match self.on_main(one.project)?.and_then(|on| on.task) {
             Some(id) => format!("\n\n{} was the repair before this one, and it was not enough. Read what it found. The same cause may be in other tests too.", task_ref(id)),
             None => String::new(),
         };
@@ -7351,8 +7354,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         if rule == "agent" {
             return Ok(None);
         }
-        // It may have waited until the board knew the main branch.
-        let since = task.updated_at.max(self.main_of(task)?.map_or(0, |on| on.back_at));
+        // Only the time counts in which the board could try.
+        let since = self.tried.borrow().get(&(task.id, task.updated_at)).copied().unwrap_or_else(|| self.now());
         if self.now() - since >= BOARD_MERGES_MS {
             return Ok(None);
         }
@@ -7396,6 +7399,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         }
         let mut found = vec![];
         for task in self.all::<TaskRow>(&format!("SELECT * FROM tasks WHERE status = 'approved' AND link IS NOT NULL AND {GOES_ON} ORDER BY id"), [])? {
+            self.tried.borrow_mut().entry((task.id, task.updated_at)).or_insert_with(|| self.now());
             let Some(key) = self.merge_key(&task)? else { continue };
             let on_main = self.main_of(&task)?.is_some();
             let brought: Option<i64> = self.value("SELECT max(at) FROM events WHERE kind = 'merge.brought' AND json_extract(detail, '$.id') = ?1 AND json_extract(detail, '$.commit') = ?2", params![task_ref(task.id), task.commit_id])?;
