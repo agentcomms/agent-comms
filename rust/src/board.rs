@@ -513,6 +513,8 @@ const MERGE_MS: i64 = 60_000;
 const BOARD_MERGES_MS: i64 = 30 * 60_000;
 /// Seconds.
 const SLOW_TESTS: i64 = 180;
+/// Tests that were fast for a while and are slow again are said after so long, others once a week.
+const SLOW_AGAIN: i64 = 4 * 3_600_000;
 /// A developer with nothing to do for so long gets a review, or the coordinator is asked for work.
 const NOTHING_TO_DO_MS: i64 = 5 * 60_000;
 /// A developer who handed in and got nothing new takes a review off somebody who has several so soon.
@@ -6684,12 +6686,18 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
     }
     /// Everybody runs all tests before they hand in, so a slow one costs the whole team.
     fn slow_tests(&self, project: &ProjectRow, run: &MainRun) -> Res<()> {
-        if run.took < SLOW_TESTS || self.exists("SELECT 1 FROM events WHERE kind = 'main.slow' AND at > ? AND json_extract(detail, '$.project') = ?", params![self.now() - 7 * 24 * 3_600_000, project.name])? {
+        if run.took < SLOW_TESTS {
+            return Ok(());
+        }
+        let asked = self.count("SELECT coalesce(max(at), 0) FROM events WHERE kind = 'main.slow' AND json_extract(detail, '$.project') = ?", [&project.name])?;
+        // One quick run can be luck.
+        let again = run.passed.iter().filter(|(at, took)| *at > asked && *took < SLOW_TESTS - 30).count() >= 2;
+        if self.now() - asked < if again { SLOW_AGAIN } else { 7 * 24 * 3_600_000 } {
             return Ok(());
         }
         let Some(boss) = self.top_in(project.team_id.unwrap_or(0))?.into_iter().next() else { return Ok(()) };
         let minutes = format!("{:.1}", run.took as f64 / 60.0);
-        let words = format!("The tests of {} take {minutes} minutes, and everybody runs them before each hand-in. Make a task now that gets them to about a minute, ahead of ordinary work. Put this in it:\n\n- The log of a run lists how long each test takes: {}\n- Test files run side by side, so the slowest few decide how long it takes. Begin with those.\n- Check the same with less: a smaller scene, fewer steps, a clock that the test moves itself. Split a long file into several.\n- Take no test away.", project.name, run.link);
+        let words = format!("The tests of {} take {minutes} minutes{}, and everybody runs them before each hand-in. Make a task now that gets them to about a minute, ahead of ordinary work. Put this in it:\n\n- The log of a run lists how long each test takes: {}\n- Test files run side by side, so the slowest few decide how long it takes. Begin with those.\n- Check the same with less: a smaller scene, fewer steps, a clock that the test moves itself. Split a long file into several.\n- Give each test a time limit, such as 20 seconds, so that a slow one fails when it is written.\n- Take no test away.", project.name, if asked > 0 && again { " again, because newer ones are slow" } else { "" }, run.link);
         self.change(|| {
             self.log("board", "main.slow", &json!({ "project": project.name, "minutes": minutes }))?;
             self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
