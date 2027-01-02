@@ -1196,6 +1196,7 @@ impl Hub {
                 "pictures": board.pictures()?,
                 "roles": board.roles()?,
                 "release_role": board.release_role()?,
+                "release_programs": board.release_programs()?,
                 "work_kinds": board.work_kinds()?,
                 "model_works": board.model_works()?,
                 // What each agent program offered last, and the ways to sign in to it.

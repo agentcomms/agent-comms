@@ -64,22 +64,26 @@ export function looked(text) {
   const pictures = [];
   return { text: text.replace(/^\[picture ([0-9a-f]{32}\.(?:png|jpg|gif|webp))\]$/gm, (_, name) => (pictures.push(name), "")).trimEnd(), pictures };
 }
+/** The steps of a plan. One step can have more than one line. */
+export const planned = (text) => text.split(/\n(?=\[[x> ]\] )/).map((line) => ({ state: { x: "done", ">": "now" }[line[1]] ?? "todo", words: line.slice(4) }));
 /** Vibe makes a full conversation shorter, and reports that as something the agent ran. */
 export const COMPACTS = /^(Compacting|Compacted|Compaction|Context compact)/;
 /**
  * What an agent says, without what it runs. All that comes before an answer is one row of kind "thinking".
- * Its steps are the updates it gave on the way, each with the thoughts that led to it, and what it ran in between.
+ * Its steps are the updates it gave on the way, each with the thoughts that led to it, and what it ran in between. Each has the time `at` which it began.
  * While it is `working`, nobody knows yet whether the last thing it says is its answer, so that is an update too.
  */
 export function spoken(all, working = false) {
   const rows = [];
   // Vibe reports another model as something the agent ran, also when it is not working.
-  const sorted = all.filter((row) => !(row.kind === "tool" && /^(Model|Thinking|Mode) changed to /.test(row.title ?? ""))).sort((a, b) => a.id - b.id);
+  const sorted = all.filter((row) => row.kind !== "plan" && !(row.kind === "tool" && /^(Model|Thinking|Mode) changed to /.test(row.title ?? ""))).sort((a, b) => a.id - b.id);
+  // Its plan is one row that it writes anew, so it stands where it was written last.
+  for (const plan of all.filter((row) => row.kind === "plan").sort((a, b) => a.at - b.at)) sorted.splice(sorted.findLastIndex((row) => row.at <= plan.at) + 1, 0, plan);
   let said = null;
   const thinking = (row) => {
     if (rows.at(-1)?.kind !== "thinking") rows.push({ kind: "thinking", id: row.id, at: row.at, steps: [] });
     const { steps } = rows.at(-1);
-    if (!steps.length || steps.at(-1).text !== null || steps.at(-1).ran) steps.push({ id: row.id, text: null, thoughts: "" });
+    if (!steps.length || steps.at(-1).text !== null || steps.at(-1).ran) steps.push({ id: row.id, at: row.at, text: null, thoughts: "" });
     return steps.at(-1);
   };
   sorted.forEach((row, i) => {
@@ -90,7 +94,7 @@ export function spoken(all, working = false) {
         if (over || (working && i === sorted.length - 1)) rows.push({ id: row.id, at: row.at, kind: "compacted", now: !over, worked: row.status === "completed" });
       } else {
         const step = thinking(row);
-        if (step.thoughts) rows.at(-1).steps.push({ id: row.id, text: null, thoughts: "", ran: row });
+        if (step.thoughts) rows.at(-1).steps.push({ id: row.id, at: row.at, text: null, thoughts: "", ran: row });
         else step.ran = row;
       }
       return;

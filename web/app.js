@@ -1,6 +1,6 @@
 // The leader's page. Every view has its own list on the left and lives in a pane that can be moved.
-import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, pictureUrl, redraw, resizing, reuse, say, secret, select, ticked, time } from "./dom.js";
-import { COMPACTS, describe, looked, numbered, spoken } from "./commands.js";
+import { $, act, base64, bytes, call, clear, dialog, edited, el, field, have, icon, merged, nothingYet, pictureUrl, redraw, resizing, reuse, say, secret, select, ticked, time, timeOfDay } from "./dom.js";
+import { COMPACTS, describe, looked, numbered, planned, spoken } from "./commands.js";
 import { formatted, markdown } from "./editor.js";
 import { attachedPath, splitFiles, withFiles } from "./markdown.js";
 import { face, person } from "./faces.js";
@@ -2545,20 +2545,21 @@ function sight(name) {
 const gave = (status, text, pictures) => (text === "client interrupt" ? "It was stopped before it was done." : text || (pictures.length ? "" : ["completed", "failed", "stopped"].includes(status) ? "No output" : "Still running"));
 /** One line of what an agent did: an update, what it thought, or what it ran. A click shows the rest. Its sign moves while the agent is `atIt`. */
 function stepRow(step, id, atIt = false) {
+  const began = el("span", { className: "began", textContent: timeOfDay(step.at), title: `Started ${new Date(step.at).toLocaleString()}` });
   if (step.ran) {
     const { words, command } = describe(step.ran.title);
     const { status } = step.ran;
     const { text, pictures } = looked(step.ran.text);
     const result = [command, gave(status, text, pictures)].filter(Boolean).join("\n\n");
-    return el("details", { id, className: "step" }, el("summary", {}, mark("\u{1F527}", "", !["completed", "failed", "stopped"].includes(status)), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
+    return el("details", { id, className: "step" }, el("summary", {}, began, mark("\u{1F527}", "", !["completed", "failed", "stopped"].includes(status)), el("span", { className: "words", textContent: words }), command ? el("code", { className: "cut", textContent: command.replace(/\s+/g, " ").slice(0, 200) }) : null,
       status === "completed" ? null : status === "failed" && text !== "client interrupt" ? el("span", { className: "failed", textContent: "!", title: "Failed", ariaLabel: "Failed" })
         : ["stopped", "failed"].includes(status) ? el("span", { className: "muted", textContent: "Stopped" }) : inStep(el("span", { className: "spinner", title: "Running", ariaLabel: "Running" })), ...pictures.map(sight)),
       result ? el("pre", { className: "box", textContent: result }) : null, ...pictures.map(sight));
   }
   const thoughts = () => { const node = formatted(step.thoughts, links); node.classList.add("thoughts"); return node; };
   // Folded it is one line, so that the message does not jump while the agent works. Open, all of it stands in that place.
-  if (step.text !== null) return el("details", { id, className: "step told" }, el("summary", {}, mark(step.thoughts ? BRAIN : STATUSES.Writing[0], "", atIt), el("span", { className: "cut", textContent: named(short(step.text.replace(/[`*#>]/g, "").replace(/\s+/g, " ").trim(), 300)) }), formatted(step.text, links)), step.thoughts ? thoughts() : null);
-  return el("details", { id, className: "step" }, el("summary", {}, mark(BRAIN, "", atIt), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
+  if (step.text !== null) return el("details", { id, className: "step told" }, el("summary", {}, began, mark(step.thoughts ? BRAIN : STATUSES.Writing[0], "", atIt), el("span", { className: "cut", textContent: named(short(step.text.replace(/[`*#>]/g, "").replace(/\s+/g, " ").trim(), 300)) }), formatted(step.text, links)), step.thoughts ? thoughts() : null);
+  return el("details", { id, className: "step" }, el("summary", {}, began, mark(BRAIN, "", atIt), el("span", { className: "cut", textContent: short(step.thoughts.trim().split(/\n{2,}/).at(-1).replace(/[`*#>]/g, ""), 300) })), thoughts());
 }
 /** So many steps show while an agent works. The earlier ones fold away, so the message does not grow for ever. */
 const STEPS = 8;
@@ -2614,9 +2615,10 @@ function outputRow(row, seat = null, atIt = false) {
     el("div", { className: "steps-in" }, el("p", { textContent: row.worked ? "Its conversation was full, so a summary took the place of the older part. You can still read all of it here." : "Its conversation is full, and making it shorter did not work." })));
   if (row.kind === "you") return said("leader", { rows: String(row.id) }, ...withAttached(row.text), underIt("leader", row.at, wordsOf(row.text)));
   if (row.kind === "plan") {
-    // One step can have more than one line.
-    const steps = row.text.split(/\n(?=\[[x> ]\] )/).map((line) => ({ state: { x: "done", ">": "now" }[line[1]] ?? "todo", words: line.slice(4) }));
-    return el("div", { className: "plan" }, el("div", { className: "row spread" }, el("strong", { textContent: "Plan" }), el("span", { className: "muted", textContent: `${steps.filter((step) => step.state === "done").length} of ${steps.length} done` })),
+    const steps = planned(row.text);
+    const now = steps.find((step) => step.state === "now");
+    // On a phone it would push what happens now off the screen.
+    return el("details", { id: `o-${row.id}`, className: "plan", open: !(live.planShut ?? matchMedia("(max-width: 760px)").matches) }, el("summary", { onclick: ({ currentTarget }) => { live.planShut = currentTarget.parentElement.open; } }, el("strong", { textContent: "Plan" }), now ? el("span", { className: "cut", textContent: now.words }) : null, el("span", { className: "muted", textContent: `${steps.filter((step) => step.state === "done").length} of ${steps.length} done` })),
       el("ul", {}, ...steps.map((step) => el("li", { className: step.state }, inStep(ticked(step.state)), el("span", {}, ...rich(step.words))))));
   }
   return el("div", { className: row.kind }, formatted(row.text, links));
@@ -2891,7 +2893,11 @@ function agentPage(seat) {
   let shown = false;
   keepDrawn();
   // Its own output and the messages it sent over the board are one conversation.
-  const rows = spoken([...live.rows.values()], working);
+  const output = [...live.rows.values()];
+  // The plan for what it does now stays in sight, under its newest words.
+  const newest = output.filter((row) => row.kind === "plan").sort((a, b) => a.at - b.at).at(-1);
+  const plan = working && newest && newest.at > Date.now() - 2 * 3600_000 && planned(newest.text).some((step) => step.state !== "done") ? newest : null;
+  const rows = spoken(output.filter((row) => row !== plan), working);
   // What it works on now. A message from the board can come in meanwhile, and stands below it.
   const going = working && !["you", "board", "note"].includes(rows.at(-1)?.kind) ? rows.at(-1) : null;
   const talk = [
@@ -2928,10 +2934,10 @@ function agentPage(seat) {
       const node = part.draw(part === thinking && !compacting ? busy : null, Boolean(busy && !compacting));
       if (part.own.kind === "agent") node.classList.toggle("still", Boolean(busy));
       return node;
-    }), ...(busy && !compacting ? latest(thinking?.own) : []), underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
+    }), ...(busy && !compacting ? latest(thinking?.own) : []), busy && plan ? outputRow(plan) : null, underIt(seat.name, at, answer, last?.own.kind === "sent" ? last.own.id : null));
     return busy ? bubble() : kept(`bubble-${parts[0].own.id}`, parts.map((part) => part.own), bubble);
   });
-  if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest(), underIt(seat.name, agent.since || Date.now(), "")));
+  if (working && !shown) talk.push(said(seat.name, { kind: "in-work" }, noThoughts(seat), ...latest(), plan ? outputRow(plan) : null, underIt(seat.name, agent.since || Date.now(), "")));
   // An agent reads a message only between two turns, so until then it stands here.
   for (const { id, text } of agent.unread ?? []) {
     const back = act(async () => { await call("agent_unsend", { seat: seat.name, id }); await refresh(); });
@@ -3068,8 +3074,12 @@ const homeRole = (seat) => state.roles.find((r) => r.id === (seat.home_role ?? s
 const modelWorks = (program, model) => JSON.parse(state.model_works.find((one) => one.program === program && one.model === model)?.works ?? "{}");
 const VALUE = { yes: "Yes", no: "No", first: "First" };
 const setWorks = async (input) => { await call("works", input); say("Saved. Whoever it changes is told."); await refresh(); };
+/** The release tester gets one kind of task and no other, so there is nothing to tick. */
+const testsReleases = (role) => role.id === state.release_role;
+const roleDoes = (role) => (testsReleases(role) ? "Tests whole versions" : roleWords(state.work_kinds, role.works));
 /** The boxes of a role. */
 function roleBoxes(role) {
+  if (testsReleases(role)) return el("p", { textContent: "Tests a whole version before you get it, and repairs small faults that it finds. It gets no other tasks." });
   const draft = permits.boxes?.role === role.id ? permits.boxes.works : null, now = draft ?? role.works;
   const kinds = inOrder(role.kind === "coordinator" ? [6] : state.work_kinds.map((one) => one.id).filter((id) => id !== 3));
   const tick = (works) => { permits.boxes = { role: role.id, works }; render(); };
@@ -3117,15 +3127,16 @@ function whyPanel(seat, role, model) {
   const why = result.length ? permissionLayers(result, (role ?? homeRole(seat)).works, its, own) : { model: inOrder(Object.keys(its).map(Number)).map((id) => ({ id, value: its[id], by: null })) };
   const names = { role: role?.name, model: model && modelName(model.program, model.model), agent: seat?.name };
   const layer = (level, where, works, inner) => {
-    const open = permits.edit === level, lines = why[level];
+    const only = level === "role" && testsReleases(role);
+    const open = permits.edit === level && !only, lines = why[level];
     const line = ({ id, value, by }) => el("div", { className: `why-line${by ? " lost" : ""}` }, el("span", { textContent: kindOf(id).name }),
       el("span", {}, el("span", { className: "value", textContent: VALUE[value] }), by ? ` changed by ${names[by]}` : "",
         open && level !== "role" ? el("button", { type: "button", className: "tool", title: "Remove", "aria-label": `Remove the exception for ${kindOf(id).name}`, onclick: act(() => { const rest = { ...works }; delete rest[id]; return setWorks({ ...where, works: rest }); }) }, icon("close")) : null));
     return el("div", { className: "layer" },
       el("div", { className: "row spread nowrap" }, el("strong", { textContent: `${{ role: "Role", model: "Model", agent: "Agent" }[level]}: ${names[level]}` }),
-        el("button", { type: "button", className: "link", textContent: open ? "Done" : "Change", "aria-label": `${open ? "Done with" : "Change"} ${names[level]}`, onclick: () => { permits.edit = open ? null : level; permits.boxes = null; render(); } })),
+        only ? null : el("button", { type: "button", className: "link", textContent: open ? "Done" : "Change", "aria-label": `${open ? "Done with" : "Change"} ${names[level]}`, onclick: () => { permits.edit = open ? null : level; permits.boxes = null; render(); } })),
       open ? el("p", { className: "muted", textContent: { role: `For everybody with the role ${names.role}`, model: `For every agent on ${names.model}`, agent: `Only for ${names.agent}` }[level] }) : null,
-      open && level === "role" ? roleBoxes(role) : lines.length ? lines.map(line) : el("p", { className: "muted", textContent: "No exceptions" }),
+      only || (open && level === "role") ? roleBoxes(role) : lines.length ? lines.map(line) : el("p", { className: "muted", textContent: "No exceptions" }),
       open && level !== "role" ? addException(where, works, plans) : null, inner);
   };
   const agent = seat ? layer("agent", { scope: "agent", target: seat.name }, own) : null;
@@ -3133,7 +3144,7 @@ function whyPanel(seat, role, model) {
   return el("section", { className: "why panel", "aria-label": "Why" },
     el("h2", { textContent: seat ? `Why ${seat.name} does this` : names.role ?? names.model }),
     role ? layer("role", null, null, middle) : middle,
-    seat ? el("div", { className: "result" }, el("strong", { textContent: "Result" }), ...why.result.map(({ id, value }) => el("div", { className: "why-line" }, el("span", { textContent: kindOf(id).name }), el("strong", { className: `value ${value}`, textContent: VALUE[value] })))) : null);
+    seat && !(testsReleases(role) && !seat.works) ? el("div", { className: "result" }, el("strong", { textContent: "Result" }), ...why.result.map(({ id, value }) => el("div", { className: "why-line" }, el("span", { textContent: kindOf(id).name }), el("strong", { className: `value ${value}`, textContent: VALUE[value] })))) : null);
 }
 /** Where an agent differs from its role, and where that was set. */
 const exceptionLines = (seat) => differs(seat.works_from, homeRole(seat).works).map((one) => el("span", { className: "differs", textContent: `${exceptionWords(kindOf(one.id).name, one.value)} (set for ${one.from === "agent" ? seat.name : modelName(seat.program, seat.model)})` }));
@@ -3161,7 +3172,7 @@ function permissionsPage() {
     el("div", { className: "body agent permissions", "data-scroll": "setup" },
       el("div", { className: "permission-tree" },
         ...roles.map(({ role, all, agents }) => el("div", {},
-          node(`role ${role.id}`, "of-team", el("strong", { textContent: role.name }), el("span", { className: "muted", textContent: roleWords(state.work_kinds, role.works) })),
+          node(`role ${role.id}`, "of-team", el("strong", { textContent: role.name }), el("span", { className: "muted", textContent: roleDoes(role) })),
           el("div", { className: "of-role" }, ...agents.map((seat) => node(`agent ${seat.name}`, "", el("span", {}, el("strong", { textContent: seat.name }), " ", el("span", { className: "muted", textContent: modelName(seat.program, seat.model) })), ...exceptionLines(seat))),
             all.length ? null : el("p", { className: "muted", textContent: "Nobody has this role" })))),
         others.length ? el("div", {}, el("p", { className: "muted", textContent: "Models with exceptions that no agent uses now" }), ...others.map((one) => node(`model ${one.program} ${one.model}`, "", el("strong", { textContent: modelName(one.program, one.model) })))) : null,
@@ -3171,7 +3182,7 @@ function permissionsPage() {
 /** Opens that page at an agent or a role. */
 const permissionsOf = (who, edit = null) => () => { Object.assign(permits, { who, edit, boxes: null, show: "" }); return setupPage("work")(); };
 /** What an agent does, on its own page. */
-const useField = (seat) => el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), el("span", { textContent: roleWords(state.work_kinds, homeRole(seat).works) }), ...exceptionLines(seat),
+const useField = (seat) => el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), el("span", { textContent: roleDoes(homeRole(seat)) }), ...exceptionLines(seat),
   el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`agent ${seat.name}`) }));
 
 // ---- saved setups of the team ----
@@ -3337,7 +3348,7 @@ function setupSide() {
   return list("setup-list", [],
     group("You", [page("you", "Your profile")]),
     group("For everyone", [page("project", "About the team"), ...(state.code_rule ? [page("team rules", "How the team works")] : []), page("rules", "Rules"), page("packages", "Packages to install"), page("tools", "Tools", { after: [...(state.mcp ?? []), ...(state.setups ?? [])].some((s) => s.vms.some((v) => v.state === "failed")) ? el("span", { className: "count hot", textContent: "!" }) : state.mcp?.some((s) => s.newer) ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]),
-    group("Roles", [page("work", "Permissions"), ...(state.teams ? [page("teams", "Teams", { after: state.teams.some((t) => t.lacks) ? el("span", { className: "count hot", textContent: "!" }) : null })] : []), page("lineups", "Saved setups"), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.builtin ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
+    group("Roles", [page("work", "Permissions"), ...(state.teams ? [page("teams", "Teams", { after: state.teams.some((t) => t.lacks) ? el("span", { className: "count hot", textContent: "!" }) : null })] : []), page("lineups", "Saved setups"), ...state.roles.map((r) => page(`role ${r.id}`, r.name, { after: r.stays ? el("span", { className: "muted", textContent: r.changed ? "changed" : "built in" }) : null }))], ["New role", () => newRole()]),
     group("Access", [page("programs", "Agent programs", { after: count(state.seats.filter((s) => s.access.state === "out").length, true) }), page("keys", "Keys")]),
     group("This board", [state.remote ? page("devices", "Phone and other PCs") : null, page("version", "Version", { after: state.release?.newer.length ? el("span", { className: "count", title: "A newer version is there", textContent: "\u2191" }) : null })]));
 }
@@ -3447,31 +3458,38 @@ function projectRules(project) {
 /** The model and effort of a role for members on this program. */
 const roleChoices = (role, program) => (program === role.program ? role.choices : role.others[program]) ?? {};
 function rolePage(role) {
-  const tests = role.id === state.release_role;
+  const tests = testsReleases(role);
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
   // The one that is chosen on the page now, also before it is saved.
   const chosen = $(`r-program-${role.id}`)?.value ?? role.program;
   const program = select(`r-program-${role.id}`, Object.keys(state.programs), programNames(), role.program);
   program.onchange = () => render();
   // One choice for each program, because each has its own models.
-  const models = Object.keys(state.programs).map((id) => [id, ...defaultPicks({ choices: roleChoices(role, id) }, `r-${id}`, tests ? "None" : "As the agent starts", id)]);
+  const models = Object.keys(state.programs).map((id) => [id, ...defaultPicks({ choices: roleChoices(role, id) }, `r-${id}`, "Default", id)]);
   const picks = models.filter(([, model]) => model);
   const save = act(async () => {
-    await call("role_edit", { id: role.id, text: $("r-text").value, program: program.value, models: Object.fromEntries(picks.map(([id, model, level]) => [id, { model: model.value, thinking: level.value }])), ...(role.builtin ? {} : { name: $("r-name").value }) });
+    await call("role_edit", { id: role.id, text: $("r-text").value, program: program.value, models: Object.fromEntries(picks.map(([id, model, level]) => [id, { model: model.value, thinking: level.value }])), ...(role.stays ? {} : { name: $("r-name").value }) });
     for (const id of ["r-text", "r-name", program.id, ...picks.flatMap(([, model, level]) => [model.id, level.id])]) if ($(id)) $(id).dataset.original = $(id).value;
     say("Saved. Members with this role are told.");
     await refresh();
   });
   return [heading(role.name, `${MAY[role.kind]}. ${users.length ? `Used by ${users.join(", ")}` : "Nobody has this role yet"}.`),
     el("form", { className: "body editor", onsubmit: save },
-      role.builtin ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
+      role.stays ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
       field("textarea", "r-text", role.text, { "aria-label": "Instructions", required: true, className: "words" }),
-      el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), roleBoxes(role), el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`role ${role.id}`) })),
-      tests ? null : el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
-      el("div", { className: "stack" }, el("strong", { textContent: tests ? "Models that test releases" : "Usual models" }),
+      el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), roleBoxes(role), tests ? null : el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`role ${role.id}`) })),
+      el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
+      el("div", { className: "stack" }, el("strong", { textContent: "Usual models" }),
         ...models.map(([id, model, level]) => (model ? el("div", { className: "keys" }, label(state.programs[id].name, model), label("Effort", level))
           : el("p", { className: "muted", textContent: `${state.programs[id].name}: its models show here once an agent has started on it.` })))),
-      el("p", { className: "muted", textContent: tests ? "Choose one for each program that may test releases. The board then asks only agents on those programs, and for the test this choice goes before the agent's own. With none chosen it asks anybody, with the model they have." : "For every member with this role that has no choice of its own. It counts from their next turn." }),
+      el("p", { className: "muted", textContent: tests ? "An agent uses this for the test, also when it has a model of its own. With Default it keeps the one it has." : "For every member with this role that has no choice of its own. Default is what its program starts with. It counts from their next turn." }),
+      tests ? el("div", { className: "stack" }, el("strong", { textContent: "Who may test" }), ...Object.keys(state.programs).map((id) => el("label", { className: "check" }, el("input", { type: "checkbox", checked: state.release_programs.includes(id), onchange: act(async ({ target }) => {
+        const testers = target.checked ? [...state.release_programs, id] : state.release_programs.filter((one) => one !== id);
+        target.checked = !target.checked;
+        await call("role_edit", { id: role.id, testers });
+        say("Saved.");
+        await refresh();
+      }) }), `Agents on ${state.programs[id].name}`))) : null,
       el("div", { className: "keys" }, keyChoice("role", role.id, "github"), chosen === "vibe" ? keyChoice("role", role.id, "mistral") : null),
       el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member. {base} stands for the built-in text." }),
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
@@ -3482,7 +3500,7 @@ function rolePage(role) {
           clear("r-text");
           await refresh();
         }) }) : null,
-        role.builtin ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
+        role.stays ? null : el("button", { type: "button", className: "plain", textContent: "Delete", onclick: act(async () => {
           if (!(await sure(`Delete the role ${role.name}?`))) return;
           await call("role_delete", { id: role.id });
           team.page = "project";

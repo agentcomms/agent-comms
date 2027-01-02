@@ -353,6 +353,8 @@ export const time = (value) => {
   const date = new Date(value);
   return (date.toDateString() === new Date().toDateString() ? CLOCK : DATE).format(date);
 };
+/** Only the time of day, for a row in something that shows its own date. */
+export const timeOfDay = (value) => CLOCK.format(new Date(value));
 export const base64 = (blob) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));

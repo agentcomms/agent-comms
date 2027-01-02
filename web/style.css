@@ -370,6 +370,7 @@ dialog.viewer[open] { display: grid; }
 /* Opened, the thinking itself shows the newest part. */
 .thinking[open] ~ .latest, .thinking[open] ~ .runs { display: none; }
 .step > summary { min-width: 0; font-size: 13.5px; }
+.step > summary > .began { flex: none; color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .step > summary > .mark { flex: none; } .step > summary > .cut { min-width: 0; } .step > summary > .words { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step > summary > code { flex: 1; padding: 0; background: none; font-size: 12px; } .step > summary > .spinner { align-self: center; }
 /* Small under the line of a closed step, and large in an open one. */
@@ -414,6 +415,7 @@ p.latest { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: a
 .unread .bubble { border: 1px dashed var(--muted); background: none; }
 .unread .row { margin-top: 8px; }
 .plan { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.plan > summary { display: flex; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; } .plan > summary::-webkit-details-marker { display: none; } .plan > summary > .cut { flex: 1; min-width: 0; } .plan[open] > summary > .cut { display: none; } .plan > summary > .muted { flex: none; } .bubble > .plan { margin-top: 8px; }
 .plan ul { display: grid; gap: 5px; margin-top: 8px; padding: 0; list-style: none; }
 .plan li { display: flex; gap: 9px; overflow-wrap: anywhere; }
 .plan li.done { color: var(--muted); }

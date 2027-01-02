@@ -1627,7 +1627,7 @@ export class Board {
     const { rev } = this.get<{ rev: number }>("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", seat)!;
     this.run(
       `INSERT INTO output (seat, rev, at, kind, key, title, status, text) VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ''), coalesce(?7, ''), ?8)
-         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, title = coalesce(?6, title), status = coalesce(?7, status),
+         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, at = CASE WHEN ?4 = 'plan' THEN ?3 ELSE at END, title = coalesce(?6, title), status = coalesce(?7, status),
            text = CASE WHEN ?9 THEN text || ?8 WHEN ?8 = '' THEN text ELSE ?8 END`,
       seat, rev, this.now(), piece.kind, piece.key, piece.title ?? null, piece.status ?? null, text, piece.append ? 1 : 0,
     );

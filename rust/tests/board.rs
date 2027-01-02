@@ -4945,7 +4945,14 @@ fn a_finished_version_is_tested_by_somebody_who_gets_the_role_and_its_model_for_
     let pr = &team.enter("pr-1", "pr");
     let role = board.make_release_role().unwrap();
     eq!(board.make_release_role().unwrap(), role);
-    throws(board.delete_role(&LEADER, &json!({ "id": role.to_string() })), "so it stays");
+    throws(board.delete_role(&LEADER, &json!({ "id": role.to_string() })), "built-in role stays");
+    // Its text can be changed and comes back, like that of every built-in role.
+    let first = board.role(&role.to_string()).unwrap();
+    assert!(first.stays && !first.changed);
+    let own = v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "text": "Only look.", "name": "Other" })));
+    eq!((own["changed"].clone(), own["name"].clone()), (json!(true), json!("Release tester")));
+    eq!(v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "restore": true })))["text"], first.text);
+    eq!(v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "text": first.text })))["changed"], false);
     let program = board.seat("dev-b").unwrap().program;
     v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "program": program, "choices": { "model": "big", "thinking": "max" } })));
     v(board.save_project(&LEADER, &json!({ "name": "Race", "target": "https://github.com/me/race" })));
@@ -5042,8 +5049,16 @@ fn a_release_is_tested_only_by_those_whose_role_and_program_allow_it() {
     // A model for each of several programs: who runs on one of them can test, and each gets that of its own program.
     let models = |models: Value| v(board.edit_role(&LEADER, &json!({ "id": role.to_string(), "models": models })));
     models(json!({ "claude": { "model": "opus", "thinking": "high" }, "codex": { "model": "gpt" } }));
-    throws(ask(json!({ "to": "dev-b" })), "The leader chose a model on Claude Code and Codex for Release tester, and dev-b runs on Mistral Vibe");
+    throws(ask(json!({ "to": "dev-b" })), "Only agents on Claude Code and Codex may test versions, and dev-b runs on Mistral Vibe");
     throws(ask(json!({})), "who runs on Claude Code or Codex");
+    // Who may test is ticked apart from the models, which then only say what each runs on.
+    let may = |id: i64, programs: Value| board.edit_role(&LEADER, &json!({ "id": id.to_string(), "testers": programs }));
+    throws(may(role, json!([])), "at least one");
+    throws(may(2, json!(["codex"])), "Only the release tester");
+    v(may(role, json!(["claude"])));
+    eq!(board.release_programs().unwrap(), ["claude"]);
+    throws(ask(json!({})), "who runs on Claude Code\\.");
+    v(may(role, json!(["claude", "codex", "vibe"])));
     v(board.set_program(&LEADER, &json!({ "seat": "dev-b", "program": "codex" })));
     v(board.place_seat(&LEADER, &json!({ "name": "dev-b", "role": role.to_string() })));
     eq!(board.agent_of("dev-b").unwrap().choices, json!({ "model": "gpt" }));
@@ -5119,4 +5134,35 @@ fn the_test_of_a_release_is_given_out_before_other_work() {
     team.pass(6);
     board.offer_tasks().unwrap();
     eq!([key, test].map(|id| v(board.show_task(number(&id), false))["assignee"].clone()), json!([null, "dev-b"]));
+}
+
+#[test]
+fn whoever_works_on_a_task_gets_the_files_that_its_messages_name() {
+    let team = setup();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Wall", "body": "b" })));
+    v(board.update(a, &json!({ "id": "T-1", "action": "claim" })));
+    for name in ["grey.png", "other.png"] {
+        v(board.save_file(b, &json!({ "path": format!("agents/dev-b/{name}"), "base64": "AAAA" })));
+    }
+    v(board.post(b, &json!({ "to": "T-1", "text": "It is still grey, as in agents/dev-b/grey.png." })));
+    let got = |have: Value| map(&filter(&v(board.pull(a, &json!({ "have": have })))["files"], |f| is(s(&f["path"]), "dev-b")), |f| f["path"].clone());
+    eq!(got(json!({})), json!(["agents/dev-b/grey.png"]));
+    eq!(got(json!({ "agents/dev-b/grey.png": 1 })), json!([]));
+}
+
+#[test]
+fn a_plan_has_one_row_that_says_when_it_was_written_last() {
+    let team = setup();
+    let board = team.board();
+    let add = |kind, key: &str, text: &str| board.add_output("dev-a", &Piece { kind, key: Some(key), text, ..Piece::default() }).unwrap();
+    add("plan", "plan-1", "[>] a");
+    for n in 0..450 {
+        add("note", &format!("n{n}"), "x");
+    }
+    team.pass(5);
+    add("plan", "plan-1", "[x] a");
+    let rows = v(board.output(&json!({ "seat": "dev-a" })));
+    let plans = filter(&rows, |row| row["kind"] == "plan");
+    eq!((count(&plans), plans[0]["text"].clone(), plans[0]["at"].clone()), (1, json!("[x] a"), json!(board.now())));
 }

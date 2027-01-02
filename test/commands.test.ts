@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-ignore the page's scripts have no types
-import { describe, numbered, spoken } from "../web/commands.js";
+import { describe, numbered, planned, spoken } from "../web/commands.js";
 
 test("commands are told in plain words", () => {
   const cases: [string, string][] = [
@@ -36,6 +36,17 @@ test("what comes before an answer is one row with steps", () => {
   assert.deepEqual(spoken(rows.reverse()).map((r: { kind: string; text: string; steps?: { text: string | null; thoughts: string; ran?: object }[] }) => [r.kind, steps(r) ?? r.text]), [
     ["you", "Go"], ["thinking", [[null, "a"], "ran", ["On it", "b"], "ran", [null, "c"]]], ["agent", "Done"], ["you", "Again"], ["thinking", [["Half", ""], "ran"]], ["agent", "Half"],
   ]);
+});
+
+test("each step has the time it began", () => {
+  const rows = [{ id: 1, at: 10, kind: "thought", text: "a" }, { id: 2, at: 20, kind: "tool", text: "" }, { id: 3, at: 30, kind: "tool", text: "" }, { id: 4, at: 40, kind: "thought", text: "b" }, { id: 5, at: 50, kind: "agent", text: "Half" }, { id: 6, at: 60, kind: "tool", text: "" }];
+  assert.deepEqual(spoken(rows)[0].steps.map((s: { at: number }) => s.at), [10, 20, 30, 40, 60]);
+});
+
+test("a plan stands where it was written last", () => {
+  const rows = [{ id: 1, at: 10, kind: "agent", text: "One" }, { id: 2, at: 35, kind: "plan", text: "[x] a\nmore\n[>] b\n[ ] c" }, { id: 3, at: 20, kind: "you", text: "Go" }, { id: 4, at: 30, kind: "agent", text: "Two" }, { id: 5, at: 40, kind: "you", text: "On" }];
+  assert.deepEqual(spoken(rows).filter((r: { kind: string }) => r.kind !== "thinking").map((r: { id: number }) => r.id).slice(-2), [2, 5]);
+  assert.deepEqual(planned(rows[1]!.text), [{ state: "done", words: "a\nmore" }, { state: "now", words: "b" }, { state: "todo", words: "c" }]);
 });
 
 test("another model after the answer does not fold the answer away", () => {

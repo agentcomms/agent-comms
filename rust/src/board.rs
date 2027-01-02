@@ -250,6 +250,8 @@ pub struct Role {
     pub name: String,
     pub kind: String,
     pub builtin: bool,
+    /// It came with the board: it keeps its name, and the leader can get its text back.
+    pub stays: bool,
     pub changed: bool,
     pub text: String,
     pub program: String,
@@ -266,10 +268,18 @@ impl Role {
     pub fn choices_on(&self, program: &str) -> Map<String, Value> {
         if self.program == program { self.choices.clone() } else { self.others.get(program).and_then(Value::as_object).cloned().unwrap_or_default() }
     }
+    /// The text it came with.
+    fn first_text(&self) -> String {
+        if self.builtin { defaults(&self.kind).into() } else { release_text(&self.name) }
+    }
     /// The programs for which the leader chose a model or an effort.
     fn chosen_on(&self) -> Vec<&'static str> {
         PROGRAMS.iter().map(|(id, _)| *id).filter(|id| self.choices_on(id).values().any(truthy)).collect()
     }
+}
+/// What a release tester is told: what a developer is told, and its own part.
+fn release_text(name: &str) -> String {
+    format!("{{base}}\n\n## As {name}\n\n{RELEASE}")
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Channel {
@@ -1926,9 +1936,10 @@ impl Board {
 
     pub fn roles(&self) -> Res<Vec<Role>> {
         let rows: Vec<RoleRow> = self.all("SELECT * FROM roles ORDER BY builtin DESC, id", [])?;
+        let release = self.release_role()?;
         Ok(rows
             .into_iter()
-            .map(|r| Role { ticked: r.works.is_some(), works: r.works.as_deref().map_or_else(|| usual_works(&r.kind, r.builtin == 1), numbers), id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), others: object(&r.others), name: r.name, kind: r.kind })
+            .map(|r| Role { ticked: r.works.is_some(), works: r.works.as_deref().map_or_else(|| usual_works(&r.kind, r.builtin == 1), numbers), id: r.id, builtin: r.builtin == 1, stays: r.builtin == 1 || release == Some(r.id), changed: (r.builtin == 1 || release == Some(r.id)) && r.text.is_some(), text: r.text.unwrap_or_else(|| if release == Some(r.id) { release_text(&r.name) } else { defaults(&r.kind).into() }), program: r.program, choices: object(&r.choices), others: object(&r.others), name: r.name, kind: r.kind })
             .collect())
     }
     /// Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones.
@@ -1976,7 +1987,7 @@ impl Board {
             let wanted = trim(&input.words("name")).to_lowercase();
             if let Some(known) = self.roles()?.into_iter().find(|r| r.name.to_lowercase() == wanted) {
                 let maker: Option<String> = self.value("SELECT actor FROM events WHERE kind = 'role.created' AND json_extract(detail, '$.role') = ? ORDER BY seq DESC LIMIT 1", [known.id])?;
-                if known.builtin || maker.is_none_or(|maker| maker == "leader") {
+                if known.stays || maker.is_none_or(|maker| maker == "leader") {
                     refuse!("The leader decides what {} says. Make a role with another name.", known.name);
                 }
                 if input.has("like") && self.role(&input.words("like"))?.kind != known.kind {
@@ -2007,16 +2018,16 @@ impl Board {
         self.changing_works(actor, || {
             let role = self.role(&input.words("id"))?;
             let restore = *input.at("restore") == true;
-            if restore && !role.builtin {
+            if restore && !role.stays {
                 refuse!("Only a built-in role has an original text.");
             }
-            if input.has("name") && !role.builtin {
+            if input.has("name") && !role.stays {
                 self.run("UPDATE roles SET name = ? WHERE id = ?", params![self.role_name(input.at("name"), Some(role.id))?, role.id])?;
             }
             if restore {
                 self.run("UPDATE roles SET text = NULL WHERE id = ?", [role.id])?;
             } else if input.has("text") {
-                let words = Some(text(input.at("text"), "text", LONG)?).filter(|words| !role.builtin || words != defaults(&role.kind));
+                let words = Some(text(input.at("text"), "text", LONG)?).filter(|words| !role.stays || *words != role.first_text());
                 self.run("UPDATE roles SET text = ? WHERE id = ?", params![words, role.id])?;
             }
             // Who is on the team already stays on its program. The models of one program mean nothing to another.
@@ -2027,6 +2038,16 @@ impl Board {
                 let id = program_from(&json!(id), "")?;
                 let next = choices_from(chosen, &all.remove(&id).unwrap_or_default())?;
                 all.insert(id, next);
+            }
+            if let Some(may) = input.at("testers").as_array() {
+                if self.release_role()? != Some(role.id) {
+                    refuse!("Only the release tester has programs that may test versions.");
+                }
+                let may = may.iter().map(|id| program_from(id, "")).collect::<Res<Vec<String>>>()?;
+                if may.is_empty() {
+                    refuse!("Tick at least one program, or nobody can test a version.");
+                }
+                self.keep_setting("release-programs", &json!(may))?;
             }
             let choices = all.remove(&program).unwrap_or_default();
             all.retain(|_, chosen| !chosen.is_empty());
@@ -2043,11 +2064,8 @@ impl Board {
         self.leader(actor)?;
         self.change(|| {
             let role = self.role(&input.words("id"))?;
-            if role.builtin {
+            if role.stays {
                 refuse!("A built-in role stays. You can change its text.");
-            }
-            if self.release_role()? == Some(role.id) {
-                refuse!("The board gives this role to whoever tests a version, so it stays. You can change its text.");
             }
             let users = self.with_role(role.id)?;
             if !users.is_empty() {
@@ -2094,7 +2112,7 @@ impl Board {
     }
     /// After an update of the board: whoever has a built-in role with a new text is told to read it.
     pub fn tell_new_roles(&self) -> Res<()> {
-        for role in self.roles()?.into_iter().filter(|r| r.builtin && !r.changed) {
+        for role in self.roles()?.into_iter().filter(|r| r.stays && !r.changed) {
             let (key, now) = (format!("role-text:{}", role.id), hash(&role.text));
             if self.setting(&key)? == now {
                 continue;
@@ -4159,14 +4177,14 @@ impl Board {
         let rev = self.count("SELECT coalesce(max(rev), 0) + 1 rev FROM output WHERE seat = ?", [seat])?;
         self.run(
             "INSERT INTO output (seat, rev, at, kind, key, title, status, text) VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ''), coalesce(?7, ''), ?8)
-         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, title = coalesce(?6, title), status = coalesce(?7, status),
+         ON CONFLICT (seat, key) DO UPDATE SET rev = ?2, at = CASE WHEN ?4 = 'plan' THEN ?3 ELSE at END, title = coalesce(?6, title), status = coalesce(?7, status),
            text = CASE WHEN ?9 THEN text || ?8 WHEN ?8 = '' THEN text ELSE ?8 END",
             params![seat, rev, self.now(), piece.kind, piece.key, piece.title, piece.status, text, piece.append],
         )?;
-        // Commands and thoughts are counted apart from what was said, so many of them do not push out the conversation.
+        // Commands and thoughts are counted apart from what was said, so many of them do not push out the conversation. A plan has one row, which stays.
         if rev % 200 == 0 {
             for work in [0, 1] {
-                self.run("DELETE FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 AND id < (SELECT id FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 ORDER BY id DESC LIMIT 1 OFFSET 2000)", params![seat, work])?;
+                self.run("DELETE FROM output WHERE seat = ?1 AND kind <> 'plan' AND (kind IN ('tool', 'thought')) = ?2 AND id < (SELECT id FROM output WHERE seat = ?1 AND (kind IN ('tool', 'thought')) = ?2 ORDER BY id DESC LIMIT 1 OFFSET 2000)", params![seat, work])?;
             }
         }
         Ok(())
@@ -4184,6 +4202,12 @@ impl Board {
         let mut found: Vec<OutputRow> = Vec::new();
         for work in [0, 1] {
             found.extend(self.all::<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? AND (kind IN ('tool', 'thought')) = ? ORDER BY id DESC LIMIT 400", params![name, after, work])?);
+        }
+        // A plan can be old and still be written anew, so it does not count as an old row.
+        for row in self.all::<OutputRow>("SELECT id, rev, at, kind, title, status, text FROM output WHERE seat = ? AND rev > ? AND kind = 'plan' ORDER BY at DESC LIMIT 20", params![name, after])? {
+            if !found.iter().any(|one| one.id == row.id) {
+                found.push(row);
+            }
         }
         found.sort_by_key(|row| row.id);
         found
@@ -6419,15 +6443,27 @@ impl Board {
     /// Makes that role when it is not there yet.
     pub fn make_release_role(&self) -> Res<i64> {
         if let Some(id) = self.release_role()? {
+            // Earlier it was made like a role of the leader, with its text written out and its own ticks.
+            self.run("UPDATE roles SET works = NULL, text = nullif(text, ?) WHERE id = ?", params![release_text(&self.role_by(id)?.name), id])?;
             return Ok(id);
         }
         let taken = self.roles()?;
         let name = ["Release tester".to_string()].into_iter().chain((2..).map(|n| format!("Release tester {n}"))).find(|name| !taken.iter().any(|r| r.name.eq_ignore_ascii_case(name))).unwrap_or_default();
         self.change(|| {
-            let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, 'dev', ?, ?, '{}') RETURNING id", params![name, format!("{{base}}\n\n## As {name}\n\n{RELEASE}"), self.role("dev")?.program])?;
+            let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, 'dev', NULL, ?, '{}') RETURNING id", params![name, self.role("dev")?.program])?;
             self.keep_setting("release-role", &json!(id))?;
             Ok(id)
         })
+    }
+    /// The programs whose agents may test a version. Until the leader ticked them: those with a model of their own for it, or all.
+    pub fn release_programs(&self) -> Res<Vec<&'static str>> {
+        let ticked: Vec<String> = serde_json::from_str(or(&self.setting("release-programs")?, "[]"))?;
+        let all = || PROGRAMS.iter().map(|(id, _)| *id);
+        if !ticked.is_empty() {
+            return Ok(all().filter(|id| ticked.iter().any(|one| one == id)).collect());
+        }
+        let chosen = self.release_role()?.map(|id| self.role_by(id)).transpose()?.map(|role| role.chosen_on()).unwrap_or_default();
+        Ok(if chosen.is_empty() { all().collect() } else { chosen })
     }
     /// The version that this task tests.
     fn tests_release(&self, task: i64) -> Res<Option<MilestoneRow>> {
@@ -6445,9 +6481,9 @@ impl Board {
     fn no_release_tester(&self, seat: &Seat, project: Option<&ProjectRow>) -> Res<Option<String>> {
         let Some(id) = self.release_role()? else { return Ok(None) };
         let role = self.role_by(id)?;
-        let chosen = role.chosen_on();
-        if !chosen.is_empty() && !chosen.contains(&seat.program.as_str()) {
-            return Ok(Some(format!("The leader chose a model on {} for {}, and {} runs on {}.", joined(&chosen, " and ", |one| program_name(one).to_string()), role.name, seat.name, program_name(&seat.program))));
+        let chosen = self.release_programs()?;
+        if !chosen.contains(&seat.program.as_str()) {
+            return Ok(Some(format!("Only agents on {} may test versions, and {} runs on {}.", joined(&chosen, " and ", |one| program_name(one).to_string()), seat.name, program_name(&seat.program))));
         }
         if seat.role_id == id || seat.home_role == Some(id) {
             return Ok(None);
@@ -6515,8 +6551,8 @@ impl Board {
         } else {
             let can = keep(self.seats()?, |s| Ok(s.team_id.unwrap_or(0) == team && s.role != "coordinator" && s.duty == "on" && s.thread_id.is_some() && self.does(s)?.contains(&CODER) && self.directs(actor, &s.name)? && self.no_release_tester(s, Some(&p))?.is_none()))?;
             if can.is_empty() {
-                let of = self.role_by(role)?;
-                let on = if of.chosen_on().is_empty() { String::new() } else { format!(" and who runs on {}", joined(&of.chosen_on(), " or ", |one| program_name(one).to_string())) };
+                let of = self.release_programs()?;
+                let on = if of.len() == PROGRAMS.len() { String::new() } else { format!(" and who runs on {}", joined(&of, " or ", |one| program_name(one).to_string())) };
                 refuse!("Nobody on duty can test it: that needs somebody who codes, whose role the board may change{on}. Tell the leader: post leader \"...\".");
             }
             let mut free = vec![];
@@ -10986,6 +11022,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let what = input.words("what");
         let what = trim(&what);
         let mut paths = Vec::new();
+        let mut told = String::new();
         if !what.is_empty() && !re!(r"(?i)^T-\d+$").is_match(what) {
             paths.push(clean_path(what)?);
         } else {
@@ -10993,6 +11030,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             paths.extend([EVERYONE.to_string(), memory_file(&actor.name)]);
             if let Some(task) = task {
                 paths.push(format!("tasks/{}", task_ref(task.id)));
+                // Such as the picture of a fault that a reviewer names.
+                told = self.column::<String>("SELECT text FROM messages WHERE place = ?", [format!("task:{}", task.id)])?.join("\n");
                 paths.extend(self.attached(task.id)?);
                 if let Some(goal) = task.goal_id {
                     paths.extend(self.attached(goal)?);
@@ -11004,7 +11043,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let mut files = Vec::new();
         for f in self.file_rows()? {
             let old = have.and_then(|have| have.get(&f.path));
-            if paths.iter().any(|path| within(&f.path, path)) || old.is_some_and(|old| old.as_f64() != Some(f.version as f64)) {
+            if paths.iter().any(|path| within(&f.path, path)) || (told.contains(&f.path) && old.is_none()) || old.is_some_and(|old| old.as_f64() != Some(f.version as f64)) {
                 files.push(json!({ "path": f.path, "version": f.version, "base64": BASE64_STANDARD.encode(self.content(f.id, f.version)?) }));
             }
         }
