@@ -349,10 +349,10 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
             Ok(Some(found.clone()))
         }, &|_, _, _| {
             *asked.lock() += 1;
-            Ok(!*refuses.lock())
+            if *refuses.lock() { Err(agent_comms::error::Error::Other("GitHub answered 403".into())) } else { Ok(()) }
         }, &|one, found, _| {
             let to = found.commit.as_str();
-            assert_eq!((one.good.as_str(), to), (if run < 7 { "sha2" } else { "sha8" }, format!("sha{run}").as_str()));
+            assert_eq!((one.good.as_str(), to), (match run { ..7 => "sha2", ..11 => "sha8", ..16 => "sha13", _ => "sha16" }, format!("sha{run}").as_str()));
             Ok((vec![1], vec!["rain.test.js (2 s): test failed".into()]))
         }, &mut |sealed| Ok(sealed.into())).unwrap();
         *asked.lock()
@@ -423,7 +423,29 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 2);
     look(8, 1, Some(true));
     look(10, 1, Some(false));
-    eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 3);
+    let repairs = || count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests")));
+    assert_eq!(repairs(), 3);
+    // Nobody began to repair them, and they pass again.
+    *newer.lock() = false;
+    look(11, 1, Some(true));
+    let last = v(board().tasks(true)).as_array().unwrap().iter().filter(|t| is(s(&t["title"]), "Repair the tests")).filter_map(|t| s(&t["id"])[2..].parse::<i64>().ok()).max().unwrap();
+    eq!(v(board().show_task(last, false))["status"], "cancelled");
+    // GitHub may not do it again: one failure waits for the next run, and a pass after it calls nobody.
+    for _ in 0..3 {
+        look(12, 1, Some(false));
+    }
+    look(13, 1, Some(true));
+    assert_eq!(repairs(), 3);
+    look(14, 1, Some(false));
+    look(14, 1, Some(false));
+    look(15, 1, Some(false));
+    assert_eq!(repairs(), 4, "two in a row");
+    look(16, 1, Some(true));
+    look(17, 1, Some(false));
+    look(17, 1, Some(false));
+    team.pass(21);
+    look(17, 1, Some(false));
+    assert_eq!(repairs(), 5, "no other run came");
 }
 
 #[test]

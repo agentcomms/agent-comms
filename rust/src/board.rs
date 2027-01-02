@@ -802,6 +802,8 @@ fn scale(value: &Value) -> Res<String> {
 }
 /// How long an agent may take to set something up before the board takes it as failed.
 const SETUP_TIME: i64 = 45 * 60_000;
+/// How long the next run of the tests may take to say whether a failure was luck.
+const NEXT_RUN: i64 = 20 * 60_000;
 /// Where agents write what gets in their way again and again.
 const TROUBLE: &str = "#trouble";
 const RESERVED: [&str; 10] = ["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "trouble", "alerts"];
@@ -6781,10 +6783,17 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
                         return Ok(());
                     }
                     self.log("board", "main.good", &json!({ "project": project.name, "link": run.link }))?;
-                    if was == "suspect" && run.attempt > 1 {
+                    if was == "suspect" {
                         self.fluke(&project, run)?;
                     }
                     if let Some(repair) = busy.as_ref().filter(|task| Some(task.id) == repair) {
+                        // Nobody began, so there is nothing left to begin.
+                        if repair.status == "open" {
+                            let who = vec![repair.assignee.clone()];
+                            self.set(repair.id, "cancelled", change! { assignee: NOBODY, closed_as: "not_needed", closed_by: "board", closed_why: "The tests pass again." })?;
+                            self.tell(&BOARD, repair.id, &format!("The tests of {} pass on the main branch again, so {} is closed. There is nothing to do.", project.name, task_ref(repair.id)), who, vec![])?;
+                            return self.fluke(&project, run);
+                        }
                         self.tell(&BOARD, repair.id, &format!("The tests of {} pass on the main branch again. If nothing is left to do here, finish {} without code: done {1} --note \"what it was\".", project.name, task_ref(repair.id)), vec![repair.who()], vec![])?;
                     }
                     Ok(())
@@ -6824,16 +6833,21 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             }
             // GitHub needs a moment to begin the second run.
             Some(false) if run.attempt < 2 && !on.refused && self.now() - on.asked_at < 10 * 60_000 => return Ok(MainNext::Nothing),
+            // GitHub may not do it again for this key. Work is merged all the time, so the next run comes soon, and it says whether that was luck.
+            Some(false) if run.attempt < 2 && on.refused && on.state == "suspect" && self.now() - on.asked_at < NEXT_RUN => return Ok(MainNext::Nothing),
             Some(false) => return Ok(MainNext::Broken),
         };
         self.change(|| self.keep_main(one.project, &on))?;
         Ok(next)
     }
-    /// GitHub did not run the tests again, so the first failure has to do.
-    pub fn not_again(&self, one: &TestedMain) -> Res<()> {
+    /// GitHub did not run the tests again, so the next run has to say it. Mostly the key may not do that.
+    pub fn not_again(&self, one: &TestedMain, why: &str) -> Res<()> {
         let Some(mut on) = self.on_main(one.project)? else { return Ok(()) };
         on.refused = true;
-        self.change(|| self.keep_main(one.project, &on))
+        self.change(|| {
+            self.log("board", "main.refused", &json!({ "project": self.project(&format!("P-{}", one.project))?.name, "why": why }))?;
+            self.keep_main(one.project, &on)
+        })
     }
     /// They run after every merge, so the longer they take, the later a fault shows and the more came after it.
     fn slow_tests(&self, project: &ProjectRow, run: &MainRun) -> Res<()> {
@@ -6848,13 +6862,13 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         }
         let Some(boss) = self.top_in(project.team_id.unwrap_or(0))?.into_iter().next() else { return Ok(()) };
         let minutes = format!("{:.1}", run.took as f64 / 60.0);
-        let words = format!("The tests of {} take {minutes} minutes{}. They run after each merge, so a fault shows late. Make a task that gets them to about a minute. Put this in it:\n\n- The log of a run lists how long each test takes: {}\n- Test files run side by side, so the slowest few decide how long it takes. Begin with those.\n- Check the same with less: a smaller scene, fewer steps, a clock that the test moves itself. Split a long file into several.\n- Give each test a time limit, such as 20 seconds, so that a slow one fails when it is written.\n- Take no test away.", project.name, if asked > 0 && again { " again, because newer ones are slow" } else { "" }, run.link);
+        let words = format!("The tests of {} take {minutes} minutes{}. They run after each merge, so a fault shows late. Make a task that gets them to about a minute. Put this in it:\n\n- The log of a run lists how long each test takes: {}\n- Test files run side by side, so the slowest few decide how long it takes. Begin with those.\n- Check the same with less: a smaller scene, fewer steps, a clock that the test moves itself. Split a long file into several.\n- Give each test a time limit, so that one that hangs or got far too slow fails. GitHub is several times slower than your VM, and not always the same: at least five times what the test takes there, and never under a minute.\n- Take no test away.", project.name, if asked > 0 && again { " again, because newer ones are slow" } else { "" }, run.link);
         self.change(|| {
             self.log("board", "main.slow", &json!({ "project": project.name, "minutes": minutes }))?;
             self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
         })
     }
-    /// They failed once and passed the second time. One such test is no reason to call somebody, but three are.
+    /// They failed once and passed the next time, and nobody repaired them. One such test is no reason to call somebody, but three are.
     fn fluke(&self, project: &ProjectRow, run: &MainRun) -> Res<()> {
         self.log("board", "main.fluke", &json!({ "project": project.name, "link": run.link }))?;
         let since = self.now() - 7 * 24 * 3_600_000;
@@ -6862,7 +6876,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         let links: Vec<String> = self.column("SELECT json_extract(detail, '$.link') FROM events WHERE kind = 'main.fluke' AND json_extract(detail, '$.project') = ? AND at > ? ORDER BY seq", params![project.name, since.max(asked)])?;
         let Some(boss) = self.top_in(project.team_id.unwrap_or(0))?.into_iter().next().filter(|_| links.len() >= 3) else { return Ok(()) };
         self.log("board", "main.flaky", &json!({ "project": project.name }))?;
-        self.store(&BOARD, &dm("leader", &boss), &format!("The tests of {} failed and then passed without a change, {} times in a week. Make a task that finds the test that sometimes fails and repairs it:\n{}", project.name, links.len(), unique(links).join("\n")), vec![boss.clone()], Extra::default()).map(drop)
+        self.store(&BOARD, &dm("leader", &boss), &format!("The tests of {} failed and then passed, and nobody repaired them, {} times in a week. Make a task that finds the test that sometimes fails and repairs it. A test that only ran out of time on a busy machine needs less to do, or a longer limit. These runs passed right after one that failed:\n{}", project.name, links.len(), unique(links).join("\n")), vec![boss.clone()], Extra::default()).map(drop)
     }
     /// The failure is real. `pulls` are the numbers of what was merged since the tests passed last.
     pub fn main_broke(&self, one: &TestedMain, run: &MainRun, pulls: &[u64], broken: &[String]) -> Res<()> {

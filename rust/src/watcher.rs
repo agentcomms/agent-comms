@@ -59,7 +59,7 @@ pub fn dropped_round(board: &Shared, standing: &dyn Fn(&Place, &str) -> Res<Stan
 
 /// Looks at the tests on the main branches, before something new goes in there.
 pub fn main_round(
-    board: &Shared, look: &dyn Fn(&TestedMain, &str) -> Res<Option<MainRun>>, again: &dyn Fn(&TestedMain, i64, &str) -> Res<bool>, between: &dyn Fn(&TestedMain, &MainRun, &str) -> Res<(Vec<u64>, Vec<String>)>, open: &mut dyn FnMut(&str) -> Res<String>,
+    board: &Shared, look: &dyn Fn(&TestedMain, &str) -> Res<Option<MainRun>>, again: &dyn Fn(&TestedMain, i64, &str) -> Res<()>, between: &dyn Fn(&TestedMain, &MainRun, &str) -> Res<(Vec<u64>, Vec<String>)>, open: &mut dyn FnMut(&str) -> Res<String>,
 ) -> Res<()> {
     let tested = board.lock().tested_on_main()?;
     for one in tested {
@@ -69,8 +69,7 @@ pub fn main_round(
             let next = board.lock().saw_main(&one, &run)?;
             match next {
                 MainNext::Nothing => Ok(()),
-                MainNext::RunAgain if again(&one, run.run, &key).unwrap_or(false) => Ok(()),
-                MainNext::RunAgain => board.lock().not_again(&one),
+                MainNext::RunAgain => again(&one, run.run, &key).or_else(|error| board.lock().not_again(&one, &error.to_string())),
                 MainNext::Broken => {
                     let (pulls, failed) = between(&one, &run, &key)?;
                     board.lock().main_broke(&one, &run, &pulls, &failed)
