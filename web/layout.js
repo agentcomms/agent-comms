@@ -479,6 +479,14 @@ export function roleWords(kinds, works) {
 }
 /** An exception, in words. */
 export const exceptionWords = (name, value) => (value === "first" ? `gets ${inside(name)} first` : value === "no" ? `no ${inside(name)}` : `also ${inside(name)}`);
+/** What the team chose, as the leader wants to see it. `chosen` is in the order in which it was made. */
+export function pickChoices(chosen, { find = "", order = "new", who = "" }) {
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+  const all = chosen.filter((q) => (!who || q.by === who) && words.every((word) => `${q.scene ?? ""} ${q.question} ${q.choice} ${q.by ?? ""} ${q.at ?? ""}`.toLowerCase().includes(word)));
+  if (order !== "old") all.reverse();
+  const task = (q) => Number((q.at ?? "").slice(2)) || 0;
+  return order === "task" ? all.sort((a, b) => task(b) - task(a)) : all;
+}
 /** Why an agent does what it does: what its role, its model and the agent itself say about each kind of work, from weak to strong, and which of them another one changed. `result` is what the board says. */
 export function permissionLayers(result, role, model, agent) {
   const plans = result.some((one) => one.id === PLANNING && one.value === "yes");

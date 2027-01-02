@@ -642,6 +642,9 @@ pub struct Question {
     pub by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// When the team chose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<i64>,
     /// What only the leader can give, so the team cannot choose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<String>,
@@ -8450,7 +8453,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             if !holds.is_empty() {
                 refuse!("No task waits for a choice that the team can make. Choose as the brief suggests, and go on.");
             }
-            old.chosen.get_or_insert_default().extend(more.iter().map(signed));
+            old.chosen.get_or_insert_default().extend(more.iter().map(|q| Question { when: Some(self.now()), ..signed(q) }));
             self.set_questions(goal.id, &goal.status, &old)?;
             self.log(&actor.name, "goal.chose", &json!({ "id": name, "note": joined(&more, "; ", |q| format!("{} {}", q.question, q.choice)) }))?;
             let bosses = self.leaders_of(&task, Some(&actor.name))?;
@@ -8573,7 +8576,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             asked.answered = asked.list.is_empty();
             asked.meanwhile = Some(!asked.list.is_empty());
             let count = gone.len();
-            asked.chosen.get_or_insert_default().extend(gone.into_iter().map(|q| Question { unclear: None, holds: None, ..q }));
+            asked.chosen.get_or_insert_default().extend(gone.into_iter().map(|q| Question { when: Some(self.now()), unclear: None, holds: None, ..q }));
             self.set_questions(goal.id, &goal.status, &asked)?;
             self.log(&actor.name, "goal.chose", &json!({ "id": task_ref(goal.id), "note": format!("{count} questions, because the leader wrote: {told}") }))?;
             self.show_task(goal.id, false)
@@ -8711,6 +8714,24 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 let back: Vec<(String, String)> = vague.into_iter().map(|q| (q.question, String::new())).collect();
                 self.change(|| self.send_back(&BOARD, goal.id, &back))?;
             }
+        }
+        Ok(())
+    }
+    /// Choices from before they kept their time get that of the message that told about them.
+    pub fn date_choices(&self) -> Res<()> {
+        for goal in self.all::<TaskRow>("SELECT * FROM tasks WHERE kind = 'goal' AND questions LIKE '%\"chosen\"%'", [])? {
+            let Some(mut asked) = questions_of(&goal)? else { continue };
+            if asked.chosen().iter().all(|q| q.when.is_some()) {
+                continue;
+            }
+            let told = self.map("SELECT text, created_at FROM messages WHERE text LIKE 'I chose this myself%' ORDER BY id", [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+            let mut last: i64 = self.value("SELECT created_at FROM tasks WHERE id = ?", [goal.id])?.unwrap_or(0);
+            for q in asked.chosen.iter_mut().flatten() {
+                // They stand in the order in which they were made, so one without a message has the time of the one before it.
+                last = q.when.or_else(|| told.iter().find(|(text, _)| text.contains(&q.question)).map(|(_, at)| *at)).unwrap_or(last);
+                q.when = Some(last);
+            }
+            self.run("UPDATE tasks SET questions = ? WHERE id = ?", params![serde_json::to_string(&asked)?, goal.id])?;
         }
         Ok(())
     }
