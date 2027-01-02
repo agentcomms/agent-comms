@@ -1162,7 +1162,7 @@ const TEAM_RULES = [
 /** How thorough the team works. The first four places of CARES fill all of them in at once. */
 const CARE_RULES = [
   { key: "review_opens", field: "j-opens", title: "What a reviewer opens and uses", choices: { code: "Only work about looks, or when the pictures do not fit", seen: "What can be seen, heard or felt", all: "Everything that changed", never: "Nothing: the code and the tests decide" }, hint: "The reviewer always reads the change, judges how it is built, and runs its tests. The developer uses the change, and a release tester uses a whole version." },
-  { key: "review_tests", field: "j-tests", title: "Tests in a review", choices: { changed: "Those of what changed", all: "All of the project" }, hint: "Who made the change runs all of them once before handing in." },
+  { key: "review_tests", field: "j-tests", title: "Tests in a review", choices: { changed: "Those of what changed", all: "All of the project" }, hint: "Who made the change runs those too. All of them run on GitHub after each merge. Where GitHub does not do that, who made it runs all once before handing in." },
   { key: "review_looks", field: "j-looks", title: "Looks in a review", choices: { 2: "About 2", 5: "About 5", 10: "About 10", 20: "About 20", none: "No limit" }, hint: "After that the board tells the reviewer to decide. It can still look at its own repair. 3D work gets about 5 instead of 2, unless you chose more to open above." },
   { key: "review_repairs", field: "j-repairs", title: "What a reviewer repairs", choices: { 10: "What takes up to 10 minutes", 30: "What takes up to 30 minutes", any: "Everything that is wrong" }, hint: "Only where a reviewer repairs and approves: see Who may change code in review. The rest goes back to who made it." },
   { key: "review_whole", field: "j-whole", title: "Use the whole in a review", choices: { version: "Once for each version, and at the end of a goal", change: "In every review", never: "Never" }, hint: "From start to end, as you would. Looks are not counted then." },
@@ -1283,7 +1283,7 @@ function projectPage(project) {
         label("How finished work goes out", ways, "With the second or the third, nothing goes online before your yes."),
         yours),
       el("fieldset", { className: "stack plain" }, el("h2", { textContent: "Testing" }),
-        label("How changes are tested", field("textarea", "j-testing", project?.testing || state.testing_default, { rows: 7 }), "Every agent gets this with its task, and says at the end which tests it made. Empty it and save to get this text back."),
+        label("How changes are tested", field("textarea", "j-testing", project?.testing || state.testing_default, { rows: 7 }), "Every agent gets this with its task, and says at the end which tests it made. Empty it and save to get this text back. To this text the board adds which tests to run: those of the change where GitHub runs all after each merge, otherwise all of them once."),
         tests, el("div", {}, el("button", { type: "button", textContent: "Add another test", onclick: () => { const row = testRow(null, testsShown.next++); testsShown.rows.push(row); testsShown.changed = true; document.querySelector(".other-tests").append(row); row.querySelector("textarea").focus(); } }))),
       projectRules(project),
       project?.milestones ? versionList(project) : null,
@@ -3926,7 +3926,7 @@ const HAPPENED = {
   "seat.checked": (d) => `looked whether ${d.seat} is alive`,
   "seat.restarted": (d) => `restarted ${d.seat}`,
   "seat.reminded": (d) => `saw no sign of life from ${d.seat}`,
-  "agent.interrupted": (d) => d.why === "browser" ? `told ${d.seat} during ${d.task} to use the 3D machine` : `reminded ${d.seat} to finish ${d.task}`,
+  "agent.interrupted": (d) => d.why === "browser" ? `told ${d.seat} during ${d.task} to use the 3D machine` : d.why === "tests" ? `told ${d.seat} during ${d.task} to run only the tests of its change` : `reminded ${d.seat} to finish ${d.task}`,
   "memory.passing": (d) => `asked ${d.seat} to check old notes in its memory`,
   "memory.tidy": (d) => `asked ${d.seat} to tidy its memory`,
   "seat.fresh": (d) => `began a new conversation for ${d.seat}, because of a ${d.what ?? "picture"} its model cannot read`,

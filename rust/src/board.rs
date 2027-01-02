@@ -334,8 +334,10 @@ pub struct OtherTest {
 pub const TESTING: &str = "- A change to how something works comes with a small test of it, in the same task. Test what must not break: rules, sums, saved data, and that the parts work together.
 - When you repair a fault, first write a test that shows it, and then repair it.
 - Use the tests and the tool that are there. Keep all of them together under about a minute, and make none that sometimes fails.
-- How something looks or feels, you judge by using it. Do not write a test for that, or a robot that plays the whole.
-- While you work, run only the tests of what you change. Run all of them once, just before you hand in.";
+- How something looks or feels, you judge by using it. Do not write a test for that, or a robot that plays the whole.";
+/// The last line of it, which the board knows itself.
+const GITHUB_TESTS: &str = "\n- Run only the tests of what you changed and of what uses it, also before you hand in. GitHub runs all of them after each merge. That others merged meanwhile is no reason to take in the main branch or to test again: the board says it when your work clashes, and then the tests of those files are enough.";
+const NOBODY_TESTS: &str = "\n- While you work, run only the tests of what you change. Run all of them once, just before you hand in.";
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Milestone {
     pub version: String,
@@ -1258,6 +1260,13 @@ fn own_browser(title: &str) -> bool {
     let runs = re!(r"(?:^|[\s;&|(])(?:node|python3?)\s+(?:[^\s-]\S*)").is_match(title) && !re!(r"\bnode\b[^\n;|]*\s--test\b").is_match(title);
     let names = re!(r"\bCHROME\w*=\S").is_match(title) || re!(r#"\b(?:chromium|firefox|webkit|puppeteer)\.launch\(|["'`]--headless"#).is_match(title) && !re!(r"\bgrep\b").is_match(title);
     re!(r#"(?:chrome|chromium|chromium-browser|google-chrome|google-chrome-stable|headless_shell|chrome-headless-shell|\$\{?\w+\}?)"?\s(?:[^\n;|&]*\s)?--headless\b"#).is_match(title) || runs && names
+}
+/// Whether a command runs all tests of a project: without naming any, or with every file of a folder.
+fn all_tests(title: &str) -> bool {
+    re!(r"\bnode\b[^\n;|&]*\s--test\b[^\n;|&]*[\s/]\*{1,2}(?:/\*)?[.\w{},]*\.?[cm]?js\b").is_match(title)
+        || re!(r"\bnode(?:\s+-\S+)*\s+--test(?:\s+--\S+)*\s*(?:\d?>|[;|&\n]|$)").is_match(title)
+        || re!(r"\b(?:npm|pnpm|yarn)\s+(?:run\s+)?test\s*(?:\d?>|[;|&\n]|$)").is_match(title)
+        || re!(r"\b(?:pytest|cargo test|go test \./\.\.\.)(?:\s+-[qvx]+)*\s*(?:\d?>|[;|&\n]|$)").is_match(title)
 }
 /// Whether it runs a command of the board, or `look`.
 fn board_command(title: &str) -> bool {
@@ -6465,6 +6474,10 @@ impl Board {
     /// How work in this project is tested, for whoever does it.
     fn testing(&self, project: &ProjectRow) -> Res<String> {
         let mut words = or(&project.testing, TESTING).to_string();
+        // What the leader wrote says that itself.
+        if project.testing.is_empty() {
+            words.push_str(if self.tested_after(project)?.is_some() { GITHUB_TESTS } else { NOBODY_TESTS });
+        }
         for one in serde_json::from_str::<Vec<OtherTest>>(&project.other_tests)? {
             let when = match one.when.as_str() {
                 "change" => "For every change",
@@ -6684,7 +6697,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         on.refused = true;
         self.change(|| self.keep_main(one.project, &on))
     }
-    /// Everybody runs all tests before they hand in, so a slow one costs the whole team.
+    /// They run after every merge, so the longer they take, the later a fault shows and the more came after it.
     fn slow_tests(&self, project: &ProjectRow, run: &MainRun) -> Res<()> {
         if run.took < SLOW_TESTS {
             return Ok(());
@@ -6697,7 +6710,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         }
         let Some(boss) = self.top_in(project.team_id.unwrap_or(0))?.into_iter().next() else { return Ok(()) };
         let minutes = format!("{:.1}", run.took as f64 / 60.0);
-        let words = format!("The tests of {} take {minutes} minutes{}, and everybody runs them before each hand-in. Make a task now that gets them to about a minute, ahead of ordinary work. Put this in it:\n\n- The log of a run lists how long each test takes: {}\n- Test files run side by side, so the slowest few decide how long it takes. Begin with those.\n- Check the same with less: a smaller scene, fewer steps, a clock that the test moves itself. Split a long file into several.\n- Give each test a time limit, such as 20 seconds, so that a slow one fails when it is written.\n- Take no test away.", project.name, if asked > 0 && again { " again, because newer ones are slow" } else { "" }, run.link);
+        let words = format!("The tests of {} take {minutes} minutes{}. They run after each merge, so a fault shows late. Make a task that gets them to about a minute. Put this in it:\n\n- The log of a run lists how long each test takes: {}\n- Test files run side by side, so the slowest few decide how long it takes. Begin with those.\n- Check the same with less: a smaller scene, fewer steps, a clock that the test moves itself. Split a long file into several.\n- Give each test a time limit, such as 20 seconds, so that a slow one fails when it is written.\n- Take no test away.", project.name, if asked > 0 && again { " again, because newer ones are slow" } else { "" }, run.link);
         self.change(|| {
             self.log("board", "main.slow", &json!({ "project": project.name, "minutes": minutes }))?;
             self.store(&BOARD, &dm("leader", &boss), &words, vec![boss.clone()], Extra::default()).map(drop)
@@ -7148,7 +7161,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 look.push_str(&format!(" After about {} looks decide with what you know.", care["review_looks"]));
             }
         }
-        let which = if care["review_tests"] == "all" { "all tests of the project, once" } else { "the tests of what it changed, not all of them: its developer did that" };
+        let which = if care["review_tests"] == "all" { "all tests of the project, once" } else { "the tests of what it changed, not all of them" };
         let mut tests = String::new();
         if task.evidence.as_deref().is_some_and(|said| said.contains("\n\nTests: ")) {
             tests.push_str("\n\nRead what they say about tests. A change to how something works without a test that would notice when it breaks ");
@@ -10048,7 +10061,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     let tests = optional(input.at("tests"), "tests")?;
                     brief(actor, tests.as_deref(), BRIEF.comment)?;
                     if tests.is_none() && repo.is_some() && let Some(project) = self.project_of(&task)? {
-                        refuse!("Say which tests came with this change and that all pass, or why it needs none: --tests \"...\". For looks or words: --tests \"none: only colours\". This is how {} is tested:\n{}", project.name, self.testing(&project)?);
+                        refuse!("Say which tests came with this change and that they pass, or why it needs none: --tests \"...\". For looks or words: --tests \"none: only colours\". This is how {} is tested:\n{}", project.name, self.testing(&project)?);
                     }
                     let seen = optional(input.at("seen"), "seen")?;
                     brief(actor, seen.as_deref(), BRIEF.comment)?;
@@ -10924,6 +10937,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             return say("browser", "You started a browser of your own. For a 3D page it is very slow here, because this VM has no graphics card, and it slows down everybody in this VM. There is a 3D machine with one: look ADDRESS-OR-FOLDER OUT.png --3d, with --do for what a person does and --js for values. Use your own browser only for what look cannot do, such as two players at once.".into());
         }
         let care = self.care_in(&task)?;
+        let about_tests = re!(r"(?i)\btests?\b").is_match(&task.title) || review && care["review_tests"] == "all";
+        if !about_tests && recent.iter().any(|(at, title)| now - at < 2 * 60_000 && all_tests(title)) && told("tests")? == 0 && self.main_of(&task)?.is_some() && self.project_of(&task)?.is_some_and(|p| p.testing.is_empty()) {
+            return say("tests", "You run all tests of the project. Run only those of what you changed and of what uses it: name their files. GitHub runs all of them after each merge, and somebody repairs at once what fails there. That others merged meanwhile is no reason either: the board says it when your work clashes. If your notes say to run all before you hand in or approve, that is over: take it out.".into());
+        }
         let Ok(long) = care["long_work"].parse::<i64>() else { return Ok(None) };
         if review && self.whole_in_review(&task)? || recent.iter().any(|(_, title)| board_command(title)) {
             return Ok(None);
