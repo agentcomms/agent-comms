@@ -819,10 +819,10 @@ fn known_merge_rule(rule: &str) -> Res<()> {
 }
 /// How thorough the team works: what can be chosen for every project and for one, the usual choice, and all of them.
 const CARE: [(&str, &str, &[&str]); 10] = [
-    // What a reviewer opens and uses: what a person notices, all that changed, or nothing.
-    ("review_opens", "seen", &["seen", "all", "never"]),
+    // What a reviewer opens and uses: only what the code does not show, what a person notices, all that changed, or nothing.
+    ("review_opens", "code", &["code", "seen", "all", "never"]),
     // After how many looks the board tells a reviewer to decide.
-    ("review_looks", "5", &["2", "5", "10", "20", "none"]),
+    ("review_looks", "2", &["2", "5", "10", "20", "none"]),
     // Which tests a reviewer runs: those of what changed, or all of the project.
     ("review_tests", "changed", &["changed", "all"]),
     // How many minutes a repair in the review may take.
@@ -2432,6 +2432,9 @@ impl Board {
         {
             return Ok(Some(why));
         }
+        if self.tests_release(task.id)?.is_none() && self.only_releases(seat)? {
+            return Ok(Some(format!("{} only tests releases.", seat.name)));
+        }
         if does.contains(&need) || seat.role == "coordinator" {
             return Ok(None);
         }
@@ -3010,6 +3013,10 @@ impl Board {
         let mut care = self.care()?;
         if let Some(project) = self.project_of(task)? {
             care.extend(serde_json::from_str::<BTreeMap<String, String>>(&project.care)?);
+        }
+        // Work about looks is not judged by its code alone.
+        if care["review_opens"] == "code" && care["review_looks"] == "2" && self.needs(&task.work)? == THREE_D {
+            care.insert("review_looks".into(), "5".into());
         }
         // It takes the time that it needs, and its reviewer does not do it all again.
         if self.tests_release(task.id)?.is_some() {
@@ -4582,7 +4589,7 @@ impl Board {
     fn standing_still(&self, name: &str) -> Res<Vec<String>> {
         let open = self.can_start(&self.for_team(self.team_id(name)?, self.all("SELECT * FROM tasks WHERE kind = 'task' AND status = 'open' AND assignee IS NULL", [])?)?)?;
         let still = keep(self.seats()?, |s| {
-            Ok(s.role == "dev" && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none() && self.bosses(&s.name)?.iter().any(|n| n == name) && self.does(s)?.contains(&CODER) && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none())
+            Ok(s.role == "dev" && s.vm.is_some() && s.thread_id.is_some() && s.duty != "off" && s.alert.is_none() && self.bosses(&s.name)?.iter().any(|n| n == name) && self.does(s)?.contains(&CODER) && !self.only_releases(s)? && self.current(&s.name)?.is_none() && self.ready(&s.name)?.is_none())
         })?;
         Ok(still.into_iter().map(|s| s.name).skip(open.len()).collect())
     }
@@ -4766,7 +4773,7 @@ impl Board {
             }
             let name = &name;
             let mine = |role: &str| -> Res<Vec<Seat>> { keep(seats.clone(), |s| Ok(s.role == role && self.bosses(&s.name)?.contains(name))) };
-            let devs: Vec<String> = keep(mine("dev")?, |s| Ok(self.does(s)?.contains(&CODER)))?.into_iter().map(|s| s.name).collect();
+            let devs: Vec<String> = keep(mine("dev")?, |s| Ok(self.does(s)?.contains(&CODER) && !self.only_releases(s)?))?.into_iter().map(|s| s.name).collect();
             let lined = ready.iter().filter(|t| t.assignee.as_ref().is_none_or(|n| devs.contains(n))).count();
             if devs.is_empty() || lined >= devs.len() {
                 continue;
@@ -6276,6 +6283,10 @@ impl Board {
     fn lent_release(&self, seat: &Seat) -> Res<bool> {
         Ok(seat.home_role.is_some() && self.release_role()? == Some(seat.role_id))
     }
+    /// Whether the leader keeps this member for releases alone. With its own ticks for what it does, it takes other work too.
+    fn only_releases(&self, seat: &Seat) -> Res<bool> {
+        Ok(seat.home_role.is_none() && seat.works.is_none() && self.release_role()? == Some(seat.role_id) && !self.role_by(seat.role_id)?.ticked)
+    }
     /// Why this member cannot test a release. None: it can, or it has the role already.
     fn no_release_tester(&self, seat: &Seat, project: Option<&ProjectRow>) -> Res<Option<String>> {
         let Some(id) = self.release_role()? else { return Ok(None) };
@@ -7053,7 +7064,8 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let mut look = match care["review_opens"].as_str() {
             "all" => " Then open it, and use everything it changed, also rules, sums and settings, and what happens at their edges.".to_string(),
             "never" => " Do not open it to try this change: what it says, its tests and what the developer saw decide.".into(),
-            _ => " Then open it only for what a person sees, hears or feels in it, as somebody who has never seen it. Rules, sums, settings and how it is built need no look.".into(),
+            "seen" => " Then open it only for what a person sees, hears or feels in it, as somebody who has never seen it. Rules, sums, settings and how it is built need no look.".into(),
+            _ => " Open it only when it is mainly about how something looks, sounds or feels, or when what its developer saw is missing or does not fit the code. Otherwise the code, its tests and what the developer saw decide: a release tester plays the whole later.".into(),
         };
         if only && care["review_opens"] != "never" {
             look.push_str(" Try what this task changed, not the whole.");
@@ -7094,7 +7106,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         };
         let wrong = format!("{wrong} A problem that is wider than this work does not hold it up: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If somebody has to decide first, add --ask \"the question\".");
         Ok(format!(
-            "\n\nRead the change first, and run {which}.{look} Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you checked, the worst you found, and what you did not try\"{over}{merges}{takes}{}{tests}{again}{version}{beside}",
+            "\n\nRead the change first, and judge how it is built. Run {which}.{look} Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you checked, the worst you found, and what you did not try\"{over}{merges}{takes}{}{tests}{again}{version}{beside}",
             goes_into(self.target(task)?.as_ref())
         ))
     }

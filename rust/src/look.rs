@@ -13,7 +13,7 @@ pub fn looks() -> PathBuf {
     user_home().join(".cache").join("board-looks.json")
 }
 const ENOUGH: i64 = 15;
-const ENOUGH_FOR_A_REVIEW: i64 = 5;
+const ENOUGH_FOR_A_REVIEW: i64 = 2;
 /// What the leader chose for this task goes before the usual number. Without a number there is no limit.
 fn limit(count: &Value, key: &str, usual: i64) -> i64 {
     count["limits"][key].as_str().map_or(usual, |chosen| chosen.parse().unwrap_or(i64::MAX))

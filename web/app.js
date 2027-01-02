@@ -1161,9 +1161,9 @@ const TEAM_RULES = [
 ];
 /** How thorough the team works. The first four places of CARES fill all of them in at once. */
 const CARE_RULES = [
-  { key: "review_opens", field: "j-opens", title: "What a reviewer opens and uses", choices: { seen: "What can be seen, heard or felt", all: "Everything that changed", never: "Nothing: the code and the tests decide" }, hint: "The change is always read, and its tests always run." },
+  { key: "review_opens", field: "j-opens", title: "What a reviewer opens and uses", choices: { code: "Only work about looks, or when the pictures do not fit", seen: "What can be seen, heard or felt", all: "Everything that changed", never: "Nothing: the code and the tests decide" }, hint: "The reviewer always reads the change, judges how it is built, and runs its tests. The developer uses the change, and a release tester uses a whole version." },
   { key: "review_tests", field: "j-tests", title: "Tests in a review", choices: { changed: "Those of what changed", all: "All of the project" }, hint: "Who made the change runs all of them once before handing in." },
-  { key: "review_looks", field: "j-looks", title: "Looks in a review", choices: { 2: "About 2", 5: "About 5", 10: "About 10", 20: "About 20", none: "No limit" }, hint: "After that the board tells the reviewer to decide. It can still look at its own repair." },
+  { key: "review_looks", field: "j-looks", title: "Looks in a review", choices: { 2: "About 2", 5: "About 5", 10: "About 10", 20: "About 20", none: "No limit" }, hint: "After that the board tells the reviewer to decide. It can still look at its own repair. 3D work gets about 5 instead of 2, unless you chose more to open above." },
   { key: "review_repairs", field: "j-repairs", title: "What a reviewer repairs", choices: { 10: "What takes up to 10 minutes", 30: "What takes up to 30 minutes", any: "Everything that is wrong" }, hint: "Only where a reviewer repairs and approves: see Who may change code in review. The rest goes back to who made it." },
   { key: "review_whole", field: "j-whole", title: "Use the whole in a review", choices: { version: "Once for each version, and at the end of a goal", change: "In every review", never: "Never" }, hint: "From start to end, as you would. Looks are not counted then." },
   { key: "dev_seen", field: "j-seen", title: "A developer says what it saw", choices: { yes: "Always", no: "Only if it wants to" }, hint: "When it hands in code. What is too faint or too small to see is noticed before the review." },
@@ -1174,8 +1174,8 @@ const CARE_RULES = [
 ];
 const careOf = (...choices) => Object.fromEntries(CARE_RULES.map((rule, n) => [rule.key, choices[n]]));
 const CARES = {
-  quick: ["Quick", careOf("seen", "changed", "2", "10", "version", "yes", "5", "2", "10", "first")],
-  usual: ["Normal", careOf("seen", "changed", "5", "10", "version", "yes", "15", "4", "20", "first")],
+  quick: ["Quick", careOf("code", "changed", "2", "10", "version", "yes", "5", "2", "10", "first")],
+  usual: ["Normal", careOf("code", "changed", "2", "10", "version", "yes", "15", "4", "20", "first")],
   thorough: ["Thorough", careOf("all", "changed", "20", "any", "change", "yes", "30", "10", "60", "first")],
   most: ["As thorough as possible, without limits", careOf("all", "all", "none", "any", "change", "yes", "none", "none", "never", "always")],
 };

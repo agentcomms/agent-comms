@@ -273,7 +273,7 @@ export const localFile = (place: string): string => (place.startsWith("file://")
 /** How often a developer looked at pages for the task at hand. Checking the same thing again and again is what takes most of a team's time. */
 const LOOKS = join(homedir(), ".cache", "board-looks.json");
 const ENOUGH = 15;
-const ENOUGH_FOR_A_REVIEW = 5;
+const ENOUGH_FOR_A_REVIEW = 2;
 type Count = { task: string; looks: number; review?: boolean; since?: number; last?: number; told?: number; scripts?: string[]; limits?: Record<string, string> | null };
 /** What the leader chose for this task goes before the usual number. Without a number there is no limit. */
 const limit = (count: Count, key: string, usual: number): number => Number(count.limits?.[key] ?? usual) || Infinity;

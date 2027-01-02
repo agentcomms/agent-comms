@@ -4520,7 +4520,7 @@ fn a_review_reads_first_and_tries_its_own_change_and_the_whole_is_used_once_for_
     };
     let review = |id: &str, by: &Actor| v(board.read(by, &json!({ "id": id })))["task"]["your_review"].clone();
     let told = hand_in("T-2");
-    matches(&told, r"Read the change first, and run the tests of what it changed[\s\S]*not the whole\. After about 5 looks");
+    matches(&told, r"Read the change first, and judge how it is built\. Run the tests of what it changed[\s\S]*Open it only when it is mainly about how something looks[\s\S]*not the whole\. After about 2 looks");
     lacks(&told, "finishes version");
     matches(&told, r"Seen by the developer: a road with lanes\nThe board counted no look");
     eq!(json!([review("T-2", pr), review("T-2", lead)]), json!(["this change", null]));
@@ -4972,8 +4972,14 @@ fn a_release_is_tested_only_by_those_whose_role_and_program_allow_it() {
     eq!(count(&v(board.tasks(false))), 0, "nothing is left of what was refused");
     // The leader gave it the role for good, so it keeps that.
     v(board.place_seat(&LEADER, &json!({ "name": "dev-b", "role": role.to_string() })));
+    let other = v(board.create_task(lead, &json!({ "summary": "s", "project": "P-1", "title": "Trees", "body": "b" })))["id"].clone();
+    throws(board.update(&team.b, &json!({ "id": other, "action": "claim" })), "dev-b only tests releases");
+    v(board.update(lead, &json!({ "id": other, "action": "close", "as": "not-needed", "note": "x" })));
     v(ask(json!({})));
     board.lend_release().unwrap();
     eq!((board.seat("dev-b").unwrap().role_id, board.seat("dev-b").unwrap().home_role), (role, None::<i64>));
-    v(board.update(&team.b, &json!({ "id": "T-2", "action": "claim" })));
+    // The test itself has no limits, and a review of 3D work may look a little more than others.
+    eq!(v(board.update(&team.b, &json!({ "id": "T-3", "action": "claim" })))["limits"], json!({ "dev_looks": "none", "test_scripts": "none", "long_work": "never" }));
+    let car = v(board.create_task(lead, &json!({ "summary": "s", "project": "P-1", "title": "Car", "body": "b", "work": "3d", "work_why": "Shapes" })))["id"].clone();
+    eq!(v(board.update(a, &json!({ "id": car, "action": "claim" })))["limits"], json!({ "review_looks": "5" }));
 }
