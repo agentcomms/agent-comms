@@ -21,6 +21,7 @@ const HELP = `look PAGE [picture.png] [--when "#start"] [--do "..."] [--js "..."
         with real keys, and gives back what you watch every 100 ms, so do not write that yourself:
         (async () => { const way = await person("hold ArrowUp 2000; hold ArrowDown 800", () => [car.x, car.y]); return way.at(-1); })()
         It may run 4 minutes, or up to 9 with --minutes 9. Then the look ends and says what the page shows.
+        The picture is taken when the script ends. For one in the middle: await person("shot turn.png")
   --3d  opens the page on a machine with a real graphics card, and says how many frames a second it draws. For a page in 3D, or one that must run smoothly.
         A file is opened through a small web server then, so also look once with --here.
   --here  opens a page in 3D in this VM all the same, a few frames a second. Only to test rules or sums in it.
@@ -367,6 +368,18 @@ export async function within<T>(page: Pick<Page, "evaluate" | "screenshot">, wor
   const [words, taken] = await Promise.all([soon(page.evaluate("document.body.innerText")), soon(page.screenshot({ path: picture }).then(() => true))]);
   throw new Error(`${why}\n${words === null ? "The page does not answer: its code runs without a break, such as in a loop that waits for nothing." : `The page shows now: ${String(words).replace(/\s+/g, " ").trim().slice(0, 500) || "no text"}`}${taken ? `\nPicture: ${resolve(picture)}` : ""}`);
 }
+/** What a script did is what its picture should show, also when it failed. Out of time there is one already. */
+export async function scripted<T>(page: Pick<Page, "evaluate" | "screenshot">, work: Promise<T>, minutes: number, picture: string, minute = 60_000): Promise<T> {
+  try {
+    return await within(page, work, minutes, LATE, picture, undefined, minute);
+  } catch (error) {
+    const out = error as Error;
+    if (/still ran|stopped this look/.test(out.message)) out.message += "\nThe picture is taken as soon as a script ends, so a script need not wait for it.";
+    else if (await page.screenshot({ path: picture }).then(() => true, () => false)) out.message += `\nPicture: ${resolve(picture)}`;
+    throw out;
+  }
+}
+const LATE = "Your script still ran";
 /** A script that waits for the page itself often waits for something that it looked up too early. */
 export const WAITS = /\bwhile\s*\(/;
 const ENDLESS = `What a script looked up before the page made it stays null for ever, so look it up again inside the loop. Or begin with --when "#its-id", and leave the waiting out.`;
@@ -413,7 +426,7 @@ async function look(again = false): Promise<void> {
     await fits();
     await use(page, wanted.do);
     await fits();
-    await page.screenshot({ path: picture });
+    if (!js) await page.screenshot({ path: picture });
     const words = String(await page.evaluate("document.body.innerText")).trim();
     // In a drawn picture, such as a game, small faults need enlarging. A page of text only gets misread that way.
     const drawn = await page.evaluate("[...document.querySelectorAll('canvas, svg')].some((n) => { const r = n.getBoundingClientRect(); return r.width * r.height > innerWidth * innerHeight / 4; })") === true;
@@ -431,19 +444,20 @@ async function look(again = false): Promise<void> {
       const before = new Set(wrong);
       const late = () => { const more = [...new Set(wrong)].filter((one) => !before.has(one)); if (more.length) console.log(`Errors while the script ran:\n${more.slice(0, 15).join("\n")}`); };
       try {
-        console.log(`Value: ${JSON.stringify(await within(page, page.evaluate(js), minutes, "Your script still ran", picture))}`);
+        console.log(`Value: ${JSON.stringify(await scripted(page, page.evaluate(js), minutes, picture))}`);
       } catch (error) {
         late();
         if (WAITS.test(js) && /still ran|stopped this look/.test((error as Error).message)) (error as Error).message += `\n${ENDLESS}`;
         throw error;
       }
+      await page.screenshot({ path: picture });
       late();
     }
     if (far && runs) console.log("The frames a second were not measured, because run steps the clock of the page. Look without run for that.");
     else if (far) console.log(smoothness(await page.evaluate(FRAMES) as number));
     else if (await page.evaluate(IN_3D) === true && (await turn())?.machine) console.log("This page draws in 3D, and here that is slow. How it looks and plays, only --3d shows.");
     console.log(`Picture: ${resolve(picture)}`);
-    if (!wanted.when && /\b(loading|progress)\b/i.test(words.slice(0, 300))) console.log('The picture and the text seem to be from while the page still loaded. With --when "#what-shows-then" the look waits for that first.');
+    if (!wanted.when && /\b(loading|progress)\b/i.test(words.slice(0, 300))) console.log(`The ${js ? "text seems" : "picture and the text seem"} to be from while the page still loaded. With --when "#what-shows-then" the look waits for that first.`);
     if (enough) console.log(enough);
     if (wrong.length) process.exitCode = 1;
     if (parts) console.log(`What looks wrong to somebody who sees it for the first time:\n${await fresh(parts, wanted.fresh!, words.slice(0, 12_000), drawn ? PARTS : [])}\nThey can be wrong, so check each one in the picture. What a person would notice gets repaired, also when it follows from how the code works or the plan does not name it.`);

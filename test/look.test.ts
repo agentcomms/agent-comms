@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
+import { scripted, within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -175,6 +175,16 @@ test("what waits for nothing ends with what the page shows", async () => {
   await assert.rejects(within(page, Promise.reject(new Error("no car")), 1, "Your script still ran", "a.png"), /^Error: no car$/);
   await assert.rejects(within(page, new Promise(() => {}), 2, "Your script still ran", "a.png", undefined, 5), /still ran after 2 minutes, so this look ended\.\nThe page shows now: Main menu New game\nPicture: .*a\.png/);
   await assert.rejects(within(page, new Promise(() => {}), 2, "x", "a.png", Promise.resolve("Something stopped this look.")), /stopped this look\.\nThe page shows now/);
+});
+test("a script that failed still leaves a picture, and none needs to wait for it", async () => {
+  let taken = 0;
+  const page = { evaluate: async () => "Menu", screenshot: async () => { taken++; } };
+  assert.equal(await scripted(page, Promise.resolve(7), 1, "a.png"), 7);
+  assert.equal(taken, 0, "the look takes it then, after it printed the value");
+  await assert.rejects(scripted(page, Promise.reject(new Error("no car")), 1, "a.png"), /^Error: no car\nPicture: .*a\.png$/);
+  assert.equal(taken, 1);
+  await assert.rejects(scripted(page, new Promise(() => {}), 2, "a.png", 5), /still ran after 2 minutes[^]*Picture: .*a\.png\nThe picture is taken as soon as a script ends/);
+  assert.equal(taken, 2);
 });
 test("a look waits until what it wants can be used", async () => {
   const answers: unknown[] = [false, new Error("Execution context was destroyed"), false, true];
