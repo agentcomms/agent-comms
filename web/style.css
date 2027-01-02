@@ -663,6 +663,9 @@ dialog > * + * { margin-top: 14px; }
 .folded { max-height: 7.2em; overflow: hidden; mask-image: linear-gradient(#000 60%, transparent); }
 .comment .link { justify-self: start; }
 .task-body .stopped { margin: 0; }
+.task-body > .stopped { grid-column: 1 / -1; }
+.moves:empty { display: none; }
+@media (pointer: coarse) { .keys { visibility: hidden; } }
 .task-body .details > summary { cursor: pointer; font-weight: 600; color: var(--muted); }
 .task-body .details[open] > summary { margin-bottom: 10px; color: var(--text); }
 .cut-5 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; }
@@ -778,7 +781,18 @@ p.code { font: 600 1.6rem/1.3 ui-monospace, monospace; letter-spacing: 1px; }
   .column { scroll-snap-align: start; }
   .top { padding: 8px 12px; }
   .body { padding: 12px; }
-  .task-body { padding: 12px; }
+  .task { max-height: 94dvh; }
+  .task > header { align-items: flex-start; flex-wrap: nowrap; padding: 14px 16px 10px; }
+  .task > header h1 { font-size: 18px; }
+  .track { padding: 0 16px 10px; }
+  .task-body { gap: 20px; padding: 14px 16px; }
+  .task-body > .stopped { flex-direction: column; align-items: flex-start; gap: 10px; }
+  /* What the task says gets the room. The box grows when somebody writes in it. */
+  .task > footer { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .task > footer .write { display: flex; align-items: flex-end; gap: 6px; padding: 4px; }
+  .task > footer .write textarea { flex: 1; min-width: 0; min-height: 40px; padding: 8px; }
+  .task > footer .write .row { flex: none; padding: 0; }
+  .task > footer .write .keys { display: none; }
   dialog, dialog.wide-dialog { width: 100vw; max-width: 100vw; max-height: 94dvh; margin-bottom: 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; }
   dialog.wide-dialog { padding: 0; }
   dialog .stack, dialog label:not(.choice) { grid-template-columns: minmax(0, 1fr); min-width: 0; }
