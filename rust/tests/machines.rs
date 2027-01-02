@@ -37,7 +37,7 @@ impl VmHost for Fake {
         true
     }
     fn outdated(&self) -> bool {
-        false
+        self.did.lock().first().is_some_and(|what| what == "old helper")
     }
     fn update(&self) -> Res<()> {
         Ok(())
@@ -152,10 +152,13 @@ fn the_board_makes_and_deletes_vms_through_any_host() {
     v(vms.act(&json!({ "action": "delete", "name": place.name })));
 
     v(shared.lock().remove_seat(&LEADER, &json!({ "name": "ann" })));
-    did.lock().clear();
+    // A helper that is out of date makes no VM, and still deletes one.
+    *did.lock() = vec!["old helper".into()];
+    throws(vms.act(&json!({ "action": "add", "name": "two" })), "Update the VM helper first");
     v(vms.act(&json!({ "action": "stop", "name": "one" })));
     v(vms.act(&json!({ "action": "delete", "name": "one" })));
-    assert_eq!(*did.lock(), ["stop one", "delete one"]);
+    assert_eq!(*did.lock(), ["old helper", "stop one", "delete one"]);
+    did.lock().clear();
     eq!(shared.lock().vms().unwrap(), json!([]));
     assert_eq!(hosts(), "");
     throws(vms.act(&json!({ "action": "start", "name": "one" })), "no such VM");
