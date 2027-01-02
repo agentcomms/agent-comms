@@ -483,7 +483,8 @@ impl Inner {
         }
         let needs = match action.as_str() {
             "change" => hardware,
-            action => action == "add" || action == "delete",
+            // Every helper can delete, and one that is out of date must not keep a VM that nobody wants.
+            action => action == "add",
         };
         if needs && self.host.outdated() {
             refuse!("Update the VM helper first. The button is on the VMs page.");

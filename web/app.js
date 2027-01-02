@@ -2290,7 +2290,7 @@ function vmCard(vm) {
       // One that does not come up can be shut down too, and then stays off.
       vm.state === "ready" || (wanted && !vm.fresh) ? el("button", { textContent: "Shut down", onclick: act(async () => { if ((await sure(`Shut down ${vmTitle(vm.name)}?${here.length ? ` ${here.join(" and ")} ${here.length === 1 ? "goes" : "go"} off duty.` : ""}`))) await run("stop")(); }) })
         : !vm.fresh ? el("button", { textContent: "Start", onclick: run("start") }) : null,
-      el("button", { className: "plain", textContent: "Delete", disabled: state.vm_helper_old, title: state.vm_helper_old ? "Update the helper first" : "", onclick: act(async () => {
+      el("button", { className: "plain", textContent: "Delete", onclick: act(async () => {
         if (!(await sure(`Delete ${vmTitle(vm.name)} and its disk for good? What its agent has not pushed to GitHub or shared on the board is lost.${seat ? ` ${seat.name} stays on the team. Afterwards you can move it into another VM.` : ""}`))) return;
         call("vm", { action: "delete", name: vm.name }).catch((error) => say(error.message)).finally(update);
       }) })) : null);
