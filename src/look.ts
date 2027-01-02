@@ -383,6 +383,14 @@ const LATE = "Your script still ran";
 /** A script that waits for the page itself often waits for something that it looked up too early. */
 export const WAITS = /\bwhile\s*\(/;
 const ENDLESS = `What a script looked up before the page made it stays null for ever, so look it up again inside the loop. Or begin with --when "#its-id", and leave the waiting out.`;
+/** Who sleeps past the end wants the picture of the end, and holds a place on the 3D machine meanwhile. */
+export function tooLong(js: string, minutes: number): void {
+  const sleeps = js.matchAll(/\b(?:sleep|wait|delay|pause)\w*\(\s*(\d[\d_]*)\s*\)|=>\s*setTimeout\(\s*\w+\s*,\s*(\d[\d_]*)\s*\)/gi);
+  for (const [whole, one, other] of sleeps) {
+    const ms = Number((one ?? other)!.replaceAll("_", ""));
+    if (ms >= minutes * 60_000) throw new Error(`Your script sleeps ${Math.round(ms / 1000)} seconds (${whole}), and it may run ${minutes} minutes. Take that out: the picture is taken when the script ends, so end it when the page shows what you want. Return what you measured, and it is printed in full. If your notes say that only a look out of time leaves a picture, that is over: take it out.`);
+  }
+}
 const begin = Date.now();
 
 async function look(again = false): Promise<void> {
@@ -395,6 +403,7 @@ async function look(again = false): Promise<void> {
   if (!(minutes > 0 && minutes <= 9)) throw new Error("--minutes is 1 to 9.");
   const js = wanted.js && existsSync(wanted.js) ? readFileSync(wanted.js, "utf8") : wanted.js;
   const runs = stepped(wanted.do, js ?? "");
+  if (js) tooLong(js, minutes);
   const script = js ? oneScript(js) : null;
   const enough = again ? "" : [script, oneMore(wanted.js !== undefined), overtime()].filter(Boolean).join("\n");
   const [width, height] = wanted.size.split("x").map(Number);
