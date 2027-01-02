@@ -2101,7 +2101,7 @@ fn a_task_moves_between_agents_on_the_board_and_a_message_gives_nobody_a_task() 
     eq!(json!([v(board.show_task(1, false))["status"], v(board.show_task(1, false))["owner"], v(board.show_task(1, false))["assignee"]]), json!(["open", null, "dev-b"]));
     matches(&join(&texts(&v(board.inbox(a))["messages"]), ","), "taken back from @dev-a");
     v(board.post(lead, &json!({ "to": "dev-a", "text": "Please take T-1" })));
-    matches(s(&last(&v(board.inbox(a))["messages"], 1)["text"]), r"T-1 is assigned to dev-b\. Work only on what the board assigns");
+    matches(s(&last(&v(board.inbox(a))["messages"], 1)["text"]), r"T-1 is assigned to dev-b\. Work only on what the board assigns to you\. If you are asked .* answer");
     v(board.post(lead, &json!({ "to": "dev-b", "text": "T-1 is yours" })));
     eq!(last(&v(board.inbox(b))["messages"], 1)["text"], "T-1 is yours");
     v(give(&json!("nobody")));

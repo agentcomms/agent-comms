@@ -3752,7 +3752,7 @@ export class Board {
     // Two reviewers would else check the same.
     const reviews = this.seat(reader).role !== "pr" ? [] : ids.map((id) => this.get<TaskRow>("SELECT * FROM tasks WHERE id = ? AND kind = 'task' AND status = 'submitted' AND reviewer IS NOT NULL AND reviewer <> ?", id, reader))
       .filter((task) => !!task).map((task) => `${task.reviewer} reviews ${taskRef(task.id)}`);
-    return others.length || reviews.length ? `\n\n(Board: ${[...others, ...reviews].join(", ")}. Work only on what the board ${reviews.length ? "gives" : "assigns to"} you.)` : "";
+    return others.length || reviews.length ? `\n\n(Board: ${[...others, ...reviews].join(", ")}. Work only on what the board ${reviews.length ? "gives" : "assigns to"} you. If you are asked for something that you know or have, answer.)` : "";
   }
 
   private giveTo(actor: Actor, id: number, who: string): void {
