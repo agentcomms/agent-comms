@@ -6706,7 +6706,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
         self.store(&BOARD, &dm("leader", &boss), &format!("The tests of {} failed and then passed without a change, {} times in a week. Make a task that finds the test that sometimes fails and repairs it:\n{}", project.name, links.len(), unique(links).join("\n")), vec![boss.clone()], Extra::default()).map(drop)
     }
     /// The failure is real. `pulls` are the numbers of what was merged since the tests passed last.
-    pub fn main_broke(&self, one: &TestedMain, run: &MainRun, pulls: &[u64]) -> Res<()> {
+    pub fn main_broke(&self, one: &TestedMain, run: &MainRun, pulls: &[u64], broken: &[String]) -> Res<()> {
         let project = self.project(&format!("P-{}", one.project))?;
         let Some(boss) = self.top_in(project.team_id.unwrap_or(0))?.into_iter().next() else { return Ok(()) };
         let mut since: Vec<TaskRow> = vec![];
@@ -6721,6 +6721,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             format!("Merged since they passed last:\n{}", joined(&since, "\n", |t| format!("- {} {}, by {}: {}", task_ref(t.id), t.title, t.owner.as_deref().unwrap_or("nobody"), t.link.as_deref().unwrap_or(""))))
         };
         let failed = if run.attempt < 2 { "The tests failed" } else { "GitHub ran the tests twice, and they failed both times" };
+        let broken = if broken.is_empty() { String::new() } else { format!("\n\nWhat failed:\n{}", joined(broken, "\n", |line| format!("- {}", cut(line, 200)))) };
         let before = match self.on_main(one.project)?.and_then(|on| on.task) {
             Some(id) => format!("\n\n{} was the repair before this one, and it was not enough. Read what it found. The same cause may be in other tests too.", task_ref(id)),
             None => String::new(),
@@ -6729,7 +6730,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             "anyway": true, "allow_overlap": true,
             "title": format!("{}: Repair the tests on the main branch", project.name),
             "summary": "The tests fail there. Other work is still merged meanwhile, so repair this first.",
-            "body": format!("{failed}: {}\nCommit {}.\n\n{came}{before}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. If that takes longer than about 20 minutes, take the change that did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
+            "body": format!("{failed}: {}\nCommit {}.{broken}\n\n{came}{before}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. This is done when all tests pass, so also repair what another task has, and tell whoever does that one. If that takes longer than about 20 minutes, take the change that did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
         });
         if goal > 0 { input["goal"] = json!(task_ref(goal)) } else { input["project"] = json!(format!("P-{}", project.id)) }
         let made = self.create_task(&Actor::new(&boss, "coordinator"), &input)?;

@@ -292,11 +292,14 @@ fn github_says_how_the_newest_tests_on_main_ended_and_what_was_merged_since() {
     let ask = |runs: Value| {
         let (load, _) = fake(json!({
             "o/r": { "default_branch": "trunk" },
+            "o/r/actions/runs/9/jobs": { "jobs": [{ "id": 5, "conclusion": "success" }, { "id": 6, "conclusion": "failure" }] },
+            "o/r/check-runs/6/annotations": [{ "annotation_level": "failure", "message": "Process completed with exit code 1." }, { "annotation_level": "notice", "message": "slow" }, { "annotation_level": "failure", "message": "rain.test.js: test failed\nmore" }],
             "o/r/actions/workflows/test-game.yml/runs?event=push&per_page=50&branch=trunk": { "workflow_runs": runs },
             "o/r/compare/a...b": { "commits": [{ "commit": { "message": "Merge pull request #7 from o/x\n\nMore" } }, { "commit": { "message": "Rain, see #9" } }] },
         }));
         let github = GitHub::new(load);
         assert_eq!(github.merged_between("o/r", "a", "b", "key").unwrap(), [7]);
+        assert_eq!(github.failed_in("o/r", 9, "key").unwrap(), ["rain.test.js: test failed"]);
         github.main_run("o/r", "", "test-game.yml", "key").unwrap()
     };
     assert_eq!(ask(json!([])), None);
@@ -346,9 +349,10 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
         }, &|_, _, _| {
             *asked.lock() += 1;
             Ok(!*refuses.lock())
-        }, &|one, to, _| {
+        }, &|one, found, _| {
+            let to = found.commit.as_str();
             assert_eq!((one.good.as_str(), to), (if run < 7 { "sha2" } else { "sha8" }, format!("sha{run}").as_str()));
-            Ok(vec![1])
+            Ok((vec![1], vec!["rain.test.js (2 s): test failed".into()]))
         }, &mut |sealed| Ok(sealed.into())).unwrap();
         *asked.lock()
     };
@@ -371,7 +375,7 @@ fn when_the_tests_fail_twice_on_main_somebody_repairs_them_and_merging_goes_on_m
     look(3, 2, Some(false));
     let repair = v(board().show_task(4, false));
     matches(s(&repair["title"]), "Game: Repair the tests on the main branch");
-    matches(s(&repair["body"]), r"T-1 Rain, by dev-a[\s\S]*git revert");
+    matches(s(&repair["body"]), r"What failed:\n- rain.test.js \(2 s\): test failed\n\n[\s\S]*T-1 Rain, by dev-a[\s\S]*git revert");
     eq!(repair["assignee"], "dev-a", "who made the only change");
     look(3, 2, Some(false));
     eq!(count(&filter(&v(board().tasks(true)), |t| is(s(&t["title"]), "Repair the tests"))), 1);
