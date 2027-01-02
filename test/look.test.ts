@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { scripted, tooLong, within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
+import { busiest, cause, slower, scripted, tooLong, within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -71,7 +71,7 @@ test("fresh eyes come from the program of the agent, and can only read", () => {
 
 test("a page that is slow on a strong graphics card is said to be too slow", () => {
   assert.equal(smoothness(58), "Frames a second: 58. That machine draws at most 60.");
-  assert.match(smoothness(37), /^Frames a second: 37\..*Too slow:.*send it back when you review it.*tell the coordinator/);
+  assert.match(smoothness(37), /^Frames a second: 37\..*Too slow:.*send it back when you review it.*trouble "the place/);
 });
 test("a look waits for the 3D machine through a restart, and hears at once when there is none", async () => {
   const answers = (...all: ({ machine: boolean; ready: boolean; ahead: number } | null)[]) => { let n = 0; return { ask: async () => all[Math.min(n++, all.length - 1)]!, asked: () => n }; };
@@ -197,4 +197,23 @@ test("a look waits until what it wants can be used", async () => {
   await shows({ evaluate: async () => { const next = answers[asked++]; if (next instanceof Error) throw next; return next; } }, "#start", 1);
   assert.equal(asked, 4);
   await assert.rejects(shows({ evaluate: async () => { throw new Error("'##x' is not a valid selector."); } }, "##x", 1), /valid selector/);
+});
+
+test("a slow page says whether it is the machine or the page, and what takes the time", () => {
+  const call = (functionName: string, lineNumber = 0) => ({ functionName, url: functionName.startsWith("(") ? "" : "http://x/js/game.js?v=1", lineNumber });
+  const nodes = [
+    { id: 1, callFrame: call("(root)"), children: [2, 7] }, { id: 2, callFrame: call("frame", 9), children: [3] },
+    { id: 3, callFrame: call("update", 19), children: [4, 5] }, { id: 4, callFrame: call("cars", 29), children: [6] },
+    { id: 5, callFrame: call("people", 39) }, { id: 6, callFrame: call("cars", 29) }, { id: 7, callFrame: call("(idle)") },
+  ];
+  assert.deepEqual(busiest({ nodes, samples: [4, 6, 5, 7, 3], timeDeltas: [30, 20, 25, 24, 1] }), ["76% update game.js:20", "50% cars game.js:30", "25% people game.js:40"]);
+  assert.deepEqual(busiest({ nodes: [], samples: [], timeDeltas: [] }), []);
+
+  const file = join(mkdtempSync(join(tmpdir(), "speed-")), "speed.json");
+  assert.deepEqual([10, 12, 10, 11].map((took) => slower(took, file)), [null, null, null, null]);
+  assert.equal(slower(10, file), 1);
+  assert.equal(slower(25, file), 2.5);
+  assert.match(cause(2.5, []), /^That machine is now 2\.5 times slower.*main branch right after this, not with an older number\.$/);
+  assert.match(cause(1, ["76% update game.js:20"]), /it is the page that is slow\. The time goes to, .*: 76% update game\.js:20\.$/);
+  assert.match(cause(null, ["76% update"]), /^The time goes to/);
 });

@@ -802,7 +802,9 @@ fn scale(value: &Value) -> Res<String> {
 }
 /// How long an agent may take to set something up before the board takes it as failed.
 const SETUP_TIME: i64 = 45 * 60_000;
-const RESERVED: [&str; 9] = ["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "alerts"];
+/// Where agents write what gets in their way again and again.
+const TROUBLE: &str = "#trouble";
+const RESERVED: [&str; 10] = ["leader", "human", "nobody", "all", "board", "everyone", "general", "help", "trouble", "alerts"];
 fn hash(value: &str) -> String {
     hex(&Sha256::digest(value))
 }
@@ -5489,6 +5491,41 @@ impl Board {
             if whose.is_empty() { self.say(actor, &place, &body, vec![name.into()], extra) } else { self.store(actor, &place, &(body.clone() + &whose), vec![name.into()], extra) }
         })
     }
+    /// What gets in the way again and again goes to one place. The coordinator is only woken when it comes again.
+    pub fn trouble(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let body = text(input.at("text"), "text", LONG)?;
+        let same = optional(input.at("same"), "same")?;
+        self.change(|| {
+            self.must_write(actor, TROUBLE)?;
+            let bosses: Vec<String> = self.top_in(self.team_id(&actor.name).unwrap_or(0))?.into_iter().filter(|name| *name != actor.name).collect();
+            let Some(same) = same else {
+                let open = self.troubles()?;
+                if !open.is_empty() && !input.truthy("anyway") {
+                    refuse!("Not written yet. Is it one of these?\n{}\nThen: trouble \"where you met it\" --same M-5. If it is none of them, the same again with --anyway.", joined(open, "\n", |(id, words)| format!("{}: {}", message_ref(id), cut(&words, 160))));
+                }
+                let sent = self.store(actor, TROUBLE, &body, bosses.clone(), Extra { quiet: bosses, ..Default::default() })?;
+                return Ok(joined_with(sent, json!({ "hint": "It is there. Go on with your work." })));
+            };
+            let found = self.message(reference(&same, 'M')?)?;
+            let first = found.reply_to.map_or(Ok(found.clone()), |first| self.message(first))?;
+            if first.place != TROUBLE {
+                refuse!("{same} is not in {TROUBLE}. See: read trouble");
+            }
+            let sent = self.store(actor, TROUBLE, &body, vec![], Extra { reply_to: Some(first.id), ..Default::default() })?;
+            let who: Vec<String> = self.column("SELECT DISTINCT sender FROM messages WHERE (id = ?1 OR reply_to = ?1) AND sender NOT IN (SELECT name FROM seats WHERE role = 'coordinator') AND sender NOT IN ('board', 'leader')", [first.id])?;
+            let times = self.count("SELECT count(*) n FROM messages WHERE reply_to = ?1 AND sender <> 'board' AND id > coalesce((SELECT max(id) FROM messages WHERE reply_to = ?1 AND sender IN (SELECT name FROM seats WHERE role = 'coordinator' UNION SELECT 'leader')), 0)", [first.id])?;
+            // Once when it comes again, also after an answer, and then only when it keeps coming.
+            if [1, 4, 9].contains(&times) && !bosses.is_empty() {
+                let words = format!("This comes again, for {}: \"{}\" Find out what causes it: the product, the machine, a tool or a rule. Then say what comes of it: post {} \"...\".", and(&who), cut(&first.text, 300), message_ref(first.id));
+                self.store(&BOARD, TROUBLE, &words, bosses, Extra { reply_to: Some(first.id), outside: true, ..Default::default() })?;
+            }
+            Ok(joined_with(sent, json!({ "hint": "It is counted. Go on with your work." })))
+        })
+    }
+    /// What was written there in the last days, the newest first.
+    fn troubles(&self) -> Res<Vec<(i64, String)>> {
+        self.map("SELECT m.id, m.text FROM messages m WHERE m.place = ?1 AND m.reply_to IS NULL AND coalesce((SELECT max(created_at) FROM messages WHERE reply_to = m.id), m.created_at) > ?2 ORDER BY m.id DESC LIMIT 12", params![TROUBLE, self.now() - 3 * 24 * 60 * 60_000], |row| Ok((row.get(0)?, row.get(1)?)))
+    }
     /// Stores what a member wrote. A mere "noted" wakes nobody, unless somebody there asked something.
     fn say(&self, actor: &Actor, place: &str, body: &str, told: Vec<String>, extra: Extra) -> Res<Value> {
         if actor.is("leader") || extra.urgent || !only_confirms(body) || self.awaits_word(actor, place)? {
@@ -6995,6 +7032,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         // While the main branch is broken, no test there says anything about newer work.
         if self.repairs_main(id)? {
             return Ok(usize::MAX);
+        }
+        // The leader waits for the version, and only few may test it.
+        if self.tests_release(id)?.is_some() {
+            return Ok(usize::MAX - 1);
         }
         Ok(self.waiting_on(id)?.len())
     }

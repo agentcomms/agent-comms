@@ -597,6 +597,10 @@ ALTER TABLE milestones ADD COLUMN release_id INTEGER REFERENCES tasks(id);
 -- The model and effort of a role for each program but its usual one, as {program: {model, thinking}}.
 ALTER TABLE roles ADD COLUMN others TEXT NOT NULL DEFAULT '{}';
 `,
+  `
+-- One place for what gets in the way of work again and again.
+INSERT OR IGNORE INTO channels (name, topic) VALUES ('trouble', 'What gets in the way again and again. Coordinators find out why');
+`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

@@ -40,10 +40,10 @@ enum Kind {
     /// It can be given more than once.
     List,
 }
-const OPTIONS: [(&str, Kind); 64] = {
+const OPTIONS: [(&str, Kind); 65] = {
     use Kind::{List, Switch, Text};
     [
-        ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("instead", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
+        ("same", Text), ("all", Switch), ("urgent", Switch), ("allow-overlap", Switch), ("finished", Switch), ("anyway", Switch), ("versioning", Switch), ("testing", Switch), ("last", Text), ("instead", Text), ("no-code", Switch), ("done", Text), ("failed", Text), ("next", Text), ("blocker", Text),
         ("commit", Text), ("note", Text), ("looked", Text), ("odd", Text), ("tests", Text), ("seen", Text), ("decided", List), ("holds", List), ("needs", Text), ("told", Text), ("instead", Text), ("short", Text), ("none", Text),
         ("leaves-out", List), ("compared", Text), ("question", List), ("link", Text), ("until", Text), ("body", Text), ("summary", Text), ("to", Text), ("role", Text), ("like", Text), ("under", Text),
         ("programs", Text), ("as", Text), ("instructions", Text), ("branch", Text), ("goal", Text), ("project", Text), ("about", Text), ("repo", Text), ("shared", Text), ("for", Text), ("why", Text), ("upstream", Text), ("check", Text),
@@ -406,6 +406,7 @@ impl Cli {
             "report" => act("report", object([("as", id()), ("note", words(second)), ("looked", self.words("looked"))])),
             "setup" => act("setup", object([("id", id()), ("done", self.words("done")), ("failed", self.words("failed"))])),
             "note" => act("note", object([("text", words(first))])),
+            "trouble" => act("trouble", object([("text", words(first)), ("same", self.text("same")), ("anyway", self.on("anyway"))])),
             "submit" => self.submit(&id(), first_words),
             "ask" => act("ask", object([("id", id()), ("questions", self.list("question")), ("none", self.words("none")), ("leaves", self.list("leaves-out"))])),
             "claim" => {
