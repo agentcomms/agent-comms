@@ -74,6 +74,9 @@ struct TeamRole {
     works: Option<Vec<i64>>,
     program: String,
     choices: Map<String, Value>,
+    /// For its other programs. A setup of an older board does not say it.
+    #[serde(default)]
+    others: Option<Map<String, Value>>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct TeamModel {
@@ -196,7 +199,7 @@ rows! {
     SaidRow { id: i64, seat: String, at: i64, kind: String, text: String }
     KeyRow { id: i64, name: String, kind: String, sealed: String, changed_at: i64 }
     KeyUse { scope: String, target: String, kind: String, key_id: Option<i64> }
-    RoleRow { id: i64, name: String, kind: String, builtin: i64, text: Option<String>, choices: String, works: Option<String>, program: String }
+    RoleRow { id: i64, name: String, kind: String, builtin: i64, text: Option<String>, choices: String, works: Option<String>, program: String, others: String }
     StepRow { id: i64, task_id: i64, title: String, created_by: String, done_at: Option<i64> }
     FileRow { id: i64, path: String, version: i64, saved_by: String, saved_at: i64, size: i64 }
     MessageRow { id: i64, place: String, sender: String, text: String, reply_to: Option<i64>, urgent: i64, created_at: i64 }
@@ -251,10 +254,22 @@ pub struct Role {
     pub text: String,
     pub program: String,
     pub choices: Map<String, Value>,
+    /// The same for members on another program than its usual one.
+    pub others: Map<String, Value>,
     /// The kinds of work that are ticked for it.
     pub works: Vec<i64>,
     /// Whether the leader chose them.
     pub ticked: bool,
+}
+impl Role {
+    /// The model and effort for a member on this program.
+    pub fn choices_on(&self, program: &str) -> Map<String, Value> {
+        if self.program == program { self.choices.clone() } else { self.others.get(program).and_then(Value::as_object).cloned().unwrap_or_default() }
+    }
+    /// The programs for which the leader chose a model or an effort.
+    fn chosen_on(&self) -> Vec<&'static str> {
+        PROGRAMS.iter().map(|(id, _)| *id).filter(|id| self.choices_on(id).values().any(truthy)).collect()
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Channel {
@@ -1446,6 +1461,11 @@ fn team_changes(from: &Team, to: &Team) -> Vec<Value> {
         note("role", &id, "program", json!(was.program), json!(one.program));
         for field in ["model", "thinking"] {
             note("role", &id, field, chosen(&was.choices, field), chosen(&one.choices, field));
+            if let (Some(a), Some(b)) = (&was.others, &one.others) {
+                for (program, _) in PROGRAMS {
+                    note("role", &id, field, a.get(program).map_or(Value::Null, |all| all.at(field).clone()), b.get(program).map_or(Value::Null, |all| all.at(field).clone()));
+                }
+            }
         }
         note("role", &id, "works", json!(was.works), json!(one.works));
     }
@@ -1883,7 +1903,7 @@ impl Board {
         let rows: Vec<RoleRow> = self.all("SELECT * FROM roles ORDER BY builtin DESC, id", [])?;
         Ok(rows
             .into_iter()
-            .map(|r| Role { ticked: r.works.is_some(), works: r.works.as_deref().map_or_else(|| usual_works(&r.kind, r.builtin == 1), numbers), id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), name: r.name, kind: r.kind })
+            .map(|r| Role { ticked: r.works.is_some(), works: r.works.as_deref().map_or_else(|| usual_works(&r.kind, r.builtin == 1), numbers), id: r.id, builtin: r.builtin == 1, changed: r.builtin == 1 && r.text.is_some(), text: r.text.unwrap_or_else(|| defaults(&r.kind).into()), program: r.program, choices: object(&r.choices), others: object(&r.others), name: r.name, kind: r.kind })
             .collect())
     }
     /// Finds a role by its number or name. dev, pr (the reviewer) and coordinator mean the built-in ones.
@@ -1913,6 +1933,7 @@ impl Board {
         self.change(|| {
             let from = self.role(&input.words("from"))?;
             let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, ?, ?, ?, ?) RETURNING id", params![self.role_name(input.at("name"), None)?, from.kind, from.text, from.program, json!(from.choices).to_string()])?;
+            self.run("UPDATE roles SET others = ? WHERE id = ?", params![json!(from.others).to_string(), id])?;
             if from.works != usual_works(&from.kind, from.builtin) {
                 self.run("UPDATE roles SET works = ? WHERE id = ?", params![json!(from.works).to_string(), id])?;
             }
@@ -1947,6 +1968,7 @@ impl Board {
             }
             let name = self.role_name(input.at("name"), None)?;
             let id = self.insert("INSERT INTO roles (name, kind, text, program, choices) VALUES (?, ?, ?, ?, ?) RETURNING id", params![name, like.kind, format!("{{base}}\n\n## As {name}\n\n{words}"), like.program, json!(like.choices).to_string()])?;
+            self.run("UPDATE roles SET others = ? WHERE id = ?", params![json!(like.others).to_string(), id])?;
             self.log(&actor.name, "role.created", &json!({ "role": id, "name": name, "from": like.name }))?;
             self.role_by(id)
         })
@@ -1974,9 +1996,16 @@ impl Board {
             }
             // Who is on the team already stays on its program. The models of one program mean nothing to another.
             let program = program_from(input.at("program"), &role.program)?;
-            let old = if program == role.program { role.choices.clone() } else { Map::new() };
-            let choices = choices_from(input.at("choices"), &old)?;
-            self.run("UPDATE roles SET program = ?, choices = ? WHERE id = ?", params![program, json!(choices).to_string(), role.id])?;
+            let mut all: BTreeMap<String, Map<String, Value>> = PROGRAMS.iter().map(|(id, _)| (id.to_string(), role.choices_on(id))).collect();
+            all.insert(program.clone(), choices_from(input.at("choices"), &role.choices_on(&program))?);
+            for (id, chosen) in input.at("models").as_object().into_iter().flatten() {
+                let id = program_from(&json!(id), "")?;
+                let next = choices_from(chosen, &all.remove(&id).unwrap_or_default())?;
+                all.insert(id, next);
+            }
+            let choices = all.remove(&program).unwrap_or_default();
+            all.retain(|_, chosen| !chosen.is_empty());
+            self.run("UPDATE roles SET program = ?, choices = ?, others = ? WHERE id = ?", params![program, json!(choices).to_string(), json!(all).to_string(), role.id])?;
             let now = self.role_by(role.id)?;
             if now.text != role.text {
                 self.tell_change(actor, &self.with_role(role.id)?, &[])?;
@@ -3646,7 +3675,7 @@ impl Board {
         let lent = self.lent_release(&seat)?;
         let role = self.role_by(seat.role_id)?;
         let program = seat.program;
-        let of_role = if role.program == program { role.choices } else { Map::new() };
+        let of_role = role.choices_on(&program);
         let choices = if lent {
             // The leader chose this model for exactly this work.
             joined_choices(own.clone(), of_role)
@@ -3886,7 +3915,7 @@ impl Board {
         }
         Ok(Team {
             agents,
-            roles: self.roles()?.into_iter().map(|r| TeamRole { id: r.id, works: r.ticked.then_some(r.works), program: r.program, choices: r.choices }).collect(),
+            roles: self.roles()?.into_iter().map(|r| TeamRole { id: r.id, works: r.ticked.then_some(r.works), program: r.program, choices: r.choices, others: Some(r.others) }).collect(),
             models: self.model_works()?.into_iter().map(|one| Ok(TeamModel { works: exceptions(Some(&one.works))?, program: one.program, model: one.model })).collect::<Res<_>>()?,
         })
     }
@@ -3986,7 +4015,7 @@ impl Board {
             let did: Vec<(String, String)> = self.seats()?.iter().map(|s| Ok((s.name.clone(), self.doing(s)?))).collect::<Res<_>>()?;
             let mut placed = Vec::new();
             for role in &then.roles {
-                self.run("UPDATE roles SET works = ?, program = ?, choices = ? WHERE id = ?", params![role.works.as_ref().map(|works| json!(works).to_string()), role.program, json!(role.choices).to_string(), role.id])?;
+                self.run("UPDATE roles SET works = ?, program = ?, choices = ?, others = coalesce(?, others) WHERE id = ?", params![role.works.as_ref().map(|works| json!(works).to_string()), role.program, json!(role.choices).to_string(), role.others.as_ref().map(|others| json!(others).to_string()), role.id])?;
             }
             self.run("DELETE FROM model_works", [])?;
             for one in &then.models {
@@ -6291,8 +6320,9 @@ impl Board {
     fn no_release_tester(&self, seat: &Seat, project: Option<&ProjectRow>) -> Res<Option<String>> {
         let Some(id) = self.release_role()? else { return Ok(None) };
         let role = self.role_by(id)?;
-        if role.choices.values().any(truthy) && seat.program != role.program {
-            return Ok(Some(format!("{} does not run on {}, which the leader chose for {}.", seat.name, program_name(&role.program), role.name)));
+        let chosen = role.chosen_on();
+        if !chosen.is_empty() && !chosen.contains(&seat.program.as_str()) {
+            return Ok(Some(format!("The leader chose a model on {} for {}, and {} runs on {}.", joined(&chosen, " and ", |one| program_name(one).to_string()), role.name, seat.name, program_name(&seat.program))));
         }
         if seat.role_id == id || seat.home_role == Some(id) {
             return Ok(None);
@@ -6347,7 +6377,7 @@ impl Board {
             let can = keep(self.seats()?, |s| Ok(s.team_id.unwrap_or(0) == team && s.role != "coordinator" && s.duty == "on" && s.thread_id.is_some() && self.does(s)?.contains(&CODER) && self.directs(actor, &s.name)? && self.no_release_tester(s, Some(&p))?.is_none()))?;
             if can.is_empty() {
                 let of = self.role_by(role)?;
-                let on = if of.choices.values().any(truthy) { format!(" and who runs on {}", program_name(&of.program)) } else { String::new() };
+                let on = if of.chosen_on().is_empty() { String::new() } else { format!(" and who runs on {}", joined(&of.chosen_on(), " or ", |one| program_name(one).to_string())) };
                 refuse!("Nobody on duty can test it: that needs somebody who codes, whose role the board may change{on}. Tell the leader: post leader \"...\".");
             }
             let mut free = vec![];

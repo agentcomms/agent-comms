@@ -3332,7 +3332,7 @@ function addMember(first = false, vm = "") {
   let picks = [];
   const choose = el("div", { className: "keys" });
   const showPicks = () => {
-    picks = defaultPicks({}, "s", program.value === role.program ? "As its role has it" : "As the agent starts", program.value);
+    picks = defaultPicks({}, "s", Object.keys(roleChoices(role, program.value)).length ? "As its role has it" : "As the agent starts", program.value);
     choose.replaceChildren(...(picks.length ? [label("Model", picks[0]), label("Effort", picks[1])] : []));
   };
   program.onchange = showPicks;
@@ -3414,16 +3414,21 @@ function projectRules(project) {
     return el("div", { className: "stack rule" }, label(rule.title, choice), from);
   }), ...(state.care ? careChoices("j-care", project ?? {}, state.care) : []), el("p", { className: "muted" }, "What each of them means stands in ", el("button", { type: "button", className: "link", textContent: "Settings, How the team works", onclick: setupPage("team rules") }), "."));
 }
+/** The model and effort of a role for members on this program. */
+const roleChoices = (role, program) => (program === role.program ? role.choices : role.others[program]) ?? {};
 function rolePage(role) {
+  const tests = role.id === state.release_role;
   const users = state.seats.filter((s) => s.role_id === role.id).map((s) => s.name);
   // The one that is chosen on the page now, also before it is saved.
   const chosen = $(`r-program-${role.id}`)?.value ?? role.program;
   const program = select(`r-program-${role.id}`, Object.keys(state.programs), programNames(), role.program);
-  const [model, level] = defaultPicks(chosen === role.program ? role : {}, "r", "As the agent starts", chosen);
   program.onchange = () => render();
+  // One choice for each program, because each has its own models.
+  const models = Object.keys(state.programs).map((id) => [id, ...defaultPicks({ choices: roleChoices(role, id) }, `r-${id}`, tests ? "None" : "As the agent starts", id)]);
+  const picks = models.filter(([, model]) => model);
   const save = act(async () => {
-    await call("role_edit", { id: role.id, text: $("r-text").value, program: $(program.id).value, ...(model ? { choices: { model: model.value, thinking: level.value } } : {}), ...(role.builtin ? {} : { name: $("r-name").value }) });
-    for (const id of ["r-text", "r-name", "r-model", "r-thinking", program.id]) if ($(id)) $(id).dataset.original = $(id).value;
+    await call("role_edit", { id: role.id, text: $("r-text").value, program: program.value, models: Object.fromEntries(picks.map(([id, model, level]) => [id, { model: model.value, thinking: level.value }])), ...(role.builtin ? {} : { name: $("r-name").value }) });
+    for (const id of ["r-text", "r-name", program.id, ...picks.flatMap(([, model, level]) => [model.id, level.id])]) if ($(id)) $(id).dataset.original = $(id).value;
     say("Saved. Members with this role are told.");
     await refresh();
   });
@@ -3432,9 +3437,11 @@ function rolePage(role) {
       role.builtin ? null : label("Name", field("input", "r-name", role.name, { required: true, maxLength: 40 })),
       field("textarea", "r-text", role.text, { "aria-label": "Instructions", required: true, className: "words" }),
       el("div", { className: "stack does" }, el("strong", { textContent: "Does" }), roleBoxes(role), el("button", { type: "button", className: "link", textContent: "Permissions", onclick: permissionsOf(`role ${role.id}`) })),
-      el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
-      model ? el("div", { className: "keys" }, label("Usual model", model), label("Usual effort", level)) : el("p", { className: "muted", textContent: "Once an agent has started, you can choose the usual model and effort of this role here." }),
-      model ? el("p", { className: "muted", textContent: `For every member with this role that runs on ${state.programs[chosen].name} and has no choice of its own. It counts from their next turn.${role.id === state.release_role ? " Whoever gets this role for a while uses this model even if it has a choice of its own, and gets its own back after the test. Only agents on this program are asked then." : ""}` }) : null,
+      tests ? null : el("div", { className: "keys" }, label("Usual program", program, "For new agents with this role.")),
+      el("div", { className: "stack" }, el("strong", { textContent: tests ? "Models that test releases" : "Usual models" }),
+        ...models.map(([id, model, level]) => (model ? el("div", { className: "keys" }, label(state.programs[id].name, model), label("Effort", level))
+          : el("p", { className: "muted", textContent: `${state.programs[id].name}: its models show here once an agent has started on it.` })))),
+      el("p", { className: "muted", textContent: tests ? "Choose one for each program that may test releases. The board then asks only agents on those programs, and for the test this choice goes before the agent's own. With none chosen it asks anybody, with the model they have." : "For every member with this role that has no choice of its own. It counts from their next turn." }),
       el("div", { className: "keys" }, keyChoice("role", role.id, "github"), chosen === "vibe" ? keyChoice("role", role.id, "mistral") : null),
       el("p", { className: "muted", textContent: "{name}, {boss} and {team} are filled in for each member. {base} stands for the built-in text." }),
       el("div", { className: "row" }, el("button", { className: "main", textContent: "Save" }),
