@@ -63,6 +63,8 @@ pub struct MainRun {
     pub ended: Option<bool>,
     /// Whether a newer one runs or waits.
     pub newer: bool,
+    /// How many seconds those that passed lately took, the quickest of them: one can wait for another first. 0 while fewer than three passed.
+    pub took: i64,
     pub link: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,12 +312,16 @@ impl GitHub {
         let ended = |run: &Value| (run["status"] == "completed").then(|| run["conclusion"] == "success");
         // While work is merged, a newer one nearly always runs or waits.
         let newest = runs.iter().position(|run| ended(run).is_some()).unwrap_or(0);
+        let second = |run: &Value, key: &str| re!(r"T(\d\d):(\d\d):(\d\d)").captures(&run.words(key)).map(|at| (1..4).fold(0, |sum, i| sum * 60 + at[i].parse::<i64>().unwrap_or(0)));
+        let passed: Vec<i64> = runs.iter().filter(|run| ended(run) == Some(true)).filter_map(|run| Some((second(run, "updated_at")? - second(run, "run_started_at")?).rem_euclid(24 * 3600))).take(5).collect();
+        let took = if passed.len() < 3 { 0 } else { passed.into_iter().min().unwrap_or(0) };
         Ok(runs.get(newest).map(|run| MainRun {
             run: run["id"].as_i64().unwrap_or(0),
             attempt: run["run_attempt"].as_i64().unwrap_or(1),
             commit: run.words("head_sha"),
             ended: ended(run),
             newer: newest > 0,
+            took,
             link: run.words("html_url"),
         }))
     }

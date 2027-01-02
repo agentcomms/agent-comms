@@ -3936,6 +3936,7 @@ const HAPPENED = {
   care: (d) => `chose how thorough the team works: ${CARE_RULES.filter((rule) => d[rule.key]).map((rule) => `${rule.title}: ${rule.choices[d[rule.key]].toLowerCase()}`).join(". ")}`,
   "main.good": (d) => `saw the tests of ${d.project} pass on main again`,
   "main.fluke": (d) => `saw the tests of ${d.project} fail on main, and pass the second time`,
+  "main.slow": (d) => `asked to make the tests of ${d.project} faster. They take ${d.minutes} minutes`,
   "main.flaky": (d) => `asked for a repair of tests of ${d.project} that sometimes fail`,
   "main.broke": (d) => `saw the tests of ${d.project} fail twice on main. ${d.id} repairs it`,
   "tests.wanted": (d) => `asked ${d.seat} to let GitHub run the tests of ${d.project}`,
