@@ -4520,7 +4520,7 @@ fn a_review_reads_first_and_tries_its_own_change_and_the_whole_is_used_once_for_
     };
     let review = |id: &str, by: &Actor| v(board.read(by, &json!({ "id": id })))["task"]["your_review"].clone();
     let told = hand_in("T-2");
-    matches(&told, r"Read the change first, and run its tests[\s\S]*not the whole\. After about 5 looks");
+    matches(&told, r"Read the change first, and run the tests of what it changed[\s\S]*not the whole\. After about 5 looks");
     lacks(&told, "finishes version");
     matches(&told, r"Seen by the developer: a road with lanes\nThe board counted no look");
     eq!(json!([review("T-2", pr), review("T-2", lead)]), json!(["this change", null]));

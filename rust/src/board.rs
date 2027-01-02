@@ -320,7 +320,7 @@ pub const TESTING: &str = "- A change to how something works comes with a small 
 - When you repair a fault, first write a test that shows it, and then repair it.
 - Use the tests and the tool that are there. Keep all of them together under about a minute, and make none that sometimes fails.
 - How something looks or feels, you judge by using it. Do not write a test for that, or a robot that plays the whole.
-- Run the tests before you hand in.";
+- While you work, run only the tests of what you change. Run all of them once, just before you hand in.";
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Milestone {
     pub version: String,
@@ -818,11 +818,13 @@ fn known_merge_rule(rule: &str) -> Res<()> {
     Ok(())
 }
 /// How thorough the team works: what can be chosen for every project and for one, the usual choice, and all of them.
-const CARE: [(&str, &str, &[&str]); 9] = [
+const CARE: [(&str, &str, &[&str]); 10] = [
     // What a reviewer opens and uses: what a person notices, all that changed, or nothing.
     ("review_opens", "seen", &["seen", "all", "never"]),
     // After how many looks the board tells a reviewer to decide.
     ("review_looks", "5", &["2", "5", "10", "20", "none"]),
+    // Which tests a reviewer runs: those of what changed, or all of the project.
+    ("review_tests", "changed", &["changed", "all"]),
     // How many minutes a repair in the review may take.
     ("review_repairs", "10", &["10", "30", "any"]),
     // In which reviews the whole is used.
@@ -3056,7 +3058,7 @@ impl Board {
         let (now, before) = (input.string("commit").to_lowercase(), task.commit_id.clone().unwrap_or_default().to_lowercase());
         let moved = !now.is_empty() && !before.is_empty() && !now.starts_with(&before) && !before.starts_with(&now);
         match (moved, fixed) {
-            (true, None) => refuse!("You changed the branch of {name}. Run its tests once more, and say what you changed: add --fixed \"...\"."),
+            (true, None) => refuse!("You changed the branch of {name}. Run the tests of what you repaired, and say what you changed: add --fixed \"...\"."),
             (false, Some(_)) if !now.is_empty() => refuse!("What you repaired is not on the branch of {name} yet. Commit it, run: push {name} - and then approve again."),
             (true, Some(fixed)) => {
                 self.run("UPDATE tasks SET commit_id = ? WHERE id = ?", params![now, task.id])?;
@@ -6846,6 +6848,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 look.push_str(&format!(" After about {} looks decide with what you know.", care["review_looks"]));
             }
         }
+        let which = if care["review_tests"] == "all" { "all tests of the project, once" } else { "the tests of what it changed, not all of them: its developer did that" };
         let mut tests = String::new();
         if task.evidence.as_deref().is_some_and(|said| said.contains("\n\nTests: ")) {
             tests.push_str("\n\nRead what they say about tests. A change to how something works without a test that would notice when it breaks ");
@@ -6872,13 +6875,13 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 "any" => ("What is wrong or missing in this work, repair yourself, also when a part has to be built again".to_string(), "Only when nothing of it can stay, its developer does it".to_string()),
                 minutes => ("A small fault in this work, repair yourself".into(), format!("Keep how it is built. When a part has to be built again, does not show, or the repair takes more than about {minutes} minutes, its developer does it")),
             };
-            format!("{what}, in this same review: clone {name}, switch to its branch, commit, run its tests, push {name}, and approve it with --fixed \"what you changed\" added. {back}: reject {name} --note \"everything that must change, and how to see it\".")
+            format!("{what}, in this same review: clone {name}, switch to its branch, commit, run the tests of what you repaired, push {name}, and approve it with --fixed \"what you changed\" added. {back}: reject {name} --note \"everything that must change, and how to see it\".")
         } else {
             format!("Wrong: reject {name} --note \"what must change\".")
         };
         let wrong = format!("{wrong} A problem that is wider than this work does not hold it up: issue {name} \"title\" --summary \"for the leader\" --body \"what, where, and what you would do\". If somebody has to decide first, add --ask \"the question\".");
         Ok(format!(
-            "\n\nRead the change first, and run its tests.{look} Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you checked, the worst you found, and what you did not try\"{over}{merges}{takes}{}{tests}{again}{version}{beside}",
+            "\n\nRead the change first, and run {which}.{look} Judge what they said is odd yourself. {wrong} Good: {good} --note \"what you checked, the worst you found, and what you did not try\"{over}{merges}{takes}{}{tests}{again}{version}{beside}",
             goes_into(self.target(task)?.as_ref())
         ))
     }
