@@ -224,7 +224,8 @@ fn the_board_merges_what_was_reviewed_and_what_clashes_in_a_file_only_with_tests
     assert_eq!(tried(pushed, json!({}), other.clone(), Some(5_000)), later, "GitHub does not show it yet");
     no(tried(pull(json!({})), json!({}), same.clone(), None), "same files.*no tests.*a.js");
     // When main is tested after merging, nothing waits, except for what clashes.
-    assert_eq!(try_it(pull(json!({})), ran(""), same.clone(), None, true).0, Tried::Merged);
+    assert_eq!(try_it(pull(json!({})), ran(""), other.clone(), None, true).0, Tried::Merged);
+    no(try_it(pull(json!({})), ran(""), same.clone(), None, true), "changed the same code.*a.js.*git merge origin/main.*only the tests of these files");
     no(try_it(pull(json!({ "mergeable": false })), json!({}), same.clone(), None, true), "clashes");
     let brought = tried(pull(json!({})), ran("success"), same, None);
     assert_eq!(brought.0, Tried::Brought("bbbbbbb2".into()));

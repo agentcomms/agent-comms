@@ -846,6 +846,35 @@ fn each_level_is_closed_by_the_one_who_set_it() {
 }
 
 #[test]
+fn an_agent_writes_down_its_steps_first_and_ticks_them_off_as_it_saves() {
+    let team = setup();
+    let (board, lead, a, b) = (team.board(), &team.lead, &team.a, &team.b);
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Car", "body": "x", "assignee": "dev-a" })));
+    v(board.create_task(lead, &json!({ "summary": "s", "title": "Boat", "body": "x", "assignee": "dev-b" })));
+    matches(s(&v(board.update(a, &json!({ "id": "T-1", "action": "claim" })))["plan"]), "3 to 8 steps.*step T-1");
+    v(board.update(b, &json!({ "id": "T-2", "action": "claim" })));
+    // Without steps it is said once more, at the first save. Then it was a choice.
+    matches(s(&v(board.save(b, &json!({ "id": "T-2", "done": "x", "next": "y" })))["plan"]), "step T-2");
+    eq!(v(board.save(b, &json!({ "id": "T-2", "done": "x", "next": "y" })))["plan"], Value::Null);
+    let added = v(board.add_step(a, &json!({ "id": "T-1", "titles": ["wheels", "doors", "paint"] })));
+    eq!(map(&added["steps"], |one| one["step"].clone()), json!(["S-1", "S-2", "S-3"]));
+    let plan = |name: &str| v(board.output(&json!({ "seat": name }))).as_array().unwrap().iter().filter(|row| row["kind"] == "plan").map(|row| s(&row["text"]).to_string()).collect::<Vec<_>>();
+    assert_eq!(plan("dev-a"), ["[>] wheels\n[ ] doors\n[ ] paint"]);
+    throws(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y", "tick": ["S-9"] })), "no step S-9");
+    throws(board.save(b, &json!({ "id": "T-2", "done": "x", "next": "y", "tick": ["S-1"] })), "S-1 is a step of T-1");
+    matches(s(&v(board.save(a, &json!({ "id": "T-1", "done": "x", "next": "y", "tick": ["S-1"] })))["plan"]), "^Open steps: S-2 doors; S-3 paint");
+    assert_eq!(plan("dev-a"), ["[x] wheels\n[>] doors\n[ ] paint"]);
+    throws(board.update(a, &json!({ "id": "T-1", "action": "submit", "note": "ok" })), "S-2 doors; S-3 paint. All at once: tick S-2 S-3");
+    // Whoever goes on with it sees what is open.
+    v(board.update(a, &json!({ "id": "T-1", "action": "release", "note": "no time" })));
+    v(board.update(b, &json!({ "id": "T-2", "action": "release", "note": "no time" })));
+    matches(s(&v(board.update(b, &json!({ "id": "T-1", "action": "claim" })))["plan"]), "^Open steps: S-2 doors");
+    assert_eq!(plan("dev-b"), ["[x] wheels\n[>] doors\n[ ] paint"]);
+    v(board.tick(b, &json!({ "ids": ["S-2", "S-3"] })));
+    eq!(v(board.save(b, &json!({ "id": "T-1", "done": "x", "next": "y" })))["plan"], Value::Null);
+}
+
+#[test]
 fn the_coordinator_cannot_close_its_own_unreviewed_work_or_that_of_the_leader() {
     let team = setup();
     let (board, lead) = (team.board(), &team.lead);

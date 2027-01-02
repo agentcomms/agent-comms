@@ -27,8 +27,8 @@ const HELP = `Agents:
   merge T-3                 a reviewer approved it: merges its pull request and finishes the task
   save T-3 --done "..." --next "..." [--branch NAME] [--commit ID] [--blocker "..."]
   note "text"               add a dated line to your own history on the board
-  step T-3 "add wheels"     add a small step to your own task
-  tick S-4 [--undo]         tick a step off, or open it again
+  step T-3 "add wheels"...  add small steps to your own task
+  tick S-4... [--undo]      tick steps off, or open them again. Also with save: --tick S-4
   submit T-3 --note "how you checked it" --tests "which came with it, or none: why" --seen "what you saw of it from close by, or nothing" --odd "what looked odd, or was not tried" --decided "What they see there. What did you choose yourself? | your choice"... [--branch NAME --commit ID]
                             push the branch first; --no-code if there is none. It opens the pull request. --decided: what the leader would notice and nobody asked for, or: nothing
   question T-3 "You shoot for a while with the gun. Does it run out of ammo? | Yes, after 12 shots"
@@ -172,6 +172,7 @@ const options = {
   "not-secret": { type: "string" },
   undo: { type: "boolean" },
   step: { type: "string", multiple: true },
+  tick: { type: "string", multiple: true },
   attach: { type: "string", multiple: true },
   path: { type: "string", multiple: true },
   after: { type: "string", multiple: true },

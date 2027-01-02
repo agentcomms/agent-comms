@@ -3119,6 +3119,13 @@ impl Board {
         })
     }
     /// What the commands of an agent need to know of that for this task. Only what is not as usual: they know the rest.
+    /// Whether it belongs to a goal that is only a quick change.
+    fn is_quick(&self, task: &TaskRow) -> Res<bool> {
+        Ok(match task.goal_id {
+            Some(goal) => self.task(goal)?.scale == "quick",
+            None => false,
+        })
+    }
     fn limits(&self, task: &TaskRow) -> Res<Option<Value>> {
         let care = self.care_in(task)?;
         let mut limits = json!({});
@@ -6944,7 +6951,7 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             "anyway": true, "allow_overlap": true,
             "title": format!("{}: Repair the tests on the main branch", project.name),
             "summary": "The tests fail there. Other work is still merged meanwhile, so repair this first.",
-            "body": format!("{failed}: {}\nCommit {}.{broken}\n\n{came}{before}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. This is done when all tests pass, so also repair what another task has, and tell whoever does that one. If that takes longer than about 20 minutes, take the change that did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
+            "body": format!("{failed}: {}\nCommit {}.{broken}\n\n{came}{before}\n\nThis goes before all other work. Start from the newest main branch, run the tests, and find the cause. Repair it. Before you say that a change did it, prove it: run the test that fails with that change and without it. Often no change alone is wrong, but two that fit no longer together: look at what several of them changed in the same files. This is done when all tests pass, so also repair what another task has, and tell whoever does that one. If that takes longer than about 20 minutes, take the change that you proved did it back out with git revert, and say so on its task. If a test is wrong, repair the test, but do not take it away to make it pass. If it was GitHub and no code, say that: done with --note.", run.link, run.commit),
         });
         if goal > 0 { input["goal"] = json!(task_ref(goal)) } else { input["project"] = json!(format!("P-{}", project.id)) }
         let made = self.create_task(&Actor::new(&boss, "coordinator"), &input)?;
@@ -9144,6 +9151,28 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     fn add_step_to(&self, actor: &Actor, id: i64, title: &str) -> Res<String> {
         Ok(format!("S-{}", self.insert("INSERT INTO steps (task_id, title, created_by, created_at) VALUES (?, ?, ?, ?) RETURNING id", params![id, title, actor.name, self.now()])?))
     }
+    fn steps_in(&self, id: i64) -> Res<Vec<StepRow>> {
+        self.all("SELECT * FROM steps WHERE task_id = ? ORDER BY id", [id])
+    }
+    /// The steps stand in what its owner does too, as the plan that some programs write there by themselves.
+    fn show_steps(&self, id: i64) -> Res<()> {
+        let (Some(owner), steps) = (self.task(id)?.owner, self.steps_in(id)?) else { return Ok(()) };
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let next = steps.iter().position(|s| s.done_at.is_none());
+        let lines = steps.iter().enumerate().map(|(at, s)| format!("{} {}", if s.done_at.is_some() { "[x]" } else if Some(at) == next { "[>]" } else { "[ ]" }, s.title));
+        self.add_output(&owner, &Piece { kind: "plan", key: Some(&format!("steps-{}", task_ref(id))), text: &lines.collect::<Vec<_>>().join("\n"), title: None, status: None, append: false })
+    }
+    /// What an agent hears about the steps of its task when it begins, and when it saves for the first time without any.
+    fn plan_first(&self, id: i64) -> Res<String> {
+        let name = task_ref(id);
+        let open: Vec<StepRow> = self.steps_in(id)?.into_iter().filter(|s| s.done_at.is_none()).collect();
+        Ok(match open.first() {
+            Some(step) => format!("Open steps: {}. Tick them off when you save: save {name} ... --tick S-{}", joined(&open, "; ", |s| format!("S-{} {}", s.id, s.title)), step.id),
+            None => format!("If this takes more than a few minutes, write down your 3 to 8 steps before you change anything: step {name} \"first\" \"second\" \"third\". The leader follows them, and another agent can go on from there. Tick them off when you save: save {name} ... --tick S-1"),
+        })
+    }
     fn steps_of(&self, actor: &Actor, id: i64) -> Res<TaskRow> {
         let task = self.task(id)?;
         if task.kind == "goal" {
@@ -9159,24 +9188,43 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
     }
     /// An agent splits its own task into steps and ticks them off itself.
     pub fn add_step(&self, actor: &Actor, input: &Value) -> Res<Value> {
-        let title = text(input.at("title"), "title", 300)?;
+        let titles = if input.truthy("titles") { self.lines(input.at("titles"), "titles")? } else { vec![text(input.at("title"), "title", 300)?] };
         self.change(|| {
             let id = reference(&input.string("id"), 'T')?;
             self.steps_of(actor, id)?;
-            let step = self.add_step_to(actor, id, &title)?;
-            self.log(&actor.name, "task.step_added", &json!({ "id": task_ref(id), "step": step, "title": title }))?;
-            Ok(json!({ "step": step, "title": title }))
+            let mut added = vec![];
+            for title in &titles {
+                let step = self.add_step_to(actor, id, title)?;
+                self.log(&actor.name, "task.step_added", &json!({ "id": task_ref(id), "step": step, "title": title }))?;
+                added.push(json!({ "step": step, "title": title }));
+            }
+            self.show_steps(id)?;
+            Ok(if input.truthy("titles") { json!({ "steps": added }) } else { added.remove(0) })
         })
     }
     pub fn tick(&self, actor: &Actor, input: &Value) -> Res<Value> {
+        let done = *input.at("done") != false;
+        let ids = if input.truthy("ids") { self.lines(input.at("ids"), "ids")? } else { vec![input.string("id")] };
         self.change(|| {
-            let Some(step) = self.get::<StepRow>("SELECT * FROM steps WHERE id = ?", [reference(&input.string("id"), 'S')?])? else { refuse!("There is no step {}.", input.string("id")) };
-            self.steps_of(actor, step.task_id)?;
-            let (done, id) = (*input.at("done") != false, format!("S-{}", step.id));
-            self.run("UPDATE steps SET done_by = ?, done_at = ? WHERE id = ?", params![done.then_some(&actor.name), done.then(|| self.now()), step.id])?;
-            self.log(&actor.name, if done { "task.step_done" } else { "task.step_reopened" }, &json!({ "id": task_ref(step.task_id), "step": id, "title": step.title }))?;
-            Ok(json!({ "step": id, "done": done }))
+            let mut ticked = vec![];
+            for id in &ids {
+                ticked.push(json!({ "step": self.tick_one(actor, id, done, None)?, "done": done }));
+            }
+            Ok(if input.truthy("ids") { json!({ "steps": ticked }) } else { ticked.remove(0) })
         })
+    }
+    /// `of` is the task that it must belong to.
+    fn tick_one(&self, actor: &Actor, step: &str, done: bool, of: Option<i64>) -> Res<String> {
+        let Some(step) = self.get::<StepRow>("SELECT * FROM steps WHERE id = ?", [reference(step, 'S')?])? else { refuse!("There is no step {step}.") };
+        let id = format!("S-{}", step.id);
+        if let Some(of) = of.filter(|of| *of != step.task_id) {
+            refuse!("{id} is a step of {}, not of {}.", task_ref(step.task_id), task_ref(of));
+        }
+        self.steps_of(actor, step.task_id)?;
+        self.run("UPDATE steps SET done_by = ?, done_at = ? WHERE id = ?", params![done.then_some(&actor.name), done.then(|| self.now()), step.id])?;
+        self.log(&actor.name, if done { "task.step_done" } else { "task.step_reopened" }, &json!({ "id": task_ref(step.task_id), "step": id, "title": step.title }))?;
+        self.show_steps(step.task_id)?;
+        Ok(id)
     }
 
     // ---- needs ----
@@ -10289,7 +10337,7 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                     }
                     let open: Vec<StepRow> = self.all("SELECT * FROM steps WHERE task_id = ? AND done_at IS NULL", [id])?;
                     if !open.is_empty() {
-                        refuse!("Tick off these steps first: {}.", joined(open, "; ", |s| format!("S-{} {}", s.id, s.title)));
+                        refuse!("Tick off these steps first: {}. All at once: tick {}", joined(&open, "; ", |s| format!("S-{} {}", s.id, s.title)), joined(&open, " ", |s| format!("S-{}", s.id)));
                     }
                     self.tell_release(actor, &task, input)?;
                     // One member checks it and merges it. The coordinator only does that when there is nobody for it.
@@ -10530,6 +10578,10 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
             let mut shown = self.show_task(id, false)?;
             if action == "claim" && let Some(limits) = self.limits(&self.task(id)?)? {
                 shown["limits"] = limits;
+            }
+            if action == "claim" && !self.is_quick(&self.task(id)?)? {
+                self.show_steps(id)?;
+                shown["plan"] = json!(self.plan_first(id)?);
             }
             Ok(shown)
         })
@@ -10783,8 +10835,14 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
         let next = text(input.at("next"), "next", LONG)?;
         let blocker = optional(input.at("blocker"), "blocker")?;
         brief(actor, blocker.as_deref(), BRIEF.reason)?;
+        let ticked = if input.truthy("tick") { self.lines(input.at("tick"), "tick")? } else { vec![] };
         self.change(|| {
             let task = self.mine(actor, id, &["claimed", "blocked"])?;
+            for step in &ticked {
+                self.tick_one(actor, step, true, Some(id))?;
+            }
+            let steps = self.steps_in(id)?;
+            let first = task.saved_at.is_none();
             self.run("INSERT INTO checkpoints (task_id, seat, done, next, blocker, commit_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", params![id, actor.name, done, next, blocker, optional(input.at("commit"), "commit")?, self.now()])?;
             // Its own block ends when it saves without one. One by somebody else stays.
             let others = task.blocked_by.as_ref().is_some_and(|by| *by != actor.name);
@@ -10807,7 +10865,11 @@ If it is nothing that has a version: milestone P-{2} none --why \"...\".{shared}
                 detail["blocker"] = json!(blocker);
             }
             self.log(&actor.name, "task.saved", &detail)?;
-            Ok(json!({ "saved": task_ref(id), "messages": self.take(&actor.name)? }))
+            let mut answer = json!({ "saved": task_ref(id), "messages": self.take(&actor.name)? });
+            if steps.iter().any(|s| s.done_at.is_none()) || (steps.is_empty() && first && !self.is_quick(&task)?) {
+                answer["plan"] = json!(self.plan_first(id)?);
+            }
+            Ok(answer)
         })
     }
 

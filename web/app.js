@@ -1142,7 +1142,7 @@ const ROLE_RULES = { leader: "Only me", coordinator: "The coordinator and me", b
 const CODE_RULES = { maker: "Only who made it. A reviewer sends it back", fix: "The reviewer too: repairs it and approves it", reviewer: "The reviewer too: takes the task over, and another one checks it" };
 /** How approved work is merged. */
 const MERGE_RULES = { tests: "The board, once the tests pass", main: "The board straight away, and tests run on main", agent: "The agent who made it, or its reviewer" };
-const MERGE_HINT = "Straight away is faster: one test run covers all that was merged meanwhile. If it fails twice, somebody repairs it at once, and merging goes on meanwhile. Without tests on GitHub, work in the same files goes to an agent.";
+const MERGE_HINT = "Straight away is faster: one test run covers all that was merged meanwhile. If it fails twice, somebody repairs it at once, and merging goes on meanwhile. When two changed the same code, an agent tests both together first.";
 const CHECK_RULES = { end: "When the work runs out, and before it goes online", never: "Never" };
 /** How the team works: each rule has one choice for every project, and a project can have its own. Settings and the page of a project both show this list, in this order. A new rule belongs here. */
 const TEAM_RULES = [
