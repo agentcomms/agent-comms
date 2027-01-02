@@ -58,6 +58,8 @@ pub enum Tried {
 pub struct MainRun {
     pub run: i64,
     pub attempt: i64,
+    /// When it began, so that one from before a repair does not count against it.
+    pub began: i64,
     pub commit: String,
     /// Whether they passed. None while they run.
     pub ended: Option<bool>,
@@ -320,6 +322,7 @@ impl GitHub {
         Ok(runs.get(newest).map(|run| MainRun {
             run: run["id"].as_i64().unwrap_or(0),
             attempt: run["run_attempt"].as_i64().unwrap_or(1),
+            began: crate::js::parse_date(&run.words("run_started_at")).unwrap_or(i64::MAX),
             commit: run.words("head_sha"),
             ended: ended(run),
             newer: newest > 0,

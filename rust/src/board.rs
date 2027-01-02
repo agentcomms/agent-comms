@@ -6802,6 +6802,8 @@ If GitHub runs them already, or it is nothing that can be tested: testing P-{2} 
             }
             // Somebody repairs it already.
             Some(false) if on.state == "broken" && busy.is_some() => return Ok(MainNext::Nothing),
+            // It began before the repair was there. The run of the repair itself is on its way.
+            Some(false) if on.state == "broken" && on.task.is_some_and(|id| self.task(id).is_ok_and(|task| run.began < task.updated_at && self.now() - task.updated_at < NEXT_RUN)) => return Ok(MainNext::Nothing),
             // Two in a row, of different merges.
             Some(false) if on.state == "suspect" && on.run != run.run => return Ok(MainNext::Broken),
             // The next one is on its way, so there is no need to do this one again. It also has a repair that came after this one.
