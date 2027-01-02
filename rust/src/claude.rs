@@ -310,8 +310,8 @@ pub fn plan_of(answer: &Value) -> Value {
 fn is_uuid(id: &str) -> bool {
     re!(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$").is_match(id)
 }
-/// Only for this process. The memory of an agent is on the board, and what it makes goes to GitHub, not to a page on claude.ai. It reads the board's AGENTS.md also beside a CLAUDE.md of the project.
-const SETTINGS: &str = r#"{"autoMemoryEnabled":false,"enableArtifact":false,"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}}"#;
+/// Only for this process. A tool server that says nothing for 5 minutes hangs: by itself Claude Code waits 30. The memory of an agent is on the board, and what it makes goes to GitHub, not to a page on claude.ai. It reads the board's AGENTS.md also beside a CLAUDE.md of the project.
+const SETTINGS: &str = r#"{"autoMemoryEnabled":false,"enableArtifact":false,"env":{"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT":"300000"},"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}}"#;
 
 /// It has full access inside its own VM. --strict-mcp-config keeps the tools of the user's own account away from it, such as their mail.
 fn command(Start { folder, session, fresh }: &Start) -> String {

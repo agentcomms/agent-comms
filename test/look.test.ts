@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { scripted, within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
+import { scripted, tooLong, within, shows, countLooks, endLooks, forTurn, farBrowser, reachable, stepped, steps, use, freshEyes, localFile, NOTES_3D, notThisOne, oneMore, oneScript, overtime, serve, smoothness } from "../src/look.ts";
 
 test("a file:// address is read from this machine, also for the 3D machine", () => {
   const path = join(tmpdir(), "my game", "index.html");
@@ -185,6 +185,11 @@ test("a script that failed still leaves a picture, and none needs to wait for it
   assert.equal(taken, 1);
   await assert.rejects(scripted(page, new Promise(() => {}), 2, "a.png", 5), /still ran after 2 minutes[^]*Picture: .*a\.png\nThe picture is taken as soon as a script ends/);
   assert.equal(taken, 2);
+});
+test("a script that sleeps past its end is refused before it takes a place", () => {
+  for (const js of ["await sleep(400000);", "await wait(240_000)", "await new Promise(r => setTimeout(r, 300000));"]) assert.throws(() => tooLong(js, 4), /^Error: Your script sleeps \d+ seconds .*Take that out/);
+  for (const js of ["await sleep(400000);"]) assert.doesNotThrow(() => tooLong(js, 9));
+  for (const js of ["await sleep(8000);", "setTimeout(() => done(null), 300000)", "const seed = 400000;"]) assert.doesNotThrow(() => tooLong(js, 4));
 });
 test("a look waits until what it wants can be used", async () => {
   const answers: unknown[] = [false, new Error("Execution context was destroyed"), false, true];
