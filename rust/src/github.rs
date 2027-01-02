@@ -100,10 +100,10 @@ pub fn send_reply(post: &Post, link: &str, text: &str, name: &str, key: &str) ->
 }
 
 /// Asks GitHub to do the failed part of a run once more. Says whether it does.
-pub fn run_again(post: &Post, repo: &str, run: i64, key: &str) -> Res<bool> {
+pub fn run_again(post: &Post, repo: &str, run: i64, key: &str) -> Res<()> {
     let headers = vec![("accept", "application/vnd.github+json".to_string()), ("user-agent", "agent-comms".into()), ("content-type", "application/json".into()), ("authorization", format!("Bearer {key}"))];
     let answer = post(&format!("https://api.github.com/repos/{repo}/actions/runs/{run}/rerun-failed-jobs"), &headers, b"{}", Duration::from_secs(20)).map_err(Error::Other)?;
-    Ok(answer.ok())
+    if answer.ok() { Ok(()) } else { Err(Error::Other(format!("GitHub answered {}: {}", answer.status, String::from_utf8_lossy(&answer.body).chars().take(200).collect::<String>()))) }
 }
 
 /// Closes a pull request when it comes from this branch. Says whether GitHub did it.
