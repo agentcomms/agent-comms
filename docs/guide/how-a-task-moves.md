@@ -102,7 +102,7 @@ One minute after you stop an agent that has work, the board tells its coordinato
 Choose this for the whole board under **Settings, How the team works**, or for one project in its settings:
 
 - **The board, once the tests pass.** Every pull request is tested by itself. Work that clashes with other work, or changes the same files, goes to an agent.
-- **The board straight away, and tests run on main.** Nothing waits for its own tests, so several merges share one test run. For this, the tests on GitHub must run on every push to the main branch. The board asks the coordinator to set that up. Until then, the board merges as in the first choice.
+- **The board straight away, and tests run on main.** Nothing waits for its own tests, so several merges share one test run. When they fail twice there, the board makes a task to repair it, which goes before all other work. Merging goes on meanwhile. For this, the tests on GitHub must run on every push to the main branch. The board asks the coordinator to set that up. Until then, the board merges as in the first choice.
 - **The agent who made it, or its reviewer.**
 
 When the tests on main fail, the board runs them once more. If they pass then, nobody is interrupted. If they fail again, the board makes a task to repair them, and merges nothing else in that project before the repair. If only one piece of work was merged since the last good run, its developer gets the task.
