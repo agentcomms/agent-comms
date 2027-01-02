@@ -59,7 +59,7 @@ pub fn dropped_round(board: &Shared, standing: &dyn Fn(&Place, &str) -> Res<Stan
 
 /// Looks at the tests on the main branches, before something new goes in there.
 pub fn main_round(
-    board: &Shared, look: &dyn Fn(&TestedMain, &str) -> Res<Option<MainRun>>, again: &dyn Fn(&TestedMain, i64, &str) -> Res<bool>, between: &dyn Fn(&TestedMain, &str, &str) -> Res<Vec<u64>>, open: &mut dyn FnMut(&str) -> Res<String>,
+    board: &Shared, look: &dyn Fn(&TestedMain, &str) -> Res<Option<MainRun>>, again: &dyn Fn(&TestedMain, i64, &str) -> Res<bool>, between: &dyn Fn(&TestedMain, &MainRun, &str) -> Res<(Vec<u64>, Vec<String>)>, open: &mut dyn FnMut(&str) -> Res<String>,
 ) -> Res<()> {
     let tested = board.lock().tested_on_main()?;
     for one in tested {
@@ -72,8 +72,8 @@ pub fn main_round(
                 MainNext::RunAgain if again(&one, run.run, &key).unwrap_or(false) => Ok(()),
                 MainNext::RunAgain => board.lock().not_again(&one),
                 MainNext::Broken => {
-                    let pulls = between(&one, &run.commit, &key)?;
-                    board.lock().main_broke(&one, &run, &pulls)
+                    let (pulls, failed) = between(&one, &run, &key)?;
+                    board.lock().main_broke(&one, &run, &pulls, &failed)
                 }
             }
         };
@@ -188,7 +188,11 @@ pub fn start_merger(board: Arc<Shared>, unseal: fn(&str) -> Res<String>) -> Time
             last = Some(Instant::now());
             let look = |one: &TestedMain, key: &str| github.main_run(&one.repo, &one.branch, &one.file, key);
             let again = |one: &TestedMain, run: i64, key: &str| crate::github::run_again(&crate::http::post, &one.repo, run, key);
-            let between = |one: &TestedMain, commit: &str, key: &str| github.merged_between(&one.repo, &one.good, commit, key);
+            let between = |one: &TestedMain, run: &MainRun, key: &str| {
+                // Without the names, the task still has the link.
+                let failed = github.failed_in(&one.repo, run.run, key).unwrap_or_default();
+                Ok((github.merged_between(&one.repo, &one.good, &run.commit, key)?, failed))
+            };
             if let Err(error) = main_round(&board, &look, &again, &between, &mut open) {
                 eprintln!("Looking at the main branches failed: {error}");
             }

@@ -325,6 +325,23 @@ impl GitHub {
             link: run.words("html_url"),
         }))
     }
+    /// What a run reports as failed, at most ten lines.
+    pub fn failed_in(&self, repo: &str, run: i64, key: &str) -> Res<Vec<String>> {
+        let jobs = self.get(&format!("{repo}/actions/runs/{run}/jobs"), Some(key))?;
+        let mut failed = vec![];
+        for job in jobs["jobs"].as_array().into_iter().flatten().filter(|job| job["conclusion"] == "failure") {
+            let notes = self.get(&format!("{repo}/check-runs/{}/annotations", job["id"]), Some(key))?;
+            for note in notes.as_array().into_iter().flatten().filter(|note| note["annotation_level"] == "failure") {
+                let line = note.words("message").lines().next().unwrap_or("").trim().to_string();
+                // GitHub adds this to every failure.
+                if !line.is_empty() && !line.starts_with("Process completed with exit code") && !failed.contains(&line) {
+                    failed.push(line);
+                }
+            }
+        }
+        failed.truncate(10);
+        Ok(failed)
+    }
     /// The pull requests that were merged between two commits.
     pub fn merged_between(&self, repo: &str, from: &str, to: &str, key: &str) -> Res<Vec<u64>> {
         if from.is_empty() {
