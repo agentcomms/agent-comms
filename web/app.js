@@ -1759,8 +1759,8 @@ function taskParts(t) {
         el("button", { className: "tool", "aria-label": "Close", onclick: () => openTask.node.close() }, icon("close")))),
     goal || t.closed || t.status === "cancelled" ? null : el("ol", { className: "track", "aria-label": "Progress" }, ...order.map((key, index) =>
       el("li", { className: index < at || t.status === "done" ? "past" : index === at ? (t.blocked ? "now blocked" : "now") : "", textContent: index === at && t.blocked ? blockName(t) : index === at && waitsFor(t).length ? "Waiting" : TRACK[key] }))),
-    t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
     el("div", { className: "task-body", "data-scroll": `task-${t.id}` },
+      t.closed ? el("div", { className: `stopped ended ${t.closed.as}` }, el("div", { className: "grow" }, el("strong", { textContent: `${ENDS[t.closed.as]}, closed by ${t.closed.by === "leader" ? "you" : t.closed.by}` }), t.closed.why ? el("p", {}, ...rich(t.closed.why)) : null), move("reopen", "Reopen")) : null,
       questionsPart(t),
       chosenPart(t),
       el("div", { className: "stack" },
@@ -1776,7 +1776,7 @@ function taskParts(t) {
             move("unblock", "Unblock", true, () => ({ note: [$("t-answer").value.trim(), $("t-note").value.trim()].filter(Boolean).join("\n\n") }))))) : el("p", { className: "muted", textContent: "Nothing" })),
         t.questions?.understood ? part("How the coordinator understood it", text(t.questions.understood), isClosed ? null : el("p", { className: "muted", textContent: "Not what you meant? Write a comment, and the coordinator changes the plan." })) : null,
         goal ? part("Tasks", inGoal(t.id).length ? el("div", {}, ...inGoal(t.id).reverse().map((c) => item(`${c.id} ${c.title}`, false, () => showTask(c.id), { after: el("span", { className: "muted", textContent: statusName(c) }) }))) : el("p", { className: "muted", textContent: "The coordinator has not split it yet." })) : null,
-        goal ? null : part("Needed first",
+        goal || (isClosed && !t.depends_on.length && !t.after_all && !t.needs?.length) ? null : part("Needed first",
           ...t.depends_on.map((id) => { const before = taskOf(id), done = before?.status === "done", dropped = before?.status === "cancelled"; return el("div", { className: "choice", title: "The board ticks this when that task is done" },
             el("input", { type: "checkbox", checked: done, ariaDisabled: "true", ariaLabel: `${id} is done`, onclick: (event) => event.preventDefault() }), el("span", {}, ...rich(id)), el("span", { className: "muted state", textContent: done ? "Done" : dropped ? "Cancelled" : "Waiting" })); }),
           t.after_all ? el("div", { className: "choice", title: "Also those that are made later" },
@@ -1798,7 +1798,7 @@ function taskParts(t) {
         t.summary || t.created_by !== "leader" || t.checks ? el("details", { id: "t-details", className: "details" }, el("summary", { textContent: "Details for the agents" }), el("div", { className: "stack" },
           t.summary || t.created_by !== "leader" ? part("What to do", text(t.body)) : null, t.version ? part("Version", text(t.version)) : null, t.checks ? part("Done when", text(t.checks)) : null)) : null,
         t.marked_for ? part("Marked for", el("p", { textContent: t.marked_why ? `${t.marked_for}: ${t.marked_why}` : t.marked_for })) : null,
-        goal ? null : part("Steps",
+        goal || (isClosed && !t.steps.length) ? null : part("Steps",
           ...t.steps.map((s) => el("label", { className: "choice" },
             el("input", { type: "checkbox", checked: s.done, disabled: !canStep, onchange: (event) => change("tick", { id: s.id, done: event.target.checked })() }), el("span", { textContent: s.title }), el("span", { className: "muted", textContent: you(s.by) }))),
           canStep ? el("form", { className: "row nowrap", onsubmit: act(async () => { await call("step", { id: t.id, title: $("t-step").value }); clear("t-step"); await refresh(); }) },
@@ -1839,8 +1839,8 @@ function taskParts(t) {
         field("textarea", "t-note", "", { "aria-label": "Comment", placeholder: t.status === "submitted" ? "Write what you checked, or what should change" : "Write a comment", rows: 1, onkeydown: (event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
         } }),
-        el("div", { className: "row spread nowrap" }, el("span", { className: "muted", textContent: "Shift+Enter for a new line" }), el("button", { className: "main", textContent: "Send" }))),
-      el("div", { className: "row" },
+        el("div", { className: "row spread nowrap" }, el("span", { className: "muted keys", textContent: "Shift+Enter for a new line" }), el("button", { className: "main", textContent: "Send" }))),
+      el("div", { className: "row moves" },
         goal ? pauseGoal(t) : null,
         goal && !isClosed ? move("done", "Close goal", t.status === "submitted") : null,
         t.to_publish ? move("publish", "Publish", true) : null,
