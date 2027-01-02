@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error The page's scripts are plain JavaScript.
-import { area as shape, differs, exceptionWords, fit, paceOf, permissionLayers, place, plansAtTop, resized, restored, roleWords, swap, usable, viewsIn, without, zone } from "../web/layout.js";
+import { area as shape, differs, exceptionWords, fit, paceOf, permissionLayers, pickChoices, place, plansAtTop, resized, restored, roleWords, swap, usable, viewsIn, without, zone } from "../web/layout.js";
 
 const known = ["chat", "tasks", "team"];
 test("panes move without getting lost or doubled", () => {
@@ -112,4 +112,14 @@ test("the page shows why an agent does something, and what another level changed
   const lead = permissionLayers(does({ 3: ["yes", "role"], 6: ["no", "model"] }), [3, 6], { 5: "first", 6: "no" }, {});
   assert.deepEqual(lead.model, [{ id: 6, value: "no", by: null }]);
   assert.deepEqual(lead.role.at(-1), { id: 6, value: "yes", by: "model" });
+});
+
+test("what the team chose shows the newest first, and can be searched and ordered", () => {
+  const all = [{ question: "Is the gun loud?", choice: "Quiet", by: "ann", at: "T-9" }, { question: "Can you go in?", choice: "Only shops", scene: "You stand at a door.", by: "bob", at: "T-2" }, { question: "How far?", choice: "6 m", by: "ann", at: "T-9" }];
+  const seen = (how: object) => pickChoices(all, how).map((q: { choice: string }) => q.choice);
+  assert.deepEqual(seen({}), ["6 m", "Only shops", "Quiet"]);
+  assert.deepEqual(seen({ order: "old" }), ["Quiet", "Only shops", "6 m"]);
+  assert.deepEqual(seen({ order: "task" }), ["6 m", "Quiet", "Only shops"]);
+  assert.deepEqual([seen({ who: "ann", find: "GUN" }), seen({ find: "door shops" }), seen({ who: "bob", find: "gun" })], [["Quiet"], ["Only shops"], []]);
+  assert.equal(all[0]!.choice, "Quiet", "the list itself stays as it is");
 });

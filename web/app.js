@@ -4,7 +4,7 @@ import { COMPACTS, describe, looked, numbered, planned, spoken } from "./command
 import { formatted, markdown } from "./editor.js";
 import { attachedPath, splitFiles, withFiles } from "./markdown.js";
 import { face, person } from "./faces.js";
-import { canBeFirst, differs, exceptionWords, inOrder, limitState, paceOf, permissionLayers, plansAtTop, roleWords, workspace } from "./layout.js";
+import { canBeFirst, differs, exceptionWords, inOrder, limitState, paceOf, permissionLayers, pickChoices, plansAtTop, roleWords, workspace } from "./layout.js";
 import { loadPanel } from "./load.js";
 import { qr } from "./qr.js";
 import { terminal } from "./terminal.js";
@@ -2201,6 +2201,8 @@ function questionsPart(goal) {
       questions.meanwhile ? dismissAll : null,
       el("span", { className: "muted", textContent: "Or press Tab in an empty field to use its suggestion." })) : null);
 }
+/** How the leader looks through what the team chose, and how many of them show. */
+const picked = { find: "", order: "new", who: "", shown: 30 };
 /** What the team chose itself. Nothing waits for the leader here. */
 function chosenPart(goal) {
   const chosen = goal.questions?.chosen ?? [];
@@ -2209,8 +2211,28 @@ function chosenPart(goal) {
     const answer = el("textarea", { rows: 2, required: true });
     form(q.question, "Send", () => call("overrule", { id: goal.id, question: q.question, answer: answer.value }).then(async () => { if (openTask) { await loadLog(); setTimeout(drawTask); } }), el("p", { className: "muted", textContent: `Now: ${q.choice}` }), label("What you want instead", answer));
   };
+  const line = (q) => el("div", { className: "row spread nowrap" }, el("div", {}, el("p", {}, el("span", { className: "muted", textContent: `${q.scene ? `${q.scene} ` : ""}${q.question} ` }), q.choice),
+    el("p", { className: "muted made" }, [q.when ? time(q.when) : null, q.by].filter(Boolean).join(" \u00b7 "), q.at && q.at !== goal.id ? [" \u00b7 ", el("button", { type: "button", className: "link", textContent: q.at, onclick: act(() => showTask(q.at)) })] : null)),
+  ["open", "submitted"].includes(goal.status) ? el("button", { textContent: "Change", onclick: change(q) }) : null);
+  const rows = el("div", { className: "picks" });
+  // A redraw may keep the list that is there, so it is looked up each time.
+  const fill = (rows) => {
+    const found = pickChoices(chosen, picked);
+    rows.replaceChildren(...found.slice(0, picked.shown).map(line), ...(found.length > picked.shown ? [el("button", { type: "button", className: "link", textContent: `Show more (${found.length - picked.shown})`, onclick: ({ target }) => { picked.shown += 100; fill(target.closest(".picks")); } })] : found.length ? [] : [el("p", { className: "muted", textContent: "Nothing found" })]));
+  };
+  const look = (key) => ({ target }) => { target.dataset.original = target.value; picked[key] = target.value; picked.shown = 30; fill(target.closest(".chosen").querySelector(".picks")); };
+  const find = field("input", "ch-find", picked.find, { type: "search", placeholder: "Search", "aria-label": "Search what the team chose", oninput: look("find") });
+  const order = select("ch-order", ["new", "old", "task"], { new: "Newest first", old: "Oldest first", task: "By task" }, picked.order);
+  const people = [...new Set(chosen.map((q) => q.by).filter(Boolean))].sort();
+  if (!people.includes(picked.who)) picked.who = "";
+  const who = select("ch-who", ["", ...people], { "": "Everybody", ...Object.fromEntries(people.map((one) => [one, one])) }, picked.who);
+  order.ariaLabel = "Order";
+  who.ariaLabel = "Chosen by";
+  order.onchange = look("order");
+  who.onchange = look("who");
+  fill(rows);
   return el("details", { id: `chosen-${goal.id}`, className: "chosen" }, el("summary", { textContent: `What the team chose itself (${chosen.length})` }),
-    ...chosen.map((q) => el("div", { className: "row spread nowrap" }, el("p", {}, el("span", { className: "muted", textContent: `${q.scene ? `${q.scene} ` : ""}${q.question} ` }), q.choice), ["open", "submitted"].includes(goal.status) ? el("button", { textContent: "Change", onclick: change(q) }) : null)));
+    chosen.length > 5 ? el("div", { className: "look-through" }, find, order, who) : null, rows);
 }
 /** On the page of a member without a VM: what is missing, and the ways to fix it. */
 function needsVm(seat) {

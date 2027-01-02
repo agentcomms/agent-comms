@@ -234,6 +234,7 @@ fn start() -> Res<()> {
     board.make_release_role()?;
     board.tell_new_roles()?;
     board.clear_up_questions()?;
+    board.date_choices()?;
     board.forget_wakes()?;
     if let Some(last) = launch::outcome() {
         board.note_update(&last)?;

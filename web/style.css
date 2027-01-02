@@ -190,6 +190,8 @@ pre { font: 13px/1.55 "Cascadia Mono", Consolas, monospace; white-space: pre-wra
 .task-body > .chosen { grid-column: 1 / -1; }
 .chosen .row { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .chosen .row p { margin: 0; }
+.chosen .row .made { margin-top: 3px; font-size: 12px; } .chosen .row > button { flex: none; }
+.chosen .look-through { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; } .chosen .look-through input { flex: 1 1 260px; min-width: 0; margin: 0; } .chosen .look-through select { flex: 0 1 auto; width: auto; }
 .questions .question .scene { margin: 18px 0 -12px; }
 .questions .question.back { margin-top: 16px; }
 .questions .question.back p { margin: 0; }

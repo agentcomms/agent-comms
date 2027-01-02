@@ -3476,6 +3476,15 @@ fn a_decision_that_nobody_asked_for_is_an_open_question_the_work_goes_on_the_goa
     throws(board.open_question(pr, &json!({ "id": "T-2", "questions": ["You play the game for a while. Can you collect ammo? | No"], "needs": "permission" })), "Only the coordinator");
     v(board.open_question(pr, &json!({ "id": "T-2", "questions": ["You play the game for a while. Is the gun loud? | Quiet"] })));
     told(lead);
+    // Each says when. One from before that gets the time of the message about it.
+    let when = || v(board.show_task(1, true))["questions"]["chosen"][0]["when"].clone();
+    let at = when();
+    assert!(at.is_i64());
+    board.db.execute("UPDATE tasks SET questions = json_remove(questions, '$.chosen[0].when') WHERE id = 1", []).unwrap();
+    assert!(when().is_null());
+    team.pass(9);
+    board.date_choices().unwrap();
+    eq!(when(), at);
     let other = v(board.overrule(&LEADER, &json!({ "id": "T-1", "question": "Is the gun loud?", "answer": "Loud" })));
     eq!(json!([other["questions"]["answered"], count(&other["questions"]["chosen"])]), json!([true, 1]));
     matches(s(&other["body"]), r"Is the gun loud\? Loud");
